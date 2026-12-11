@@ -86,7 +86,8 @@ impl HeifImage {
     /// **Colour policy.** Shared with [`decode_item_rgba16`](Self::decode_item_rgba16); this
     /// surface additionally presents **8-bit coded frames only**. The matrix and range come from
     /// the item's [`presentation_colour`](HeifItem::presentation_colour) — its `nclx` `colr`
-    /// wherever it sits beside an ICC one — or, with no `colr` at all, from
+    /// wherever it sits beside an ICC one — or, with no `colr` at all, from the colour the backend
+    /// reported on the decoded frame ([`DecodedFrame::colour`]) and, where it reported none, from
     /// [`C::signalled_colour`](Codestream::signalled_colour) of the coded item whose samples it
     /// presents (for a `grid` its first tile, for an `iden` its source). An ICC-only `colr` is
     /// refused here; the planar surface still delivers the samples.
@@ -389,7 +390,7 @@ impl<'a, C: Codestream> Walk<'a, C> {
             // The planar path applies its own cycle/depth guard for `id`, and its own limits: a
             // frame it returns is within them, so the RGBA buffer sized from it is too.
             let frame = self.planar(id)?;
-            let colour = self.presentation_colour(item)?;
+            let colour = self.presentation_colour(item, &frame)?;
             let mut rgba =
                 frame_to_rgba::<T>(&frame, colour, self.options.chroma_upsampling, C::ORIGIN)?;
             let size = (frame.width(), frame.height());
@@ -435,14 +436,20 @@ impl<'a, C: Codestream> Walk<'a, C> {
         Ok((canvas, ow, oh))
     }
 
-    /// The matrix coefficients and range the RGBA surfaces de-matrix `item` with: its
-    /// [`presentation_colour`](HeifItem::presentation_colour), else the colour its codestream
+    /// The matrix coefficients and range the RGBA surfaces de-matrix `item`'s decoded `frame`
+    /// with: its [`presentation_colour`](HeifItem::presentation_colour), else the colour the
+    /// backend reported on the frame ([`DecodedFrame::colour`]), else the colour its codestream
     /// signals.
-    fn presentation_colour(&self, item: HeifItem<'a>) -> Result<(u16, ColorRange)> {
-        let cicp = match item.presentation_colour() {
-            None => self.signalled_colour(item.id())?,
-            Some(ColourInformation::Nclx(nclx)) => *nclx,
-            Some(_) => {
+    fn presentation_colour(
+        &self,
+        item: HeifItem<'a>,
+        frame: &DecodedFrame,
+    ) -> Result<(u16, ColorRange)> {
+        let cicp = match (item.presentation_colour(), frame.colour()) {
+            (None, Some(reported)) => reported,
+            (None, None) => self.signalled_colour(item.id())?,
+            (Some(ColourInformation::Nclx(nclx)), _) => *nclx,
+            (Some(_), _) => {
                 return Err(Self::unsupported(
                     "HEIF: ICC-profile colr is not supported on the RGBA surface (use the planar \
                      surface)",
@@ -521,7 +528,13 @@ fn assemble_grid(
             plane(DecodedFrame::cr, tile_chroma, out_chroma)?,
         )
     };
-    DecodedFrame::new(Dimensions::new(ow, oh)?, bit_depth, chroma, y, cb, cr)
+    let frame = DecodedFrame::new(Dimensions::new(ow, oh)?, bit_depth, chroma, y, cb, cr)?;
+    // The grid presents with its first tile's reported colour, the tile `signalled_colour` reads
+    // when none was reported.
+    Ok(match first.colour() {
+        Some(colour) => frame.with_colour(colour),
+        None => frame,
+    })
 }
 
 /// Assembles one plane of a grid directly into its cropped output: each output sample reads the
@@ -630,7 +643,7 @@ mod tests {
     fn slot(declines: bool) -> Arc<Mutex<StubBackend>> {
         Arc::new(Mutex::new(StubBackend {
             declines,
-            decoded: 0,
+            ..StubBackend::default()
         }))
     }
 
@@ -1026,6 +1039,78 @@ mod tests {
         assert_eq!(rgba8(&grid, 1).unwrap().as_samples(), AS_IDENTITY);
         let iden = image(vec![derived(1, *b"iden", vec![], &[2]), pixel(2, 6)]);
         assert_eq!(rgba8(&iden, 1).unwrap().as_samples(), as_bt601());
+    }
+
+    /// Item `id` of `image` on the RGBA8 surface, through one backend reporting `reports`.
+    fn rgba8_reporting(image: &HeifImage, id: u32, reports: Cicp) -> Result<ImageBuf<Rgba8>> {
+        let mut backends = Registry::new();
+        backends.push(Arc::new(Mutex::new(StubBackend {
+            reports: Some(reports),
+            ..StubBackend::default()
+        })));
+        image.decode_item_rgba8::<StubCodec>(id, &backends, DecodeOptions::default())
+    }
+
+    /// The colour a backend reports for [`pixel`]: identity (GBR), full range.
+    const REPORTS_IDENTITY: Cicp = Cicp {
+        color_primaries: 1,
+        transfer_characteristics: 13,
+        matrix_coefficients: 0,
+        full_range: true,
+    };
+
+    #[test]
+    fn with_no_colr_a_backend_reported_colour_wins_over_the_signal() {
+        // The codestream signals BT.601; the backend reports identity, and identity presents.
+        let coded = image(vec![pixel(1, 6)]);
+        assert_eq!(
+            rgba8_reporting(&coded, 1, REPORTS_IDENTITY)
+                .unwrap()
+                .as_samples(),
+            AS_IDENTITY
+        );
+        // An `iden` presents its source's frame, report and all.
+        let iden = image(vec![derived(1, *b"iden", vec![], &[2]), pixel(2, 6)]);
+        assert_eq!(
+            rgba8_reporting(&iden, 1, REPORTS_IDENTITY)
+                .unwrap()
+                .as_samples(),
+            AS_IDENTITY
+        );
+    }
+
+    #[test]
+    fn an_nclx_colr_wins_over_a_backend_reported_colour() {
+        let item = with(pixel(1, 0), nclx(6));
+        assert_eq!(
+            rgba8_reporting(&image(vec![item]), 1, REPORTS_IDENTITY)
+                .unwrap()
+                .as_samples(),
+            as_bt601()
+        );
+    }
+
+    #[test]
+    fn a_grid_carries_its_first_tiles_reported_colour() {
+        let grid = image(vec![
+            grid(1, (2, 1), (1, 1), &[2, 3]),
+            pixel(2, 6),
+            pixel(3, 6),
+        ]);
+        let mut backends = Registry::new();
+        backends.push(Arc::new(Mutex::new(StubBackend {
+            reports: Some(REPORTS_IDENTITY),
+            ..StubBackend::default()
+        })));
+        let frame = grid
+            .decode_item_planar::<StubCodec>(1, &backends, DecodeLimits::default())
+            .unwrap();
+        assert_eq!(frame.colour(), Some(REPORTS_IDENTITY));
+        // With no report there is nothing to carry.
+        assert_eq!(
+            planar(&grid, 1, DecodeLimits::default()).unwrap().colour(),
+            None
+        );
     }
 
     #[test]

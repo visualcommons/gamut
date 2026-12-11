@@ -575,20 +575,16 @@ fn srgb_intent_survives() {
     }
 }
 
-/// `mDCV` and `cLLI` framed by libpng — right after `IHDR`, as unknown chunks, since the vendored
-/// 1.6.43 predates both — decode to the values §11.3.2.7 Examples 9–12 and §11.3.2.8 Examples
-/// 13–14 give, with the pixels intact. The payload bytes are the spec's (with Example 9's green
-/// `x` as 0.265 / 0.00002 = 13 250, not its transposed 13520).
+/// `mDCV` and `cLLI` written by libpng's own setters (`png_set_mDCV_fixed` /
+/// `png_set_cLLI_fixed`) decode to the values §11.3.2.7 Examples 9–12 and §11.3.2.8 Examples
+/// 13–14 give, with the pixels intact. libpng takes the chromaticities × 100 000 in white, red,
+/// green, blue order and halves each into the chunk's 0.00002 code point, white point last
+/// (`libpng_oracle::OracleMasteringDisplay`); the luminances are the chunks' own 0.0001 cd/m²
+/// units. Example 9's green `x` is 0.265, so code point 13 250, not its transposed 13520.
 #[test]
 fn hdr_chunks_written_by_libpng_are_read() {
     let (width, height) = (4u32, 4u32);
     let pixels = sample_bytes(width, height, libpng_oracle::COLOR_RGB, 8, 5);
-    let mdcv = [
-        0x84, 0xD0, 0x3E, 0x80, 0x33, 0xC2, 0x86, 0xC4, 0x1D, 0x4C, 0x0B, 0xB8, // P3 RGB
-        0x3D, 0x13, 0x40, 0x42, // D65
-        0x00, 0x0C, 0x35, 0x00, 0x00, 0x00, 0x01, 0xF4, // 80 and 0.05 cd/m²
-    ];
-    let clli = [0x00, 0x98, 0x96, 0x80, 0x00, 0x26, 0x25, 0xA0];
     let png = libpng_oracle::encode(
         &pixels,
         width,
@@ -596,11 +592,16 @@ fn hdr_chunks_written_by_libpng_are_read() {
         libpng_oracle::COLOR_RGB,
         8,
         &EncodeOpts {
-            extra_chunks: &[
-                (*b"cICP", &[12, 13, 0, 1]),
-                (*b"mDCV", &mdcv),
-                (*b"cLLI", &clli),
-            ],
+            mastering_display: Some(libpng_oracle::OracleMasteringDisplay {
+                chromaticities: [
+                    31_270, 32_900, // D65
+                    68_000, 32_000, 26_500, 69_000, 15_000, 6_000, // P3 RGB
+                ],
+                max_luminance: 800_000, // 80 cd/m²
+                min_luminance: 500,     // 0.05 cd/m²
+            }),
+            content_light_level: Some([10_000_000, 2_500_000]),
+            extra_chunks: &[(*b"cICP", &[12, 13, 0, 1])],
             ..EncodeOpts::default()
         },
     );

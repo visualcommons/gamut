@@ -19,7 +19,7 @@ mod common;
 use std::alloc::{GlobalAlloc, Layout, System};
 
 use gamut_core::ErrorKind;
-use gamut_dng::{DngCompression, DngDecoder, DngEncoder, DngRewrite, Value, tags};
+use gamut_dng::{DecodeLimits, DngCompression, DngDecoder, DngEncoder, DngRewrite, Value, tags};
 
 /// The largest single allocation this binary grants: far above anything decoding an 8×6 raw
 /// needs, and far below what the patched geometry would request.
@@ -86,8 +86,21 @@ fn patched_raw_ifd_at(
     rewrite.write().expect("write").bytes
 }
 
+/// A decoder with every dimensional cap lifted, so a hostile geometry reaches the data-bounded
+/// paths these cases pin: the default [`DecodeLimits`] would refuse `60000 × 60000` up front
+/// (see [`the_default_limits_refuse_a_huge_declared_geometry_up_front`]), but a caller that widens
+/// them must still be safe.
+fn uncapped() -> DngDecoder {
+    DngDecoder::new().with_limits(
+        DecodeLimits::new()
+            .with_max_width(u32::MAX)
+            .with_max_height(u32::MAX)
+            .with_max_pixels(u64::MAX),
+    )
+}
+
 fn assert_truncated(dng: &[u8]) {
-    let error = DngDecoder::new()
+    let error = uncapped()
         .decode(dng)
         .expect_err("declared geometry exceeds the data");
     assert_eq!(error.kind(), ErrorKind::InvalidInput);
@@ -149,10 +162,30 @@ fn a_zero_width_tiled_raw_is_rejected_as_invalid_input() {
         raw.set(tags::TILE_OFFSETS, Value::Long(vec![]));
         raw.set(tags::TILE_BYTE_COUNTS, Value::Long(vec![]));
     });
-    let error = DngDecoder::new()
+    let error = uncapped()
         .decode(&dng)
         .expect_err("a zero-width raw has no pixels");
     assert_eq!(error.kind(), ErrorKind::InvalidInput);
+}
+
+/// Under the default [`DecodeLimits`] the same `60000 × 60000` strip never reaches the data
+/// check: each side is past the 32768 cap, so it is a policy refusal before any chunk is read.
+#[test]
+fn the_default_limits_refuse_a_huge_declared_geometry_up_front() {
+    let encoder = DngEncoder::new().with_compression(DngCompression::Uncompressed);
+    let dng = patched_raw_ifd(encoder, |raw| {
+        raw.set(tags::IMAGE_WIDTH, Value::Short(vec![60000]));
+        raw.set(tags::IMAGE_LENGTH, Value::Short(vec![60000]));
+        raw.set(tags::ROWS_PER_STRIP, Value::Short(vec![60000]));
+    });
+    let error = DngDecoder::new()
+        .decode(&dng)
+        .expect_err("each side is past the default cap");
+    assert_eq!(error.kind(), ErrorKind::Unsupported);
+    assert_eq!(
+        error.static_message(),
+        Some("DNG: image dimensions exceed the decode limits")
+    );
 }
 
 /// The tiled twin: one `60000 × 60000` tile over a 16×16 tile's bytes. Pins the tile path — the

@@ -111,6 +111,8 @@ pub struct StubBackend {
     pub declines: bool,
     /// How many frames this backend has decoded.
     pub decoded: u32,
+    /// The colour every frame it decodes reports ([`DecodedFrame::with_colour`]), if any.
+    pub reports: Option<Cicp>,
 }
 
 impl StubBackend {
@@ -189,14 +191,18 @@ impl Codestream for StubCodec {
             .chroma
             .chroma_dimensions(dimensions.width(), dimensions.height());
         let chroma_len = cw as usize * ch as usize;
-        DecodedFrame::new(
+        let frame = DecodedFrame::new(
             dimensions,
             config.bit_depth,
             config.chroma,
             (0..luma).map(sample).collect(),
             (0..chroma_len).map(|i| sample(i + 1)).collect(),
             (0..chroma_len).map(|i| sample(i + 2)).collect(),
-        )
+        )?;
+        Ok(match backend.reports {
+            Some(colour) => frame.with_colour(colour),
+            None => frame,
+        })
     }
 }
 

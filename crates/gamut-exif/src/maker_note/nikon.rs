@@ -2,10 +2,13 @@
 
 mod record;
 
-use gamut_ifd::{ByteOrder, Ifd, ReadAt, Value};
+use gamut_ifd::{ByteOrder, Ifd, ReadAt};
 pub use record::{NikonRecord, NikonRecordKind};
 
-use super::{MakerNote, MakerNoteDialect, MakerNoteLayout, Placed, read_note_ifd, single, text};
+use super::{
+    MakerNote, MakerNoteDialect, MakerNoteLayout, Placed, byte, rational, rationals, read_note_ifd,
+    short, shorts, srational, sshort, sshorts, text, undefined,
+};
 use crate::error::Result;
 use crate::value::{Rational, SRational};
 
@@ -292,10 +295,7 @@ impl<'a> Nikon3Tags<'a> {
     /// `WhiteBalanceBias` (`0x000b`): the whole `SSHORT` array.
     #[must_use]
     pub fn white_balance_bias(&self) -> Option<&'a [i16]> {
-        match self.ifd.get(WHITE_BALANCE_BIAS)? {
-            Value::SShort(values) => Some(values),
-            _ => None,
-        }
+        sshorts(self.ifd, WHITE_BALANCE_BIAS)
     }
 
     /// `WB_RBLevels` (`0x000c`): the whole `RATIONAL` array, red then blue (then any further
@@ -314,10 +314,7 @@ impl<'a> Nikon3Tags<'a> {
     /// `ExposureBracketComp` (`0x0019`), in EV, the `SRATIONAL` exactly as stored.
     #[must_use]
     pub fn exposure_bracket_comp(&self) -> Option<SRational> {
-        match self.ifd.get(EXPOSURE_BRACKET_COMP)? {
-            Value::SRational(values) => single(values).map(SRational::from),
-            _ => None,
-        }
+        srational(self.ifd, EXPOSURE_BRACKET_COMP)
     }
 
     /// `SerialNumber` (`0x001d`): the body's serial number, one of the two keys of the record
@@ -421,10 +418,7 @@ impl<'a> Nikon3Tags<'a> {
     /// `HueAdjustment` (`0x0092`).
     #[must_use]
     pub fn hue_adjustment(&self) -> Option<i16> {
-        match self.ifd.get(HUE_ADJUSTMENT)? {
-            Value::SShort(values) => single(values),
-            _ => None,
-        }
+        sshort(self.ifd, HUE_ADJUSTMENT)
     }
 
     /// `NEFCompression` (`0x0093`).
@@ -535,52 +529,10 @@ impl Nikon2Tags<'_> {
     }
 }
 
-/// `tag` of `ifd` as a whole `UNDEFINED` value, or `None` if absent or of another type.
-fn undefined(ifd: &Ifd, tag: u16) -> Option<&[u8]> {
-    match ifd.get(tag)? {
-        Value::Undefined(values) => Some(values),
-        _ => None,
-    }
-}
-
-/// `tag` of `ifd` as a whole `SHORT` array, or `None` if absent or of another type.
-fn shorts(ifd: &Ifd, tag: u16) -> Option<&[u16]> {
-    match ifd.get(tag)? {
-        Value::Short(values) => Some(values),
-        _ => None,
-    }
-}
-
-/// `tag` of `ifd` as a single `SHORT`, or `None` if absent, of another type, or not one value.
-fn short(ifd: &Ifd, tag: u16) -> Option<u16> {
-    single(shorts(ifd, tag)?)
-}
-
-/// `tag` of `ifd` as a single `BYTE`, or `None` if absent, of another type, or not one value.
-fn byte(ifd: &Ifd, tag: u16) -> Option<u8> {
-    match ifd.get(tag)? {
-        Value::Byte(values) => single(values),
-        _ => None,
-    }
-}
-
-/// `tag` of `ifd` as a whole `RATIONAL` array, or `None` if absent or of another type.
-fn rationals(ifd: &Ifd, tag: u16) -> Option<&[(u32, u32)]> {
-    match ifd.get(tag)? {
-        Value::Rational(values) => Some(values),
-        _ => None,
-    }
-}
-
-/// `tag` of `ifd` as a single `RATIONAL`, or `None` if absent, of another type, or not one value.
-fn rational(ifd: &Ifd, tag: u16) -> Option<Rational> {
-    single(rationals(ifd, tag)?).map(Rational::from)
-}
-
 #[cfg(test)]
 mod tests {
     use gamut_ifd::ByteOrder::{BigEndian as BE, LittleEndian as LE};
-    use gamut_ifd::FieldType;
+    use gamut_ifd::{FieldType, Value};
 
     use super::super::MakerNoteVendor;
     use super::*;

@@ -1,7 +1,7 @@
 //! Sub-image decoding: every non-raw image IFD — preview, transparency or semantic mask, depth
 //! map, enhanced image — as a [`SubImage`], plus IFD 0's depth-map description tags.
 
-use gamut_core::Dimensions;
+use gamut_core::{DecodeLimits, Dimensions};
 use gamut_ifd::{ByteOrder, Value, extent_slices};
 
 use super::TrackedIfd;
@@ -22,11 +22,14 @@ fn rational_pair(value: Option<&Value>) -> Option<(u32, u32)> {
 ///
 /// Sub-images are auxiliary, so pixel decoding is **best-effort**: a scheme or stream outside
 /// decode scope (baseline-DCT JPEG previews, lossy JPEG, float JXL) falls back to carrying the
-/// compressed chunks verbatim rather than failing the whole decode.
+/// compressed chunks verbatim rather than failing the whole decode. So does a sub-image (or a
+/// tile of one) past the caller's `limits`: its verbatim chunks are bytes the file already holds,
+/// so carrying them allocates nothing the limits are there to refuse.
 pub(super) fn decode_sub_image(
     ifd: &TrackedIfd,
     data: &[u8],
     order: ByteOrder,
+    limits: DecodeLimits,
 ) -> Option<SubImage> {
     if ifd.get(tags::STRIP_OFFSETS).is_none() && ifd.get(tags::TILE_OFFSETS).is_none() {
         return None;
@@ -46,14 +49,22 @@ pub(super) fn decode_sub_image(
     let kind = SubImageKind::from_code(ifd.get_u32(tags::NEW_SUBFILE_TYPE).unwrap_or(0));
     let compression = ifd.get_u32(tags::COMPRESSION).unwrap_or(1) as u16;
 
-    let data_payload =
-        match decode_image_data(ifd, data, order, width, height, usize::from(spp), bits) {
-            Ok(samples) => SubImageData::Decoded(samples),
-            Err(_) => SubImageData::Undecoded {
-                compression,
-                chunks: undecoded_chunks(ifd, data)?,
-            },
-        };
+    let data_payload = match decode_image_data(
+        ifd,
+        data,
+        order,
+        limits,
+        width,
+        height,
+        usize::from(spp),
+        bits,
+    ) {
+        Ok(samples) => SubImageData::Decoded(samples),
+        Err(_) => SubImageData::Undecoded {
+            compression,
+            chunks: undecoded_chunks(ifd, data)?,
+        },
+    };
 
     let semantic = semantic_mask_info(ifd, dimensions);
     Some(SubImage {
@@ -167,6 +178,39 @@ mod tests {
         assert!(area_of(vec![3, 0, 4, 4]).is_none());
         // A tall, narrow full mask fits a 2x2 crop — the transposed pairing would reject it.
         assert!(area_of(vec![0, 0, 2, 6]).is_some());
+    }
+
+    /// A sub-image past the caller's limits does not fail: it is carried as its stored chunks,
+    /// the same fallback as a scheme outside decode scope, and decodes once the limits admit it.
+    #[test]
+    fn a_sub_image_past_the_limits_is_carried_undecoded() {
+        let mut ifd = Ifd::new();
+        ifd.set(tags::IMAGE_WIDTH, Value::Short(vec![2]));
+        ifd.set(tags::IMAGE_LENGTH, Value::Short(vec![1]));
+        ifd.set(tags::BITS_PER_SAMPLE, Value::Short(vec![8]));
+        ifd.set(tags::STRIP_OFFSETS, Value::Long(vec![0]));
+        ifd.set(tags::STRIP_BYTE_COUNTS, Value::Long(vec![2]));
+        let data = |limits: DecodeLimits| {
+            decode_sub_image(
+                &TrackedIfd::new(&ifd),
+                &[7, 9],
+                ByteOrder::LittleEndian,
+                limits,
+            )
+            .expect("an image IFD")
+            .data
+        };
+        assert_eq!(
+            data(DecodeLimits::new().with_max_width(2)),
+            SubImageData::Decoded(vec![7, 9])
+        );
+        assert_eq!(
+            data(DecodeLimits::new().with_max_width(1)),
+            SubImageData::Undecoded {
+                compression: 1,
+                chunks: vec![vec![7, 9]],
+            }
+        );
     }
 
     #[test]

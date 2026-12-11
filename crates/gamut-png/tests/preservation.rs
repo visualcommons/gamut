@@ -54,7 +54,7 @@ fn source(extra: &[Vec<u8>]) -> Vec<u8> {
 }
 
 /// [`tiny_icc_profile`] grown by 128 bytes that do not deflate away, so the reference reader sees
-/// it: libpng 1.6.43 drops an `iCCP` chunk shorter than 92 bytes as "too short"
+/// it: libpng 1.6.46 drops an `iCCP` chunk shorter than 92 bytes as "too short"
 /// (`libpng_oracle::DecodedImage::iccp`), which the tiny profile's chunk is.
 fn icc_profile() -> Vec<u8> {
     let mut icc = tiny_icc_profile();
@@ -219,8 +219,9 @@ fn the_reference_reader_sees_every_carried_chunk() {
     );
 }
 
-/// The HDR static metadata is carried byte for byte: the source's `mDCV` and `cLLI` payloads are
-/// what the reference reader finds in the re-encode, and what this crate reads back.
+/// The HDR static metadata is carried value for value: libpng's own `mDCV` and `cLLI` readers
+/// find the source's values in the re-encode (chromaticities doubled into libpng's × 100 000,
+/// white point first; see `libpng_oracle::OracleMasteringDisplay`), and so does this crate.
 ///
 /// Kills the `mastering_display` and `content_light_level` arms of `with_png_metadata`. The
 /// source's primaries are in HEVC's green, blue, red order rather than §11.3.2.7's red, green,
@@ -247,10 +248,20 @@ fn hdr_static_metadata_is_carried_verbatim() {
     .unwrap();
     let png = re_encoded_bytes(|e| e.with_png_metadata(&meta));
 
+    let dec = libpng_oracle::decode(&png);
+    assert_eq!(dec.warnings, 0, "libpng dropped nothing");
     assert_eq!(
-        libpng_oracle::decode(&png).unknown_chunks,
-        [(*b"mDCV", mdcv), (*b"cLLI", clli)]
+        dec.mastering_display,
+        Some(libpng_oracle::OracleMasteringDisplay {
+            // White, then the source's primaries in stored (green, blue, red) order.
+            chromaticities: [
+                31_270, 32_900, 17_000, 79_700, 13_100, 4_600, 70_800, 29_200,
+            ],
+            max_luminance: 10_000_000,
+            min_luminance: 50,
+        })
     );
+    assert_eq!(dec.content_light_level, Some([12_345_678, 4_000_001]));
     let re = gamut_png::metadata(&png).unwrap();
     assert_eq!(
         (re.mastering_display, re.content_light_level),
