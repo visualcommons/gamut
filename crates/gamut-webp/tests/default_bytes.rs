@@ -19,9 +19,9 @@
 //! The lossy digests moved once too, when the VP8 effort ladder landed (issue #32): the default
 //! rung now derives the frame's coefficient probabilities from what it actually coded, measures the
 //! skip probability instead of guessing it from the quantizer, and quantizes with a dead zone.
-//! `effort_two_still_reproduces_the_historical_lossy_bytes` keeps the pre-ladder bytes pinned at the
-//! rung that still produces them, which is what made the two-pass restructure checkable as a pure
-//! refactor.
+//! `effort_two_still_reproduces_the_historical_opaque_bytes` keeps the pre-ladder bytes pinned at
+//! the rung that still produces them, which is what made the two-pass restructure checkable as a
+//! pure refactor.
 //!
 //! They moved again with issue #1204, when `quality` began following libwebp's
 //! `QualityToCompression` curve instead of a straight line: quality 60 now codes at base quantizer
@@ -238,7 +238,7 @@ fn default_decode_output_is_unchanged() {
     //
     // All four digests were re-pinned by issue #1205, which re-coded both files at libwebp's
     // per-segment loop-filter levels; no knob reproduces the old `quantizer / 2` level for them
-    // (see `effort_two_still_reproduces_the_historical_lossy_bytes`).
+    // (see `effort_two_lossy_rgb_bytes_are_pinned`).
     let plain = WebpEncoder::lossy(60).with_sns_strength(0);
     let lossy = encode_rgb(&plain, &rgb_fixture(32, 24), dims(32, 24));
     let exact = plain.with_exact(Exact::Preserve);
@@ -263,44 +263,56 @@ fn default_decode_output_is_unchanged() {
 }
 
 #[test]
-fn effort_two_still_reproduces_the_historical_lossy_bytes() {
+fn effort_two_still_reproduces_the_historical_opaque_bytes() {
     // `Effort::Fast` (level 2) is pinned to the pre-ladder VP8 toolset, which is what made the
     // two-pass restructure checkable: splitting the encoder into a decision pass and a writing
-    // pass must not change a single bit, and the digests below are the ones this file carried
+    // pass must not change a single bit, and the bytes below are the ones this file carried
     // before either the restructure or the ladder existed.
     //
     // Keeping the anchor as a test rather than as a comment means a future change to the low rungs
     // has to be deliberate.
     //
-    // Those digests were captured at quality 60, which the old linear mapping sent to base
+    // Those bytes were captured at quality 60, which the old linear mapping sent to base
     // quantizer 50. Since issue #1204 quality follows libwebp's curve, on which 33 is the quality
     // that lands on 50, so the anchor now asks for 33 and the bytes are untouched.
     //
     // Since issue #1017 the lossy default runs spatial noise shaping; the pre-SNS coder is
     // strength 0, so the anchor asks for that too.
     //
-    // Issue #1205 re-pinned the RGB row (136 → 144 bytes): the gradient's six macroblocks fall
-    // into segments of different complexity, which libwebp's `SetupFilterStrength` filters at
-    // different levels, so even at SNS 0 the frame is segmented by filter level, and no filter
-    // strength gives every segment the old `quantizer / 2`. The opaque row below still holds.
-    let e2 = WebpEncoder::lossy(33)
-        .with_effort(Effort::Fast)
-        .with_sns_strength(0);
-    let rgb = encode_rgb(&e2, &rgb_fixture(32, 24), dims(32, 24));
-    assert_bytes("lossy rgb @ effort 2", &rgb, 144, 0x21f3_6a65_4302_158c);
-
+    // Issue #1205 replaced the `quantizer / 2` loop-filter level (25 here) with libwebp's
+    // `SetupFilterStrength`. One flat macroblock is one segment of complexity 0, whose level at
+    // quantizer 50 (AC step 54) is `⌊13 · 5·strength / 256⌋`: strength 100 lands on 25 again.
+    // The RGB gradient that used to share this anchor no longer can, and is pinned separately in
+    // `effort_two_lossy_rgb_bytes_are_pinned`.
     const HISTORICAL_OPAQUE: [u8; 58] = [
         0x52, 0x49, 0x46, 0x46, 0x32, 0x00, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50, 0x56, 0x50, 0x38,
         0x20, 0x26, 0x00, 0x00, 0x00, 0x70, 0x01, 0x00, 0x9d, 0x01, 0x2a, 0x10, 0x00, 0x10, 0x00,
         0x06, 0x40, 0x64, 0x08, 0x00, 0x2b, 0x82, 0x64, 0x34, 0xc7, 0xdc, 0xfe, 0x6d, 0x4c, 0x7f,
         0xff, 0x57, 0x7e, 0x76, 0xfd, 0x4f, 0x7b, 0x1f, 0xc1, 0x96, 0xdb, 0x04, 0x00,
     ];
-    // Issue #1205 replaced the `quantizer / 2` loop-filter level (25 here) with libwebp's
-    // `SetupFilterStrength`. One flat macroblock is one segment of complexity 0, whose level at
-    // quantizer 50 (AC step 54) is `⌊13 · 5·strength / 256⌋`: strength 100 lands on 25 again.
+    let e2 = WebpEncoder::lossy(33)
+        .with_effort(Effort::Fast)
+        .with_sns_strength(0)
+        .with_filter_strength(100);
     let px = [120u8, 60, 200, 0xff].repeat(16 * 16);
-    let opaque = encode_rgba(&e2.with_filter_strength(100), &px, dims(16, 16));
+    let opaque = encode_rgba(&e2, &px, dims(16, 16));
     assert_eq!(opaque.as_slice(), HISTORICAL_OPAQUE.as_slice());
+}
+
+#[test]
+fn effort_two_lossy_rgb_bytes_are_pinned() {
+    // The RGB gradient at the historical anchor's settings (`Effort::Fast`, quality 33, SNS 0) was
+    // historical until issue #1205, which re-pinned it (136 → 144 bytes): the gradient's six
+    // macroblocks fall into segments of different complexity, which libwebp's
+    // `SetupFilterStrength` filters at different levels, so even at SNS 0 the frame is segmented
+    // by filter level, and no filter strength gives every segment the old `quantizer / 2`. These
+    // bytes are therefore re-derived, not historical; the pin keeps a change to the low rungs
+    // deliberate.
+    let e2 = WebpEncoder::lossy(33)
+        .with_effort(Effort::Fast)
+        .with_sns_strength(0);
+    let rgb = encode_rgb(&e2, &rgb_fixture(32, 24), dims(32, 24));
+    assert_bytes("lossy rgb @ effort 2", &rgb, 144, 0x21f3_6a65_4302_158c);
 }
 
 /// The policy set by `convert_policy` must reach the typed decode.
