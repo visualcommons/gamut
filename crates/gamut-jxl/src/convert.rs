@@ -45,6 +45,11 @@ impl<S: Sample> ConvSample for S {
         // passes through unchanged; a 1-byte one is replicated into both bytes (`b · 0x101`, the
         // same value in either byte order), which `from_full_range_u16` narrows back to `b`
         // exactly. One multiply-shift per sample, against a whole JPEG XL decode per sample.
+        //
+        // In range by construction, whatever the input: the one caller, `reassemble`, passes
+        // `chunks_exact(Self::BYTES)` chunks, so `bytes.len() == Self::BYTES`, and `BYTES` is the
+        // size of a sealed `Sample` (`u8` or `u16`), never 0 — so `BYTES - 1` neither underflows
+        // nor indexes past the chunk.
         S::from_full_range_u16(u16::from_ne_bytes([bytes[0], bytes[Self::BYTES - 1]]))
     }
 }

@@ -260,6 +260,9 @@ struct RawFrame {
 impl RawFrame {
     /// The used byte region.
     fn samples(&self) -> &[u8] {
+        // In range by construction: both `RawFrame`s `decode_raw` builds take `bytes` and `offset`
+        // from one `aligned_backing(len, _)` call, whose buffer is at least `offset + len` long
+        // (`aligned_backing_*` tests), and that sum cannot overflow, being at most that length.
         &self.bytes[self.offset..self.offset + self.len]
     }
 }
@@ -288,6 +291,11 @@ fn aligned_backing(total: usize, align2: bool) -> (Vec<u8>, usize) {
     if !align2 {
         return (vec![0u8; total], 0);
     }
+    // `total + 1` cannot overflow: the 16-bit raster `total` counts is even (2 bytes a sample), so
+    // it is at most `usize::MAX - 1`. Nor is the request unbounded: jxl-rs refuses any header with
+    // `max(width, 16) × height × (3 + extra channels) ≥ PIXEL_LIMIT` while parsing it, before
+    // `decode_raw` sizes anything (`oversized_dimensions_trigger_the_pixel_limit`), so `total` is
+    // under `PIXEL_LIMIT / 3 × 4 channels × 2 bytes`, below 2^30 on every target.
     let buf = vec![0u8; total + 1];
     // `base & 1` is 1 for an odd base (skip one byte to reach the next even address) and 0 for an
     // even base (already aligned).
@@ -419,7 +427,8 @@ fn decode_raw<S: ConvSample>(
 
     // The caller's limits, before anything is sized: the zero-filled buffer below is what a stream
     // truncated after its headers comes back as, so it is the allocation a few hostile header bytes
-    // can otherwise make arbitrarily large.
+    // can otherwise make arbitrarily large. `src_channels` is at most 4 (`src_color` is the
+    // constant 1 or 3) and `S::BYTES` at most 2, so neither product below can overflow.
     let src_channels = src_color + usize::from(src_alpha);
     check_limits(
         options.limits,
@@ -477,6 +486,8 @@ fn decode_raw<S: ConvSample>(
     // any size up to the limits, so from here the bound is the caller's limits, not the input length.
     let (mut backing, offset) = aligned_backing(total, needs_row_alignment(S::BYTES));
     let report = {
+        // `offset..offset + total` is in range: `aligned_backing(total, _)`'s postcondition (see
+        // `RawFrame::samples`).
         let buf = JxlOutputBuffer::new(
             &mut backing[offset..offset + total],
             height as usize,

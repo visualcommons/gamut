@@ -64,12 +64,14 @@ fn container_metadata_boxes(data: &[u8]) -> Result<MetadataBoxes> {
     let mut rest = data;
     while !rest.is_empty() {
         let (box_type, header_len, box_len) = parse_box_header(rest)?;
-        if box_len > rest.len() {
+        // The split is the overrun check: `tail` is what the walk continues with, so no later
+        // slice of `rest` rests on an index the header chose.
+        let Some((this_box, tail)) = rest.split_at_checked(box_len) else {
             return Err(Error::invalid_input(
                 env!("CARGO_PKG_NAME"),
                 "JXL: box overruns the stream",
             ));
-        }
+        };
         // §4.2: a box's `size` counts its own header, so it is never below `MIN_BOX_HEADER`. The
         // walk enforces that here rather than trusting the header parser, which also makes the
         // loop's progress local: every iteration consumes at least `MIN_BOX_HEADER` bytes of
@@ -82,7 +84,7 @@ fn container_metadata_boxes(data: &[u8]) -> Result<MetadataBoxes> {
         }
         // `header_len > box_len` is the 64-bit form declaring a `largesize` smaller than the
         // header it is part of; the body is then not a range at all.
-        let Some(body) = rest.get(header_len..box_len) else {
+        let Some(body) = this_box.get(header_len..) else {
             return Err(Error::invalid_input(
                 env!("CARGO_PKG_NAME"),
                 "JXL: malformed box size",
@@ -107,7 +109,7 @@ fn container_metadata_boxes(data: &[u8]) -> Result<MetadataBoxes> {
             b"xml " if xmp.is_none() => xmp = Some(body.to_vec()),
             _ => {}
         }
-        rest = &rest[box_len..];
+        rest = tail;
     }
     Ok((exif, xmp))
 }
