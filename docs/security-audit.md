@@ -123,7 +123,10 @@ list, is in its issue. "Index", "arith" and "cast" are the `indexing_slicing`,
   up to 15 and panicked. The `jpeg_decode` target found it in its first minute once it drove the
   lossless reader. That is fixed: Table B.3 bounds `Td` to 0..=3, and the scan header now refuses
   a wider one. Its block grids were sized by unchecked products, which wrap on a 32-bit target
-  once the limits are widened to admit a 65535 × 65535 frame; that is fixed too. Separately, a
+  once the limits are widened to admit a 65535 × 65535 frame; that is fixed too, as are the two
+  reservations of the same shape: the lossless samples, which on a 32-bit target a scan of
+  128 MiB or more sized past `isize::MAX` bytes (a capacity-overflow panic), and the presented
+  raster a layout conversion goes through. Separately, a
   progressive frame's 896 permitted scans each walk the whole block grid, a CPU amplification no
   item covers; #1286 tracks a scan limit.
 
@@ -164,7 +167,8 @@ the pushed-backend path) and `lossless::decode`.
    truncated files that the crate keeps, so there is no smaller grid the data could be said to
    deliver.
 4. **Checked arithmetic.** Every product of declared sizes is either `checked_mul` (the limit check;
-   `buffer_len`, which sizes every grid since #1263 and refuses more than `isize::MAX` bytes) or a
+   `buffer_len`, which since #1263 sizes every grid, the lossless samples and the converted raster,
+   and refuses more than `isize::MAX` bytes) or a
    product of 16-bit sides and sampling factors of at most 4, which cannot overflow a 64-bit
    `usize`. The narrowing casts in the decode path are of values already below their target type:
    shifted bit-reader words, bytes in `0..=255` after clamping, and the lossless reconstruction's

@@ -41,6 +41,7 @@ use crate::encoder::{additional_bits, magnitude_category};
 use crate::huffman::{self, EncTable};
 use crate::marker::code::{DHT, DRI, EOI, RST0, SOF3, SOI, SOS};
 use crate::marker::{self, pack_nibbles};
+use crate::scan::buffer_len;
 
 /// A decoded lossless-JPEG frame.
 #[non_exhaustive]
@@ -997,7 +998,10 @@ pub fn decode(data: &[u8]) -> Result<LosslessJpeg> {
         )
         .with_byte_offset(pos as u64));
     }
-    let mut samples = vec![0u16; count];
+    // `count` is checked against usize but not yet against the address space: on a 32-bit target a
+    // scan of 128 MiB or more passes the gate above with 2^30 samples, whose `u16`s exceed
+    // `isize::MAX` bytes, so the reservation goes through `buffer_len` rather than panicking.
+    let mut samples = vec![0u16; buffer_len::<u16>(&[count])?];
     let mut reader = BitReader::new(scan_data);
     let pt = scan.point_transform;
     // Restart-interval state: `origin` is where the current interval began (start of scan, or
