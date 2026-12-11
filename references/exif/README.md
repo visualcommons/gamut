@@ -107,7 +107,8 @@ The vendor tags themselves are staked per vendor in a subdirectory, before that 
 implemented: [`canon/`](canon/README.md) (issue #977), [`leica/`](leica/README.md)
 (issue #978), [`sony/`](sony/README.md) (issue #980), [`fujifilm/`](fujifilm/README.md)
 (issue #981), [`apple/`](apple/README.md) (issue #976, after ExifTool's `Apple.pm`, since exiv2
-has no Apple module) and [`nikon/`](nikon/README.md) (issue #979).
+has no Apple module), [`nikon/`](nikon/README.md) (issue #979) and [`olympus/`](olympus/README.md)
+(issue #982, Olympus and OM System).
 
 Other vendors that exiv2 does not cover (Kodak and the rest) have no dialect yet. Each one is
 staked here by its vendor's sub-issue of #418 before it is implemented. A Canon note that Adobe DNG Converter moved into `DNGPrivateData` (`Adobe\0MakN`)
