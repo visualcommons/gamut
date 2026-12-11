@@ -295,6 +295,22 @@ mod tests {
         }
     }
 
+    /// A strictly falling error never needs the first step down, since the grid breaks a tie
+    /// between two coarse levels towards the lower one; real error curves are not that tidy. A
+    /// narrow minimum half a coarse step below the coarse winner, with nothing between them, is
+    /// reached only by stepping down by four first.
+    #[test]
+    fn search_levels_steps_down_half_a_coarse_step_first() {
+        let score = |levels: [u8; NUM_SEGMENTS]| {
+            levels.map(|l| match l {
+                20 => 0,
+                24 => 1,
+                _ => 100,
+            })
+        };
+        assert_eq!(search_levels([MAX_LEVEL; NUM_SEGMENTS], score).0, [20; 4]);
+    }
+
     /// A flat frame reconstructs exactly and no filter level moves a sample, so every trial ties
     /// and the starting levels stand, however arbitrary.
     #[test]
