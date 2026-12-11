@@ -109,6 +109,9 @@ pub use decoder::{DecodedDng, DigestCheck, DngDecoder, PageExtra, RawTag, SubIfd
 pub use deconstruct::deconstruct;
 pub use encoder::{DngCompression, DngEncodeReport, DngEncoder};
 pub use gain_map::{GainValues, ProfileGainTableMap};
+// The bounds `DngDecoder::with_limits` takes, so a caller needs no direct gamut-core dependency
+// (as `gamut-tiff` re-exports them for `TiffDecoder::with_limits`).
+pub use gamut_core::DecodeLimits;
 // The C2PA surface (C2PA 2.4 §A.3.6, §18.5.5) is `gamut-ifd`'s — the placement and exclusion
 // rules are stated once there for every TIFF-based codec — re-exported whole so a signer
 // reading `DngEncodeReport`/`DecodedDng`, or checking the tag and the minimum store length this
