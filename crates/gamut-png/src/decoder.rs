@@ -383,15 +383,26 @@ impl PngDecoder {
         .ok_or_else(|| {
             Error::invalid_input(env!("CARGO_PKG_NAME"), "PNG: image dimensions overflow")
         })?;
-        if native_bytes > self.limits.max_image_bytes() {
-            return Err(Error::unsupported(
-                env!("CARGO_PKG_NAME"),
-                "PNG: image exceeds the size limit",
-            ));
+        let too_large =
+            || Error::unsupported(env!("CARGO_PKG_NAME"), "PNG: image exceeds the size limit");
+        // No allocation can exceed `isize::MAX` bytes, so an image whose sample buffer or filtered
+        // stream would is one this target cannot hold, whatever the caller's budget: refused here,
+        // before a backend sizes its output buffer from it (`AbiZlibInflater`), rather than left to
+        // that allocation's capacity-overflow panic. On a 64-bit target only widened dimension
+        // limits reach it; on a 32-bit one the default pixel cap already does (16384² RGBA16 is
+        // 2³¹ bytes).
+        if native_bytes > self.limits.max_image_bytes() || isize::try_from(native_bytes).is_err() {
+            return Err(too_large());
         }
-        adam7::expected_stream_len(header).ok_or_else(|| {
+        let stream_len = adam7::expected_stream_len(header).ok_or_else(|| {
             Error::invalid_input(env!("CARGO_PKG_NAME"), "PNG: image dimensions overflow")
-        })
+        })?;
+        // The filtered stream outgrows the samples by one filter byte per scanline (§9.1), so it
+        // can cross the bound the samples stay under.
+        if isize::try_from(stream_len).is_err() {
+            return Err(too_large());
+        }
+        Ok(stream_len)
     }
 
     /// Decodes a PNG into its native layout together with the ancillary metadata — the rich
@@ -1086,5 +1097,83 @@ pub(crate) mod tests {
             DecodeImage::<Rgb8>::decode_image(&tight, &png),
             Err(error) if error.kind() == gamut_core::ErrorKind::Unsupported
         ));
+    }
+
+    /// A decoder whose dimension limits admit every IHDR, so only the address-space bound in
+    /// `check_limits` can refuse a header.
+    #[cfg(target_pointer_width = "64")]
+    fn unlimited() -> PngDecoder {
+        PngDecoder::new().with_limits(
+            DecodeLimits::new()
+                .with_max_width(u32::MAX)
+                .with_max_height(u32::MAX)
+                .with_max_pixels(u64::MAX),
+        )
+    }
+
+    #[cfg(target_pointer_width = "64")]
+    fn header(width: u32, height: u32, bit_depth: u8, color: ColorType) -> Ihdr {
+        Ihdr {
+            width,
+            height,
+            bit_depth,
+            color,
+            interlaced: false,
+        }
+    }
+
+    #[cfg(target_pointer_width = "64")]
+    fn refused_as_too_large(result: Result<usize>) {
+        let error = result.expect_err("past isize::MAX");
+        assert_eq!(error.kind(), gamut_core::ErrorKind::Unsupported);
+        assert_eq!(
+            error.static_message(),
+            Some("PNG: image exceeds the size limit")
+        );
+    }
+
+    /// `check_limits`: a sample buffer past `isize::MAX` bytes is refused even with no byte budget.
+    /// 2³¹−1 × 2³¹−1 RGB8 is 3·(2³¹−1)² ≈ 1.38·10¹⁹ bytes: it fits a `usize`, so the checked
+    /// product alone let it through, and a pushed backend then panicked sizing its buffer from it.
+    #[test]
+    #[cfg(target_pointer_width = "64")]
+    fn check_limits_refuses_samples_past_isize_max() {
+        let side = (1 << 31) - 1;
+        refused_as_too_large(unlimited().check_limits(&header(
+            side,
+            side,
+            8,
+            ColorType::Truecolor,
+        )));
+    }
+
+    /// `check_limits`: the filtered stream is bounded on its own. 536870913 × 2147483644 RGBA16
+    /// has 9223372036854775776 sample bytes, under `isize::MAX`, but its scanline filter bytes take
+    /// the stream to 9223372039002259420, past it.
+    #[test]
+    #[cfg(target_pointer_width = "64")]
+    fn check_limits_refuses_a_stream_past_isize_max_whose_samples_fit() {
+        let header = header(536_870_913, 2_147_483_644, 16, ColorType::TruecolorAlpha);
+        assert!(
+            ihdr::native_bytes(header.width, header.height, 4, 16)
+                .is_some_and(|native| isize::try_from(native).is_ok())
+        );
+        refused_as_too_large(unlimited().check_limits(&header));
+    }
+
+    /// `check_limits`: the address-space bound is not a tighter cap in disguise — the largest
+    /// IHDR greyscale image, whose 16-bit samples and stream both stay under `isize::MAX`, is
+    /// admitted, and the stream length returned is the exact `H · (2W + 1)`.
+    #[test]
+    #[cfg(target_pointer_width = "64")]
+    fn check_limits_admits_the_largest_representable_header() {
+        let side: u32 = (1 << 31) - 1;
+        let expected = side as usize * (2 * side as usize + 1);
+        assert_eq!(
+            unlimited()
+                .check_limits(&header(side, side, 16, ColorType::Grayscale))
+                .ok(),
+            Some(expected)
+        );
     }
 }
