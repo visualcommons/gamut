@@ -520,6 +520,26 @@ impl JxlEncoder {
         Ok(())
     }
 
+    /// Rejects photon noise on a lossless encoder.
+    ///
+    /// libjxl signals the noise in the frame header even of a lossless frame, and every decoder
+    /// then adds it, so the decoded image would not be the bit-exact copy lossless promises. An ISO
+    /// of `0` adds no noise and passes.
+    fn validate_photon_noise(&self) -> Result<()> {
+        if self.is_lossless()
+            && self
+                .frame_settings
+                .photon_noise_iso()
+                .is_some_and(|iso| iso > 0)
+        {
+            return Err(Error::invalid_input(
+                env!("CARGO_PKG_NAME"),
+                "JXL: lossless encoding cannot add photon noise",
+            ));
+        }
+        Ok(())
+    }
+
     /// Encodes `image` through the backend registry, falling back to the built-in tail.
     ///
     /// The registry is skipped when a container-level feature is requested; an empty registry
@@ -529,6 +549,7 @@ impl JxlEncoder {
         // Ahead of the registry *and* the tail, so every target and every backend sees one refusal.
         self.validate_modular()?;
         self.validate_alpha_distance()?;
+        self.validate_photon_noise()?;
         self.frame_settings.validate()?;
         if !self.uses_container_features() {
             let request = self.encode_request(image)?;
@@ -943,9 +964,38 @@ mod tests {
     }
 
     #[test]
+    fn lossless_rejects_photon_noise_but_accepts_iso_zero() {
+        let noisy = FrameSettings::default().with_photon_noise_iso(1);
+        let error = JxlEncoder::lossless()
+            .with_frame_settings(noisy)
+            .validate_photon_noise()
+            .unwrap_err();
+        assert_eq!(
+            error.static_message(),
+            Some("JXL: lossless encoding cannot add photon noise")
+        );
+        let silent = FrameSettings::default().with_photon_noise_iso(0);
+        assert!(
+            JxlEncoder::lossless()
+                .with_frame_settings(silent)
+                .validate_photon_noise()
+                .is_ok()
+        );
+        assert!(JxlEncoder::lossless().validate_photon_noise().is_ok());
+        assert!(
+            JxlEncoder::lossy(Distance::new(1.0).unwrap())
+                .with_frame_settings(noisy)
+                .validate_photon_noise()
+                .is_ok()
+        );
+    }
+
+    #[test]
     fn dispatch_refuses_invalid_settings_before_consulting_any_backend() {
         for enc in [
             JxlEncoder::lossless().with_alpha_distance(AlphaDistance::new(1.0).unwrap()),
+            JxlEncoder::lossless()
+                .with_frame_settings(FrameSettings::default().with_photon_noise_iso(100)),
             JxlEncoder::new().with_frame_settings(FrameSettings::default().with_brotli_effort(12)),
         ] {
             let backend = FixedBackend::new(vec![0xFF, 0x0A, 0x55]);

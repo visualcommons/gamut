@@ -443,8 +443,11 @@ exclude_re = [
     # one combination libjxl would override — lossless + forced VarDCT — is rejected before the FFI
     # by `JxlEncoder::validate_modular`), the `FrameSettings` options only as values their enums can
     # produce (PROGRESSIVE_AC/QPROGRESSIVE_AC/RESPONSIVE ∈ {0,1}, PROGRESSIVE_DC ∈ 0..=2,
-    # DECODING_SPEED ∈ 0..=4, each inside the range libjxl 0.12.0's `SetOption` accepts for it, and
-    # pinned against those ranges by gamut-jxl-sys's `tests/frame_settings.rs`), and a fixed set of
+    # DECODING_SPEED ∈ 0..=4, KEEP_INVISIBLE ∈ {0,1}, BROTLI_EFFORT ∈ 0..=11 — `FrameSettings::validate`
+    # refuses more before the FFI — and PHOTON_NOISE a non-negative float, each inside the range
+    # libjxl 0.12.0's `SetOption`/`SetFloatOption` accepts for it, and pinned against those ranges
+    # by gamut-jxl-sys's `tests/frame_settings.rs`), the alpha distance ∈ [0,25] (`AlphaDistance`)
+    # sent only at index 0 of an image that has alpha (issue #1242), and a fixed set of
     # supported pixel formats —
     # and libjxl's setters accept all of them, so in every reachable state the checked status IS
     # SUCCESS and `check` already returns `Ok(())`. Replacing the whole body with `Ok(())` is therefore
@@ -462,7 +465,7 @@ exclude_re = [
     # mode is already lossless), so its body *is* `Self::default()` and the `-> Default::default()`
     # replacement is byte-identical — provably equivalent, unkillable. Same shape and justification
     # as the AvifEncoder::lossless / WebpEncoder::lossless entries above.
-    '^crates/gamut-jxl/src/encoder\.rs:177:9: replace JxlEncoder::lossless -> Self with Default::default\(\)$',
+    '^crates/gamut-jxl/src/encoder\.rs:183:9: replace JxlEncoder::lossless -> Self with Default::default\(\)$',
     # gamut-jxl `Distance::from_quality` — `if quality >= 30.0 { line } else { parabola }`, libjxl's
     # `JxlEncoderDistanceFromQuality` transcribed (issue #1242). `>=` and `>` disagree only at
     # quality == 30, where libjxl built the two pieces to meet: the line gives
@@ -471,7 +474,7 @@ exclude_re = [
     # function returns. So no input can distinguish the mutant: equivalent, like
     # gamut-jpeg's `quality_scale` knee below. The branch cannot be removed: each piece is wrong
     # on the other's side, and the comparison is libjxl's.
-    '^crates/gamut-jxl/src/config\.rs:409:35: replace >= with > in Distance::from_quality$',
+    '^crates/gamut-jxl/src/config/distance\.rs:66:35: replace >= with > in Distance::from_quality$',
     # gamut-webp `vp8l::prefix::code_length_count`: the trim's floor, `count > 4`, relaxed to
     # `>= 4`. Reaching 3 would underflow the caller's `- 4` on a `usize` and panic, but the loop
     # can never get there.

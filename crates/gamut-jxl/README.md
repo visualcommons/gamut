@@ -119,6 +119,26 @@ let stream = JxlEncoder::lossy(Distance::new(1.0).expect("valid distance"))
     .expect("encode");
 ```
 
+`FrameSettings` also carries `with_keep_invisible` (`KEEP_INVISIBLE`), `with_brotli_effort`
+(`BROTLI_EFFORT`, which shapes `recompress_jpeg`'s reconstruction data) and `with_photon_noise_iso`
+(`PHOTON_NOISE`, lossy only). Alpha can be coded at its own distance — losslessly under lossy colour,
+for instance — with `with_alpha_distance` (`cjxl -a`):
+
+```rust
+use gamut_core::{Dimensions, EncodeImage, ImageRef, Rgba8};
+use gamut_jxl::{AlphaDistance, Distance, JxlEncoder};
+
+let dims = Dimensions::new(64, 64).expect("non-zero dimensions");
+let pixels = vec![0u8; (64 * 64 * 4) as usize];
+let image = ImageRef::<Rgba8>::new(&pixels, dims).expect("buffer length matches dimensions");
+
+// Colour at the distance libjxl gives quality 85 (`cjxl -q 85`), alpha bit-exact.
+let stream = JxlEncoder::lossy(Distance::from_quality(85.0).expect("lossy quality"))
+    .with_alpha_distance(AlphaDistance::LOSSLESS)
+    .encode_to_vec(image)
+    .expect("encode");
+```
+
 Signal colour, orientation, and metadata (the encoder never converts pixels — it declares how they
 are to be interpreted), or losslessly re-pack an existing JPEG:
 

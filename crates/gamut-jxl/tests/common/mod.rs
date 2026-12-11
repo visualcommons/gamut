@@ -432,7 +432,60 @@ pub fn encode_direct_rgb8(
     effort: i64,
     options: &[(enc::JxlEncoderFrameSettingId, i64)],
 ) -> Vec<u8> {
-    assert_eq!(pixels.len(), width as usize * height as usize * 3);
+    encode_direct(&DirectEncode {
+        width,
+        height,
+        alpha: false,
+        pixels,
+        distance,
+        alpha_distance: None,
+        effort,
+        options,
+        float_options: &[],
+    })
+}
+
+/// One direct libjxl encode of an sRGB 8-bit RGB or RGBA image, as [`encode_direct`] performs it.
+pub struct DirectEncode<'a> {
+    /// Image width.
+    pub width: u32,
+    /// Image height.
+    pub height: u32,
+    /// Whether `pixels` is RGBA (one alpha extra channel) rather than RGB.
+    pub alpha: bool,
+    /// Interleaved 8-bit samples.
+    pub pixels: &'a [u8],
+    /// The frame distance, or `None` for lossless.
+    pub distance: Option<f32>,
+    /// `JxlEncoderSetExtraChannelDistance` for the alpha channel, set after the mode when `Some`.
+    pub alpha_distance: Option<f32>,
+    /// The `EFFORT` level.
+    pub effort: i64,
+    /// Integer frame settings, set in order after `EFFORT`.
+    pub options: &'a [(enc::JxlEncoderFrameSettingId, i64)],
+    /// Float frame settings, set in order after `options`.
+    pub float_options: &'a [(enc::JxlEncoderFrameSettingId, f32)],
+}
+
+/// Encodes `job` as a bare codestream **directly through the libjxl C API**, with the call
+/// sequence of [`encode_direct_rgb8`] plus, for RGBA, one 8-bit alpha extra channel and its
+/// distance.
+///
+/// Panics on any encoder error (appropriate for a test helper).
+pub fn encode_direct(job: &DirectEncode<'_>) -> Vec<u8> {
+    let &DirectEncode {
+        width,
+        height,
+        alpha,
+        pixels,
+        distance,
+        alpha_distance,
+        effort,
+        options,
+        float_options,
+    } = job;
+    let channels = if alpha { 4 } else { 3 };
+    assert_eq!(pixels.len(), width as usize * height as usize * channels);
     let handle = unsafe { enc::JxlEncoderCreate(core::ptr::null()) };
     assert!(!handle.is_null(), "JxlEncoderCreate returned null");
     let encoder = Encoder(handle);
@@ -450,8 +503,8 @@ pub fn encode_direct_rgb8(
     info.bits_per_sample = 8;
     info.exponent_bits_per_sample = 0;
     info.num_color_channels = 3;
-    info.num_extra_channels = 0;
-    info.alpha_bits = 0;
+    info.num_extra_channels = u32::from(alpha);
+    info.alpha_bits = if alpha { 8 } else { 0 };
     info.uses_original_profile = if distance.is_none() {
         ty::JxlBool::TRUE
     } else {
@@ -483,6 +536,14 @@ pub fn encode_direct_rgb8(
         Some(d) => unsafe { enc::JxlEncoderSetFrameDistance(frame_settings, d) },
     };
     assert_eq!(st, enc::JxlEncoderStatus::SUCCESS, "mode setter failed");
+    if let Some(d) = alpha_distance {
+        let st = unsafe { enc::JxlEncoderSetExtraChannelDistance(frame_settings, 0, d) };
+        assert_eq!(
+            st,
+            enc::JxlEncoderStatus::SUCCESS,
+            "SetExtraChannelDistance failed"
+        );
+    }
     let st = unsafe {
         enc::JxlEncoderFrameSettingsSetOption(
             frame_settings,
@@ -499,9 +560,17 @@ pub fn encode_direct_rgb8(
             "{id:?} = {value} failed"
         );
     }
+    for &(id, value) in float_options {
+        let st = unsafe { enc::JxlEncoderFrameSettingsSetFloatOption(frame_settings, id, value) };
+        assert_eq!(
+            st,
+            enc::JxlEncoderStatus::SUCCESS,
+            "{id:?} = {value} failed"
+        );
+    }
 
     let format = ty::JxlPixelFormat {
-        num_channels: 3,
+        num_channels: channels as u32,
         data_type: ty::JxlDataType::UINT8,
         endianness: ty::JxlEndianness::NATIVE,
         align: 0,

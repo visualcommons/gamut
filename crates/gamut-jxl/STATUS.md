@@ -67,6 +67,21 @@ on a hand-written golden bitstream.
   `repr(u8)` with permanent discriminants. Like `ModularMode`, the settings reach pushed backends
   through `JxlEncodeRequest::frame_settings`, and the `gamut-codec-abi` adapter **declines** any set
   field rather than dropping it. `recompress_jpeg` ignores them, as it does the coding tool.
+- **Invisible pixels, Brotli effort and photon noise (issue #1242).** `FrameSettings` also carries
+  `KEEP_INVISIBLE` (`with_keep_invisible`, a `Toggle`), `BROTLI_EFFORT` (`with_brotli_effort`,
+  `0..=11`; above `11` is a typed `InvalidInput` at encode time) and `PHOTON_NOISE`
+  (`with_photon_noise_iso`, a `u32` ISO sent through `JxlEncoderFrameSettingsSetFloatOption`), each
+  unsent until set and matched byte for byte against a direct libjxl encode in
+  `tests/frame_settings.rs`. Brotli effort only shapes the `jbrd` data of `recompress_jpeg`, the one
+  path besides the pixel encode that forwards it. A non-zero photon-noise ISO on a lossless encoder is
+  refused: libjxl signals the noise in a lossless frame too, so the decode would not be bit-exact.
+- **Alpha distance (issue #1242).** `JxlEncoder::with_alpha_distance(AlphaDistance)` codes alpha at
+  its own distance (`JxlEncoderSetExtraChannelDistance`, `cjxl -a`). `AlphaDistance` spans
+  `[0.0, 25.0]`, so `AlphaDistance::LOSSLESS` keeps alpha bit-exact under a lossy colour `Distance`
+  (decoded with exact alpha by the libjxl oracle). A lossy alpha distance on a lossless encoder is a
+  typed `InvalidInput`, because libjxl's lossless frame would override it. A layout without alpha
+  ignores the setting. Pushed backends see it as `JxlEncodeRequest::alpha_distance`, and the
+  codec-abi adapter declines any set value.
 - **Pixel layouts.** 8- and 16-bit **Gray / GrayAlpha / RGB / RGBA** (eight `EncodeImage` /
   `DecodeImage` impls); 16-bit samples handed to libjxl as native-endian bytes.
 - **Container framing.** Bare codestream (default, signature `FF 0A`) and the ISO BMFF `.jxl`
@@ -170,12 +185,12 @@ unlocks it.
 - **Premultiplied (associated) alpha decode.** Rejected today; unlocks with an un-premultiply step in
   `convert` (deliberately deferred: an integer un-premultiply is an approximate inverse — alpha = 0
   is unrecoverable — so it belongs behind an explicit opt-in, not a silent default).
-- **Frame settings beyond effort, modular mode, progression and decoding speed.** Group order
+- **Frame settings beyond those above.** Group order
   (`GROUP_ORDER` and its centre coordinates), resampling, the modular *tuning* knobs
   (`MODULAR_COLOR_SPACE`, `MODULAR_GROUP_SIZE`, `MODULAR_PREDICTOR`, `MODULAR_NB_PREV_CHANNELS`,
-  and the float-valued `MODULAR_MA_TREE_LEARNING_PERCENT`, which additionally needs
-  `JxlEncoderFrameSettingsSetFloatOption` declared) and the coding-tool toggles (noise, dots,
-  patches, EPF, gaborish) are not exposed. Each unlocks with its `gamut-jxl-sys` enumerant plus a
+  and the float-valued `MODULAR_MA_TREE_LEARNING_PERCENT`, whose setter
+  `JxlEncoderFrameSettingsSetFloatOption` is now declared) and the coding-tool toggles (adaptive
+  noise, dots, patches, EPF, gaborish) are not exposed. Each unlocks with its `gamut-jxl-sys` enumerant plus a
   field on `FrameSettings` (issue #1018), which the codec-abi adapter then declines automatically,
   since it compares the settings as a whole.
 - **Extra channels beyond alpha.** Depth, thermal, spot, and other extra channels are ignored on
