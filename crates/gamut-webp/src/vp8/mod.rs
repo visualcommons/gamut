@@ -16,6 +16,7 @@
 pub(crate) mod frame;
 
 pub(crate) mod analysis;
+mod autofilter;
 
 pub(crate) mod bool_coder;
 pub(crate) mod cost;

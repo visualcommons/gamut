@@ -44,6 +44,8 @@ pub(super) fn segment_quant_factors(header: &Vp8FrameHeader) -> [QuantFactors; 4
 }
 
 /// Macroblock-aligned reconstructed YUV planes (luma `mb_cols*16 × mb_rows*16`, chroma half each).
+/// `Clone` so the encoder's autofilter can loop-filter trial copies of the unfiltered frame.
+#[derive(Clone)]
 pub struct FrameBuffers {
     width: u32,
     height: u32,

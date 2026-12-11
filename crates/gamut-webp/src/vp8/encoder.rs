@@ -15,7 +15,7 @@
 use gamut_color::ChromaSubsampling;
 use gamut_core::{Error, Result};
 
-use super::analysis;
+use super::{analysis, autofilter};
 use super::bool_coder::BoolEncoder;
 use super::cost::bit_cost;
 use super::effort::{Bpred, EFFORT_TABLE, QuantBias};
@@ -126,6 +126,9 @@ pub struct EncodeOptions {
     pub filter_strength: u8,
     /// Loop-filter sharpness, `0..=7` (saturating), written to the frame header.
     pub filter_sharpness: u8,
+    /// Search each segment's loop-filter level against the source ([`autofilter`]) instead of
+    /// keeping the derived one.
+    pub autofilter: bool,
 }
 
 impl Default for EncodeOptions {
@@ -137,6 +140,7 @@ impl Default for EncodeOptions {
             effort: Effort::Default,
             filter_strength: 60,
             filter_sharpness: 0,
+            autofilter: false,
         }
     }
 }
@@ -874,6 +878,17 @@ pub fn encode_frame_filtered(
     }
 
     // Between the passes: measure what pass 1 actually produced, so the header can describe it.
+    if opts.autofilter {
+        let frame = autofilter::Frame {
+            source: [&src_y, &src_u, &src_v],
+            size: (width as usize, height as usize),
+            segment_map: &segment_map,
+            filter_interior: &filter_interior,
+            is_bpred: &is_bpred_map,
+        };
+        let levels = autofilter::search(&recon, &header, &frame);
+        autofilter::set_segment_levels(&mut header, levels);
+    }
     if tools.measured_skip_prob {
         header.prob_skip_false = measured_skip_prob(&records);
     }

@@ -467,6 +467,24 @@ pub struct WebpConfig {
     ///
     /// Applies to [`WebpMode::Lossy`] only.
     pub filter_sharpness: u8,
+    /// Search each segment's loop-filter level against the source rather than keep the one
+    /// [`filter_strength`](Self::filter_strength) derives (libwebp's `autofilter`, cwebp's `-af`,
+    /// libvips' `smart_deblock`); default `false`, as in libwebp.
+    ///
+    /// The search loop-filters trial copies of the finished, unfiltered reconstruction at a grid
+    /// of levels and then around each segment's best, and keeps the levels whose decoded frame has
+    /// the lowest squared error against the encoder's YUV source, which is what PSNR measures. It
+    /// starts from the derived levels and replaces them only by measuring strictly lower, so the
+    /// decoded frame's YUV PSNR is never below the one without the search, at the cost of sixteen
+    /// extra loop-filter passes over the frame. Only the levels change: the coded
+    /// macroblocks, and so the file size up to the segment header, stay the same.
+    ///
+    /// libwebp scores candidates by SSIM over each macroblock's interior edges while it codes,
+    /// and its result reaches the bitstream only through the segment header; gamut measures the
+    /// whole filtered frame, and sets the frame level too when the frame has one segment.
+    ///
+    /// Applies to [`WebpMode::Lossy`] only.
+    pub autofilter: bool,
 }
 
 impl Default for WebpConfig {
@@ -482,6 +500,7 @@ impl Default for WebpConfig {
             sns_strength: 50,
             filter_strength: 60,
             filter_sharpness: 0,
+            autofilter: false,
         }
     }
 }
@@ -524,6 +543,7 @@ mod tests {
         assert_eq!(c.sns_strength, 50, "libwebp's default");
         assert_eq!(c.filter_strength, 60, "libwebp's default");
         assert_eq!(c.filter_sharpness, 0, "libwebp's default");
+        assert!(!c.autofilter, "libwebp's default");
         assert_eq!(Exact::default(), Exact::ByMode);
         assert_eq!(WebpMode::default(), WebpMode::Lossless);
     }

@@ -323,6 +323,18 @@ impl WebpEncoder {
         self
     }
 
+    /// Turns the loop-filter level search on or off (libwebp's `autofilter`, cwebp's `-af`,
+    /// libvips' `smart_deblock`; default off): a lossy encode then picks each segment's level by
+    /// measuring the filtered frame against the source, never measuring worse than the derived
+    /// levels.
+    /// See [`WebpConfig::autofilter`](crate::WebpConfig::autofilter). A lossless encode ignores
+    /// it. Calling this twice keeps the last value.
+    #[must_use]
+    pub fn with_autofilter(mut self, autofilter: bool) -> Self {
+        self.config.autofilter = autofilter;
+        self
+    }
+
     /// Encodes the lossless codestream, applying near-lossless preprocessing when configured.
     ///
     /// With a strength set, the image is coded **both ways** and the smaller result kept. That
@@ -464,6 +476,7 @@ impl WebpEncoder {
                     effort: self.config.effort,
                     filter_strength: self.config.filter_strength,
                     filter_sharpness: self.config.filter_sharpness,
+                    autofilter: self.config.autofilter,
                     ..EncodeOptions::default()
                 };
                 // Up to four quantizer segments at every effort, as libwebp's default
@@ -789,6 +802,7 @@ mod tests {
             sns_strength: 7,
             filter_strength: 9,
             filter_sharpness: 4,
+            autofilter: true,
         };
         assert_eq!(WebpEncoder::from_config(config).config(), config);
     }
@@ -919,11 +933,16 @@ mod tests {
             .with_filter_strength(10)
             .with_filter_strength(30)
             .with_filter_sharpness(2)
-            .with_filter_sharpness(6);
+            .with_filter_sharpness(6)
+            .with_autofilter(true)
+            .with_autofilter(false)
+            .with_autofilter(true);
         assert_eq!(
             (enc.config().filter_strength, enc.config().filter_sharpness),
             (30, 6)
         );
+        assert!(enc.config().autofilter);
+        assert!(!WebpEncoder::lossy(40).config().autofilter);
     }
 
     #[test]
