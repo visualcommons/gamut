@@ -54,9 +54,14 @@ pub(crate) fn lossy() -> Error {
 /// side only to 2³¹ − 1 (§11.2.1): a PNG with a side past 32768, or past 16384² pixels, is refused
 /// by default and needs widened limits. The pixel cap bounds both the inflated scanline stream and
 /// the sample buffer — at most 2 GiB each, for 16384² RGBA16 — and an opt-in byte budget
-/// ([`DecodeLimits::with_max_image_bytes`]) bounds them tighter, keeping peak memory within
-/// roughly twice the budget plus the input. Tighten either when the application knows its
-/// domain.
+/// ([`DecodeLimits::with_max_image_bytes`]) bounds them tighter. The budget counts the **native**
+/// samples (one byte each below depth 16, two at 16), and a decode holds at most about four times
+/// it at its peak — the inflated stream, the sample canvas, and one pass's defiltered rows and
+/// their 16-bit samples — plus a copy of the IDAT data and the input. A typed
+/// [`DecodeImage`] decode then adds the presented buffer, which widening makes up to eight bytes
+/// per pixel (an indexed or 1-bit file presented as `Rgba16`). Whatever the budget, an image
+/// whose samples or stream could not fit one allocation (`isize::MAX` bytes) is refused. Tighten
+/// either limit when the application knows its domain.
 #[derive(Debug, Clone)]
 pub struct PngDecoder {
     limits: DecodeLimits,
