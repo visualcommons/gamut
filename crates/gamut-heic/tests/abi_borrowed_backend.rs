@@ -13,9 +13,7 @@ use common::{clean_file, hvcc, hvcc_bytes, sps_nal};
 use gamut_codec_abi::bridge::ForeignDecoder;
 use gamut_codec_abi::{ABI_VERSION, Decoder, DecoderVTable, ImageDesc, Status, StreamConfig};
 use gamut_core::{Cicp, DecodeImage, ImageBuf, Rgba8};
-use gamut_heic::{
-    AbiHevcDecoder, HEVC_CODEC_ID, HeifDecoder, HevcCodestreamDecoder, HevcConfig,
-};
+use gamut_heic::{AbiHevcDecoder, HEVC_CODEC_ID, HeifDecoder, HevcCodestreamDecoder, HevcConfig};
 use gamut_isobmff::{ColourInformation, Item, Property, PropertyKind};
 
 /// A monochrome 8-bit `hvcC` whose one SPS (NAL unit type 33) states a `width` × `height`
