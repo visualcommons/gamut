@@ -30,7 +30,8 @@ on a hand-written golden bitstream.
 - **JPEG recompression (jbrd).** `JxlEncoder::recompress_jpeg` losslessly transcodes a JPEG
   codestream via `AddJPEGFrame` + `StoreJPEGMetadata`; the original `.jpg` is reconstructible
   **bit-for-bit** (proven against the libjxl oracle) and the stream still decodes as ordinary
-  pixels. Output is always container-framed (the `jbrd` box requires it); only `Effort` applies.
+  pixels. Output is always container-framed (the `jbrd` box requires it); only `Effort` and the
+  `FrameSettings` Brotli effort apply.
 - **Effort dial.** `Effort` `Lightning..=Glacier`, mapping libjxl effort `1..=10` (default
   `Squirrel` = 7); `repr(u8)` with the level as discriminant, `#[non_exhaustive]`, and `const`
   `level` / `from_level` (issue #1080). Level 11 ("tectonic plate") is expert-gated and out of scope.
