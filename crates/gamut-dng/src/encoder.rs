@@ -360,7 +360,12 @@ impl DngEncoder {
     /// # Errors
     ///
     /// Returns an [`ErrorKind::Unsupported`](gamut_core::ErrorKind::Unsupported) error if the raw
-    /// is not 3-colour (the profile is a `3 × 3` matrix).
+    /// is not 3-colour (the profile is a `3 × 3` matrix), or if its
+    /// [`bits_per_sample`](RawImage::bits_per_sample) is below 8: DNG 1.7.1.0's `BitsPerSample`
+    /// clause (p. 20) supports only 8 to 32 bits/sample, so a 1–7-bit raw — which
+    /// [`RawImage::new_cfa`]/[`RawImage::new_linear_raw`] accept so decoded non-conformant files
+    /// stay representable — is no longer written under any compression (widen it to 8 bits, and
+    /// scale its levels, first).
     /// Returns an [`ErrorKind::InvalidInput`](gamut_core::ErrorKind::InvalidInput) error — before
     /// any pixel work — if the
     /// Exif sub-IFD written for [`DngMetadata::exif`], or a directory nested in it, carries a field under a
@@ -394,8 +399,18 @@ impl DngEncoder {
             ));
         }
         let bits = raw.bits_per_sample();
+        // DNG 1.7.1.0 p. 20, BitsPerSample: "Supported values are from 8 to 32 bits/sample." A
+        // 1–7-bit raw — which `RawImage` still accepts, so the decoder can hand back the
+        // non-conformant files that exist — would be written outside the spec under every
+        // compression, so it is refused rather than silently widened.
+        if bits < 8 {
+            return Err(Error::unsupported(
+                env!("CARGO_PKG_NAME"),
+                "DNG: BitsPerSample must be at least 8 (DNG 1.7.1.0 supports 8 to 32 bits/sample)",
+            ));
+        }
         // Deflate compresses the *packed* byte stream, and the DNG SDK's reader only accepts it
-        // at whole-byte integer depths (8/16/32-bit; dng_read_image::CanReadTile) — a sub-byte
+        // at whole-byte integer depths (8/16/32-bit; dng_read_image::CanReadTile) — a 9–15-bit
         // deflate raw would be a file the reference reader cannot decode.
         if self.compression == DngCompression::Deflate && !matches!(bits, 8 | 16) {
             return Err(Error::unsupported(
@@ -802,12 +817,11 @@ impl DngEncoder {
         match self.compression {
             DngCompression::LosslessJpeg(predictor) => {
                 let (width, components) = lossless_jpeg_geometry(cols, spp, period);
-                // T.81 B.2.2 floors a lossless frame's precision at 2 bits; a 1-bit raw (which
-                // `RawImage` accepts) codes exactly in a 2-bit frame, and readers take the
-                // samples from the frame, not from `BitsPerSample`.
+                // `encode` refuses depths below 8 (DNG's `BitsPerSample` floor), so `bits` is
+                // always inside T.81 B.2.2's 2..=16 lossless precision range here.
                 gamut_jpeg::lossless::LosslessEncoder::new()
                     .with_predictor(predictor)
-                    .encode(samples, width, rows, components, bits.max(2))
+                    .encode(samples, width, rows, components, bits)
             }
             DngCompression::Jxl(settings) => {
                 #[cfg(all(
@@ -1842,25 +1856,39 @@ mod tests {
         }
     }
 
-    /// Lossless JPEG's 2-bit precision floor does not refuse a 1-bit raw under the default
-    /// scheme: it codes in a 2-bit frame and decodes back to the same samples.
+    /// DNG 1.7.1.0's `BitsPerSample` clause supports 8 to 32 bits/sample, so every 1–7-bit raw
+    /// is refused — typed, by the depth guard (not Deflate's), under every scheme, and before
+    /// anything is written — while 8 bits, the clause's floor, still encodes.
     #[test]
-    fn a_one_bit_raw_codes_as_lossless_jpeg() {
-        let pattern = vec![
-            cfa_color::RED,
-            cfa_color::GREEN,
-            cfa_color::GREEN,
-            cfa_color::BLUE,
-        ];
-        let samples: Vec<u16> = (0..8 * 6).map(|i| (i % 3 % 2) as u16).collect();
-        let raw =
-            RawImage::new_cfa(Dimensions::new(8, 6).unwrap(), 1, (2, 2), pattern, samples).unwrap();
-        let mut out = Vec::new();
-        DngEncoder::new()
-            .encode(&raw, &sample_profile(), &mut out)
-            .expect("a 1-bit raw encodes");
-        let decoded = crate::DngDecoder::new().decode(&out).expect("decode");
-        assert_eq!(decoded.raw.samples(), raw.samples());
+    fn encode_refuses_bits_per_sample_below_eight() {
+        let profile = sample_profile();
+        for compression in [
+            DngCompression::default(),
+            DngCompression::Uncompressed,
+            DngCompression::Deflate,
+        ] {
+            let encoder = DngEncoder::new().with_compression(compression);
+            for bits in 1..8 {
+                let mut out = Vec::new();
+                let error = encoder
+                    .encode(&sample_raw(8, 6, bits), &profile, &mut out)
+                    .expect_err("a sub-8-bit raw is outside DNG 1.7.1");
+                assert_eq!(error.kind(), gamut_core::ErrorKind::Unsupported);
+                assert!(
+                    error
+                        .static_message()
+                        .is_some_and(|message| message.contains("BitsPerSample")),
+                    "{compression:?} at {bits} bits: {error}"
+                );
+                assert!(out.is_empty(), "nothing is written for a refused raw");
+            }
+            assert!(
+                encoder
+                    .encode(&sample_raw(8, 6, 8), &profile, &mut Vec::new())
+                    .is_ok(),
+                "{compression:?}: 8 bits is the clause's floor"
+            );
+        }
     }
 
     /// The default scheme is the DNG SDK's: lossless JPEG at predictor 1, on both the enum's
