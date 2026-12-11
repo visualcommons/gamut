@@ -10,6 +10,9 @@
 //! as a narrow normalisation of exiv2's side:
 //!
 //! - **[`NOT_MAPPED`]**: the six exiv2 rows gamut leaves out (see the `exif_xmp` module docs).
+//! - **The DC-010 rows beyond exiv2's table** ([`beyond_exiv2`], issue #1249): where one stands
+//!   beside an exiv2 row for the same tag ([`TWINS`]) its value is checked against that row's;
+//!   reading XMP, the full packet must write every tag the packet without them writes, unchanged.
 //! - **Multi-valued arrays** ([`numeric_seq`]): CIPA DC-010 §4 maps a tag with more than one value
 //!   to an ordered array with one entry per value; exiv2 writes one entry holding the values
 //!   space-separated. exiv2's entries are split before comparing, so every value is still checked.
@@ -69,14 +72,49 @@ const NOT_MAPPED: &[&str] = &[
     "GPSAreaInformation",
 ];
 
+const TIFF: &str = "http://ns.adobe.com/tiff/1.0/";
+const EXIF: &str = "http://ns.adobe.com/exif/1.0/";
+const XMP: &str = "http://ns.adobe.com/xap/1.0/";
+const PHOTOSHOP: &str = "http://ns.adobe.com/photoshop/1.0/";
+const EXIF_EX: &str = "http://cipa.jp/exif/1.0/";
+
 /// The XMP namespaces the mapping writes.
 const NAMESPACES: &[&str] = &[
-    "http://ns.adobe.com/tiff/1.0/",
-    "http://ns.adobe.com/exif/1.0/",
-    "http://ns.adobe.com/xap/1.0/",
+    TIFF,
+    EXIF,
+    XMP,
     "http://purl.org/dc/elements/1.1/",
-    "http://ns.adobe.com/photoshop/1.0/",
+    PHOTOSHOP,
+    EXIF_EX,
 ];
+
+/// A property: (namespace URI, name).
+type Prop = (&'static str, &'static str);
+
+/// The CIPA DC-010 properties beyond exiv2's table that carry a tag one of exiv2's rows also
+/// maps, each beside that row's property: gamut writes both, with the same value (for
+/// `exifEX:PhotographicSensitivity`, the first entry of `exif:ISOSpeedRatings`, DC-010 §4).
+const TWINS: &[(Prop, Prop)] = &[
+    ((XMP, "CreatorTool"), (TIFF, "Software")),
+    ((EXIF, "DateTimeOriginal"), (PHOTOSHOP, "DateCreated")),
+    ((EXIF, "DateTimeDigitized"), (XMP, "CreateDate")),
+    (
+        (EXIF_EX, "PhotographicSensitivity"),
+        (EXIF, "ISOSpeedRatings"),
+    ),
+    ((EXIF_EX, "LightSource"), (EXIF, "LightSource")),
+    ((EXIF_EX, "ImageUniqueID"), (EXIF, "ImageUniqueID")),
+    ((EXIF_EX, "GPSAltitudeRef"), (EXIF, "GPSAltitudeRef")),
+];
+
+/// Whether a property is one of the DC-010 rows beyond exiv2's table: every `exifEX:` property,
+/// the [`TWINS`] gamut adds beside exiv2's, and `exif:GPSHPositioningError`. exiv2 neither writes
+/// nor reads these; `tests/exif_xmp_dc010.rs` pins their DC-010 forms.
+fn beyond_exiv2(namespace: &str, name: &str) -> bool {
+    namespace == EXIF_EX
+        || (namespace, name) == (EXIF, "GPSHPositioningError")
+        || TWINS.iter().any(|&(ours, _)| ours == (namespace, name))
+}
 
 /// Reads a corpus file from exiv2's test data.
 fn read(name: &str) -> Vec<u8> {
@@ -147,7 +185,25 @@ fn exif_to_xmp_matches_exiv2_copy_exif_to_xmp_over_the_corpus() {
             &mut ours,
             ExifConflictPolicy::ExifWins,
         );
-        let ours = covered_props(ours);
+        let mut ours = covered_props(ours);
+        assert!(
+            theirs.keys().all(|(ns, name)| !beyond_exiv2(ns, name)),
+            "{name}: exiv2 wrote a DC-010 property beyond its table"
+        );
+        for &((ns, prop), (twin_ns, twin)) in TWINS {
+            let Some(ours) = ours.remove(&(ns.to_owned(), prop.to_owned())) else {
+                continue;
+            };
+            let theirs = &theirs[&(twin_ns.to_owned(), twin.to_owned())].value;
+            let theirs = match theirs {
+                XmpValue::Array(XmpArray::Seq(items)) => {
+                    XmpValue::Simple(items.first().and_then(XmpItem::text).unwrap().to_owned())
+                }
+                other => other.clone(),
+            };
+            assert_eq!(ours.value, theirs, "{name}: {prop} beside {twin}");
+        }
+        ours.retain(|(ns, prop), _| !beyond_exiv2(ns, prop));
 
         assert_eq!(
             ours.keys().collect::<Vec<_>>(),
@@ -276,7 +332,7 @@ fn has_zone(date: &str) -> bool {
 /// the input, while gamut keeps the wall-clock time the value states (see the module docs of
 /// `exif_xmp`), which that module's own tests pin.
 fn compare_xmp_to_exif(label: &str, packet: &[u8]) -> usize {
-    let xmp = XmpMeta::parse(packet).unwrap();
+    let full = XmpMeta::parse(packet).unwrap();
     // exiv2 encodes an EXIF set with no tag as no bytes at all.
     let stream = exiv2_oracle::copy_xmp_to_exif(packet).unwrap();
     let mut theirs = if stream.is_empty() {
@@ -284,9 +340,21 @@ fn compare_xmp_to_exif(label: &str, packet: &[u8]) -> usize {
     } else {
         tags(&Exif::parse(&stream).unwrap())
     };
+    // exiv2 reads none of the DC-010 rows beyond its table, so the comparison runs over the
+    // packet without them; the full packet must then write every tag the same and only add
+    // tags: a DC-010 row fills a tag exiv2's rows leave unwritten and never overrides one.
+    let mut xmp = full.clone();
+    xmp.properties
+        .retain(|p| !beyond_exiv2(&p.namespace, &p.name));
     let mut ours = Exif::new(ByteOrder::LittleEndian);
     xmp_to_exif(&xmp, &mut ours, ExifConflictPolicy::XmpWins);
     let mut ours = tags(&ours);
+    let mut with_dc010 = Exif::new(ByteOrder::LittleEndian);
+    xmp_to_exif(&full, &mut with_dc010, ExifConflictPolicy::XmpWins);
+    let with_dc010 = tags(&with_dc010);
+    for (key, value) in &ours {
+        assert_eq!(with_dc010.get(key), Some(value), "{label}: {key:?}");
+    }
     for key in NOT_MAPPED_TAGS {
         theirs.remove(key);
     }

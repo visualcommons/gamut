@@ -7,7 +7,7 @@ use gamut_xmp::{WellKnownNs, XmpArray, XmpItem, XmpProperty, XmpValue};
 
 use super::table::Conv::{Comment, Date, Flash, GpsCoord, GpsTime, GpsVersion, Plain, Version};
 use super::table::Row;
-use super::table::Shape::{self, LangAlt, Seq, Text};
+use super::table::Shape::{self, First, LangAlt, Seq, Text};
 
 /// The XMP value of `row`'s tag in `exif`, or `None` when it is absent or does not convert.
 pub(super) fn to_xmp(exif: &Exif, row: &Row) -> Option<XmpValue> {
@@ -37,6 +37,7 @@ fn plain_to_xmp(value: &Value, shape: Shape) -> Option<XmpValue> {
     };
     Some(match shape {
         Text => XmpValue::Simple(join(&parts, " ")),
+        First => XmpValue::Simple(parts.into_iter().next()?),
         // An empty description or copyright notice says nothing; XMP has no empty alternative.
         LangAlt => Some(join(&parts, " "))
             .filter(|text| !text.is_empty())
@@ -315,6 +316,15 @@ mod tests {
             items.iter().filter_map(XmpItem::text).collect::<Vec<_>>(),
             ["8", "8", "8"]
         );
+    }
+
+    #[test]
+    fn the_first_shape_keeps_only_the_first_value() {
+        assert_eq!(
+            plain_to_xmp(&Value::Short(vec![100, 200]), First),
+            Some(XmpValue::Simple("100".into()))
+        );
+        assert_eq!(plain_to_xmp(&Value::Short(Vec::new()), First), None);
     }
 
     #[test]

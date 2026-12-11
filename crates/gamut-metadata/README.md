@@ -210,8 +210,12 @@ assert_eq!(back.datetime_original(), Some("2024:05:06 07:08:09"));
 ```
 
 Where gamut and exiv2 part ways, and why, is listed in the `exif_xmp` module docs and pinned by the
-exiv2 differential in `tests/oracle.rs`. Not yet mapped: the `exifEX:` (Exif 2.21+) properties of
-DC-010 beyond exiv2's table, the four DC-010 structures exiv2 flattens to byte lists (`OECF`,
+exiv2 differential in `tests/oracle.rs`. Beyond exiv2's table the mapping carries CIPA DC-010's
+own rows: the `exifEX:` (Exif 2.21+) properties of every tag gamut-exif catalogues, and DC-010's
+targets for `Software` (`xmp:CreatorTool`) and the capture dates (`exif:DateTimeOriginal`,
+`exif:DateTimeDigitized`), written beside the MWG ones and read where those are absent; their
+forms are pinned in `tests/exif_xmp_dc010.rs`. Not yet mapped: the four DC-010 structures exiv2
+flattens to byte lists (`OECF`,
 `SpatialFrequencyResponse`, `CFAPattern`, `DeviceSettingDescription`), `GPSProcessingMethod` /
 `GPSAreaInformation`, and the `OffsetTime*` zones.
 

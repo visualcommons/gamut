@@ -15,9 +15,31 @@
 //! writes them in a form CIPA DC-010 does not define: `OECF`, `SpatialFrequencyResponse`,
 //! `CFAPattern` and `DeviceSettingDescription` are XMP *structures* in DC-010 §7.9, which exiv2
 //! flattens to a list of byte values, and `GPSProcessingMethod` and `GPSAreaInformation` are text,
-//! which exiv2 writes with their character-code prefix spelled into it. Their conversion, the
-//! `exifEX:` (Exif 2.21+) properties DC-010 adds beyond exiv2's table, and the `OffsetTime*`
-//! zones the dates could carry, are not implemented yet.
+//! which exiv2 writes with their character-code prefix spelled into it. Their conversion, and the
+//! `OffsetTime*` zones the dates could carry, are not implemented yet.
+//!
+//! After exiv2's rows come the rows of CIPA DC-010-2026 its table does not have:
+//!
+//! - **DC-010's own targets** for three tags exiv2 maps after the MWG: `Software` →
+//!   `xmp:CreatorTool` (Table 5), `DateTimeOriginal` → `exif:DateTimeOriginal` and
+//!   `DateTimeDigitized` → `exif:DateTimeDigitized` (Table 12, which keeps `xmp:CreateDate` only
+//!   as obsolete and does not name `photoshop:DateCreated`). [`exif_to_xmp`] writes **both** the
+//!   MWG and the DC-010 property; [`xmp_to_exif`] reads the MWG property first and DC-010's where
+//!   the MWG one is absent or does not convert, so a file whose XMP holds both agrees with exiv2.
+//! - **`exifEX:`** (`http://cipa.jp/exif/1.0/`, Exif 2.21 and later): every property DC-010 gives
+//!   a tag gamut-exif catalogues — `Gamma`, `PhotographicSensitivity` (a simple value holding the
+//!   tag's first value, DC-010 §4, beside the obsolete `exif:ISOSpeedRatings` array),
+//!   `SensitivityType` and the ISO 12232 values, `LightSource`, `CompositeImage` and
+//!   `SourceImageNumberOfCompositeImage`, the shooting-situation tags (`Temperature` …
+//!   `CameraElevationAngle`), `ImageUniqueID`, the body and lens tags (`CameraOwnerName` …
+//!   `LensSerialNumber`), the Exif 3.0 authorship and software tags (`ImageTitle` …
+//!   `MetadataEditingSoftware`), `GPSAltitudeRef` and `InteroperabilityIndex` (Table 19 spells
+//!   it `InteroprabilityIndex`, a slip exiv2's `exifEX` schema does not copy). Where DC-010 also
+//!   keeps an `exif:` property as obsolete (`LightSource`, `ImageUniqueID`, `GPSAltitudeRef`,
+//!   `ISOSpeedRatings`), both are written and the `exif:` one is read first, as above. DC-010's
+//!   `LearningOptOutIn` and `DevelopmentType` properties have no row: gamut-exif catalogues
+//!   neither tag.
+//! - `GPSHPositioningError` → `exif:GPSHPositioningError` (Table 17).
 //!
 //! # Value forms
 //!
@@ -138,8 +160,17 @@ pub fn exif_to_xmp(exif: &Exif, xmp: &mut XmpMeta, policy: ExifConflictPolicy) {
 /// holds either of them, and under [`ExifConflictPolicy::XmpWins`] a written date with no
 /// fraction removes the `SubSecTime*` tag `exif` held, which would otherwise pair the new date
 /// with the old fraction. Tags outside the mapping are never touched.
+///
+/// A tag that more than one property maps to (`DateTimeOriginal` from `photoshop:DateCreated` or
+/// `exif:DateTimeOriginal`, `Software` from `tiff:Software` or `xmp:CreatorTool`, …) is written
+/// once, from the first of its properties `xmp` holds in a form that converts, in the order the
+/// module docs give: the property exiv2 and the MWG guidelines read first, then DC-010's own.
 pub fn xmp_to_exif(xmp: &XmpMeta, exif: &mut Exif, policy: ExifConflictPolicy) {
+    let mut written = Vec::new();
     for row in ROWS {
+        if written.contains(&row.tag) {
+            continue;
+        }
         if policy == ExifConflictPolicy::ExifWins
             && [Some(row.tag), companion(row)]
                 .into_iter()
@@ -165,6 +196,7 @@ pub fn xmp_to_exif(xmp: &XmpMeta, exif: &mut Exif, policy: ExifConflictPolicy) {
         for (tag, value) in writes {
             exif.set_tag(tag, value);
         }
+        written.push(row.tag);
     }
 }
 
