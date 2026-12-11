@@ -27,8 +27,9 @@ use crate::hvcc::HevcConfig;
 ///
 /// With no `nclx` the matrix is undefined, and libheif assumes BT.601 for an undefined or
 /// unspecified matrix; the range is limited because the HEVC VUI `video_full_range_flag` defaults
-/// to 0 (ITU-T H.265 §E.3.1) and still-image content is overwhelmingly studio-swing. The SPS VUI
-/// is not read.
+/// to 0 (ITU-T H.265 §E.3.1) and still-image content is overwhelmingly studio-swing. The host does
+/// not read the SPS VUI; a backend that does reports it on the frame
+/// ([`DecodedFrame::colour`]), which the presentation prefers over this default.
 const UNSIGNALLED_COLOUR: Cicp = Cicp {
     color_primaries: 2,
     transfer_characteristics: 2,
@@ -110,7 +111,8 @@ impl Codestream for Hevc {
 
     /// BT.601 matrix coefficients at limited range (primaries and transfer unspecified), whatever
     /// the codestream signals: with no `nclx` the matrix is undefined and libheif assumes BT.601,
-    /// and the HEVC VUI `video_full_range_flag` defaults to 0. The SPS VUI is not read.
+    /// and the HEVC VUI `video_full_range_flag` defaults to 0. The SPS VUI is not read here; the
+    /// pipeline asks this only when the backend reported no colour of its own.
     fn signalled_colour(_config: &HevcConfig, _payload: &[u8]) -> Result<Cicp> {
         Ok(UNSIGNALLED_COLOUR)
     }
