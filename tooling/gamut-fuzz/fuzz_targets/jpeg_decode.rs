@@ -15,6 +15,14 @@
 //! as well: it walks the `APPn` segments (Exif, XMP, ICC chunk reassembly, Adobe) without decoding a
 //! scan, which `decode_image` does not surface.
 //!
+//! The crate's two other untrusted-input entry points are driven on the same bytes (#1263):
+//! [`JpegDecoder::decode_srgb`], whenever the stream carries an `ICC_PROFILE`, so the profile's
+//! parse and the colour transform over the decoded raster are searched together; and
+//! [`gamut_jpeg::lossless::decode`], the T.81 lossless (SOF3) reader gamut-dng's `Compression = 7`
+//! strips go through. That reader takes no limits: it reserves its output only once the scan's
+//! length shows it can carry it (at most eight samples per scan byte), so its output stays within
+//! a fixed multiple of the input the engine writes.
+//!
 //! This target lists **no check beyond the crash oracle**, like `dng_decode`. A crash is minimised
 //! and promoted into a named deterministic case in `gamut-jpeg`'s own suite.
 
@@ -37,6 +45,10 @@ fuzz_target!(|data: &[u8]| {
                 .with_max_image_bytes(MAX_IMAGE_BYTES),
         )
         .with_convert_policy(ConvertPolicy::permissive());
-    let _ = decoder.metadata(data);
+    let icc = decoder.metadata(data).ok().and_then(|meta| meta.icc);
     let _ = DecodeImage::<Rgb8>::decode_image(&decoder, data);
+    if icc.is_some() {
+        let _ = decoder.decode_srgb(data);
+    }
+    let _ = gamut_jpeg::lossless::decode(data);
 });

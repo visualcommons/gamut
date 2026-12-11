@@ -53,7 +53,9 @@ gamut-heic = { path = "../../crates/gamut-heic" }
 # gamut-dng already takes it: its `encode` feature statically builds libjxl with cmake, which no
 # target here drives and which would put a C++ toolchain on the path of every fuzz build.
 gamut-png = { path = "../../crates/gamut-png" }
-gamut-jpeg = { path = "../../crates/gamut-jpeg" }
+# gamut-jpeg with `cmm`, so `jpeg_decode` reaches `decode_srgb`: the embedded ICC profile applied
+# through gamut-cmm, the one untrusted-input entry point the plain decode does not cover (#1263).
+gamut-jpeg = { path = "../../crates/gamut-jpeg", features = ["cmm"] }
 gamut-webp = { path = "../../crates/gamut-webp" }
 gamut-riff = { path = "../../crates/gamut-riff" }
 gamut-jxl = { path = "../../crates/gamut-jxl", default-features = false, features = ["decode"] }

@@ -162,7 +162,7 @@ defect, not a restatement of a documented default:
 | target | crate | entry points | configuration |
 |---|---|---|---|
 | `png_decode` | `gamut-png` | `PngDecoder::decode` (the rich path: every ancillary payload inflated) | a 64 MiB sample budget set by the target (the default sets none since #1226), 16 MiB metadata budget |
-| `jpeg_decode` | `gamut-jpeg` | `JpegDecoder::metadata`, `DecodeImage<Rgb8>` | explicit `with_limits`: a 64 MiB raster budget with dimensions at the format's 16-bit ceiling (the default from #1024 until #1226). `permissive` policy, so CMYK/YCCK converts |
+| `jpeg_decode` | `gamut-jpeg` | `JpegDecoder::metadata`, `DecodeImage<Rgb8>`, `JpegDecoder::decode_srgb` when the stream carries an ICC profile, `lossless::decode` | explicit `with_limits`: a 64 MiB raster budget with dimensions at the format's 16-bit ceiling (the default from #1024 until #1226). `permissive` policy, so CMYK/YCCK converts. gamut-jpeg's `cmm` feature on, for `decode_srgb`; the lossless reader takes no limits (its output is bounded by its scan's length) |
 | `webp_decode` | `gamut-webp` | `DecodeImage<Rgba8>` | a 64 MiB frame budget set by the target (#1025's `with_limits`), since the default admits a conformant 16 384 × 16 384 lossless frame that peaks above libFuzzer's 2048 MB RSS limit |
 | `riff_chunks` | `gamut-riff` | `RiffReader` (to `None`), `MetadataChunks::read`, `WebpLayout::parse`, `c2pa_summary` | — |
 | `jxl_decode` | `gamut-jxl` | `info`, `embedded_icc_profile`, `metadata_boxes`, `DecodeImage<Rgba8>`, and `decode_partial` where the full decode fails | a 64 MiB `DecodeLimits` byte budget set by the target (beneath the fixed `1 << 28`-sample jxl-rs ceiling); `decode` feature only (no libjxl build); `permissive` policy |

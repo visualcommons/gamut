@@ -87,6 +87,8 @@ tooling/gamut-fuzz/corpus/**
 !tooling/gamut-fuzz/corpus/isobmff_boxes/avif-single-item.avif
 !tooling/gamut-fuzz/corpus/jpeg_decode/color_baseline.jpg
 !tooling/gamut-fuzz/corpus/jpeg_decode/color_progressive.jpg
+!tooling/gamut-fuzz/corpus/jpeg_decode/lossless_12bit_2comp_rst.jpg
+!tooling/gamut-fuzz/corpus/jpeg_decode/xyb_icc_8x8.jpg
 !tooling/gamut-fuzz/corpus/metadata_extract/exif-xmp-iim.bin
 !tooling/gamut-fuzz/corpus/png_decode/rgb8-5x3.png
 !tooling/gamut-fuzz/corpus/png_decode/rgba8-5x3.png
