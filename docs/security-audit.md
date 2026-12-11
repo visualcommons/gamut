@@ -84,7 +84,7 @@ list, is in its issue. "Index", "arith" and "cast" are the `indexing_slicing`,
 
 | Crate | Issue | Limits (item 1) | Index | Arith | Cast | Alloc sites | Fuzz targets (60 s smoke) |
 |---|---|---|---|---|---|---|---|
-| `gamut-png` | #1262 | Pass | 125 | 132 | 11 | 29 | `png_decode` clean |
+| `gamut-png` | #1262 | Pass: `check_limits` holds IHDR to `with_limits` before any pixel buffer, and refuses samples or a stream past `isize::MAX` bytes; inflated metadata shares a 16 MiB budget; the report walk takes `DeconstructLimits` | 125, Pass: decode-side slices have lengths `check_limits` fixed (`unfilter_stream`, `unfilter_row`, `unpack_scanlines`, `scatter`) or are fixed-size arrays (chunk header, cHRM, mDCV); the rest are encoder-side | 132, Pass: attacker sizes are `checked_*` products (`native_bytes`, `expected_stream_len`, `decode_canvas`) or bounded by them, and chunk offsets by the input | 11, Pass: decode-side casts are `u32`→`usize`, an index under 256 to `u8`, or an 8-bit average to `u8`; the rest are encoder-side | 29, Pass: pixel buffers are sized only after the IDAT inflated to `check_limits`' length, metadata under its budget, PLTE by the input; `AbiZlibInflater`'s IHDR-sized buffer is now bounded by 1032× the IDAT, and could panic past `isize::MAX` before #1262 | `png_decode` clean (1 230 073 runs in 61 s) |
 | `gamut-jpeg` | #1263 | Pass | 204 | 289 | 52 | 32 | `jpeg_decode` clean |
 | `gamut-webp` | #1264 | Pass at the source level | 443 | 599 | 137 | 43 | `webp_decode` clean, `riff_chunks` clean |
 | `gamut-riff` | #1265 | Not applicable | 23 | 21 | 10 | 2 | `riff_chunks` clean |
