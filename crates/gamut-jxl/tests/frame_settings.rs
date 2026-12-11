@@ -89,7 +89,7 @@ fn direct(pixels: &[u8], distance: Option<f32>, options: &[(Id, i64)]) -> Vec<u8
 /// distance) are present.
 fn rgba_pixels() -> Vec<u8> {
     let mut px = gen_u8(W, H, 4);
-    for (i, pixel) in px.chunks_exact_mut(4).enumerate() {
+    for (i, pixel) in px.as_chunks_mut::<4>().0.iter_mut().enumerate() {
         let (x, y) = (i as u32 % W, i as u32 / W);
         if (x / 32 + y / 32) % 2 == 0 {
             pixel[3] = 0;
@@ -430,7 +430,13 @@ fn lossless_alpha_under_lossy_colour_decodes_with_exact_alpha_in_libjxl() {
     let DecodedSamples::U8(samples) = decoded.samples else {
         panic!("an 8-bit stream decoded to 16-bit samples");
     };
-    let alpha = |s: &[u8]| s.chunks_exact(4).map(|p| p[3]).collect::<Vec<_>>();
+    let alpha = |s: &[u8]| {
+        s.as_chunks::<4>()
+            .0
+            .iter()
+            .map(|p| p[3])
+            .collect::<Vec<_>>()
+    };
     assert_eq!(alpha(&samples), alpha(&px), "alpha was not lossless");
     // The colour really was lossy, so the exact alpha is the alpha distance's doing.
     assert_ne!(samples, px, "colour at distance 2 decoded bit-exact");
