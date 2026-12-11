@@ -15,7 +15,7 @@ use gamut_core::Result;
 // payload §A.3.7 makes the store.
 use gamut_core::c2pa::MIN_STORE_LEN;
 
-use crate::chunk::{CHUNK_HEADER_LEN, Chunk, RIFF_HEADER_LEN, pad_len};
+use crate::chunk::{CHUNK_HEADER_LEN, Chunk};
 #[cfg(doc)]
 use crate::fourcc::FourCc;
 #[cfg(doc)]
@@ -94,14 +94,11 @@ pub fn c2pa_span(data: &[u8]) -> Result<Option<Range<u64>>> {
 ///
 /// As [`RiffReader::new`] up front, and per item as its iterator.
 fn located_chunks(data: &[u8]) -> Result<impl Iterator<Item = Result<(Range<u64>, Chunk<'_>)>>> {
-    let mut offset = RIFF_HEADER_LEN;
-    Ok(RiffReader::new(data)?.map(move |chunk| {
-        let chunk = chunk?;
-        let start = offset;
+    Ok(RiffReader::new(data)?.located().map(|located| {
+        let (start, chunk) = located?;
+        // The reader framed this chunk inside `data`, so its end is an offset into a slice and the
+        // sum cannot overflow.
         let end = start + CHUNK_HEADER_LEN + chunk.payload.len();
-        // Skip the pad byte too. The reader framed this payload from a `uint32` size field, so the
-        // cast is exact.
-        offset = end + pad_len(chunk.payload.len() as u32);
         // Offsets into an in-memory slice; `usize` never exceeds 64 bits on a supported target.
         Ok((start as u64..end as u64, chunk))
     }))
