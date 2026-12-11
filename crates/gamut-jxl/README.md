@@ -119,6 +119,26 @@ let stream = JxlEncoder::lossy(Distance::new(1.0).expect("valid distance"))
     .expect("encode");
 ```
 
+`FrameSettings` also carries `with_keep_invisible` (`KEEP_INVISIBLE`), `with_brotli_effort`
+(`BROTLI_EFFORT`, which shapes `recompress_jpeg`'s reconstruction data) and `with_photon_noise_iso`
+(`PHOTON_NOISE`, lossy only). Alpha can be coded at its own distance — losslessly under lossy colour,
+for instance — with `with_alpha_distance` (`cjxl -a`):
+
+```rust
+use gamut_core::{Dimensions, EncodeImage, ImageRef, Rgba8};
+use gamut_jxl::{AlphaDistance, Distance, JxlEncoder};
+
+let dims = Dimensions::new(64, 64).expect("non-zero dimensions");
+let pixels = vec![0u8; (64 * 64 * 4) as usize];
+let image = ImageRef::<Rgba8>::new(&pixels, dims).expect("buffer length matches dimensions");
+
+// Colour at the distance libjxl gives quality 85 (`cjxl -q 85`), alpha bit-exact.
+let stream = JxlEncoder::lossy(Distance::from_quality(85.0).expect("lossy quality"))
+    .with_alpha_distance(AlphaDistance::LOSSLESS)
+    .encode_to_vec(image)
+    .expect("encode");
+```
+
 Signal colour, orientation, and metadata (the encoder never converts pixels — it declares how they
 are to be interpreted), or losslessly re-pack an existing JPEG:
 
@@ -149,7 +169,10 @@ JxlEncoder::new().recompress_jpeg(jpeg, &mut jxl).expect("recompress");
 **RGB** and **RGBA** — so handing either an unsupported layout is a compile error. `lossy` takes a
 validated [`Distance`] in `(0.0, 25.0]` (`0.0`, libjxl's lossless sentinel, is deliberately rejected
 so lossless stays a distinct constructor); there is no `0..=100` *quality* dial, because distance is
-JPEG XL's native one and a quality scale would only be a lossier spelling of it. On the decode side,
+JPEG XL's native one and a quality scale would only be a lossier spelling of it. A caller whose rate
+axis *is* a quality converts with `Distance::from_quality`, which returns exactly the distance
+libjxl's `JxlEncoderDistanceFromQuality` (`cjxl -q`) gives and refuses `100` and above — libjxl's
+lossless — in favour of `JxlEncoder::lossless`. On the decode side,
 `JxlDecoder::embedded_icc_profile` surfaces the exact ICC bytes a stream embeds (`None` for
 structured encodings like sRGB/PQ) without decoding pixels; pixel decoding applies no colour
 transform (see [STATUS.md](STATUS.md) for the decode-side CMS deferral).

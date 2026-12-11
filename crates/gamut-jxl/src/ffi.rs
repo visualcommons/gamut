@@ -212,6 +212,18 @@ pub(crate) fn encode(
         }
     }
 
+    // The alpha channel's own distance, only when the caller set one and the image has alpha (the
+    // single extra channel, index 0); unset, libjxl codes alpha as it does by default. A lossless
+    // encoder reaches here only with lossless alpha — `JxlEncoder::dispatch_encode` refuses a lossy
+    // one first, because libjxl's lossless frame would override it.
+    if let Some(alpha_distance) = cfg.alpha_distance().filter(|_| image.has_alpha()) {
+        // SAFETY: `frame_settings` is valid; index 0 is below the `num_extra_channels = 1` set in
+        // the basic info above, and `AlphaDistance` holds the value to 0..=25.
+        enc.check(unsafe {
+            sys_enc::JxlEncoderSetExtraChannelDistance(frame_settings, 0, alpha_distance.get())
+        })?;
+    }
+
     // SAFETY: `frame_settings` is valid; EFFORT takes an integer level in `1..=10`.
     enc.check(unsafe {
         sys_enc::JxlEncoderFrameSettingsSetOption(
@@ -236,10 +248,12 @@ pub(crate) fn encode(
         })?;
     }
 
-    // The progression and decoding-speed overrides, each only when the caller set it: an unset
-    // field keeps the libjxl encoder default by never reaching libjxl, the same way an unset
-    // MODULAR does. libjxl accepts every value these enums can produce (tri-states in -1..=1,
-    // PROGRESSIVE_DC in -1..=2, DECODING_SPEED in 0..=4), and reconciles their interplay itself.
+    // The frame-setting overrides, each only when the caller set it: an unset field keeps the
+    // libjxl encoder default by never reaching libjxl, the same way an unset MODULAR does. libjxl
+    // accepts every value these can carry here (tri-states in -1..=1, PROGRESSIVE_DC in -1..=2,
+    // DECODING_SPEED in 0..=4, BROTLI_EFFORT in 0..=11 — `FrameSettings::validate` refused anything
+    // above before dispatch — and a non-negative PHOTON_NOISE), and reconciles their interplay
+    // itself.
     // Written inline over the raw handle rather than as a helper taking `*mut` (a safe fn could not
     // enforce the pointer's validity); with no helper there is also no whole-body mutant here — the
     // forwarding is pinned by tests/frame_settings.rs instead.
@@ -265,6 +279,14 @@ pub(crate) fn encode(
             sys_enc::JxlEncoderFrameSettingId::DECODING_SPEED,
             fs.decoding_speed().option_value(),
         ),
+        (
+            sys_enc::JxlEncoderFrameSettingId::KEEP_INVISIBLE,
+            fs.keep_invisible().option_value(),
+        ),
+        (
+            sys_enc::JxlEncoderFrameSettingId::BROTLI_EFFORT,
+            fs.brotli_effort().map(i32::from),
+        ),
     ] {
         if let Some(value) = value {
             // SAFETY: `frame_settings` is valid for the live `enc` (null-checked above).
@@ -272,6 +294,17 @@ pub(crate) fn encode(
                 sys_enc::JxlEncoderFrameSettingsSetOption(frame_settings, id, i64::from(value))
             })?;
         }
+    }
+    // PHOTON_NOISE is libjxl's one float option among them, so it has its own setter.
+    if let Some(iso) = fs.photon_noise_iso() {
+        // SAFETY: as above. `iso as f32` is non-negative, so libjxl accepts it.
+        enc.check(unsafe {
+            sys_enc::JxlEncoderFrameSettingsSetFloatOption(
+                frame_settings,
+                sys_enc::JxlEncoderFrameSettingId::PHOTON_NOISE,
+                iso as f32,
+            )
+        })?;
     }
 
     // With a coded-depth override, tell libjxl to read the integer input buffer at the basic
@@ -396,6 +429,20 @@ pub(crate) fn recompress(cfg: &JxlEncoder, jpeg: &[u8], out: &mut Vec<u8>) -> Re
             i64::from(cfg.effort().level()),
         )
     })?;
+
+    // BROTLI_EFFORT is the one frame setting that shapes this path — it compresses the `jbrd`
+    // reconstruction data — so it is forwarded here when set; the others do not apply.
+    if let Some(brotli_effort) = cfg.frame_settings().brotli_effort() {
+        // SAFETY: `frame_settings` is valid; `FrameSettings::validate` has held the value to
+        // 0..=11, the range libjxl accepts.
+        enc.check(unsafe {
+            sys_enc::JxlEncoderFrameSettingsSetOption(
+                frame_settings,
+                sys_enc::JxlEncoderFrameSettingId::BROTLI_EFFORT,
+                i64::from(brotli_effort),
+            )
+        })?;
+    }
 
     // Basic info and colour encoding are implied from the JPEG frame by libjxl.
     // SAFETY: `frame_settings` is valid; `jpeg` points to `jpeg.len()` readable bytes, copied

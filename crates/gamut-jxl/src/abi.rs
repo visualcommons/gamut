@@ -24,11 +24,12 @@
 //! [`EncodeConfig`] carries a codec id and a `0..=100` quality; [`ImageDesc`] carries the pixel
 //! format, dimensions, coded depth, and plane pointers. That covers the raster, the coded bit depth
 //! and the lossless/lossy target, but **not** JPEG XL's [`Effort`](crate::Effort) dial,
-//! [`ModularMode`] coding-tool selection, [`FrameSettings`] progression and decoding-speed
-//! overrides, colour encoding ([`ColorSpec`] or ICC profile) or [`Orientation`] metadata.
+//! [`ModularMode`] coding-tool selection, [`FrameSettings`] per-frame overrides, alpha distance,
+//! colour encoding ([`ColorSpec`] or ICC profile) or [`Orientation`] metadata.
 //! Rather than emit a stream that silently ignores a request, [`AbiJxlEncoder`]'s `supports`
 //! **declines** any job whose colour encoding, orientation, coding tool or frame settings are
-//! non-default. Effort is the one exception: it is a search-time dial every encoder interprets its own
+//! non-default, or that codes alpha at its own distance (the one `0..=100` quality covers the whole
+//! image). Effort is the one exception: it is a search-time dial every encoder interprets its own
 //! way (libjxl's levels have no meaning to another implementation), so it is simply not conveyed and
 //! an ABI backend picks its own. A pinned [`ModularMode`] is a property of the produced stream — it
 //! reshapes the codestream — so it is declined rather than dropped, and so is any set
@@ -83,12 +84,14 @@ fn quality_for(req: &JxlEncodeRequest<'_>) -> u32 {
 
 /// Whether the ABI descriptors can faithfully carry `req`.
 ///
-/// The colour encoding, orientation, the coding-tool selection and the frame settings have no
-/// [`EncodeConfig`] field, so a non-default request for any of them is declined rather than dropped
-/// (see the [module docs](self#what-the-abi-can-and-cannot-carry)). The frame settings are compared
-/// as a whole, so a field added to [`FrameSettings`] later is declined here without a change.
+/// The colour encoding, orientation, the coding-tool selection, the frame settings and an alpha
+/// distance have no [`EncodeConfig`] field, so a non-default request for any of them is declined
+/// rather than dropped (see the [module docs](self#what-the-abi-can-and-cannot-carry)). The frame
+/// settings are compared as a whole, so a field added to [`FrameSettings`] later is declined here
+/// without a change.
 fn is_conveyable(req: &JxlEncodeRequest<'_>) -> bool {
-    req.icc_profile().is_none()
+    req.alpha_distance().is_none()
+        && req.icc_profile().is_none()
         && req.color() == ColorSpec::Srgb
         && req.orientation() == Orientation::Identity
         && req.modular() == ModularMode::Auto
@@ -344,12 +347,13 @@ mod tests {
 
     use super::*;
     use crate::backend::{JxlFraming, JxlSamples};
-    use crate::config::{DecodingSpeed, Distance, Effort, ProgressiveDc, Toggle};
+    use crate::config::{AlphaDistance, DecodingSpeed, Distance, Effort, ProgressiveDc, Toggle};
 
     /// A request with the given distance and otherwise ABI-conveyable settings.
     fn request(distance: Option<Distance>) -> JxlEncodeRequest<'static> {
         JxlEncodeRequest::new(
             distance,
+            None,
             Effort::Squirrel,
             ModularMode::Auto,
             FrameSettings::default(),
@@ -395,6 +399,7 @@ mod tests {
         assert!(is_conveyable(&request(None)));
         assert!(!is_conveyable(&JxlEncodeRequest::new(
             None,
+            None,
             Effort::Squirrel,
             ModularMode::Auto,
             FrameSettings::default(),
@@ -404,6 +409,7 @@ mod tests {
             Orientation::Identity
         )));
         assert!(!is_conveyable(&JxlEncodeRequest::new(
+            None,
             None,
             Effort::Squirrel,
             ModularMode::Auto,
@@ -415,6 +421,7 @@ mod tests {
         )));
         // An embedded ICC profile has no EncodeConfig field either.
         assert!(!is_conveyable(&JxlEncodeRequest::new(
+            None,
             None,
             Effort::Squirrel,
             ModularMode::Auto,
@@ -429,6 +436,7 @@ mod tests {
             assert!(
                 !is_conveyable(&JxlEncodeRequest::new(
                     Some(Distance::new(1.0).unwrap()),
+                    None,
                     Effort::Squirrel,
                     modular,
                     FrameSettings::default(),
@@ -452,10 +460,14 @@ mod tests {
             base.with_progressive_dc(ProgressiveDc::OneLevel),
             base.with_responsive(Toggle::On),
             base.with_decoding_speed(DecodingSpeed::Tier0),
+            base.with_keep_invisible(Toggle::Off),
+            base.with_brotli_effort(0),
+            base.with_photon_noise_iso(0),
         ] {
             assert!(
                 !is_conveyable(&JxlEncodeRequest::new(
                     Some(Distance::new(1.0).unwrap()),
+                    None,
                     Effort::Squirrel,
                     ModularMode::Auto,
                     settings,
@@ -465,6 +477,28 @@ mod tests {
                     Orientation::Identity
                 )),
                 "{settings:?} should not be conveyable"
+            );
+        }
+    }
+
+    #[test]
+    fn conveyable_only_without_an_alpha_distance() {
+        // `EncodeConfig` has one quality for the whole image, so any alpha distance of its own —
+        // lossless alpha included — declines.
+        for alpha in [AlphaDistance::LOSSLESS, AlphaDistance::new(2.0).unwrap()] {
+            assert!(
+                !is_conveyable(&JxlEncodeRequest::new(
+                    Some(Distance::new(1.0).unwrap()),
+                    Some(alpha),
+                    Effort::Squirrel,
+                    ModularMode::Auto,
+                    FrameSettings::default(),
+                    8,
+                    ColorSpec::Srgb,
+                    None,
+                    Orientation::Identity
+                )),
+                "{alpha:?} should not be conveyable"
             );
         }
     }
@@ -604,6 +638,7 @@ mod tests {
         let dims = Dimensions::new(2, 2).unwrap();
         let image = JxlImageRef::new(PixelFormat::Rgb8, dims, JxlSamples::U8(&RGB_2X2)).unwrap();
         let odd = JxlEncodeRequest::new(
+            None,
             None,
             Effort::Squirrel,
             ModularMode::Auto,
