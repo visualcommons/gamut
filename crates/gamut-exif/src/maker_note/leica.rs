@@ -1,10 +1,10 @@
 //! A read-only view of a Leica `MakerNote` (issue #978).
 
-use gamut_core::ErrorKind;
 use gamut_ifd::{Ifd, IfdReader, RawEntry, ReadAt, Value};
 
 use super::{
-    MakerNoteDialect, MakerNoteLayout, decode_lenient, open_note_ifd, single, slong, text,
+    MakerNoteDialect, MakerNoteLayout, decode_lenient, open_note_ifd, read_subdirectory_at, single,
+    slong, text,
 };
 use crate::error::Result;
 use crate::value::{Rational, SRational};
@@ -162,12 +162,7 @@ fn read_subdirectory<S: ReadAt>(
     let Some(at) = reader.value_offset(entry) else {
         return Ok(None);
     };
-    let raw = match reader.read_ifd(at) {
-        Ok(raw) => raw,
-        Err(error) if error.kind() == ErrorKind::InvalidInput => return Ok(None),
-        Err(error) => return Err(error.into()),
-    };
-    decode_lenient(reader, &raw).map(Some)
+    read_subdirectory_at(reader, at)
 }
 
 /// The `Leica9` tags of a [`LeicaMakerNote`] (ExifTool's `Panasonic::Leica9` table), raw as

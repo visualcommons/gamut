@@ -159,20 +159,20 @@ exclude_re = [
     # the guard true merely repeats the failing call before propagating the same error.
     # Equivalent; the guard-false direction (pin errors must fall back, not propagate) is killed
     # by `unsatisfiable_pin_relocates_with_bytes_intact`.
-    '^crates/gamut-dng/src/rewrite\.rs:291:23: replace match guard pin\.is_some\(\) with true in DngRewrite::write$',
+    '^crates/gamut-dng/src/rewrite\.rs:307:23: replace match guard pin\.is_some\(\) with true in DngRewrite::write$',
     # gamut-dng decode_image_data — `row_factor > 1 || col_factor > 1` gates the deinterleave
     # call; at a factor of 1 the field mapping is the identity on that axis (each field offset
     # collapses to src == dst), so calling it anyway changes nothing observable: `>=` on either
     # comparison is equivalent. The *stricter* mutations (`==`/`<`, generated separately) skip a
     # real factor-2 deinterleave and are killed by the single-axis interleave goldens. (gamut-webp
     # has a `decode_image_data` too; its comparisons are not this claim and stay in the survey.)
-    '^crates/gamut-dng/src/decoder/image_data\.rs:(226:19|226:37): replace > with >= in decode_image_data$',
+    '^crates/gamut-dng/src/decoder/image_data\.rs:(286:19|286:37): replace > with >= in decode_image_data$',
     # gamut-dng version computation — `if v > *version { *version = v }` (and the analogous
     # `if backward_version > required` pick in encode): at equality both branches produce the
     # same version value, so `>=` cannot change the written tag: equivalent.
-    '^crates/gamut-dng/src/encoder\.rs:705:14: replace > with >= in backward_version_for$',
-    '^crates/gamut-dng/src/encoder\.rs:736:14: replace > with >= in required_dng_version$',
-    '^crates/gamut-dng/src/encoder\.rs:458:33: replace > with >= in DngEncoder::encode$',
+    '^crates/gamut-dng/src/encoder\.rs:720:14: replace > with >= in backward_version_for$',
+    '^crates/gamut-dng/src/encoder\.rs:751:14: replace > with >= in required_dng_version$',
+    '^crates/gamut-dng/src/encoder\.rs:473:33: replace > with >= in DngEncoder::encode$',
     # gamut-av1 quant::dequant — `sign = if dq < 0 { -1 } else { 1 }`. The sign multiplies
     # `(|dq| & 0xFF_FFFF) / dq_denom`, which is 0 exactly when `dq == 0`, the only value where
     # `<` and `<=` disagree. `±0 == 0`, so the reconstruction is identical: equivalent.

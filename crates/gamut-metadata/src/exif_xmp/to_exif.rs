@@ -5,7 +5,10 @@ use WellKnownNs::Exif as ExifNs;
 use gamut_exif::{ByteOrder, ExifTag, FieldType, Value};
 use gamut_xmp::{WellKnownNs, XmpArray, XmpItem, XmpProperty, XmpValue};
 
-use super::table::Conv::{Comment, Date, Flash, GpsCoord, GpsTime, GpsVersion, Plain, Version};
+use super::records::record_to_exif;
+use super::table::Conv::{
+    CodedText, Comment, Date, Flash, GpsCoord, GpsTime, GpsVersion, Plain, Record, Version,
+};
 use super::table::Row;
 use super::to_xmp::parse_long;
 
@@ -14,7 +17,7 @@ use super::to_xmp::parse_long;
 pub(super) fn to_exif(prop: &XmpProperty, row: &Row, order: ByteOrder) -> Vec<(ExifTag, Value)> {
     let value = match row.conv {
         Plain(_) => plain_to_exif(prop, row.tag),
-        Date(subsec) => return date_to_exif(prop, row.tag, subsec),
+        Date(subsec, offset) => return date_to_exif(prop, row.tag, subsec, offset),
         Version => version_to_exif(prop),
         GpsVersion => prop
             .text()
@@ -24,10 +27,45 @@ pub(super) fn to_exif(prop: &XmpProperty, row: &Row, order: ByteOrder) -> Vec<(E
         GpsCoord(reference) => return coord_to_exif(prop, row.tag, reference),
         Comment => xmp_text(prop).map(|text| comment_to_exif(&text, order)),
         GpsTime => return gps_time_to_exif(prop),
+        Record(layout) => record_to_exif(prop, layout, order).or_else(|| flat_bytes(prop)),
+        CodedText => xmp_text(prop).and_then(|text| coded_text_to_exif(&text, order)),
     };
     value
         .map(|value| vec![(row.tag, value)])
         .unwrap_or_default()
+}
+
+/// exiv2's form of a record — the record's bytes in decimal, space-separated, in one simple
+/// value — read back as those bytes, so the XMP exiv2 has written keeps its record.
+fn flat_bytes(prop: &XmpProperty) -> Option<Value> {
+    let XmpValue::Simple(text) = &prop.value else {
+        return None;
+    };
+    let bytes = bytes_of(text.split_whitespace())?;
+    (!bytes.is_empty()).then_some(Value::Undefined(bytes))
+}
+
+/// `GPSProcessingMethod`/`GPSAreaInformation` text → the eight-byte character code and the text
+/// (DC-008 §4.6.7.1.28 / Table 9): `ASCII` when the text is ASCII, else `UNICODE` as for
+/// `UserComment`. exiv2's form, `charset=Name text`, names its code (`Ascii`, `Jis`, `Unicode`,
+/// `Undefined`, exiv2's `CharsetInfo` names), which is then kept; another name does not convert.
+fn coded_text_to_exif(text: &str, order: ByteOrder) -> Option<Value> {
+    let (name, text) = match text.strip_prefix("charset=") {
+        Some(rest) => {
+            let (name, text) = rest.split_once(' ').unwrap_or((rest, ""));
+            (name.trim_matches('"'), text)
+        }
+        None if text.is_ascii() => ("Ascii", text),
+        None => ("Unicode", text),
+    };
+    let code: &[u8; 8] = match name {
+        "Ascii" => b"ASCII\0\0\0",
+        "Jis" => b"JIS\0\0\0\0\0",
+        "Undefined" => &[0; 8],
+        "Unicode" => return Some(comment_to_exif(text, order)),
+        _ => return None,
+    };
+    Some(Value::Undefined([code, text.as_bytes()].concat()))
 }
 
 /// The text of a property the way exiv2 reads one: a simple value's text; a language
@@ -120,13 +158,13 @@ fn bytes_of<'a>(tokens: impl Iterator<Item = &'a str>) -> Option<Vec<u8>> {
 }
 
 /// An unsigned rational written `num/den`.
-fn parse_rational(token: &str) -> Option<(u32, u32)> {
+pub(super) fn parse_rational(token: &str) -> Option<(u32, u32)> {
     let (n, d) = token.split_once('/')?;
     Some((n.parse().ok()?, d.parse().ok()?))
 }
 
 /// A signed rational written `num/den`.
-fn parse_srational(token: &str) -> Option<(i32, i32)> {
+pub(super) fn parse_srational(token: &str) -> Option<(i32, i32)> {
     let (n, d) = token.split_once('/')?;
     Some((n.parse().ok()?, d.parse().ok()?))
 }
@@ -263,6 +301,8 @@ struct XmpDate {
     fields: [i64; 6],
     /// The fractional second's digits, at most nine, as written (empty when there are none).
     fraction: String,
+    /// The zone designator as an `OffsetTime*` value (`±hh:mm`, `Z` as `+00:00`), if any.
+    zone: Option<String>,
 }
 
 impl XmpDate {
@@ -272,7 +312,7 @@ impl XmpDate {
     }
 }
 
-/// Parses an XMP date; the zone designator is checked for form and then dropped.
+/// Parses an XMP date.
 fn parse_xmp_date(text: &str) -> Option<XmpDate> {
     let text = text.trim();
     let (date, time) = match text.split_once('T') {
@@ -289,10 +329,11 @@ fn parse_xmp_date(text: &str) -> Option<XmpDate> {
         return None;
     }
     let mut fraction = String::new();
+    let mut zone = None;
     if let Some(time) = time {
         let zone_at = time.find(['Z', '+', '-']).unwrap_or(time.len());
-        let (clock, zone) = time.split_at(zone_at);
-        check_zone(zone)?;
+        let (clock, designator) = time.split_at(zone_at);
+        zone = parse_zone(designator)?;
         let (clock, frac) = match clock.split_once('.') {
             Some((clock, frac)) => (clock, Some(frac)),
             None => (clock, None),
@@ -314,7 +355,11 @@ fn parse_xmp_date(text: &str) -> Option<XmpDate> {
             fraction = frac.chars().take(9).collect();
         }
     }
-    Some(XmpDate { fields, fraction })
+    Some(XmpDate {
+        fields,
+        fraction,
+        zone,
+    })
 }
 
 /// Exactly `width` ASCII digits.
@@ -324,26 +369,30 @@ fn fixed_digits(text: &str, width: usize) -> Option<i64> {
         .flatten()
 }
 
-/// An empty zone, `Z`, or `±hh:mm`.
-fn check_zone(zone: &str) -> Option<()> {
+/// A zone designator — empty (no zone), `Z`, or `±hh:mm` — as the `OffsetTime*` value it names.
+/// `None` when it is none of those.
+fn parse_zone(zone: &str) -> Option<Option<String>> {
     match zone.as_bytes() {
-        [] | [b'Z'] => Some(()),
+        [] => Some(None),
+        [b'Z'] => Some(Some("+00:00".to_owned())),
         [b'+' | b'-', ..] => {
             let (h, m) = zone[1..].split_once(':')?;
             fixed_digits(h, 2)?;
             fixed_digits(m, 2)?;
-            Some(())
+            Some(Some(zone.to_owned()))
         }
         _ => None,
     }
 }
 
-/// An XMP date → the EXIF `YYYY:MM:DD HH:MM:SS` form, plus the nine-digit `SubSecTime*` value
-/// when the fraction is non-zero.
+/// An XMP date → the EXIF `YYYY:MM:DD HH:MM:SS` form (the wall-clock time the value states),
+/// plus the nine-digit `SubSecTime*` value when the fraction is non-zero and the `OffsetTime*`
+/// value when the date names a zone.
 fn date_to_exif(
     prop: &XmpProperty,
     tag: ExifTag,
-    subsec: Option<ExifTag>,
+    subsec: ExifTag,
+    offset: ExifTag,
 ) -> Vec<(ExifTag, Value)> {
     let Some(date) = prop.text().and_then(parse_xmp_date) else {
         return Vec::new();
@@ -352,10 +401,11 @@ fn date_to_exif(
     let text = format!("{year:4}:{month:02}:{day:02} {hour:02}:{min:02}:{sec:02}");
     let mut out = vec![(tag, Value::Ascii(text))];
     let nanos = date.nanos();
-    if let Some(subsec) = subsec
-        && nanos != 0
-    {
+    if nanos != 0 {
         out.push((subsec, Value::Ascii(format!("{nanos:09}"))));
+    }
+    if let Some(zone) = date.zone {
+        out.push((offset, Value::Ascii(zone)));
     }
     out
 }
@@ -460,6 +510,53 @@ mod tests {
     }
 
     #[test]
+    fn gps_text_takes_the_ascii_code_or_unicode_or_the_code_exiv2_names() {
+        let le = ByteOrder::LittleEndian;
+        let coded = |text: &str| coded_text_to_exif(text, le);
+        let undefined = |bytes: &[u8]| Some(Value::Undefined(bytes.to_vec()));
+        assert_eq!(coded("GPS"), undefined(b"ASCII\0\0\0GPS"));
+        assert_eq!(coded("Zé"), undefined(b"UNICODE\0Z\0\xE9\0"));
+        assert_eq!(
+            coded("charset=Ascii HYBRID-FIX"),
+            undefined(b"ASCII\0\0\0HYBRID-FIX")
+        );
+        assert_eq!(coded("charset=\"Jis\" a b"), undefined(b"JIS\0\0\0\0\0a b"));
+        assert_eq!(
+            coded("charset=Undefined x"),
+            undefined(b"\0\0\0\0\0\0\0\0x")
+        );
+        assert_eq!(
+            coded_text_to_exif("charset=Unicode h", ByteOrder::BigEndian),
+            undefined(b"UNICODE\0\0h")
+        );
+        assert_eq!(coded("charset=Ascii"), undefined(b"ASCII\0\0\0"));
+        assert_eq!(coded("charset=Latin1 x"), None);
+    }
+
+    #[test]
+    fn a_record_reads_back_from_exiv2s_decimal_bytes() {
+        let prop = |value| XmpProperty::new(ExifNs.uri(), "CFAPattern", value);
+        let row = row_for(T::CfaPattern);
+        let le = ByteOrder::LittleEndian;
+        assert_eq!(
+            to_exif(&prop(XmpValue::Simple("2 0 2 0 0 1 1 2".into())), row, le),
+            [(
+                T::CfaPattern,
+                Value::Undefined(vec![2, 0, 2, 0, 0, 1, 1, 2])
+            )]
+        );
+        for bad in ["", "2 0 256", "x"] {
+            assert_eq!(
+                to_exif(&prop(XmpValue::Simple(bad.into())), row, le),
+                [],
+                "{bad}"
+            );
+        }
+        let seq = XmpValue::Array(XmpArray::Seq(vec![XmpItem::simple("2")]));
+        assert_eq!(to_exif(&prop(seq), row, le), []);
+    }
+
+    #[test]
     fn user_comment_encodes_as_ucs2_in_the_stream_byte_order() {
         assert_eq!(
             comment_to_exif("hé", ByteOrder::LittleEndian),
@@ -472,7 +569,27 @@ mod tests {
     }
 
     #[test]
-    fn an_xmp_date_parses_every_precision_and_drops_its_zone() {
+    fn an_xmp_date_parses_its_zone_as_an_offset() {
+        let zone = |text: &str| parse_xmp_date(text).map(|d| d.zone);
+        assert_eq!(zone("2020-05-06T07:08"), Some(None));
+        assert_eq!(zone("2020-05-06"), Some(None));
+        assert_eq!(zone("2020-05-06T07:08Z"), Some(Some("+00:00".into())));
+        assert_eq!(
+            zone("2020-05-06T07:08:09.5-05:30"),
+            Some(Some("-05:30".into()))
+        );
+        assert_eq!(zone("2020-05-06T07:08+09:00"), Some(Some("+09:00".into())));
+        for bad in [
+            "2020-05-06T07:08+0900",
+            "2020-05-06T07:08-9:00",
+            "2020-05-06T07:08+09:0",
+        ] {
+            assert_eq!(parse_xmp_date(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn an_xmp_date_parses_every_precision() {
         let fields = |text: &str| parse_xmp_date(text).map(|d| (d.fields, d.fraction));
         assert_eq!(fields("2020"), Some(([2020, 0, 0, 0, 0, 0], String::new())));
         assert_eq!(
@@ -506,7 +623,7 @@ mod tests {
     }
 
     #[test]
-    fn an_xmp_date_writes_the_exif_date_and_a_nine_digit_subsec() {
+    fn an_xmp_date_writes_the_exif_date_a_nine_digit_subsec_and_the_offset() {
         let prop = |text: &str| {
             XmpProperty::new(
                 Photoshop.uri(),
@@ -524,6 +641,14 @@ mod tests {
             [
                 (T::DateTimeOriginal, ascii("2020:05:06 07:08:09")),
                 (T::SubSecTimeOriginal, ascii("050000000")),
+                (T::OffsetTimeOriginal, ascii("-05:00")),
+            ]
+        );
+        assert_eq!(
+            to_exif(&prop("2020-05-06T07:08Z"), row, ByteOrder::LittleEndian),
+            [
+                (T::DateTimeOriginal, ascii("2020:05:06 07:08:00")),
+                (T::OffsetTimeOriginal, ascii("+00:00")),
             ]
         );
         assert_eq!(

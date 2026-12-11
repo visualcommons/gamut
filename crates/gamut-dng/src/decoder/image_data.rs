@@ -1,7 +1,7 @@
 //! Image-data decoding, shared by the raw image and every sub-image: the strip or tile grid, the
 //! per-chunk decompression and unpacking, tile assembly, and row/column de-interleaving.
 
-use gamut_core::{Error, Result};
+use gamut_core::{DecodeLimits, Error, Result};
 use gamut_ifd::{ByteOrder, ZeroRowsPerStrip, extent_slices, rows_per_strip};
 
 use super::TrackedIfd;
@@ -57,12 +57,49 @@ pub(super) fn chunk_grid(ifd: &TrackedIfd, width: usize, height: usize) -> Resul
     }
 }
 
+/// Refuses a `width × height` raster of `spp` decoded `u16` samples that `limits` does not admit:
+/// a side or the pixel count past the dimension caps, or `width × height × spp × 2` bytes past
+/// [`DecodeLimits::max_image_bytes`] (a product that overflows `usize` is past every budget). Both
+/// are [`ErrorKind::Unsupported`](gamut_core::ErrorKind::Unsupported): a limit is the caller's
+/// policy, not a defect of the file.
+fn within_limits(
+    limits: DecodeLimits,
+    (width, height, spp): (usize, usize, usize),
+    (dimensions, bytes): (&'static str, &'static str),
+) -> Result<()> {
+    // A side wider than `u32` is past every `u32` cap, so saturating keeps the comparison exact.
+    let side = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
+    if !limits.admits_dimensions(side(width), side(height)) {
+        return Err(Error::unsupported(env!("CARGO_PKG_NAME"), dimensions));
+    }
+    let size = width
+        .checked_mul(height)
+        .and_then(|n| n.checked_mul(spp))
+        .and_then(|n| n.checked_mul(2));
+    if size.is_none_or(|size| size > limits.max_image_bytes()) {
+        return Err(Error::unsupported(env!("CARGO_PKG_NAME"), bytes));
+    }
+    Ok(())
+}
+
 /// Decodes an image IFD's chunked pixel data (strips or tiles, any supported compression) into
 /// `width * height * spp` unpacked u16 samples. Shared by the raw image and sub-image paths.
+///
+/// The raster, and each tile of a tiled IFD (a tile is decoded whole, padding included), is held
+/// to `limits` before any chunk is decoded: its sides and pixel count to the dimension caps, and
+/// its `u16` samples (two bytes each) to the byte budget. Every per-chunk allocation below —
+/// the Deflate inflation, the unpacked samples, a JPEG XL chunk's raster — is bounded by the
+/// geometry of a strip or tile, so by what passed here.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the IFD, its file and byte order, the caller's limits and the four raster fields \
+              are independent inputs with no natural grouping shared by both call sites"
+)]
 pub(super) fn decode_image_data(
     ifd: &TrackedIfd,
     data: &[u8],
     order: ByteOrder,
+    limits: DecodeLimits,
     width: u32,
     height: u32,
     spp: usize,
@@ -142,7 +179,30 @@ pub(super) fn decode_image_data(
         order,
         predictor,
     };
+    within_limits(
+        limits,
+        (width, height, spp),
+        (
+            "DNG: image dimensions exceed the decode limits",
+            "DNG: decoded image size exceeds the decode limits",
+        ),
+    )?;
     let grid = chunk_grid(ifd, width, height)?;
+    if let ChunkGrid::Tiles {
+        tile_width,
+        tile_height,
+        ..
+    } = grid
+    {
+        within_limits(
+            limits,
+            (tile_width, tile_height, spp),
+            (
+                "DNG: tile dimensions exceed the decode limits",
+                "DNG: decoded tile size exceeds the decode limits",
+            ),
+        )?;
+    }
     let chunks = grid_chunks(ifd, data, &grid)?;
     // The output buffer is never reserved from the declared geometry. `ImageWidth`/`ImageLength`
     // are two tag values a few-hundred-byte file can set to 60000 each (#564), so the buffer
@@ -457,6 +517,7 @@ mod tests {
             &TrackedIfd::new(&ifd),
             &[],
             ByteOrder::LittleEndian,
+            DecodeLimits::new(),
             16,
             16,
             1,
@@ -476,6 +537,7 @@ mod tests {
             &TrackedIfd::new(&ifd),
             &[0; 4],
             ByteOrder::LittleEndian,
+            DecodeLimits::new(),
             16,
             16,
             1,
@@ -486,6 +548,98 @@ mod tests {
             matches!(err, ref error if error.kind() == gamut_core::ErrorKind::InvalidInput && error.static_message().is_some_and(|message| message.contains("TileWidth"))),
             "{err:?}"
         );
+    }
+
+    /// The `Unsupported` limit refusal `result` carries, by its message.
+    fn limit_refusal(result: Result<Vec<u16>>) -> &'static str {
+        let err = result.expect_err("a limit refusal");
+        assert_eq!(err.kind(), gamut_core::ErrorKind::Unsupported, "{err:?}");
+        err.static_message().expect("a static message")
+    }
+
+    /// The raster is held to each limit on its own, every bound inclusive: a 3 × 2 image of two
+    /// samples per pixel is 6 pixels and 12 `u16`s, so 24 decoded bytes — the `spp` and the two
+    /// bytes a sample costs both count, whatever depth the file packs at (8 bits here).
+    #[test]
+    fn decode_image_data_holds_the_raster_to_each_limit_inclusively() {
+        let mut ifd = Ifd::new();
+        ifd.set(tags::COMPRESSION, Value::Short(vec![1]));
+        ifd.set(tags::SAMPLES_PER_PIXEL, Value::Short(vec![2]));
+        ifd.set(tags::STRIP_OFFSETS, Value::Long(vec![0]));
+        ifd.set(tags::STRIP_BYTE_COUNTS, Value::Long(vec![12]));
+        let data: Vec<u8> = (1..=12).collect();
+        let decode = |limits: DecodeLimits| {
+            decode_image_data(
+                &TrackedIfd::new(&ifd),
+                &data,
+                ByteOrder::LittleEndian,
+                limits,
+                3,
+                2,
+                2,
+                8,
+            )
+        };
+        let dims = "DNG: image dimensions exceed the decode limits";
+        let bytes = "DNG: decoded image size exceeds the decode limits";
+        let base = DecodeLimits::new();
+        for (fits, past, message) in [
+            (base.with_max_width(3), base.with_max_width(2), dims),
+            (base.with_max_height(2), base.with_max_height(1), dims),
+            (base.with_max_pixels(6), base.with_max_pixels(5), dims),
+            (
+                base.with_max_image_bytes(24),
+                base.with_max_image_bytes(23),
+                bytes,
+            ),
+        ] {
+            assert_eq!(
+                decode(fits).expect("at the limit"),
+                (1..=12).collect::<Vec<u16>>()
+            );
+            assert_eq!(limit_refusal(decode(past)), message);
+        }
+    }
+
+    /// A tile is decoded whole, padding included, so it is held to the limits on its own: a
+    /// 1 × 1 image stored as one 4 × 4 tile fits every limit as an image but not as a tile.
+    #[test]
+    fn decode_image_data_holds_each_tile_to_the_limits() {
+        let mut ifd = Ifd::new();
+        ifd.set(tags::COMPRESSION, Value::Short(vec![1]));
+        ifd.set(tags::TILE_WIDTH, Value::Short(vec![4]));
+        ifd.set(tags::TILE_LENGTH, Value::Short(vec![4]));
+        ifd.set(tags::TILE_OFFSETS, Value::Long(vec![0]));
+        ifd.set(tags::TILE_BYTE_COUNTS, Value::Long(vec![16]));
+        let data: Vec<u8> = (1..=16).collect();
+        let decode = |limits: DecodeLimits| {
+            decode_image_data(
+                &TrackedIfd::new(&ifd),
+                &data,
+                ByteOrder::LittleEndian,
+                limits,
+                1,
+                1,
+                1,
+                8,
+            )
+        };
+        let dims = "DNG: tile dimensions exceed the decode limits";
+        let bytes = "DNG: decoded tile size exceeds the decode limits";
+        let base = DecodeLimits::new();
+        for (fits, past, message) in [
+            (base.with_max_width(4), base.with_max_width(3), dims),
+            (base.with_max_height(4), base.with_max_height(3), dims),
+            (base.with_max_pixels(16), base.with_max_pixels(15), dims),
+            (
+                base.with_max_image_bytes(32),
+                base.with_max_image_bytes(31),
+                bytes,
+            ),
+        ] {
+            assert_eq!(decode(fits).expect("at the limit"), vec![1]);
+            assert_eq!(limit_refusal(decode(past)), message);
+        }
     }
 
     /// Height 4 at RowsPerStrip 2 needs exactly two strips; a third must fail with the
@@ -501,6 +655,7 @@ mod tests {
             &TrackedIfd::new(&ifd),
             &[0u8; 24],
             ByteOrder::LittleEndian,
+            DecodeLimits::new(),
             4,
             4,
             1,
@@ -531,6 +686,7 @@ mod tests {
                 &TrackedIfd::new(&ifd),
                 data,
                 ByteOrder::LittleEndian,
+                DecodeLimits::new(),
                 u32::from(w),
                 u32::from(h),
                 1,
@@ -567,6 +723,7 @@ mod tests {
             &TrackedIfd::new(&ifd),
             &stored,
             ByteOrder::LittleEndian,
+            DecodeLimits::new(),
             4,
             1,
             2,
@@ -591,6 +748,7 @@ mod tests {
                 &TrackedIfd::new(&ifd),
                 &[1, 2, 3, 4],
                 ByteOrder::LittleEndian,
+                DecodeLimits::new(),
                 4,
                 1,
                 1,
@@ -617,6 +775,7 @@ mod tests {
             &TrackedIfd::new(&ifd),
             &[0u8; 2],
             ByteOrder::LittleEndian,
+            DecodeLimits::new(),
             2,
             2,
             1,
@@ -686,6 +845,7 @@ mod tests {
             &TrackedIfd::new(&ifd),
             &data,
             ByteOrder::LittleEndian,
+            DecodeLimits::new(),
             3,
             3,
             1,
@@ -701,6 +861,7 @@ mod tests {
             &TrackedIfd::new(&ifd),
             &data,
             ByteOrder::LittleEndian,
+            DecodeLimits::new(),
             3,
             3,
             1,
@@ -719,6 +880,7 @@ mod tests {
                 &TrackedIfd::new(&ifd),
                 &data,
                 ByteOrder::LittleEndian,
+                DecodeLimits::new(),
                 3,
                 3,
                 1,

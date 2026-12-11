@@ -5,16 +5,19 @@ use WellKnownNs::Exif as ExifNs;
 use gamut_exif::{ByteOrder, Exif, ExifTag, Value, as_text};
 use gamut_xmp::{WellKnownNs, XmpArray, XmpItem, XmpProperty, XmpValue};
 
-use super::table::Conv::{Comment, Date, Flash, GpsCoord, GpsTime, GpsVersion, Plain, Version};
+use super::records::record_to_xmp;
+use super::table::Conv::{
+    CodedText, Comment, Date, Flash, GpsCoord, GpsTime, GpsVersion, Plain, Record, Version,
+};
 use super::table::Row;
-use super::table::Shape::{self, LangAlt, Seq, Text};
+use super::table::Shape::{self, First, LangAlt, Seq, Text};
 
 /// The XMP value of `row`'s tag in `exif`, or `None` when it is absent or does not convert.
 pub(super) fn to_xmp(exif: &Exif, row: &Row) -> Option<XmpValue> {
     let value = exif.get_tag(row.tag)?;
     match row.conv {
         Plain(shape) => plain_to_xmp(value, shape),
-        Date(subsec) => date_to_xmp(exif, value, subsec).map(XmpValue::Simple),
+        Date(subsec, offset) => date_to_xmp(exif, value, subsec, offset).map(XmpValue::Simple),
         Version => version_to_xmp(value).map(XmpValue::Simple),
         GpsVersion => Some(XmpValue::Simple(join(&numbers(value)?, "."))),
         Flash => flash_to_xmp(value),
@@ -24,6 +27,11 @@ pub(super) fn to_xmp(exif: &Exif, row: &Row) -> Option<XmpValue> {
             .filter(|text| !text.is_empty())
             .map(|text| lang_alt(&text)),
         GpsTime => gps_time_to_xmp(exif, value).map(XmpValue::Simple),
+        Record(layout) => record_to_xmp(value, layout, exif.byte_order()),
+        // DC-010 §8.3 Text: the decoded text alone. exiv2 writes `charset=Ascii …` into it.
+        CodedText => comment_to_xmp(value, exif.byte_order())
+            .filter(|text| !text.is_empty())
+            .map(XmpValue::Simple),
     }
 }
 
@@ -37,6 +45,7 @@ fn plain_to_xmp(value: &Value, shape: Shape) -> Option<XmpValue> {
     };
     Some(match shape {
         Text => XmpValue::Simple(join(&parts, " ")),
+        First => XmpValue::Simple(parts.into_iter().next()?),
         // An empty description or copyright notice says nothing; XMP has no empty alternative.
         LangAlt => Some(join(&parts, " "))
             .filter(|text| !text.is_empty())
@@ -187,17 +196,30 @@ fn utf16_to_string(body: &[u8], order: ByteOrder) -> Option<String> {
 }
 
 /// An EXIF date (`YYYY:MM:DD HH:MM:SS`) → ISO 8601 (`YYYY-MM-DDTHH:MM:SS`), with the companion
-/// `SubSecTime*` digits appended as the fraction when they are a number.
-fn date_to_xmp(exif: &Exif, value: &Value, subsec: Option<ExifTag>) -> Option<String> {
+/// `SubSecTime*` digits appended as the fraction when they are a number, and the companion
+/// `OffsetTime*` appended as the zone designator when it reads `±hh:mm` (DC-010 Table 12 note c).
+fn date_to_xmp(exif: &Exif, value: &Value, subsec: ExifTag, offset: ExifTag) -> Option<String> {
     let [year, month, day, hour, min, sec] = scan_ints(as_text(value)?, b":: ::")?;
-    let fraction = subsec
-        .and_then(|tag| exif.get_tag(tag))
+    let fraction = exif
+        .get_tag(subsec)
         .and_then(subsec_fraction)
         .unwrap_or_default();
+    let zone = exif.get_tag(offset).and_then(zone).unwrap_or_default();
     Some(iso_date(
         [year, month, day, hour, min, sec],
-        truncate_fraction(fraction),
+        truncate_fraction(fraction) + zone,
     ))
+}
+
+/// An `OffsetTime*` value as the zone designator it names: exactly `±HH:MM` (Exif 3.0
+/// §4.6.6.6.3), the text before any NUL. The blanks of an unknown offset, or anything else, name
+/// none.
+fn zone(value: &Value) -> Option<&str> {
+    let text = as_text(value)?.split('\0').next()?;
+    let [sign, h1, h2, b':', m1, m2] = *text.as_bytes() else {
+        return None;
+    };
+    (matches!(sign, b'+' | b'-') && [h1, h2, m1, m2].iter().all(u8::is_ascii_digit)).then_some(text)
 }
 
 /// A `SubSecTime*` value as the `.digits` fraction exiv2 appends: only an ASCII value that reads
@@ -301,7 +323,7 @@ pub(super) fn parse_long(text: &str) -> Option<i64> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::test_support::{ascii, exif};
+    use super::super::test_support::{ascii, exif, row_for};
     use super::super::to_exif::flash_to_exif;
     use super::*;
 
@@ -315,6 +337,15 @@ mod tests {
             items.iter().filter_map(XmpItem::text).collect::<Vec<_>>(),
             ["8", "8", "8"]
         );
+    }
+
+    #[test]
+    fn the_first_shape_keeps_only_the_first_value() {
+        assert_eq!(
+            plain_to_xmp(&Value::Short(vec![100, 200]), First),
+            Some(XmpValue::Simple("100".into()))
+        );
+        assert_eq!(plain_to_xmp(&Value::Short(Vec::new()), First), None);
     }
 
     #[test]
@@ -467,12 +498,44 @@ mod tests {
     }
 
     #[test]
+    fn gps_text_maps_to_its_decoded_text_alone() {
+        let row = row_for(T::GpsProcessingMethod);
+        let mut source = exif();
+        let text = |source: &Exif| to_xmp(source, row);
+        source.set_tag(
+            T::GpsProcessingMethod,
+            Value::Undefined(b"ASCII\0\0\0GPS\0".to_vec()),
+        );
+        assert_eq!(text(&source), Some(XmpValue::Simple("GPS".into())));
+        source.set_tag(
+            T::GpsProcessingMethod,
+            Value::Undefined(b"UNICODE\0Z\0\xFC\0".to_vec()),
+        );
+        assert_eq!(text(&source), Some(XmpValue::Simple("Zü".into())));
+        source.set_tag(T::GpsProcessingMethod, Value::Undefined(vec![0; 8]));
+        assert_eq!(text(&source), None);
+    }
+
+    #[test]
+    fn a_record_maps_in_the_streams_byte_order() {
+        let row = row_for(T::CfaPattern);
+        let mut source = Exif::new(ByteOrder::BigEndian);
+        // 1 × 2 in big-endian; read little-endian it would be 256 × 512.
+        source.set_tag(T::CfaPattern, Value::Undefined(vec![0, 1, 0, 2, 0, 1]));
+        let Some(XmpValue::Structured(fields)) = to_xmp(&source, row) else {
+            panic!("no structure")
+        };
+        assert_eq!(fields[0].text(), Some("1"));
+        assert_eq!(fields[1].text(), Some("2"));
+    }
+
+    #[test]
     fn a_date_takes_its_subsec_digits_as_the_fraction() {
         let mut source = exif();
         source.set_tag(T::DateTimeOriginal, ascii("2020:01:02 03:04:05"));
         fn date(source: &Exif) -> Option<String> {
             let value = source.get_tag(T::DateTimeOriginal).unwrap();
-            date_to_xmp(source, value, Some(T::SubSecTimeOriginal))
+            date_to_xmp(source, value, T::SubSecTimeOriginal, T::OffsetTimeOriginal)
         }
         assert_eq!(date(&source).as_deref(), Some("2020-01-02T03:04:05"));
         source.set_tag(T::SubSecTimeOriginal, ascii("52"));
@@ -487,9 +550,59 @@ mod tests {
         source.set_tag(T::SubSecTimeOriginal, Value::Short(vec![5]));
         assert_eq!(date(&source).as_deref(), Some("2020-01-02T03:04:05"));
         assert_eq!(
-            date_to_xmp(&source, &ascii("    :  :     :  :  "), None),
+            date_to_xmp(
+                &source,
+                &ascii("    :  :     :  :  "),
+                T::SubSecTime,
+                T::OffsetTime
+            ),
             None
         );
+    }
+
+    #[test]
+    fn a_date_takes_its_offset_as_the_zone_designator() {
+        let mut source = exif();
+        source.set_tag(T::DateTime, ascii("2020:01:02 03:04:05"));
+        source.set_tag(T::SubSecTime, ascii("5"));
+        let date = |source: &Exif| {
+            let value = source.get_tag(T::DateTime).unwrap();
+            date_to_xmp(source, value, T::SubSecTime, T::OffsetTime)
+        };
+        source.set_tag(T::OffsetTime, ascii("+09:00"));
+        assert_eq!(
+            date(&source).as_deref(),
+            Some("2020-01-02T03:04:05.5+09:00")
+        );
+        source.set_tag(T::OffsetTime, ascii("-05:30\0"));
+        assert_eq!(
+            date(&source).as_deref(),
+            Some("2020-01-02T03:04:05.5-05:30")
+        );
+        // Another date's offset is not this one's.
+        source.set_tag(T::OffsetTimeOriginal, ascii("+01:00"));
+        source.exif_ifd_mut().remove(T::OffsetTime.tag_id());
+        assert_eq!(date(&source).as_deref(), Some("2020-01-02T03:04:05.5"));
+    }
+
+    #[test]
+    fn only_a_signed_hh_mm_offset_names_a_zone() {
+        assert_eq!(zone(&ascii("+00:00")), Some("+00:00"));
+        assert_eq!(zone(&ascii("-12:45\0\0")), Some("-12:45"));
+        for bad in [
+            "   :  ",
+            "",
+            "09:00",
+            "+9:00",
+            "+09:00:00",
+            "+0a:00",
+            "+09:0x",
+            "+09-00",
+            "*09:00",
+        ] {
+            assert_eq!(zone(&ascii(bad)), None, "{bad:?}");
+        }
+        assert_eq!(zone(&Value::Short(vec![9])), None);
     }
 
     #[test]

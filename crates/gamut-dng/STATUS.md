@@ -52,6 +52,7 @@ internal encode→decode round-trips guard every lossless path.
 | P24 | Ch2-4   | **Real camera conformance** (#174): the `gamut-dng-samples` corpus + `tooling/gamut-dng-real-conformance`; `Predictor`/`PlanarConfiguration` honoured, byte accounting and the preserving rewrite fixed for real files, optional camera profile | ✅ done |
 | P25 | Ch6     | **Colour projection** (#353): the camera-profile colour tags `CameraProfile` does not model — hue/sat and look tables (dims/data/encoding), `ProfileToneCurve`, `BaselineExposureOffset`, the DNG 1.6 third calibration set, `ReductionMatrix1/2/3` — as a typed read-direction `ColorProfileInfo`, plus the raw IFD's `NoiseProfile` as a typed `NoiseProfile`; a value outside the spec's domain stays in the extras | ✅ done |
 | P26 | C2PA §A.3.6, §18.5.5 | **C2PA manifest store** (#442): typed on both sides (`DngEncoder::with_c2pa` / `DecodedDng::c2pa` since #1087), entry in IFD 0 with the value last in the file, a zero-filled reservation (`with_c2pa_reserved`), both exclusion ranges reported (`encode`'s `DngEncodeReport` / `DecodedDng::c2pa_exclusions`), bytes verbatim in either byte order, Adobe-validated | ✅ done |
+| P27 | —       | **Decode limits** (#1107): `DngDecoder::with_limits(DecodeLimits)`, defaulting to the workspace's shared `DecodeLimits::new()` (each side ≤ 32768, ≤ 16384² pixels, no byte budget). The raw image, every sub-image and each tile (decoded whole) are held to the side and pixel caps and to the byte budget — counted as decoded `u16` samples, two bytes each — before any strip or tile is decoded, so a Deflate bomb its geometry admits is refused by a budget before it inflates. A raw past a limit fails `decode` (and the lossless `verify_new_raw_image_digest`) as `Unsupported`; a sub-image past one is carried as verbatim chunks, as an out-of-scope scheme is. The default narrows what decodes: a raw declaring a side past 32768 or more than 16384² pixels (a stitched panorama DNG, not a single capture) now needs widened limits, passed through `DngDecoder::with_limits` — or, for a preserving rewrite, to `DngRewrite::decode_with`, since `DngRewrite::decode` uses the defaults. A JPEG XL chunk stays bounded by its own geometry, which the limits already hold; a lossless-JPEG chunk's transient frame is still bounded by its scan's bytes (#758), not by the limits | ✅ done |
 
 ## Apple ProRAW (DNG 1.7 + JPEG XL): fully covered for decode
 
@@ -737,12 +738,16 @@ use; additions are semver-additive.
   position is interior to a payload layout the rewrite does not reproduce (the strips it sat
   between are re-packed), so there is no offset to restore it to. `PreservedSpan` reports both
   offsets, so a caller can see which happened.
-- **Sub-8-bit raws are not valid DNG 1.7.1** (known limitation, pre-existing; #1259) —
-  `RawImage` accepts `bits_per_sample` in `1..=16` and the encoder writes a 1–7-bit raw, but DNG
-  1.7.1.0's `BitsPerSample` entry supports only 8 to 32 bits/sample, so such a file is outside
-  the spec under every compression. Lossless JPEG codes a 1-bit raw in a 2-bit SOF3 frame (T.81
-  B.2.2's floor) and gamut reads it back exactly, but no Adobe-SDK check covers a sub-8-bit file.
-  Whether the encoder refuses those depths or widens them to 8 bits is #1259's decision.
+- **Writing sub-8-bit raws** (out of scope; #1259) — DNG 1.7.1.0's `BitsPerSample` entry (p. 20)
+  reads "Supported values are from 8 to 32 bits/sample", so `DngEncoder::encode` refuses a raw
+  whose `bits_per_sample` is 1–7 with a typed `Unsupported` error, under every compression, before
+  writing anything. **What this stops writing:** until #1259 the encoder wrote such a raw —
+  uncompressed (MSB-packed), or as lossless JPEG (a 1-bit raw in a 2-bit SOF3 frame, T.81 B.2.2's
+  floor) — and gamut read it back exactly, but the file was outside the spec and no Adobe-SDK
+  check covered it (Deflate already refused those depths). No sample widening is done on the
+  caller's behalf: a caller holding sub-8-bit data scales the samples and levels to 8 bits first.
+  Reading is unchanged: `RawImage::new_cfa`/`new_linear_raw` and the decoder still accept
+  `1..=16`, so the non-conformant sub-8-bit files that exist keep decoding.
 - **Floating-point samples** (`SampleFormat = 3`, fp16 JPEG XL, the float predictors
   34894/34895) — rejected with typed errors on decode; the u16 sample model would need a float
   sibling.
