@@ -87,7 +87,7 @@ list, is in its issue. "Index", "arith" and "cast" are the `indexing_slicing`,
 | `gamut-png` | #1262 | Pass | 125 | 132 | 11 | 29 | `png_decode` clean |
 | `gamut-jpeg` | #1263 | Pass | 204 | 289 | 52 | 32 | `jpeg_decode` clean |
 | `gamut-webp` | #1264 | Pass at the source level | 443 | 599 | 137 | 43 | `webp_decode` clean, `riff_chunks` clean |
-| `gamut-riff` | #1265 | Not applicable | 23 | 21 | 10 | 2 | `riff_chunks` clean |
+| `gamut-riff` | #1265 | Pass: every reader borrows payloads from the input, and no allocation is sized from a declared size | 23, now 1 (encoder-side, a constructor-held 12-byte header) | 21, now 15, all sound: bounded by the input length, a 24-bit field, or a check the encoder makes first | 10, now 7: all encoder-side, after a range check | 2, both encoder-side; decode `Vec`s grow one per chunk framed | `riff_chunks` clean (5 026 410 runs in 61 s) |
 | `gamut-jxl` | #1266 | Pass | 6 | 16 | 1 | 7 | `jxl_decode` clean |
 | `gamut-av1` | #1267 | Pass for the header layer | 611 | 780 | 109 | 51 | `av1_inspect` clean |
 | `gamut-avif` | #1268 | Pass | 23 | 39 | 9 | 4 | `avif_parse_decode` clean, `avif_clean_alpha` clean |
