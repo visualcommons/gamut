@@ -98,16 +98,41 @@ pub struct DecodedImage {
     pub chromaticities: Option<[u32; 8]>,
     /// The `eXIf` payload libpng accepted (`png_get_eXIf_1`), verbatim.
     pub exif: Option<Vec<u8>>,
+    /// The `mDCV` libpng accepted (`png_get_mDCV_fixed`), in libpng's units (see
+    /// [`OracleMasteringDisplay`]).
+    pub mastering_display: Option<OracleMasteringDisplay>,
+    /// The `cLLI` libpng accepted (`png_get_cLLI_fixed`): `[MaxCLL, MaxFALL]`, each in cd/m² ×
+    /// 10 000 — the chunk's own 0.0001 cd/m² units (PNG §11.3.2.8 Table 20).
+    pub content_light_level: Option<[u32; 2]>,
     /// The chunks of a type in [`KEPT_UNKNOWN_CHUNKS`] (`png_get_unknown_chunks`), as
-    /// `(type, payload)` in file order. libpng 1.6.43 predates all of them, so it reads them as
-    /// unknown chunks and keeps their payloads verbatim.
+    /// `(type, payload)` in file order, kept verbatim.
     pub unknown_chunks: Vec<([u8; 4], Vec<u8>)>,
 }
 
-/// The chunk types [`decode`] asks libpng to keep as unknown chunks, which this libpng does not
-/// parse itself: `cICP`, `mDCV` and `cLLI` (PNG 3rd edition §11.3.2.6–§11.3.2.8; libpng parses the
-/// last two natively only from 1.6.45) and the C2PA manifest store `caBX`.
-pub const KEPT_UNKNOWN_CHUNKS: [[u8; 4]; 4] = [*b"cICP", *b"mDCV", *b"cLLI", *b"caBX"];
+/// An `mDCV` chunk (PNG 3rd edition §11.3.2.7) in the units libpng's fixed-point API reads and
+/// writes it in (`png_get_mDCV_fixed` / `png_set_mDCV_fixed`).
+///
+/// libpng reports the chromaticities as `png_fixed_point`s, × 100 000, in `cHRM`'s white, red,
+/// green, blue order — the same shape as [`DecodedImage::chromaticities`] — although the chunk
+/// stores them × 50 000 with the white point last (Table 19): a stored code point `v` reads back
+/// as `2 * v`, and a value written is halved (rounding toward zero) into the chunk. The
+/// luminances are cd/m² × 10 000, the chunk's own 0.0001 cd/m² units.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OracleMasteringDisplay {
+    /// White, red, green, blue `x, y` pairs, each × 100 000.
+    pub chromaticities: [u32; 8],
+    /// Mastering display maximum luminance, cd/m² × 10 000.
+    pub max_luminance: u32,
+    /// Mastering display minimum luminance, cd/m² × 10 000.
+    pub min_luminance: u32,
+}
+
+/// The chunk types [`decode`] asks libpng to keep as unknown chunks, payloads verbatim: `cICP`
+/// (PNG 3rd edition §11.3.2.6), which libpng parses natively from 1.6.45 but whose getter this
+/// oracle does not read, and the C2PA manifest store `caBX`, which libpng does not know. `mDCV`
+/// and `cLLI` are not kept: libpng parses them (from 1.6.46) into
+/// [`DecodedImage::mastering_display`] and [`DecodedImage::content_light_level`].
+pub const KEPT_UNKNOWN_CHUNKS: [[u8; 4]; 2] = [*b"cICP", *b"caBX"];
 
 /// One text chunk as libpng read it back (see [`DecodedImage::texts`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -321,6 +346,41 @@ unsafe fn read_chrm(png: sys::png_structp, info: sys::png_infop) -> Option<[u32;
     (valid != 0).then(|| c.map(|v| v as u32))
 }
 
+/// The accepted `mDCV` (see [`DecodedImage::mastering_display`]).
+unsafe fn read_mdcv(png: sys::png_structp, info: sys::png_infop) -> Option<OracleMasteringDisplay> {
+    let mut c = [0 as sys::png_fixed_point; 8];
+    let (mut max, mut min) = (0u32, 0u32);
+    let [wx, wy, rx, ry, gx, gy, bx, by] = &mut c;
+    let valid = unsafe {
+        sys::png_get_mDCV_fixed(
+            png,
+            info,
+            wx,
+            wy,
+            rx,
+            ry,
+            gx,
+            gy,
+            bx,
+            by,
+            &raw mut max,
+            &raw mut min,
+        )
+    };
+    (valid != 0).then(|| OracleMasteringDisplay {
+        chromaticities: c.map(|v| v as u32),
+        max_luminance: max,
+        min_luminance: min,
+    })
+}
+
+/// The accepted `cLLI` (see [`DecodedImage::content_light_level`]).
+unsafe fn read_clli(png: sys::png_structp, info: sys::png_infop) -> Option<[u32; 2]> {
+    let (mut max_cll, mut max_fall) = (0u32, 0u32);
+    let valid = unsafe { sys::png_get_cLLI_fixed(png, info, &raw mut max_cll, &raw mut max_fall) };
+    (valid != 0).then_some([max_cll, max_fall])
+}
+
 /// The kept unknown chunks (see [`DecodedImage::unknown_chunks`]).
 unsafe fn read_unknown(png: sys::png_structp, info: sys::png_infop) -> Vec<([u8; 4], Vec<u8>)> {
     let mut chunks: sys::png_unknown_chunkp = std::ptr::null_mut();
@@ -418,6 +478,8 @@ pub fn decode(bytes: &[u8]) -> DecodedImage {
         let mut exif_len = 0u32;
         let exif = (sys::png_get_eXIf_1(png, info, &raw mut exif_len, &raw mut exif_ptr) != 0)
             .then(|| bytes_at(exif_ptr.cast(), exif_len as usize).to_vec());
+        let mastering_display = read_mdcv(png, info);
+        let content_light_level = read_clli(png, info);
         let unknown_chunks = read_unknown(png, info);
 
         let mut png = png;
@@ -440,6 +502,8 @@ pub fn decode(bytes: &[u8]) -> DecodedImage {
             gamma,
             chromaticities,
             exif,
+            mastering_display,
+            content_light_level,
             unknown_chunks,
         }
     }
@@ -506,10 +570,14 @@ pub struct EncodeOpts<'a> {
     /// iCCP profile as (name, raw ICC bytes); libpng deflates the profile itself. The name is
     /// written as Latin-1 (§11.3.2.3); a character outside it panics.
     pub icc: Option<(&'a str, &'a [u8])>,
+    /// mDCV through `png_set_mDCV_fixed`, in the units [`OracleMasteringDisplay`] describes.
+    pub mastering_display: Option<OracleMasteringDisplay>,
+    /// cLLI `[MaxCLL, MaxFALL]` through `png_set_cLLI_fixed`, each in cd/m² × 10 000.
+    pub content_light_level: Option<[u32; 2]>,
     /// Text chunks to embed.
     pub text: &'a [TextChunk<'a>],
     /// Extra raw chunks written verbatim (type, payload) right after IHDR — used for chunk types
-    /// this libpng predates (e.g. cICP). libpng frames them and computes the CRC.
+    /// this oracle has no setter for (e.g. cICP). libpng frames them and computes the CRC.
     pub extra_chunks: &'a [([u8; 4], &'a [u8])],
 }
 
@@ -700,6 +768,30 @@ pub fn encode(
         }
         if let Some(intent) = opts.srgb_intent {
             sys::png_set_sRGB(png, info, intent);
+        }
+        if let Some(OracleMasteringDisplay {
+            chromaticities: [wx, wy, rx, ry, gx, gy, bx, by],
+            max_luminance,
+            min_luminance,
+        }) = opts.mastering_display
+        {
+            sys::png_set_mDCV_fixed(
+                png,
+                info,
+                wx as sys::png_fixed_point,
+                wy as sys::png_fixed_point,
+                rx as sys::png_fixed_point,
+                ry as sys::png_fixed_point,
+                gx as sys::png_fixed_point,
+                gy as sys::png_fixed_point,
+                bx as sys::png_fixed_point,
+                by as sys::png_fixed_point,
+                max_luminance,
+                min_luminance,
+            );
+        }
+        if let Some([max_cll, max_fall]) = opts.content_light_level {
+            sys::png_set_cLLI_fixed(png, info, max_cll, max_fall);
         }
         if let Some(exif) = opts.exif {
             sys::png_set_eXIf_1(png, info, exif.len() as u32, exif.as_ptr().cast_mut());
@@ -1059,6 +1151,10 @@ mod tests {
     fn absent_chunks_read_as_none_without_a_warning() {
         let dec = decode(&with_chunks(COLOR_RGB, &[]));
         assert_eq!((dec.bkgd, dec.sbit, dec.warnings), (None, None, 0));
+        assert_eq!(
+            (dec.mastering_display, dec.content_light_level),
+            (None, None)
+        );
     }
 
     #[test]
@@ -1112,6 +1208,14 @@ mod tests {
             31_270, 32_900, 64_000, 33_000, 30_000, 60_000, 15_000, 6_000,
         ];
         let exif = [0x49, 0x49, 0x2A, 0, 8, 0, 0, 0, 0, 0];
+        // PNG §11.3.2.7 Examples 9-12 (P3 primaries, D65, 80 and 0.05 cd/m²) in libpng's units.
+        let mdcv = OracleMasteringDisplay {
+            chromaticities: [
+                31_270, 32_900, 68_000, 32_000, 26_500, 69_000, 15_000, 6_000,
+            ],
+            max_luminance: 800_000,
+            min_luminance: 500,
+        };
         let png = encode(
             &[0; 3],
             1,
@@ -1144,12 +1248,9 @@ mod tests {
                         },
                     },
                 ],
-                extra_chunks: &[
-                    (*b"cICP", &[9, 16, 0, 1]),
-                    (*b"mDCV", &[1; 24]),
-                    (*b"cLLI", &[2; 8]),
-                    (*b"caBX", b"store"),
-                ],
+                mastering_display: Some(mdcv),
+                content_light_level: Some([10_000_000, 2_500_000]),
+                extra_chunks: &[(*b"cICP", &[9, 16, 0, 1]), (*b"caBX", b"store")],
                 ..EncodeOpts::default()
             },
         );
@@ -1181,14 +1282,11 @@ mod tests {
                 ),
             ]
         );
+        assert_eq!(dec.mastering_display, Some(mdcv));
+        assert_eq!(dec.content_light_level, Some([10_000_000, 2_500_000]));
         assert_eq!(
             dec.unknown_chunks,
-            [
-                (*b"cICP", vec![9, 16, 0, 1]),
-                (*b"mDCV", vec![1; 24]),
-                (*b"cLLI", vec![2; 8]),
-                (*b"caBX", b"store".to_vec())
-            ]
+            [(*b"cICP", vec![9, 16, 0, 1]), (*b"caBX", b"store".to_vec())]
         );
     }
 
