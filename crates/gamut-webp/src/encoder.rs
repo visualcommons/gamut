@@ -927,6 +927,31 @@ mod tests {
         assert!(!segmentation(unfiltered).enabled);
     }
 
+    /// The configured knobs reach the lossy coder: with the filter off by strength, the autofilter
+    /// finds a level on blocky coarse-quality content, and sharpness lands in the header.
+    #[test]
+    fn filter_config_reaches_the_frame_header() {
+        use libwebp_oracle::fixtures::photo_like_rgba;
+
+        let rgba = photo_like_rgba(64, 48, 3);
+        let header = |enc: WebpEncoder| {
+            let mut out = Vec::new();
+            enc.encode_image(
+                ImageRef::<Rgba8>::new(&rgba, dims(64, 48)).unwrap(),
+                &mut out,
+            )
+            .expect("encode");
+            vp8_frame_header(&out).loop_filter
+        };
+        let off = WebpEncoder::lossy(10)
+            .with_sns_strength(0)
+            .with_filter_strength(0)
+            .with_filter_sharpness(5);
+        let plain = header(off.clone());
+        assert_eq!((plain.level, plain.sharpness), (0, 5));
+        assert!(header(off.with_autofilter(true)).level > 0);
+    }
+
     #[test]
     fn filter_knobs_set_the_config_and_the_last_call_wins() {
         let enc = WebpEncoder::lossy(40)

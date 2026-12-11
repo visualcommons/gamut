@@ -25,7 +25,7 @@ use super::reconstruct::{FrameBuffers, apply_loop_filter};
 
 /// Segments a frame can carry (RFC 6386 §9.3).
 const NUM_SEGMENTS: usize = 4;
-/// The largest loop-filter level (6 bits, RFC 6386 §9.6).
+/// The largest loop-filter level (6 bits, RFC 6386 §9.4).
 const MAX_LEVEL: u8 = 63;
 /// The coarse grid's step: levels `0, 8, …, 56`.
 const COARSE_STEP: usize = 8;
@@ -146,10 +146,13 @@ pub(super) fn search(
     // The per-segment charge ignores the edges segments share, so keep the combination only if
     // the whole frame measures lower; a tie keeps the derived levels, which come first.
     let total = |sse: [u64; NUM_SEGMENTS]| sse.into_iter().sum::<u64>();
-    [(start, trials[0].1), (best, trial(recon, header, frame, best))]
-        .into_iter()
-        .min_by_key(|&(_, sse)| total(sse))
-        .map_or(start, |(levels, _)| levels)
+    [
+        (start, trials[0].1),
+        (best, trial(recon, header, frame, best)),
+    ]
+    .into_iter()
+    .min_by_key(|&(_, sse)| total(sse))
+    .map_or(start, |(levels, _)| levels)
 }
 
 /// Each segment's level from the trial that measured its error lowest; on a tie the earliest
@@ -232,7 +235,13 @@ mod tests {
         let recon = FrameBuffers::new(20, 18);
         let pad = |n: usize, w: usize, h: usize, stride: usize| -> Vec<u8> {
             (0..n)
-                .map(|i| if i % stride < w && i / stride < h { 3 } else { 200 })
+                .map(|i| {
+                    if i % stride < w && i / stride < h {
+                        3
+                    } else {
+                        200
+                    }
+                })
                 .collect()
         };
         let (ys, cs) = (recon.y_stride(), recon.c_stride());
@@ -313,7 +322,8 @@ mod tests {
         ];
         let mut improved = 0;
         for (label, yuv) in &corpus {
-            for q in [10u8, 60, 110] {
+            // A fixed quantizer, and the SNS quality of about the same coarseness.
+            for (q, quality) in [(10u8, 90u8), (60, 40), (110, 10)] {
                 for (sns, strength) in [(false, 0u8), (false, 60), (true, 60), (true, 100)] {
                     let encode = |autofilter: bool| {
                         let opts = EncodeOptions {
@@ -321,7 +331,6 @@ mod tests {
                             autofilter,
                             ..EncodeOptions::default()
                         };
-                        let quality = 100 - q * 100 / 127;
                         if sns {
                             let sns = Sns {
                                 quality,
@@ -339,9 +348,10 @@ mod tests {
                     let (off, on) = (frame_sse(yuv, &plain), frame_sse(yuv, &searched));
                     assert!(on <= off, "{case}: {on} > {off}");
                     improved += usize::from(on < off);
+                    let decoded = decode_frame(&bits).expect("decode");
                     assert_eq!(
-                        decode_frame(&bits).expect("decode").to_yuv420().unwrap(),
-                        searched.to_yuv420().unwrap(),
+                        (&decoded.y, &decoded.u, &decoded.v),
+                        (&searched.y, &searched.u, &searched.v),
                         "{case}: decoder disagrees with the searched frame"
                     );
                     // Only filter levels move: the coded macroblocks are the same.

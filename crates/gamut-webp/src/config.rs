@@ -477,7 +477,8 @@ pub struct WebpConfig {
     /// starts from the derived levels and replaces them only by measuring strictly lower, so the
     /// decoded frame's YUV PSNR is never below the one without the search, at the cost of sixteen
     /// extra loop-filter passes over the frame. Only the levels change: the coded
-    /// macroblocks, and so the file size up to the segment header, stay the same.
+    /// macroblocks stay the same, so the file differs only in its loop-filter and segment
+    /// headers, by a few bytes at most.
     ///
     /// libwebp scores candidates by SSIM over each macroblock's interior edges while it codes,
     /// and its result reaches the bitstream only through the segment header; gamut measures the

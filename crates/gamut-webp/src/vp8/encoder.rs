@@ -15,7 +15,6 @@
 use gamut_color::ChromaSubsampling;
 use gamut_core::{Error, Result};
 
-use super::{analysis, autofilter};
 use super::bool_coder::BoolEncoder;
 use super::cost::bit_cost;
 use super::effort::{Bpred, EFFORT_TABLE, QuantBias};
@@ -35,6 +34,7 @@ use super::reconstruct::{
 };
 use super::tokens::{self, CoeffProbs};
 use super::transform::{fdct4x4, fwht4x4, idct4x4};
+use super::{analysis, autofilter};
 use crate::backend::Vp8Planes;
 use crate::config::Effort;
 
