@@ -57,8 +57,12 @@ container-completeness only). **Milestone (M)** is indicative sequencing, not a 
 - **M5** — Animation: `ANIM` / `ANMF` — **out of scope** (decision 2026-06-09). Multi-frame
   sequences fall outside the image-first charter and the single-image `gamut_core` traits; WebP
   animation needs no codec work (each frame is an independent keyframe) but does need a non-trait
-  multi-frame API. Rows are kept for container-completeness only: encode is not planned, decode may
-  be revisited later. See [Scope decisions](#scope-decisions--non-core-feature-paths).
+  multi-frame API. Rows are kept for container-completeness only: encode is not planned, and decode
+  is **deferred indefinitely** (decision 2026-12-11,
+  [#1211](https://github.com/visualcommons/gamut/issues/1211)) because an animation is closer to
+  video than to a still image. `WebpLayout::parse` therefore keeps refusing a file with an `ANIM` or
+  `ANMF` chunk as `Unsupported`; neither a first-frame decode nor a frame-selected decode is
+  planned. See [Scope decisions](#scope-decisions--non-core-feature-paths).
 - **M6** — ✅ **done**: Decoder hardening — the libwebp interop matrix (both directions, including
   decoding cwebp's segmentation / per-segment filter / probability-update / compressed-alpha streams)
   and a malformed / truncated / exhaustive-bit-flip robustness corpus (no panics; typed errors).
@@ -84,7 +88,7 @@ a settled charter rather than a wish-list. `gamut-riff` already recognizes every
 | Color profile | `ICCP` | **In scope** | ✅ embed | ✅ preserve | M4 | Color correctness on wide-gamut images. |
 | Metadata | `EXIF`, `XMP ` | **In scope** | ✅ embed | ✅ preserve | M4 | Cheap round-trip passthrough; preserved across decode→encode. |
 | C2PA manifest store | `C2PA` | **In scope** | ✅ embed / reserve | ✅ preserve | M4 | Provenance passthrough on the same verbatim terms; C2PA 2.4 §A.3.7 places the chunk; the reported exclusion range follows #445 and conflicts with §18.5.1 (open). Validation is out of scope — see #447. |
-| Animation | `ANIM`, `ANMF` | **Out of scope** (tracked only) | ✕ | deferred | M5 | Sequence content, against the image-first charter ("no video sequences") and the single-image `gamut_core` traits. Each `ANMF` frame is an independent keyframe — no codec work needed — but assembly requires a non-trait multi-frame API. Rows kept for container-completeness; a decode-only path may be revisited later. |
+| Animation | `ANIM`, `ANMF` | **Out of scope** (tracked only) | ✕ | deferred indefinitely ([#1211](https://github.com/visualcommons/gamut/issues/1211)) | M5 | Sequence content, against the image-first charter ("no video sequences") and the single-image `gamut_core` traits. Each `ANMF` frame is an independent keyframe — no codec work needed — but assembly requires a non-trait multi-frame API. Decode is deferred indefinitely as closer to video than to a still image (#1211): neither first-frame nor frame-selected decode is planned, and a file with `ANIM`/`ANMF` is refused as `Unsupported`. Rows kept for container-completeness. |
 
 Markers: ✅ shipped · ✕ not planned · *deferred* = possible later, no commitment now.
 
