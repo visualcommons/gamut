@@ -316,14 +316,14 @@ exclude_re = [
     '^crates/gamut-webp/src/vp8/encoder\.rs:\d+:\d+: .* in block_sad$',
     #   select_luma_mode / select_chroma_mode — lowest-SAD whole-block mode pickers (any mode is legal);
     '^crates/gamut-webp/src/vp8/encoder\.rs:\d+:\d+: .* in select_luma_mode$',
-    '^crates/gamut-webp/src/vp8/encoder\.rs:354:5: replace select_luma_mode -> usize with .*$',
+    '^crates/gamut-webp/src/vp8/encoder\.rs:367:5: replace select_luma_mode -> usize with .*$',
     '^crates/gamut-webp/src/vp8/encoder\.rs:\d+:\d+: .* in select_chroma_mode$',
-    '^crates/gamut-webp/src/vp8/encoder\.rs:380:5: replace select_chroma_mode -> usize with .*$',
+    '^crates/gamut-webp/src/vp8/encoder\.rs:393:5: replace select_chroma_mode -> usize with .*$',
     #   encode_bpred_luma — the submode tie-break (`sad < best`) and the running prediction-cost
     #   accumulator (`total_sad +=`, used only for the B_PRED-vs-whole-block decision); both pick
     #   among valid encodings. (The residual subtraction `-` IS pinned by `encode_bpred_luma_pins_residual`.)
-    '^crates/gamut-webp/src/vp8/encoder\.rs:503:20: replace < with <= in encode_bpred_luma$',
-    '^crates/gamut-webp/src/vp8/encoder\.rs:509:19: replace \+= with \*= in encode_bpred_luma$',
+    '^crates/gamut-webp/src/vp8/encoder\.rs:516:20: replace < with <= in encode_bpred_luma$',
+    '^crates/gamut-webp/src/vp8/encoder\.rs:522:19: replace \+= with \*= in encode_bpred_luma$',
     #   (Line anchors on `SEGMENT_QUANT_DELTAS`' two signs and on `encode_frame_filtered`'s segment
     #   assignment, segment-map index and B_PRED threshold had drifted off their lines and matched
     #   nothing. #1054 re-surveyed those operators where they now stand — the deltas, the `/ 64`
@@ -705,7 +705,7 @@ exclude_re = [
     # (`walk_block`'s other `<`, the `eob < 16` end-of-block test, is not a sign test and stays in
     # the survey; the path-and-name anchor this replaced reached it too.)
     '^crates/gamut-webp/src/vp8/tokens\.rs:611:39: replace < with <= in walk_block$',
-    '^crates/gamut-webp/src/vp8/quant\.rs:161:14: replace < with <= in quantize_biased$',
+    '^crates/gamut-webp/src/vp8/quant\.rs:191:14: replace < with <= in quantize_biased$',
     # gamut-webp VP8L colour-transform block size (encoder.rs `encode_spatial`) — the transform
     # header stores `size_bits - 2` (RFC 9649 §4.4). Every plan in the ladder emits the colour
     # transform at `DEFAULT_TRANSFORM_BITS` (4), where `4 - 2` and `4 / 2` are both 2, so no input
