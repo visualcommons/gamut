@@ -88,7 +88,7 @@ list, is in its issue. "Index", "arith" and "cast" are the `indexing_slicing`,
 | `gamut-jpeg` | #1263 | Pass | 204 | 289 | 52 | 32 | `jpeg_decode` clean |
 | `gamut-webp` | #1264 | Pass at the source level | 443 | 599 | 137 | 43 | `webp_decode` clean, `riff_chunks` clean |
 | `gamut-riff` | #1265 | Not applicable | 23 | 21 | 10 | 2 | `riff_chunks` clean |
-| `gamut-jxl` | #1266 | Pass | 6 | 16 | 1 | 7 | `jxl_decode` clean |
+| `gamut-jxl` | #1266 | Pass: an added backend's probed header is now checked before any backend sizes a buffer | 5, Pass: the box walk splits instead of slicing; the four left cite their invariant at the site | 16, Pass: decode sites are constant-bounded (channels ≤ 4) or under the `PIXEL_LIMIT` refusal; the rest encode-only | 2, Pass: both encode-only | 7, Fail in jxl-rs only (#1288: 0.4.3 reserves a TOC-declared 1 GiB section from 12 bytes); gamut-jxl's own are bounded by the limits and sized only after the frame header | `jxl_decode` clean, now through the backend dispatch and the 16-bit path; its one slow unit is #1288 |
 | `gamut-av1` | #1267 | Pass for the header layer | 611 | 780 | 109 | 51 | `av1_inspect` clean |
 | `gamut-avif` | #1268 | Pass | 23 | 39 | 9 | 4 | `avif_parse_decode` clean, `avif_clean_alpha` clean |
 | `gamut-heif` | #1269 | Pass, with its own type | 32 | 84 | 17 | 3 | `heif_decode_limits` clean |
