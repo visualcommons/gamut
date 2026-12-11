@@ -1117,8 +1117,22 @@ fn t8_the_abi_adapter_sizes_planes_as_the_reference_decoder_does() {
             .with_backend(AbiHevcDecoder::new(De265Abi))
             .decode_planar(heic)
             .expect("planar decode through the codec-abi adapter");
+        // The samples only: the adapter also carries the colour its backend reports
+        // (`DecodedFrame::colour`), which the direct path has no descriptor to report.
+        let samples = |frame: &DecodedFrame| {
+            (
+                frame.width(),
+                frame.height(),
+                frame.bit_depth(),
+                frame.chroma(),
+                frame.y().to_vec(),
+                frame.cb().to_vec(),
+                frame.cr().to_vec(),
+            )
+        };
         assert_eq!(
-            via_abi, direct,
+            samples(&via_abi),
+            samples(&direct),
             "codec-abi decode differs from direct decode"
         );
         eprintln!(

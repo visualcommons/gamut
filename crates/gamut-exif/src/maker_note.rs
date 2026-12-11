@@ -5,12 +5,14 @@ pub mod canon;
 pub mod fujifilm;
 pub mod leica;
 pub mod nikon;
+pub mod olympus;
 pub mod sony;
 
+use gamut_core::ErrorKind;
 use gamut_ifd::{AuditFinding, ByteOrder, Ifd, IfdReader, RawIfd, ReadAt, Rebased, Value, Variant};
 
 use crate::error::Result;
-use crate::value::as_text;
+use crate::value::{Rational, SRational, as_text};
 
 /// The bytes a one-entry IFD occupies before its next-IFD pointer: a 2-byte entry count plus one
 /// 12-byte entry. A note shorter than its header plus this holds no IFD to decode.
@@ -39,6 +41,10 @@ const ONE_ENTRY_IFD: usize = 14;
 ///   (issue #976).
 /// - **Nikon** — [`NikonMakerNote`](nikon::NikonMakerNote), through [`MakerNote::nikon`]
 ///   (issue #979), for all three Nikon dialects; the enciphered records stay opaque.
+/// - **Olympus / OM System** — [`OlympusMakerNote`](olympus::OlympusMakerNote), through
+///   [`MakerNote::olympus`] (issue #982), for all three Olympus dialects, the subdirectories of
+///   an [`Olympus2`](MakerNoteDialect::Olympus2) or [`OmSystem`](MakerNoteDialect::OmSystem) note
+///   included.
 ///
 /// Every other vendor's tags stay undecoded; their views are the remainder of issue #418 and can
 /// be added without breaking this API (every MakerNote enum and the layout struct are
@@ -302,6 +308,102 @@ pub(crate) fn decode_lenient<S: ReadAt>(
         })
         .collect();
     Ok((ifd, unreadable))
+}
+
+/// Reads and leniently decodes the vendor subdirectory at `at`, in `reader`'s offset space, with
+/// the tags of its unreadable entries: the read-then-decode tail every view that follows a
+/// subdirectory pointer shares. `Ok(None)` when the directory is not in the source.
+///
+/// # Errors
+///
+/// [`ExifError::Core`](crate::ExifError::Core) only when the source fails (an I/O-kind error).
+pub(crate) fn read_subdirectory_at<S: ReadAt>(
+    reader: &mut IfdReader<S>,
+    at: u64,
+) -> Result<Option<(Ifd, Vec<u16>)>> {
+    let raw = match reader.read_ifd(at) {
+        Ok(raw) => raw,
+        Err(error) if error.kind() == ErrorKind::InvalidInput => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    decode_lenient(reader, &raw).map(Some)
+}
+
+/// `tag` of `ifd` as a whole `UNDEFINED` value, or `None` if absent or of another type.
+pub(crate) fn undefined(ifd: &Ifd, tag: u16) -> Option<&[u8]> {
+    match ifd.get(tag)? {
+        Value::Undefined(values) => Some(values),
+        _ => None,
+    }
+}
+
+/// `tag` of `ifd` as a whole `BYTE` array, or `None` if absent or of another type.
+pub(crate) fn bytes(ifd: &Ifd, tag: u16) -> Option<&[u8]> {
+    match ifd.get(tag)? {
+        Value::Byte(values) => Some(values),
+        _ => None,
+    }
+}
+
+/// `tag` of `ifd` as a single `BYTE`, or `None` if absent, of another type, or not one value.
+pub(crate) fn byte(ifd: &Ifd, tag: u16) -> Option<u8> {
+    single(bytes(ifd, tag)?)
+}
+
+/// `tag` of `ifd` as a whole `SHORT` array, or `None` if absent or of another type.
+pub(crate) fn shorts(ifd: &Ifd, tag: u16) -> Option<&[u16]> {
+    match ifd.get(tag)? {
+        Value::Short(values) => Some(values),
+        _ => None,
+    }
+}
+
+/// `tag` of `ifd` as a single `SHORT`, or `None` if absent, of another type, or not one value.
+pub(crate) fn short(ifd: &Ifd, tag: u16) -> Option<u16> {
+    single(shorts(ifd, tag)?)
+}
+
+/// `tag` of `ifd` as a whole `SSHORT` array, or `None` if absent or of another type.
+pub(crate) fn sshorts(ifd: &Ifd, tag: u16) -> Option<&[i16]> {
+    match ifd.get(tag)? {
+        Value::SShort(values) => Some(values),
+        _ => None,
+    }
+}
+
+/// `tag` of `ifd` as a single `SSHORT`, or `None` if absent, of another type, or not one value.
+pub(crate) fn sshort(ifd: &Ifd, tag: u16) -> Option<i16> {
+    single(sshorts(ifd, tag)?)
+}
+
+/// `tag` of `ifd` as a whole `LONG` array, or `None` if absent or of another type.
+pub(crate) fn longs(ifd: &Ifd, tag: u16) -> Option<&[u32]> {
+    match ifd.get(tag)? {
+        Value::Long(values) => Some(values),
+        _ => None,
+    }
+}
+
+/// `tag` of `ifd` as a whole `RATIONAL` array, or `None` if absent or of another type.
+pub(crate) fn rationals(ifd: &Ifd, tag: u16) -> Option<&[(u32, u32)]> {
+    match ifd.get(tag)? {
+        Value::Rational(values) => Some(values),
+        _ => None,
+    }
+}
+
+/// `tag` of `ifd` as a single `RATIONAL`, or `None` if absent, of another type, or not one value.
+pub(crate) fn rational(ifd: &Ifd, tag: u16) -> Option<Rational> {
+    single(rationals(ifd, tag)?).map(Rational::from)
+}
+
+/// `tag` of `ifd` as a single `SRATIONAL`, or `None` if absent, of another type, or not one
+/// value.
+pub(crate) fn srational(ifd: &Ifd, tag: u16) -> Option<SRational> {
+    match ifd.get(tag)? {
+        Value::SRational(values) => single(values).map(SRational::from),
+        _ => None,
+    }
 }
 
 /// The one element of `values`, or `None` for an empty or multi-valued field. Shared by the

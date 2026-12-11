@@ -46,8 +46,8 @@ fn config() -> Config {
 /// would say nothing at all.
 ///
 /// Parameters are drawn only from each constructor's accepted range — the rejected ranges are
-/// already pinned by the `*_rejects_invalid_*` unit tests in `operators.rs`, and a law about
-/// curve *shape* has nothing to say about a curve that was never built.
+/// already pinned by the `*_rejects_invalid_*` unit tests in `operators/{simple,hable,drago}.rs`,
+/// and a law about curve *shape* has nothing to say about a curve that was never built.
 ///
 /// `Drago` is absent deliberately: it promises monotonicity only on `[0, world_max]`, and
 /// only for some parameters within that, so it needs inputs tied to its own parameter and
