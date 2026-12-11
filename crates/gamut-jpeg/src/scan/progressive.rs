@@ -6,7 +6,7 @@
 use gamut_core::{Error, Result};
 
 use super::reader::{BitReader, decode_coded, decode_symbol};
-use super::{Plane, write_block};
+use super::{Plane, buffer_len, write_block};
 use crate::huffman::DecTable;
 use crate::syntax::{Frame, ScanHeader, Tables};
 use crate::zigzag::ZIGZAG;
@@ -39,18 +39,23 @@ pub struct ProgComp {
 impl ProgComp {
     /// Allocates an all-zero coefficient buffer for a component with the given sampling factors and
     /// block-grid dimensions.
-    #[must_use]
-    pub fn new(h: u8, v: u8, bw: usize, bh: usize) -> Self {
-        Self {
+    ///
+    /// # Errors
+    ///
+    /// An [`ErrorKind::Unsupported`](gamut_core::ErrorKind::Unsupported) error when the grid's
+    /// coefficients do not fit this target's address space ([`buffer_len`]); every block offset
+    /// [`Self::block_mut`] and [`Self::into_plane`] form afterwards is below that checked length.
+    pub fn new(h: u8, v: u8, bw: usize, bh: usize) -> Result<Self> {
+        Ok(Self {
             h,
             v,
             bw,
             bh,
-            coeffs: vec![0i32; bw * bh * 64],
+            coeffs: vec![0i32; buffer_len::<i32>(&[bw, bh, 64])?],
             quant: [0u16; 64],
             quant_bound: false,
             coded_al: [None; 64],
-        }
+        })
     }
 
     /// Whether the component's DC first pass has been delivered (§G.1.1.1.1 requires it before any
@@ -68,12 +73,18 @@ impl ProgComp {
 
     /// Dequantizes (§A.3.4), inverse-transforms (§A.3.3) and level-shifts (§A.3.1) every block into
     /// a reconstructed sample [`Plane`] — the once-only progressive reconstruction at EOI.
-    #[must_use]
-    pub fn into_plane(self) -> Plane {
-        let stride = self.bw * 8;
+    ///
+    /// The plane holds one sample per coefficient (`bw · 8` wide, `bh · 8` tall), so it is sized
+    /// by the coefficient count [`Self::new`] already checked rather than by a second product.
+    ///
+    /// # Errors
+    ///
+    /// None in practice: the plane is allocated whole, so the block writer never has to grow it.
+    /// The [`Result`] is the shared block writer's.
+    pub fn into_plane(self) -> Result<Plane> {
         let mut plane = Plane {
-            data: vec![0u8; stride * self.bh * 8],
-            stride,
+            data: vec![0u8; self.coeffs.len()],
+            stride: self.bw * 8,
             h: self.h,
             v: self.v,
         };
@@ -84,10 +95,10 @@ impl ProgComp {
                 for (i, cell) in zz.iter_mut().enumerate() {
                     *cell = self.coeffs[off + i].wrapping_mul(i32::from(self.quant[i]));
                 }
-                write_block(&mut zz, &mut plane, bx, by);
+                write_block(&mut zz, &mut plane, bx, by)?;
             }
         }
-        plane
+        Ok(plane)
     }
 }
 

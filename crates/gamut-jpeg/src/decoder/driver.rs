@@ -63,7 +63,7 @@ impl JpegDecoder {
                             "JPEG: progressive frame with deferred height (Y=0/DNL) not supported",
                         ));
                     }
-                    prog = build_prog_comps(&f);
+                    prog = build_prog_comps(&f)?;
                     progressive = true;
                     frame = Some(f);
                     pos = next;
@@ -177,7 +177,10 @@ impl JpegDecoder {
 /// Allocates one progressive coefficient accumulator per frame component, sized to the component's
 /// own block grid `ceil(comp_w/8) × ceil(comp_h/8)` (§A.2.2). The height is known (Y ≠ 0 is enforced
 /// for progressive frames), so the grid is fixed before the first scan.
-fn build_prog_comps(frame: &Frame) -> Vec<ProgComp> {
+///
+/// The grids are reserved from the header alone, before any scan data: what bounds them is the
+/// frame-level limit check that precedes this call, and [`ProgComp::new`]'s checked length.
+fn build_prog_comps(frame: &Frame) -> Result<Vec<ProgComp>> {
     let hmax = usize::from(frame.hmax());
     let vmax = usize::from(frame.vmax());
     let x = usize::from(frame.x);
@@ -213,7 +216,10 @@ fn assemble_progressive(
             ));
         }
     }
-    let planes = comps.into_iter().map(|c| Some(c.into_plane())).collect();
+    let planes = comps
+        .into_iter()
+        .map(|c| c.into_plane().map(Some))
+        .collect::<Result<_>>()?;
     assemble(Some(frame), planes, color)
 }
 

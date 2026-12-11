@@ -30,8 +30,7 @@ mod progressive;
 mod reader;
 mod sequential;
 
-#[cfg(doc)]
-use gamut_core::Error;
+use gamut_core::{Error, Result};
 use gamut_dsp::jpeg::inverse_dct8x8_int;
 
 pub use self::progressive::{ProgComp, decode_progressive_scan};
@@ -55,10 +54,42 @@ impl Plane {
     /// Grows the backing store so at least `rows` pixel rows exist (zero-filled). Written as a
     /// resize to `max(len, want)` — never a shrink — so there is no "already big enough" comparison
     /// whose boundary would be unobservable (a same-length resize is a no-op).
-    fn ensure_rows(&mut self, rows: usize) {
-        let want = rows * self.stride;
+    ///
+    /// The length is [`buffer_len`]'s checked product, so every index the block writers then form
+    /// below `want` is in range by construction.
+    fn ensure_rows(&mut self, rows: usize) -> Result<()> {
+        let want = buffer_len::<u8>(&[rows, self.stride])?;
         self.data.resize(self.data.len().max(want), 0);
+        Ok(())
     }
+}
+
+/// The element count of a buffer of `T` sized as the product of `factors` — a block grid's
+/// width, height and cells per block — or an [`ErrorKind::Unsupported`](gamut_core::ErrorKind::Unsupported)
+/// error when that product overflows `usize` or its bytes exceed `isize::MAX`, the most a `Vec`
+/// can hold (asking it for more panics).
+///
+/// Neither happens on a 64-bit target: a frame's sides are 16-bit (T.81 Table B.2) and its
+/// sampling factors at most 4, so the largest grid is about 2^38 bytes. On a 32-bit target it is
+/// reachable by a frame the caller's [`DecodeLimits`](gamut_core::DecodeLimits) were widened to
+/// admit: the frame-level check bounds `X · Y · Nf`, which a 65535 × 65535 grey frame passes, but
+/// its block-padded plane is 65536² = 2^32 samples, and the unchecked product wrapped to `0`, so
+/// the plane never grew and the first block write indexed past it. (The default limits keep every
+/// grid under 2^30 bytes.)
+pub(crate) fn buffer_len<T>(factors: &[usize]) -> Result<usize> {
+    factors
+        .iter()
+        .try_fold(1usize, |len, &factor| len.checked_mul(factor))
+        .filter(|&len| {
+            len.checked_mul(size_of::<T>())
+                .is_some_and(|bytes| bytes <= isize::MAX.unsigned_abs())
+        })
+        .ok_or_else(|| {
+            Error::unsupported(
+                env!("CARGO_PKG_NAME"),
+                "JPEG: image exceeds the memory this target can address",
+            )
+        })
 }
 
 /// Level-shifts (+128) and clamps one reconstructed sample to `0..=255` (§A.3.1). The saturating
@@ -76,9 +107,9 @@ fn level_shift(s: i32) -> u8 {
 /// sample to `0..=255`, and writes the 8×8 result into `plane` at block position `(bx, by)`
 /// (§A.3.1). The single reconstruction tail shared by the sequential (`Ctx::decode_block`) and
 /// progressive ([`ProgComp::into_plane`]) paths, so both produce byte-identical samples.
-fn write_block(zz: &mut [i32; 64], plane: &mut Plane, bx: usize, by: usize) {
+fn write_block(zz: &mut [i32; 64], plane: &mut Plane, bx: usize, by: usize) -> Result<()> {
     inverse_dct8x8_int(zz);
-    plane.ensure_rows((by + 1) * 8);
+    plane.ensure_rows((by + 1) * 8)?;
     let stride = plane.stride;
     for (row, samples) in zz.as_chunks::<8>().0.iter().enumerate() {
         let dst = (by * 8 + row) * stride + bx * 8;
@@ -86,16 +117,66 @@ fn write_block(zz: &mut [i32; 64], plane: &mut Plane, bx: usize, by: usize) {
             *out = level_shift(s);
         }
     }
+    Ok(())
 }
 
 /// Writes the flat 8×8 block whose every level-shifted sample is `s` into `plane` at block
 /// position `(bx, by)` — what [`write_block`] writes for a DC-only block, without the transform.
-fn write_flat(s: i32, plane: &mut Plane, bx: usize, by: usize) {
-    plane.ensure_rows((by + 1) * 8);
+fn write_flat(s: i32, plane: &mut Plane, bx: usize, by: usize) -> Result<()> {
+    plane.ensure_rows((by + 1) * 8)?;
     let stride = plane.stride;
     let value = level_shift(s);
     for row in 0..8 {
         let dst = (by * 8 + row) * stride + bx * 8;
         plane.data[dst..dst + 8].fill(value);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use gamut_core::ErrorKind;
+
+    use super::*;
+
+    #[test]
+    fn buffer_len_is_the_product_of_its_factors() {
+        assert_eq!(buffer_len::<u8>(&[3, 5, 64]).unwrap(), 960);
+        assert_eq!(buffer_len::<i32>(&[3, 5, 64]).unwrap(), 960);
+        assert_eq!(buffer_len::<u8>(&[]).unwrap(), 1);
+    }
+
+    #[test]
+    fn buffer_len_admits_exactly_isize_max_bytes() {
+        // The edge a `Vec` itself draws: `isize::MAX` bytes is allowed, one more is not.
+        let max = isize::MAX.unsigned_abs();
+        assert_eq!(buffer_len::<u8>(&[max]).unwrap(), max);
+        let err = buffer_len::<u8>(&[max + 1]).unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::Unsupported, "{err:?}");
+        // Counted in bytes, not elements: a quarter of the range of `i32`s is already too many.
+        assert!(buffer_len::<i32>(&[max / 4]).is_ok());
+        assert!(buffer_len::<i32>(&[max / 4 + 1]).is_err());
+    }
+
+    #[test]
+    fn buffer_len_refuses_a_product_that_overflows_usize() {
+        // The wrap this guards against: on a 32-bit target 2^16 · 2^16 is `0`; here the product
+        // of the two factors wraps to `usize::MAX - 1`, which the byte bound alone would refuse,
+        // so the factors are chosen to wrap to a small value instead.
+        let half = (usize::MAX >> 1) + 1;
+        let err = buffer_len::<u8>(&[half, 2]).unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::Unsupported, "{err:?}");
+    }
+
+    #[test]
+    fn ensure_rows_refuses_a_plane_whose_size_overflows() {
+        let mut plane = Plane {
+            data: Vec::new(),
+            stride: usize::MAX / 2,
+            h: 1,
+            v: 1,
+        };
+        assert!(plane.ensure_rows(3).is_err());
+        assert!(plane.data.is_empty());
     }
 }
