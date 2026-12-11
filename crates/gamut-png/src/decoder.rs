@@ -393,9 +393,12 @@ impl PngDecoder {
         // No allocation can exceed `isize::MAX` bytes, so an image whose sample buffer or filtered
         // stream would is one this target cannot hold, whatever the caller's budget: refused here,
         // before a backend sizes its output buffer from it (`AbiZlibInflater`), rather than left to
-        // that allocation's capacity-overflow panic. On a 64-bit target only widened dimension
-        // limits reach it; on a 32-bit one the default pixel cap already does (16384² RGBA16 is
-        // 2³¹ bytes).
+        // that allocation's capacity-overflow panic. The sample operand below is decisive only on
+        // a 32-bit target: at depth ≥ 8 the stream (one filter byte more per row) is never shorter
+        // than the samples, so the stream bound refuses the same header, and below depth 8 only
+        // greyscale and indexed (one channel) are legal, whose (2³¹−1)² unpacked bytes stay under
+        // 2⁶² — so on 64-bit no IHDR reaches it. On 32-bit a sub-byte image unpacks up to eight
+        // times its stream: 65536 × 32768 1-bit greyscale is 2³¹ sample bytes in a ~2²⁸-byte stream.
         if native_bytes > self.limits.max_image_bytes() || isize::try_from(native_bytes).is_err() {
             return Err(too_large());
         }
@@ -1106,7 +1109,6 @@ pub(crate) mod tests {
 
     /// A decoder whose dimension limits admit every IHDR, so only the address-space bound in
     /// `check_limits` can refuse a header.
-    #[cfg(target_pointer_width = "64")]
     fn unlimited() -> PngDecoder {
         PngDecoder::new().with_limits(
             DecodeLimits::new()
@@ -1116,7 +1118,6 @@ pub(crate) mod tests {
         )
     }
 
-    #[cfg(target_pointer_width = "64")]
     fn header(width: u32, height: u32, bit_depth: u8, color: ColorType) -> Ihdr {
         Ihdr {
             width,
@@ -1127,7 +1128,6 @@ pub(crate) mod tests {
         }
     }
 
-    #[cfg(target_pointer_width = "64")]
     fn refused_as_too_large(result: Result<usize>) {
         let error = result.expect_err("past isize::MAX");
         assert_eq!(error.kind(), gamut_core::ErrorKind::Unsupported);
@@ -1137,12 +1137,14 @@ pub(crate) mod tests {
         );
     }
 
-    /// `check_limits`: a sample buffer past `isize::MAX` bytes is refused even with no byte budget.
-    /// 2³¹−1 × 2³¹−1 RGB8 is 3·(2³¹−1)² ≈ 1.38·10¹⁹ bytes: it fits a `usize`, so the checked
+    /// `check_limits`: a header past `isize::MAX` bytes is refused even with no byte budget.
+    /// 2³¹−1 × 2³¹−1 RGB8 is 3·(2³¹−1)² ≈ 1.38·10¹⁹ sample bytes: it fits a `usize`, so the checked
     /// product alone let it through, and a pushed backend then panicked sizing its buffer from it.
+    /// On 64-bit it is the *stream* bound that refuses it (its stream is longer still), as it does
+    /// every depth-≥8 header; the sample bound's own case is the 32-bit test below.
     #[test]
     #[cfg(target_pointer_width = "64")]
-    fn check_limits_refuses_samples_past_isize_max() {
+    fn check_limits_refuses_a_header_past_isize_max() {
         let side = (1 << 31) - 1;
         refused_as_too_large(unlimited().check_limits(&header(
             side,
@@ -1150,6 +1152,20 @@ pub(crate) mod tests {
             8,
             ColorType::Truecolor,
         )));
+    }
+
+    /// `check_limits`: the sample bound is decisive where it can be — on a 32-bit target, where a
+    /// sub-byte image unpacks to more bytes than its stream. 65536 × 32768 1-bit greyscale has
+    /// 2³¹ unpacked sample bytes, one past `isize::MAX`, but a 32768 · 8193-byte stream that fits.
+    #[test]
+    #[cfg(target_pointer_width = "32")]
+    fn check_limits_refuses_samples_past_isize_max_whose_stream_fits() {
+        let header = header(1 << 16, 1 << 15, 1, ColorType::Grayscale);
+        assert!(
+            adam7::expected_stream_len(&header)
+                .is_some_and(|stream| isize::try_from(stream).is_ok())
+        );
+        refused_as_too_large(unlimited().check_limits(&header));
     }
 
     /// `check_limits`: the filtered stream is bounded on its own. 536870913 × 2147483644 RGBA16
