@@ -15,7 +15,8 @@
 //! as well: it walks the `APPn` segments (Exif, XMP, ICC chunk reassembly, Adobe) without decoding a
 //! scan, which `decode_image` does not surface.
 //!
-//! The crate's two other untrusted-input entry points are driven on the same bytes (#1263):
+//! The crate's other untrusted-input entry points are driven on the same bytes (#1263):
+//! [`JpegDecoder::info`], the walk to the frame header that the decode itself does not take;
 //! [`JpegDecoder::decode_srgb`], whenever the stream carries an `ICC_PROFILE`, so the profile's
 //! parse and the colour transform over the decoded raster are searched together; and
 //! [`gamut_jpeg::lossless::decode`], the T.81 lossless (SOF3) reader gamut-dng's `Compression = 7`
@@ -45,6 +46,7 @@ fuzz_target!(|data: &[u8]| {
                 .with_max_image_bytes(MAX_IMAGE_BYTES),
         )
         .with_convert_policy(ConvertPolicy::permissive());
+    let _ = decoder.info(data);
     let icc = decoder.metadata(data).ok().and_then(|meta| meta.icc);
     let _ = DecodeImage::<Rgb8>::decode_image(&decoder, data);
     if icc.is_some() {

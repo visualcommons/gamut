@@ -85,7 +85,7 @@ list, is in its issue. "Index", "arith" and "cast" are the `indexing_slicing`,
 | Crate | Issue | Limits (item 1) | Index | Arith | Cast | Alloc sites | Fuzz targets (60 s smoke) |
 |---|---|---|---|---|---|---|---|
 | `gamut-png` | #1262 | Pass | 125 | 132 | 11 | 29 | `png_decode` clean |
-| `gamut-jpeg` | #1263 | Pass | 204 | 289 | 52 | 32 | `jpeg_decode` clean |
+| `gamut-jpeg` | #1263 | Pass: see [its verdicts](#gamut-jpeg-1263) | Pass (204) | Pass (289) | Pass (52) | Pass (32) | `jpeg_decode` (now with `info`, `decode_srgb` and `lossless::decode`) clean, 149 902 runs in 61 s |
 | `gamut-webp` | #1264 | Pass at the source level | 443 | 599 | 137 | 43 | `webp_decode` clean, `riff_chunks` clean |
 | `gamut-riff` | #1265 | Not applicable | 23 | 21 | 10 | 2 | `riff_chunks` clean |
 | `gamut-jxl` | #1266 | Pass | 6 | 16 | 1 | 7 | `jxl_decode` clean |
@@ -119,6 +119,63 @@ list, is in its issue. "Index", "arith" and "cast" are the `indexing_slicing`,
   page now grows as its strips and tiles decompress, and the header is checked against the limits
   first.
 - `gamut-dng`: no caller-set limits, tracked by #1107.
+- `gamut-jpeg`: `lossless::decode` indexed its four Huffman table slots with an SOS `Td` nibble of
+  up to 15 and panicked. The `jpeg_decode` target found it in its first minute once it drove the
+  lossless reader. That is fixed: Table B.3 bounds `Td` to 0..=3, and the scan header now refuses
+  a wider one. Its block grids were sized by unchecked products, which wrap on a 32-bit target
+  once the limits are widened to admit a 65535 × 65535 frame; that is fixed too. Separately, a
+  progressive frame's 896 permitted scans each walk the whole block grid, a CPU amplification no
+  item covers; #1286 tracks a scan limit.
+
+### `gamut-jpeg` (#1263)
+
+The verdicts behind the row, at the head that closes #1263; the counts in the row's parentheses
+are still the `master@a0727765` survey's, each site now settled. The entry points are
+`JpegDecoder::{info, metadata, decode_srgb}`, `DecodeImage` (sequential and progressive DCT, and
+the pushed-backend path) and `lossless::decode`.
+
+1. **Limits.** `JpegDecoder` checks `X`, `Y` and `X · Y · Nf` against its `DecodeLimits`
+   (`decoder/mod.rs`, `check_limits`, all `checked_mul`) at the SOF, before any frame-sized
+   buffer exists. A DNL-deferred height is bounded per scan by an MCU-row ceiling derived from the
+   same limits, and checked again when the DNL arrives. The backend path checks the parsed header
+   before a backend runs and the returned raster after it. `info` and `metadata` allocate nothing
+   frame-sized: `metadata`'s payloads are copies of the input's own segments, and the ICC chunk
+   table holds at most 255 entries. `lossless::decode` takes no limits because its output is
+   bounded by its input: the samples are reserved only once the scan is shown to hold at least one
+   bit per sample, so the output is at most 16 bytes per input byte.
+2. **No panics.** No `unwrap`, `expect`, `panic!` or `unreachable!` in library code. The
+   decode-path index sites fall into four classes, each proven in range by a prior check: table
+   destinations (`Tq`, `Th`, `Td`, `Ta` ≤ 3, checked when the DQT, DHT, SOF and SOS are parsed,
+   the lossless `Td` included since #1263); frame-component indices (resolved from the SOS by
+   `position`); zig-zag positions (the AC index is checked against 63, or against `Se` ≤ 63, before
+   it is used); and plane and coefficient offsets, which lie below a buffer sized by the checked
+   product of the same grid. The `assert!`s in `backend.rs` are a `const` block evaluated at build
+   time. Huffman decoding resolves a code through `get` or a table whose code space the DHT
+   parser has already proven is not overfull.
+3. **No unbounded allocation.** Of the 32 reservation sites, 12 are the encoder's. Of the decode
+   path's 20, 14 are bounded by a constant: four or fewer components, scan components or tables,
+   255 frame components or ICC chunks, or one row's scratch of at most 65535 samples. Five are
+   bounded by item 1's limits: the sequential planes, which grow only as blocks decode, the
+   progressive grids and the planes they reconstruct into, the presented raster, and a pushed
+   backend's raster. The last one is the lossless samples, bounded by the scan's length. The
+   progressive coefficient grid (4 bytes per sample) is reserved at the
+   SOF2 from the header, so the limits bound it but the data does not. That is inherent: a scan
+   that runs out of data before its marker is padded with `1` bits, the libjpeg convention for
+   truncated files that the crate keeps, so there is no smaller grid the data could be said to
+   deliver.
+4. **Checked arithmetic.** Every product of declared sizes is either `checked_mul` (the limit check;
+   `buffer_len`, which sizes every grid since #1263 and refuses more than `isize::MAX` bytes) or a
+   product of 16-bit sides and sampling factors of at most 4, which cannot overflow a 64-bit
+   `usize`. The narrowing casts in the decode path are of values already below their target type:
+   shifted bit-reader words, bytes in `0..=255` after clamping, and the lossless reconstruction's
+   deliberate wrap modulo 2^16, which T.81 §H.1.2.1 specifies ("the difference is decoded and
+   added, modulo 2^16, to the prediction").
+5. **`unsafe`.** `#![deny(unsafe_code)]`, one of the six hot-path crates, with no
+   `#[expect(unsafe_code)]` site.
+6. **Fuzzing.** `jpeg_decode` drives every entry point above except the backend path, which runs
+   only for a caller's own pushed backend. Its 60-second smoke at that head, from the four
+   committed seeds (baseline, progressive, a 12-bit lossless stream with restarts, and an XYB
+   stream with its ICC profile), ran 149 902 inputs clean.
 
 **Out of the audit's scope.** `gamut-core`, `gamut-color`, `gamut-dsp`, `gamut-bitstream` and
 `gamut-tonemap` are shared primitives. They take caller-built values, and hostile bytes reach them
