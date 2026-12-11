@@ -498,7 +498,8 @@ impl DngDecoder {
     /// Returns an [`ErrorKind::InvalidInput`](gamut_core::ErrorKind::InvalidInput) error if the
     /// container is malformed or a required tag is missing, or an
     /// [`ErrorKind::Unsupported`](gamut_core::ErrorKind::Unsupported) error for a compression scheme
-    /// or photometry not yet decodable.
+    /// or photometry not yet decodable, or for a raw image (or one of its tiles) past the decoder's
+    /// [`with_limits`](Self::with_limits).
     pub fn decode(&self, data: &[u8]) -> Result<DecodedDng> {
         // `read` guarantees at least one IFD, so index 0 below is IFD 0.
         let file = read(data)?;
