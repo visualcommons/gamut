@@ -149,7 +149,10 @@ JxlEncoder::new().recompress_jpeg(jpeg, &mut jxl).expect("recompress");
 **RGB** and **RGBA** — so handing either an unsupported layout is a compile error. `lossy` takes a
 validated [`Distance`] in `(0.0, 25.0]` (`0.0`, libjxl's lossless sentinel, is deliberately rejected
 so lossless stays a distinct constructor); there is no `0..=100` *quality* dial, because distance is
-JPEG XL's native one and a quality scale would only be a lossier spelling of it. On the decode side,
+JPEG XL's native one and a quality scale would only be a lossier spelling of it. A caller whose rate
+axis *is* a quality converts with `Distance::from_quality`, which returns exactly the distance
+libjxl's `JxlEncoderDistanceFromQuality` (`cjxl -q`) gives and refuses `100` and above — libjxl's
+lossless — in favour of `JxlEncoder::lossless`. On the decode side,
 `JxlDecoder::embedded_icc_profile` surfaces the exact ICC bytes a stream embeds (`None` for
 structured encodings like sRGB/PQ) without decoding pixels; pixel decoding applies no colour
 transform (see [STATUS.md](STATUS.md) for the decode-side CMS deferral).

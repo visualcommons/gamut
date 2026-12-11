@@ -537,6 +537,13 @@ pub fn encode_direct_rgb8(
     out
 }
 
+/// libjxl's own quality-to-distance mapping (`JxlEncoderDistanceFromQuality`, the one behind
+/// `cjxl -q`): the reference `Distance::from_quality` must reproduce bit for bit.
+pub fn libjxl_distance_from_quality(quality: f32) -> f32 {
+    // SAFETY: a pure function of its argument; it dereferences no pointers.
+    unsafe { enc::JxlEncoderDistanceFromQuality(quality) }
+}
+
 /// A deterministic per-sample value in `0..=max`, non-flat so lossless is meaningfully exercised.
 ///
 /// A low-frequency gradient plus a coarse `(x/8) ^ (y/8)` block texture and a per-channel offset. The

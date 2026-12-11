@@ -378,6 +378,45 @@ impl Distance {
         }
     }
 
+    /// The distance libjxl's `JxlEncoderDistanceFromQuality` — the mapping behind `cjxl -q` —
+    /// assigns to a JPEG-style `quality`, for callers whose rate axis is a quality number.
+    ///
+    /// The result is bit-identical to libjxl 0.12.0's: from `quality = 30` up it is the line
+    /// `0.1 + (100 − quality) · 0.09` (so `90` maps to `1.0` and qualities just below `100`
+    /// approach `0.1`), and below `30` the parabola `53/3000 · quality² − 23/20 · quality + 25`,
+    /// which meets the line at `30` and reaches `25.0` at `quality = 0`. libjxl evaluates it in
+    /// double precision from an `f32` quality, and so does this.
+    ///
+    /// Quality is a second spelling of the distance, not a new dial: the encoder still runs at the
+    /// returned [`Distance`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an [`ErrorKind::InvalidInput`](gamut_core::ErrorKind::InvalidInput) error if
+    /// `quality` is `100` or more — libjxl maps those to distance `0`, its lossless sentinel, and
+    /// lossless is the separate [`JxlEncoder::lossless`](crate::JxlEncoder::lossless) mode, as for
+    /// [`Distance::new`] — or if `quality` is NaN or below `0`, where the mapping leaves
+    /// `(0.0, 25.0]`.
+    pub fn from_quality(quality: f32) -> Result<Self> {
+        if quality >= 100.0 {
+            return Err(Error::invalid_input(
+                env!("CARGO_PKG_NAME"),
+                "JXL: quality 100 and above is lossless; use JxlEncoder::lossless",
+            ));
+        }
+        // Transcribed from libjxl's `encode.cc`, keeping its C promotions: `100 - quality` is an
+        // `f32` subtraction, and the products with the `double` literals are `f64`.
+        let distance = if quality >= 30.0 {
+            0.1 + f64::from(100.0 - quality) * 0.09
+        } else {
+            let q = f64::from(quality);
+            53.0 / 3000.0 * q * q - 23.0 / 20.0 * q + 25.0
+        };
+        // Narrowing to `f32` is libjxl's own return conversion; a NaN or negative quality lands
+        // outside `(0, 25]` and is refused there.
+        Self::new(distance as f32)
+    }
+
     /// The wrapped distance value.
     #[must_use]
     pub fn get(self) -> f32 {
@@ -680,6 +719,35 @@ mod tests {
         // Just over the upper bound is rejected; the bound itself (tested above) is not.
         assert!(Distance::new(25.0001).is_err());
         assert!(Distance::new(f32::MAX).is_err());
+    }
+
+    #[test]
+    fn distance_from_quality_follows_both_pieces_of_libjxl_s_curve() {
+        let d = |q: f32| Distance::from_quality(q).unwrap().get();
+        // The line from 30 up: 0.1 + (100 − q) · 0.09.
+        assert_eq!(d(90.0), 1.0);
+        assert_eq!(d(50.0), 4.6);
+        assert_eq!(d(99.0), 0.19);
+        // The parabola below 30, which meets the line there and reaches 25 at 0.
+        assert_eq!(d(10.0), 15.266_666);
+        assert_eq!(d(0.0), 25.0);
+        assert_eq!(d(30.0), 6.4);
+        // The exact libjxl values at every integer quality are pinned against libjxl itself by
+        // `tests/frame_settings.rs`.
+    }
+
+    #[test]
+    fn distance_from_quality_refuses_lossless_and_out_of_range_qualities() {
+        // 100 and above are libjxl's lossless sentinel: a mode, not a distance.
+        assert!(Distance::from_quality(100.0).is_err());
+        assert!(Distance::from_quality(100.5).is_err());
+        assert!(Distance::from_quality(f32::INFINITY).is_err());
+        // Just under 100 is still lossy.
+        assert!(Distance::from_quality(99.99).is_ok());
+        // Below 0 the parabola climbs past 25.
+        assert!(Distance::from_quality(-1.0).is_err());
+        assert!(Distance::from_quality(f32::NEG_INFINITY).is_err());
+        assert!(Distance::from_quality(f32::NAN).is_err());
     }
 
     #[test]

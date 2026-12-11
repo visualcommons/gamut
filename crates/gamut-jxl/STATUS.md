@@ -41,6 +41,11 @@ on a hand-written golden bitstream.
   rejects precisely so lossless stays structurally distinct. `0..=100` quality exists only as the
   `gamut-codec-abi` **wire** mapping (`abi.rs`, a frozen contract: lossless → 100, distance `d` →
   `clamp(100 − round(4·d), 0, 99)`), because that ABI has no distance field to carry.
+  `Distance::from_quality` (issue #1242) is a *conversion* onto that dial, not a second one: it
+  returns the distance libjxl's `JxlEncoderDistanceFromQuality` (`cjxl -q`) assigns to a JPEG-style
+  quality, bit-identical to libjxl (pinned at every quarter step of `0..100` in
+  `tests/frame_settings.rs`), and refuses `quality >= 100` — libjxl's lossless sentinel — pointing
+  at `JxlEncoder::lossless` instead, as `Distance::new(0.0)` is refused.
 - **Modular-mode control (issue #339).** `ModularMode` `Auto`/`VarDct`/`Modular` via `with_modular`,
   mapping libjxl's `JXL_ENC_FRAME_SETTING_MODULAR` values `-1`/`0`/`1`. `Auto` is the default and
   leaves the option **unsent**, so a default encoder's bytes are unchanged. Forcing `VarDct` on a

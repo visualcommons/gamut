@@ -463,6 +463,15 @@ exclude_re = [
     # replacement is byte-identical — provably equivalent, unkillable. Same shape and justification
     # as the AvifEncoder::lossless / WebpEncoder::lossless entries above.
     '^crates/gamut-jxl/src/encoder\.rs:177:9: replace JxlEncoder::lossless -> Self with Default::default\(\)$',
+    # gamut-jxl `Distance::from_quality` — `if quality >= 30.0 { line } else { parabola }`, libjxl's
+    # `JxlEncoderDistanceFromQuality` transcribed (issue #1242). `>=` and `>` disagree only at
+    # quality == 30, where libjxl built the two pieces to meet: the line gives
+    # 0.1 + 70·0.09 = 6.3999999999999995 and the parabola 53/3000·900 − 23/20·30 + 25 =
+    # 6.399999999999999 in f64, and both narrow to the same f32 (6.4000001), which is what the
+    # function returns. So no input can distinguish the mutant: equivalent, like
+    # gamut-jpeg's `quality_scale` knee below. The branch cannot be removed: each piece is wrong
+    # on the other's side, and the comparison is libjxl's.
+    '^crates/gamut-jxl/src/config\.rs:409:35: replace >= with > in Distance::from_quality$',
     # gamut-webp `vp8l::prefix::code_length_count`: the trim's floor, `count > 4`, relaxed to
     # `>= 4`. Reaching 3 would underflow the caller's `- 4` on a `usize` and panic, but the loop
     # can never get there.

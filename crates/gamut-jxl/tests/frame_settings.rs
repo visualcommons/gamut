@@ -6,6 +6,9 @@
 //! side names each option by its literal `encode.h` id, so the comparison also pins
 //! gamut-jxl-sys's constants.
 //!
+//! The rate knobs beside the frame settings are held to libjxl here too: `Distance::from_quality`
+//! against `JxlEncoderDistanceFromQuality` (issue #1242).
+//!
 //! Cost: about 70 libjxl encodes of a 300×280 image at the default effort, a few seconds per run
 //! (1.7 s measured on a loaded 16-core host), paid by every gamut-jxl mutant.
 //!
@@ -17,7 +20,7 @@
 
 mod common;
 
-use common::{encode_direct_rgb8, gen_u8};
+use common::{encode_direct_rgb8, gen_u8, libjxl_distance_from_quality};
 use gamut_core::{Dimensions, EncodeImage, ImageRef, Rgb8};
 use gamut_jxl::{
     DecodingSpeed, Distance, Effort, FrameSettings, JxlEncoder, ProgressiveDc, Toggle,
@@ -201,4 +204,25 @@ fn all_settings_together_match_a_direct_encode_setting_all_of_them() {
             "combined frame settings diverged from the direct encode at distance {distance:?}"
         );
     }
+}
+
+#[test]
+fn distance_from_quality_equals_libjxl_s_mapping() {
+    // Every integer quality the acceptance criterion names, plus quarter steps between them so the
+    // `f32` subtraction libjxl performs before widening is exercised off the integers too.
+    for step in 0..400u16 {
+        let quality = f32::from(step) / 4.0;
+        let expected = libjxl_distance_from_quality(quality);
+        let ours = Distance::from_quality(quality)
+            .unwrap_or_else(|e| panic!("quality {quality} refused: {e}"))
+            .get();
+        assert_eq!(
+            ours.to_bits(),
+            expected.to_bits(),
+            "quality {quality}: gamut {ours} vs libjxl {expected}"
+        );
+    }
+    // At 100 libjxl answers its lossless sentinel, which the lossy `Distance` refuses.
+    assert_eq!(libjxl_distance_from_quality(100.0), 0.0);
+    assert!(Distance::from_quality(100.0).is_err());
 }
