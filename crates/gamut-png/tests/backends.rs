@@ -5,6 +5,8 @@
 //! These live outside the crate because the codec-abi test backends need `unsafe` to touch the
 //! `ImageDesc` plane pointers, and the library is `#![forbid(unsafe_code)]`.
 
+mod common;
+
 use std::sync::{Arc, Mutex};
 
 use gamut_codec_abi::{Decoder, EncodeConfig, Encoder, ImageDesc, Status, StreamConfig};
@@ -1069,6 +1071,74 @@ fn abi_inflater_refuses_to_allocate_past_max_out() {
     let mut zlib = Vec::new();
     DeflateEncoder::new().zlib_compress(&raw, &mut zlib);
     assert_eq!(inflater.inflate(&info, &zlib, 10).expect("at the cap"), raw);
+}
+
+/// `AbiZlibInflater::inflate` sizes its buffer from IHDR before the backend reads a byte, so it
+/// is bounded by what the stream can deliver: 1032 bytes per zlib byte (RFC 1951's densest
+/// coding). One byte past that is refused without calling the backend; exactly that is handed to
+/// it.
+#[test]
+fn abi_inflater_refuses_a_buffer_the_stream_cannot_fill() {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let mut inflater = AbiZlibInflater::new(AbiDec {
+        status: Some(Status(-9)),
+        seen: Arc::clone(&seen),
+    });
+    let zlib = [0u8; 10];
+    let ceiling = zlib.len() * 1032;
+
+    let past = IdatInfo::new(1, 1, 8, gamut_png::ColorType::Grayscale, ceiling + 1);
+    let err = inflater
+        .inflate(&past, &zlib, ceiling + 1)
+        .expect_err("a buffer no 10-byte stream can fill must be refused");
+    assert_eq!(
+        err.static_message(),
+        Some("PNG: IDAT is shorter than the image")
+    );
+    assert!(seen.lock().expect("seen").is_empty(), "nothing allocated");
+
+    let at = IdatInfo::new(1, 1, 8, gamut_png::ColorType::Grayscale, ceiling);
+    let err = inflater
+        .inflate(&at, &zlib, ceiling)
+        .expect_err("the scripted backend fails");
+    assert_eq!(
+        err.static_message(),
+        Some("PNG: IDAT codec-abi backend reported an error"),
+        "at the ceiling the job reaches the backend"
+    );
+    assert_eq!(seen.lock().expect("seen").len(), 1);
+}
+
+/// A header whose sample buffer would pass `isize::MAX` bytes is refused before a pushed backend
+/// sizes its output from it. 2³¹−1 × 2³¹−1 RGB8 under limits that admit it used to reach
+/// `AbiZlibInflater`'s `vec![0; len]` and panic with a capacity overflow.
+#[test]
+#[cfg(target_pointer_width = "64")]
+fn an_image_no_buffer_can_hold_is_refused_before_a_backend_allocates() {
+    let side = (1u32 << 31) - 1;
+    let png = common::png_from_chunks(&[
+        common::chunk(b"IHDR", &common::ihdr_payload(side, side, 8, 2, 0)),
+        common::chunk(b"IDAT", &common::zlib(&[])),
+        common::chunk(b"IEND", &[]),
+    ]);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let mut decoder = PngDecoder::new().with_limits(
+        gamut_core::DecodeLimits::new()
+            .with_max_width(u32::MAX)
+            .with_max_height(u32::MAX)
+            .with_max_pixels(u64::MAX),
+    );
+    decoder.push_backend(AbiZlibInflater::new(AbiDec {
+        status: None,
+        seen: Arc::clone(&seen),
+    }));
+    let err = DecodeImage::<Rgb8>::decode_image(&decoder, &png).expect_err("too large");
+    assert_eq!(err.kind(), gamut_core::ErrorKind::Unsupported);
+    assert_eq!(
+        err.static_message(),
+        Some("PNG: image exceeds the size limit")
+    );
+    assert!(seen.lock().expect("seen").is_empty());
 }
 
 #[test]
