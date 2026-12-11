@@ -15,8 +15,8 @@
 //! writes them in a form CIPA DC-010 does not define: `OECF`, `SpatialFrequencyResponse`,
 //! `CFAPattern` and `DeviceSettingDescription` are XMP *structures* in DC-010 §7.9, which exiv2
 //! flattens to a list of byte values, and `GPSProcessingMethod` and `GPSAreaInformation` are text,
-//! which exiv2 writes with their character-code prefix spelled into it. Their conversion, and the
-//! `OffsetTime*` zones the dates could carry, are not implemented yet.
+//! which exiv2 writes with their character-code prefix spelled into it. Their conversion is not
+//! implemented yet.
 //!
 //! After exiv2's rows come the rows of CIPA DC-010-2026 its table does not have:
 //!
@@ -51,12 +51,19 @@
 //! = `8`, `8`, `8`), where exiv2 writes a single entry holding the values space-separated. Reading
 //! XMP back, an array entry is split on whitespace, so both forms are accepted.
 //!
-//! Two smaller differences, each pinned by the exiv2 differential:
+//! Three smaller differences, each pinned by the exiv2 differential or, where exiv2 has no answer,
+//! by this module's tests:
 //!
-//! - Converting an XMP date to EXIF keeps the wall-clock time the XMP value states and drops its
-//!   zone designator: EXIF's date tags carry local time without a zone. exiv2 instead moves the
-//!   time into the zone of the machine running it. A fractional second becomes the nine-digit
-//!   `SubSecTime*` value with its leading zeros (`.06` → `060000000`), where exiv2 drops them.
+//! - A date's zone travels in the `OffsetTime*` tag of the same date (`OffsetTime` for `DateTime`,
+//!   `OffsetTimeOriginal`, `OffsetTimeDigitized`), as DC-010 Table 12 note c folds it into the
+//!   XMP date: an EXIF date whose offset tag reads `±hh:mm` maps to an XMP date ending in that
+//!   zone designator (an offset tag that does not, such as the `   :  ` of an unknown offset,
+//!   adds none), and an XMP date's zone designator is written to the offset tag, `Z` as `+00:00`.
+//!   exiv2 neither folds the offset tags in nor writes them.
+//! - Converting an XMP date to EXIF keeps the wall-clock time the XMP value states: EXIF's date
+//!   tags carry local time, their zone apart. exiv2 instead moves the time into the zone of the
+//!   machine running it. A fractional second becomes the nine-digit `SubSecTime*` value with its
+//!   leading zeros (`.06` → `060000000`), where exiv2 drops them.
 //! - Non-ASCII text goes to a text tag as Exif 3.0's `UTF8` type where the tag allows it
 //!   (DC-008 Table 6: `ImageDescription`, `Make`, `Model`, `Software`, `Artist`, `Copyright`);
 //!   exiv2 writes the same bytes under `ASCII`.
@@ -72,11 +79,12 @@
 //! [`exif_to_xmp`] is exiv2's `copyExifToXmp`; with the default
 //! [`ExifConflictPolicy::XmpWins`], [`xmp_to_exif`] is exiv2's `copyXmpToExif`.
 //!
-//! A companion tag ([`xmp_to_exif`] writes `SubSecTime*`, `GPSDateStamp` and the GPS `…Ref`
-//! beside their targets) shares its target's conflict: an EXIF that holds either one keeps both
-//! under [`ExifConflictPolicy::ExifWins`], and under [`ExifConflictPolicy::XmpWins`] a date with
-//! no fraction removes the `SubSecTime*` the EXIF held. exiv2 forces the companions over EXIF in
-//! both modes and leaves a stale `SubSecTime*` beside the new date.
+//! A companion tag ([`xmp_to_exif`] writes `SubSecTime*`, `OffsetTime*`, `GPSDateStamp` and the
+//! GPS `…Ref` beside their targets) shares its target's conflict: an EXIF that holds any one of
+//! them keeps them all under [`ExifConflictPolicy::ExifWins`], and under
+//! [`ExifConflictPolicy::XmpWins`] a date with no fraction or no zone removes the `SubSecTime*` or
+//! `OffsetTime*` the EXIF held. exiv2 forces the companions over EXIF in both modes and leaves a
+//! stale `SubSecTime*` beside the new date.
 //!
 //! ```
 //! use gamut_metadata::exif::{ByteOrder, Exif, ExifTag, Value};
@@ -104,6 +112,8 @@
 mod table;
 mod to_exif;
 mod to_xmp;
+
+use std::iter;
 
 use ExifTag as T;
 use gamut_exif::{Exif, ExifTag};
@@ -154,12 +164,13 @@ pub fn exif_to_xmp(exif: &Exif, xmp: &mut XmpMeta, policy: ExifConflictPolicy) {
 ///
 /// A tag already in `exif` is overwritten only under [`ExifConflictPolicy::XmpWins`]; a property
 /// whose value cannot be converted is skipped. The companion tags a conversion writes alongside
-/// its target — `SubSecTime*` beside a date, `GPSDateStamp` beside `GPSTimeStamp`, the `…Ref` beside
-/// a GPS coordinate — follow their target, so the conflict is decided for the target and its
-/// companion together: under [`ExifConflictPolicy::ExifWins`] the row is skipped when `exif`
-/// holds either of them, and under [`ExifConflictPolicy::XmpWins`] a written date with no
-/// fraction removes the `SubSecTime*` tag `exif` held, which would otherwise pair the new date
-/// with the old fraction. Tags outside the mapping are never touched.
+/// its target — `SubSecTime*` and `OffsetTime*` beside a date, `GPSDateStamp` beside
+/// `GPSTimeStamp`, the `…Ref` beside a GPS coordinate — follow their target, so the conflict is
+/// decided for the target and its companions together: under [`ExifConflictPolicy::ExifWins`] the
+/// row is skipped when `exif` holds any of them, and under [`ExifConflictPolicy::XmpWins`] a
+/// written date with no fraction or no zone removes the `SubSecTime*` or `OffsetTime*` tag `exif`
+/// held, which would otherwise pair the new date with the old fraction or zone. Tags outside the
+/// mapping are never touched.
 ///
 /// A tag that more than one property maps to (`DateTimeOriginal` from `photoshop:DateCreated` or
 /// `exif:DateTimeOriginal`, `Software` from `tiff:Software` or `xmp:CreatorTool`, …) is written
@@ -172,9 +183,8 @@ pub fn xmp_to_exif(xmp: &XmpMeta, exif: &mut Exif, policy: ExifConflictPolicy) {
             continue;
         }
         if policy == ExifConflictPolicy::ExifWins
-            && [Some(row.tag), companion(row)]
-                .into_iter()
-                .flatten()
+            && iter::once(row.tag)
+                .chain(companions(row))
                 .any(|tag| exif.get_tag(tag).is_some())
         {
             continue;
@@ -186,12 +196,15 @@ pub fn xmp_to_exif(xmp: &XmpMeta, exif: &mut Exif, policy: ExifConflictPolicy) {
         if writes.is_empty() {
             continue;
         }
-        // Every `SubSecTime*` tag lives in the Exif IFD. A fraction the date carries is written
-        // back below; checking first keeps a missing Exif IFD from being created empty.
-        if let Date(Some(subsec)) = row.conv
-            && exif.get_tag(subsec).is_some()
-        {
-            exif.exif_ifd_mut().remove(subsec.tag_id());
+        // Every `SubSecTime*` and `OffsetTime*` tag lives in the Exif IFD. A fraction or zone the
+        // date carries is written back below; checking first keeps a missing Exif IFD from being
+        // created empty.
+        if let Date(..) = row.conv {
+            for tag in companions(row) {
+                if exif.get_tag(tag).is_some() {
+                    exif.exif_ifd_mut().remove(tag.tag_id());
+                }
+            }
         }
         for (tag, value) in writes {
             exif.set_tag(tag, value);
@@ -200,13 +213,13 @@ pub fn xmp_to_exif(xmp: &XmpMeta, exif: &mut Exif, policy: ExifConflictPolicy) {
     }
 }
 
-/// The companion tag `row`'s conversion writes beside its target, if any.
-fn companion(row: &Row) -> Option<ExifTag> {
+/// The companion tags `row`'s conversion writes beside its target.
+fn companions(row: &Row) -> Vec<ExifTag> {
     match row.conv {
-        Date(subsec) => subsec,
-        GpsCoord(reference) => Some(reference),
-        GpsTime => Some(T::GpsDateStamp),
-        Plain(_) | Version | GpsVersion | Flash | Comment => None,
+        Date(subsec, offset) => vec![subsec, offset],
+        GpsCoord(reference) => vec![reference],
+        GpsTime => vec![T::GpsDateStamp],
+        Plain(_) | Version | GpsVersion | Flash | Comment => Vec::new(),
     }
 }
 
@@ -284,6 +297,36 @@ mod tests {
         xmp_to_exif(&xmp, &mut target, ExifConflictPolicy::XmpWins);
         assert_eq!(target.datetime_original(), Some("2024:05:06 07:08:09"));
         assert_eq!(target.get_tag(T::SubSecTimeOriginal), None);
+    }
+
+    #[test]
+    fn xmp_wins_replaces_the_offset_and_removes_it_beside_a_date_without_a_zone() {
+        let mut target = exif();
+        target.set_tag(T::DateTimeOriginal, ascii("2001:02:03 04:05:06"));
+        target.set_tag(T::OffsetTimeOriginal, ascii("+01:00"));
+        let mut xmp = XmpMeta::new();
+        xmp.set_text(Photoshop.uri(), "DateCreated", "2024-05-06T07:08:09-03:00");
+        xmp_to_exif(&xmp, &mut target, ExifConflictPolicy::XmpWins);
+        assert_eq!(
+            target.get_tag(T::OffsetTimeOriginal),
+            Some(&ascii("-03:00"))
+        );
+
+        xmp.set_text(Photoshop.uri(), "DateCreated", "2024-05-06T07:08:09");
+        xmp_to_exif(&xmp, &mut target, ExifConflictPolicy::XmpWins);
+        assert_eq!(target.datetime_original(), Some("2024:05:06 07:08:09"));
+        assert_eq!(target.get_tag(T::OffsetTimeOriginal), None);
+    }
+
+    #[test]
+    fn exif_wins_keeps_a_date_whose_offset_alone_the_exif_holds() {
+        let mut xmp = XmpMeta::new();
+        xmp.set_text(Xmp.uri(), "ModifyDate", "2024-05-06T07:08:09Z");
+        let mut target = exif();
+        target.set_tag(T::OffsetTime, ascii("+02:00"));
+        xmp_to_exif(&xmp, &mut target, ExifConflictPolicy::ExifWins);
+        assert_eq!(target.get_tag(T::DateTime), None);
+        assert_eq!(target.get_tag(T::OffsetTime), Some(&ascii("+02:00")));
     }
 
     #[test]

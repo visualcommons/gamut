@@ -275,26 +275,16 @@ const NOT_MAPPED_TAGS: &[(u8, u16)] = &[
 /// A [`tags`] key: (directory, tag).
 type Key = (u8, u16);
 
-/// The date rows: (namespace, property) → the date tag and its `SubSecTime*` tag.
-const DATES: &[(&str, &str, Key, Key)] = &[
+/// The date rows exiv2 has: (namespace, property) → the date tag, its `SubSecTime*` tag and its
+/// `OffsetTime*` tag.
+const DATES: &[(&str, &str, [Key; 3])] = &[
+    (XMP, "ModifyDate", [(0, 0x0132), (1, 0x9290), (1, 0x9010)]),
     (
-        "http://ns.adobe.com/xap/1.0/",
-        "ModifyDate",
-        (0, 0x0132),
-        (1, 0x9290),
-    ),
-    (
-        "http://ns.adobe.com/photoshop/1.0/",
+        PHOTOSHOP,
         "DateCreated",
-        (1, 0x9003),
-        (1, 0x9291),
+        [(1, 0x9003), (1, 0x9291), (1, 0x9011)],
     ),
-    (
-        "http://ns.adobe.com/xap/1.0/",
-        "CreateDate",
-        (1, 0x9004),
-        (1, 0x9292),
-    ),
+    (XMP, "CreateDate", [(1, 0x9004), (1, 0x9292), (1, 0x9012)]),
 ];
 
 /// The tag a `tiff:`/`exif:` property maps to: the tag of the same name (`exif:ISOSpeedRatings`
@@ -329,8 +319,9 @@ fn has_zone(date: &str) -> bool {
 ///
 /// A date property that names a zone is left out on both sides: exiv2 moves it into the zone of
 /// the machine running it (`SXMPUtils::ConvertToLocalTime`), so its answer is not a property of
-/// the input, while gamut keeps the wall-clock time the value states (see the module docs of
-/// `exif_xmp`), which that module's own tests pin.
+/// the input, while gamut keeps the wall-clock time the value states and writes the zone to the
+/// date's `OffsetTime*` tag, which exiv2 never writes (see the module docs of `exif_xmp`); that
+/// module's own tests pin both.
 fn compare_xmp_to_exif(label: &str, packet: &[u8]) -> usize {
     let full = XmpMeta::parse(packet).unwrap();
     // exiv2 encodes an EXIF set with no tag as no bytes at all.
@@ -375,9 +366,9 @@ fn compare_xmp_to_exif(label: &str, packet: &[u8]) -> usize {
             ours.remove(&key);
         }
     }
-    for (ns, name, date, subsec) in DATES {
+    for (ns, name, keys) in DATES {
         if xmp.get_text(ns, name).is_some_and(has_zone) {
-            for key in [date, subsec] {
+            for key in keys {
                 theirs.remove(key);
                 ours.remove(key);
             }

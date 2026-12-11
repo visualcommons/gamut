@@ -347,3 +347,46 @@ fn exif_wins_keeps_a_tag_either_of_its_properties_would_overwrite() {
     xmp_to_exif(&xmp, &mut target, ExifConflictPolicy::ExifWins);
     assert_eq!(target.get_tag(ExifTag::Software), Some(&ascii("exif")));
 }
+
+#[test]
+fn offset_time_travels_as_the_zone_designator_of_every_date() {
+    let mut source = exif();
+    source.set_tag(ExifTag::DateTime, ascii("2024:05:06 07:08:09"));
+    source.set_tag(ExifTag::OffsetTime, ascii("+09:00"));
+    source.set_tag(ExifTag::DateTimeOriginal, ascii("2024:05:06 07:08:10"));
+    source.set_tag(ExifTag::OffsetTimeOriginal, ascii("-04:00"));
+    source.set_tag(ExifTag::DateTimeDigitized, ascii("2024:05:06 07:08:11"));
+    source.set_tag(ExifTag::OffsetTimeDigitized, ascii("+05:30"));
+    let mut xmp = XmpMeta::new();
+    exif_to_xmp(&source, &mut xmp, ExifConflictPolicy::ExifWins);
+    let text = |ns: WellKnownNs, name| xmp.get_text(ns.uri(), name);
+    assert_eq!(
+        text(WellKnownNs::Xmp, "ModifyDate"),
+        Some("2024-05-06T07:08:09+09:00")
+    );
+    for (ns, name) in [
+        (WellKnownNs::Photoshop, "DateCreated"),
+        (WellKnownNs::Exif, "DateTimeOriginal"),
+    ] {
+        assert_eq!(text(ns, name), Some("2024-05-06T07:08:10-04:00"), "{name}");
+    }
+    for (ns, name) in [
+        (WellKnownNs::Xmp, "CreateDate"),
+        (WellKnownNs::Exif, "DateTimeDigitized"),
+    ] {
+        assert_eq!(text(ns, name), Some("2024-05-06T07:08:11+05:30"), "{name}");
+    }
+
+    let mut target = exif();
+    xmp_to_exif(&xmp, &mut target, ExifConflictPolicy::XmpWins);
+    for tag in [
+        ExifTag::DateTime,
+        ExifTag::OffsetTime,
+        ExifTag::DateTimeOriginal,
+        ExifTag::OffsetTimeOriginal,
+        ExifTag::DateTimeDigitized,
+        ExifTag::OffsetTimeDigitized,
+    ] {
+        assert_eq!(target.get_tag(tag), source.get_tag(tag), "{tag:?}");
+    }
+}

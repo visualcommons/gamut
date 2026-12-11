@@ -14,7 +14,7 @@ use super::to_xmp::parse_long;
 pub(super) fn to_exif(prop: &XmpProperty, row: &Row, order: ByteOrder) -> Vec<(ExifTag, Value)> {
     let value = match row.conv {
         Plain(_) => plain_to_exif(prop, row.tag),
-        Date(subsec) => return date_to_exif(prop, row.tag, subsec),
+        Date(subsec, offset) => return date_to_exif(prop, row.tag, subsec, offset),
         Version => version_to_exif(prop),
         GpsVersion => prop
             .text()
@@ -263,6 +263,8 @@ struct XmpDate {
     fields: [i64; 6],
     /// The fractional second's digits, at most nine, as written (empty when there are none).
     fraction: String,
+    /// The zone designator as an `OffsetTime*` value (`±hh:mm`, `Z` as `+00:00`), if any.
+    zone: Option<String>,
 }
 
 impl XmpDate {
@@ -272,7 +274,7 @@ impl XmpDate {
     }
 }
 
-/// Parses an XMP date; the zone designator is checked for form and then dropped.
+/// Parses an XMP date.
 fn parse_xmp_date(text: &str) -> Option<XmpDate> {
     let text = text.trim();
     let (date, time) = match text.split_once('T') {
@@ -289,10 +291,11 @@ fn parse_xmp_date(text: &str) -> Option<XmpDate> {
         return None;
     }
     let mut fraction = String::new();
+    let mut zone = None;
     if let Some(time) = time {
         let zone_at = time.find(['Z', '+', '-']).unwrap_or(time.len());
-        let (clock, zone) = time.split_at(zone_at);
-        check_zone(zone)?;
+        let (clock, designator) = time.split_at(zone_at);
+        zone = parse_zone(designator)?;
         let (clock, frac) = match clock.split_once('.') {
             Some((clock, frac)) => (clock, Some(frac)),
             None => (clock, None),
@@ -314,7 +317,11 @@ fn parse_xmp_date(text: &str) -> Option<XmpDate> {
             fraction = frac.chars().take(9).collect();
         }
     }
-    Some(XmpDate { fields, fraction })
+    Some(XmpDate {
+        fields,
+        fraction,
+        zone,
+    })
 }
 
 /// Exactly `width` ASCII digits.
@@ -324,26 +331,30 @@ fn fixed_digits(text: &str, width: usize) -> Option<i64> {
         .flatten()
 }
 
-/// An empty zone, `Z`, or `±hh:mm`.
-fn check_zone(zone: &str) -> Option<()> {
+/// A zone designator — empty (no zone), `Z`, or `±hh:mm` — as the `OffsetTime*` value it names.
+/// `None` when it is none of those.
+fn parse_zone(zone: &str) -> Option<Option<String>> {
     match zone.as_bytes() {
-        [] | [b'Z'] => Some(()),
+        [] => Some(None),
+        [b'Z'] => Some(Some("+00:00".to_owned())),
         [b'+' | b'-', ..] => {
             let (h, m) = zone[1..].split_once(':')?;
             fixed_digits(h, 2)?;
             fixed_digits(m, 2)?;
-            Some(())
+            Some(Some(zone.to_owned()))
         }
         _ => None,
     }
 }
 
-/// An XMP date → the EXIF `YYYY:MM:DD HH:MM:SS` form, plus the nine-digit `SubSecTime*` value
-/// when the fraction is non-zero.
+/// An XMP date → the EXIF `YYYY:MM:DD HH:MM:SS` form (the wall-clock time the value states),
+/// plus the nine-digit `SubSecTime*` value when the fraction is non-zero and the `OffsetTime*`
+/// value when the date names a zone.
 fn date_to_exif(
     prop: &XmpProperty,
     tag: ExifTag,
-    subsec: Option<ExifTag>,
+    subsec: ExifTag,
+    offset: ExifTag,
 ) -> Vec<(ExifTag, Value)> {
     let Some(date) = prop.text().and_then(parse_xmp_date) else {
         return Vec::new();
@@ -352,10 +363,11 @@ fn date_to_exif(
     let text = format!("{year:4}:{month:02}:{day:02} {hour:02}:{min:02}:{sec:02}");
     let mut out = vec![(tag, Value::Ascii(text))];
     let nanos = date.nanos();
-    if let Some(subsec) = subsec
-        && nanos != 0
-    {
+    if nanos != 0 {
         out.push((subsec, Value::Ascii(format!("{nanos:09}"))));
+    }
+    if let Some(zone) = date.zone {
+        out.push((offset, Value::Ascii(zone)));
     }
     out
 }
@@ -472,7 +484,27 @@ mod tests {
     }
 
     #[test]
-    fn an_xmp_date_parses_every_precision_and_drops_its_zone() {
+    fn an_xmp_date_parses_its_zone_as_an_offset() {
+        let zone = |text: &str| parse_xmp_date(text).map(|d| d.zone);
+        assert_eq!(zone("2020-05-06T07:08"), Some(None));
+        assert_eq!(zone("2020-05-06"), Some(None));
+        assert_eq!(zone("2020-05-06T07:08Z"), Some(Some("+00:00".into())));
+        assert_eq!(
+            zone("2020-05-06T07:08:09.5-05:30"),
+            Some(Some("-05:30".into()))
+        );
+        assert_eq!(zone("2020-05-06T07:08+09:00"), Some(Some("+09:00".into())));
+        for bad in [
+            "2020-05-06T07:08+0900",
+            "2020-05-06T07:08-9:00",
+            "2020-05-06T07:08+09:0",
+        ] {
+            assert_eq!(parse_xmp_date(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn an_xmp_date_parses_every_precision() {
         let fields = |text: &str| parse_xmp_date(text).map(|d| (d.fields, d.fraction));
         assert_eq!(fields("2020"), Some(([2020, 0, 0, 0, 0, 0], String::new())));
         assert_eq!(
@@ -506,7 +538,7 @@ mod tests {
     }
 
     #[test]
-    fn an_xmp_date_writes_the_exif_date_and_a_nine_digit_subsec() {
+    fn an_xmp_date_writes_the_exif_date_a_nine_digit_subsec_and_the_offset() {
         let prop = |text: &str| {
             XmpProperty::new(
                 Photoshop.uri(),
@@ -524,6 +556,14 @@ mod tests {
             [
                 (T::DateTimeOriginal, ascii("2020:05:06 07:08:09")),
                 (T::SubSecTimeOriginal, ascii("050000000")),
+                (T::OffsetTimeOriginal, ascii("-05:00")),
+            ]
+        );
+        assert_eq!(
+            to_exif(&prop("2020-05-06T07:08Z"), row, ByteOrder::LittleEndian),
+            [
+                (T::DateTimeOriginal, ascii("2020:05:06 07:08:00")),
+                (T::OffsetTimeOriginal, ascii("+00:00")),
             ]
         );
         assert_eq!(

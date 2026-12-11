@@ -214,10 +214,10 @@ exiv2 differential in `tests/oracle.rs`. Beyond exiv2's table the mapping carrie
 own rows: the `exifEX:` (Exif 2.21+) properties of every tag gamut-exif catalogues, and DC-010's
 targets for `Software` (`xmp:CreatorTool`) and the capture dates (`exif:DateTimeOriginal`,
 `exif:DateTimeDigitized`), written beside the MWG ones and read where those are absent; their
-forms are pinned in `tests/exif_xmp_dc010.rs`. Not yet mapped: the four DC-010 structures exiv2
-flattens to byte lists (`OECF`,
-`SpatialFrequencyResponse`, `CFAPattern`, `DeviceSettingDescription`), `GPSProcessingMethod` /
-`GPSAreaInformation`, and the `OffsetTime*` zones.
+forms are pinned in `tests/exif_xmp_dc010.rs`. A date's `OffsetTime*` tag travels as the XMP
+date's zone designator, both ways (DC-010 Table 12 note c). Not yet mapped: the four DC-010
+structures exiv2 flattens to byte lists (`OECF`, `SpatialFrequencyResponse`, `CFAPattern`,
+`DeviceSettingDescription`), and `GPSProcessingMethod` / `GPSAreaInformation`.
 
 ## Usage
 

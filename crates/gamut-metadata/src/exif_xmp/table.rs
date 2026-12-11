@@ -22,8 +22,9 @@ pub(super) enum Shape {
 pub(super) enum Conv {
     /// The value's text form, in the given XMP shape.
     Plain(Shape),
-    /// An EXIF `YYYY:MM:DD HH:MM:SS` date (plus its `SubSecTime*` tag) ↔ an ISO 8601 date.
-    Date(Option<ExifTag>),
+    /// An EXIF `YYYY:MM:DD HH:MM:SS` date, plus its `SubSecTime*` tag (the fraction) and its
+    /// `OffsetTime*` tag (the zone), ↔ an ISO 8601 date.
+    Date(ExifTag, ExifTag),
     /// `ExifVersion`/`FlashpixVersion`: four ASCII digit bytes ↔ their text.
     Version,
     /// `GPSVersionID`: four bytes ↔ `a.b.c.d`.
@@ -103,7 +104,12 @@ pub(super) const ROWS: &[Row] = &[
         "ReferenceBlackWhite",
         Plain(Seq),
     ),
-    row(T::DateTime, Xmp, "ModifyDate", Date(Some(T::SubSecTime))),
+    row(
+        T::DateTime,
+        Xmp,
+        "ModifyDate",
+        Date(T::SubSecTime, T::OffsetTime),
+    ),
     row(T::ImageDescription, Dc, "description", Plain(LangAlt)),
     row(T::Make, Tiff, "Make", Plain(Text)),
     row(T::Model, Tiff, "Model", Plain(Text)),
@@ -134,13 +140,13 @@ pub(super) const ROWS: &[Row] = &[
         T::DateTimeOriginal,
         Photoshop,
         "DateCreated",
-        Date(Some(T::SubSecTimeOriginal)),
+        Date(T::SubSecTimeOriginal, T::OffsetTimeOriginal),
     ),
     row(
         T::DateTimeDigitized,
         Xmp,
         "CreateDate",
-        Date(Some(T::SubSecTimeDigitized)),
+        Date(T::SubSecTimeDigitized, T::OffsetTimeDigitized),
     ),
     row(T::ExposureTime, ExifNs, "ExposureTime", Plain(Text)),
     row(T::FNumber, ExifNs, "FNumber", Plain(Text)),
@@ -295,13 +301,13 @@ pub(super) const ROWS: &[Row] = &[
         T::DateTimeOriginal,
         ExifNs,
         "DateTimeOriginal",
-        Date(Some(T::SubSecTimeOriginal)),
+        Date(T::SubSecTimeOriginal, T::OffsetTimeOriginal),
     ),
     row(
         T::DateTimeDigitized,
         ExifNs,
         "DateTimeDigitized",
-        Date(Some(T::SubSecTimeDigitized)),
+        Date(T::SubSecTimeDigitized, T::OffsetTimeDigitized),
     ),
     // The `exifEX:` properties (Exif 2.21 and later) for the tags gamut-exif catalogues, in
     // DC-010's table order: Table 8, Table 13, Table 14, Table 15, Table 17 and Table 19.
