@@ -1518,7 +1518,16 @@ mod tests {
             .with_compression(compression)
             .encode(raw, &sample_profile(), &mut out)
             .expect("encode");
-        let decoded = crate::DngDecoder::new().decode(&out).expect("decode");
+        // These raws are past the default 32768-per-side cap on purpose (they probe the T.81
+        // frame ceiling), so the decode widens the sides; the pixel cap still holds.
+        let decoded = crate::DngDecoder::new()
+            .with_limits(
+                gamut_core::DecodeLimits::new()
+                    .with_max_width(u32::MAX)
+                    .with_max_height(u32::MAX),
+            )
+            .decode(&out)
+            .expect("decode");
         assert_eq!(decoded.raw.samples(), raw.samples());
         let file = gamut_ifd::read(&out).expect("parse");
         let raw_off = file.ifds[0].get_u32(tags::SUB_IFDS).expect("SubIFDs");
