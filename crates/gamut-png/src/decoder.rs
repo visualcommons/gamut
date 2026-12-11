@@ -371,6 +371,14 @@ impl PngDecoder {
     /// Enforces the dimension and byte-budget limits (all math checked) and returns the exact
     /// byte length of the filtered scanline stream the IDAT data must inflate to.
     fn check_limits(&self, header: &Ihdr) -> Result<usize> {
+        self.check_limits_within(header, isize::MAX.unsigned_abs())
+    }
+
+    /// [`Self::check_limits`] against an explicit `address_space` — the largest byte length one
+    /// allocation may take, `isize::MAX` on the target. It is a parameter so that the bound's
+    /// sample operand, decisive only where `isize` is 32 bits wide, is pinned by a test on every
+    /// target rather than only on one no CI job runs tests for.
+    fn check_limits_within(&self, header: &Ihdr, address_space: usize) -> Result<usize> {
         if !self.limits.admits_dimensions(header.width, header.height) {
             return Err(Error::unsupported(
                 env!("CARGO_PKG_NAME"),
@@ -399,7 +407,7 @@ impl PngDecoder {
         // greyscale and indexed (one channel) are legal, whose (2³¹−1)² unpacked bytes stay under
         // 2⁶² — so on 64-bit no IHDR reaches it. On 32-bit a sub-byte image unpacks up to eight
         // times its stream: 65536 × 32768 1-bit greyscale is 2³¹ sample bytes in a ~2²⁸-byte stream.
-        if native_bytes > self.limits.max_image_bytes() || isize::try_from(native_bytes).is_err() {
+        if native_bytes > self.limits.max_image_bytes() || native_bytes > address_space {
             return Err(too_large());
         }
         let stream_len = adam7::expected_stream_len(header).ok_or_else(|| {
@@ -407,7 +415,7 @@ impl PngDecoder {
         })?;
         // The filtered stream outgrows the samples by one filter byte per scanline (§9.1), so it
         // can cross the bound the samples stay under.
-        if isize::try_from(stream_len).is_err() {
+        if stream_len > address_space {
             return Err(too_large());
         }
         Ok(stream_len)
@@ -1141,7 +1149,8 @@ pub(crate) mod tests {
     /// 2³¹−1 × 2³¹−1 RGB8 is 3·(2³¹−1)² ≈ 1.38·10¹⁹ sample bytes: it fits a `usize`, so the checked
     /// product alone let it through, and a pushed backend then panicked sizing its buffer from it.
     /// On 64-bit it is the *stream* bound that refuses it (its stream is longer still), as it does
-    /// every depth-≥8 header; the sample bound's own case is the 32-bit test below.
+    /// every depth-≥8 header; the sample bound's own case is driven through
+    /// `check_limits_within` below.
     #[test]
     #[cfg(target_pointer_width = "64")]
     fn check_limits_refuses_a_header_past_isize_max() {
@@ -1154,18 +1163,37 @@ pub(crate) mod tests {
         )));
     }
 
-    /// `check_limits`: the sample bound is decisive where it can be — on a 32-bit target, where a
-    /// sub-byte image unpacks to more bytes than its stream. 65536 × 32768 1-bit greyscale has
-    /// 2³¹ unpacked sample bytes, one past `isize::MAX`, but a 32768 · 8193-byte stream that fits.
+    /// `check_limits_within`: the sample bound is decisive where it can be — under a 32-bit
+    /// address space (`isize::MAX` = 2³¹−1 there), where a sub-byte image unpacks to more bytes
+    /// than its stream. 65536 × 32768 1-bit greyscale has 2³¹ unpacked sample bytes, one past
+    /// 2³¹−1, but a 32768 · 8193-byte stream that fits. Driven through the seam so it runs on the
+    /// 64-bit hosts CI tests on.
     #[test]
-    #[cfg(target_pointer_width = "32")]
-    fn check_limits_refuses_samples_past_isize_max_whose_stream_fits() {
+    fn check_limits_within_refuses_samples_past_the_address_space_whose_stream_fits() {
         let header = header(1 << 16, 1 << 15, 1, ColorType::Grayscale);
-        assert!(
-            adam7::expected_stream_len(&header)
-                .is_some_and(|stream| isize::try_from(stream).is_ok())
+        refused_as_too_large(unlimited().check_limits_within(&header, (1 << 31) - 1));
+    }
+
+    /// `check_limits_within`: samples exactly filling the address space are admitted — the
+    /// sample bound is `>`, not `>=`. The same 2³¹-sample-byte header passes under 2³¹ and
+    /// returns its exact `H · (⌈W/8⌉ + 1)` stream length.
+    #[test]
+    fn check_limits_within_admits_samples_exactly_filling_the_address_space() {
+        let header = header(1 << 16, 1 << 15, 1, ColorType::Grayscale);
+        assert_eq!(
+            unlimited().check_limits_within(&header, 1 << 31).ok(),
+            Some(32_768 * 8_193)
         );
-        refused_as_too_large(unlimited().check_limits(&header));
+    }
+
+    /// `check_limits_within`: a stream exactly filling the address space is admitted and one
+    /// byte past it refused — the stream bound is `>`, not `>=`. 4 × 4 8-bit greyscale has 16
+    /// sample bytes and a 4 · 5 = 20-byte stream, so only the stream operand decides.
+    #[test]
+    fn check_limits_within_bounds_the_stream_at_the_address_space() {
+        let header = header(4, 4, 8, ColorType::Grayscale);
+        assert_eq!(unlimited().check_limits_within(&header, 20).ok(), Some(20));
+        refused_as_too_large(unlimited().check_limits_within(&header, 19));
     }
 
     /// `check_limits`: the filtered stream is bounded on its own. 536870913 × 2147483644 RGBA16
