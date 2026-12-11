@@ -1,4 +1,4 @@
-//! Dev-only differential oracle around a vendored, statically-linked **libpng** (v1.6.43).
+//! Dev-only differential oracle around a vendored, statically-linked **libpng** (v1.6.46).
 //!
 //! gamut-png's encoder must produce files the canonical reference reader decodes back to the same
 //! pixels, and gamut-png's decoder must decode libpng-written files to the same pixels libpng
@@ -81,7 +81,7 @@ pub struct DecodedImage {
     /// in the order libpng stored them — file order.
     pub texts: Vec<OracleText>,
     /// The `iCCP` libpng accepted (`png_get_iCCP`): the profile name decoded from Latin-1
-    /// (§11.3.2.3) and the **inflated** profile bytes. libpng 1.6.43 drops, with a warning, an
+    /// (§11.3.2.3) and the **inflated** profile bytes. libpng 1.6.46 drops, with a warning, an
     /// `iCCP` chunk shorter than 92 bytes (`png_handle_iCCP` reads up to 81 keyword bytes, then
     /// wants 11 more for the zlib stream), so a fixture profile has to deflate past that to be seen
     /// here at all.
@@ -835,7 +835,7 @@ pub fn decode_rgba8(bytes: &[u8]) -> (u32, u32, Vec<u8>) {
     }
 }
 
-/// The libpng version number the oracle links against (e.g. `10643` for 1.6.43).
+/// The libpng version number the oracle links against (e.g. `10646` for 1.6.46).
 #[must_use]
 pub fn version() -> u32 {
     unsafe { sys::png_access_version_number() }

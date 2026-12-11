@@ -54,7 +54,7 @@ fn source(extra: &[Vec<u8>]) -> Vec<u8> {
 }
 
 /// [`tiny_icc_profile`] grown by 128 bytes that do not deflate away, so the reference reader sees
-/// it: libpng 1.6.43 drops an `iCCP` chunk shorter than 92 bytes as "too short"
+/// it: libpng 1.6.46 drops an `iCCP` chunk shorter than 92 bytes as "too short"
 /// (`libpng_oracle::DecodedImage::iccp`), which the tiny profile's chunk is.
 fn icc_profile() -> Vec<u8> {
     let mut icc = tiny_icc_profile();
