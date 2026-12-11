@@ -70,12 +70,13 @@ impl Plane {
 /// can hold (asking it for more panics).
 ///
 /// Neither happens on a 64-bit target: a frame's sides are 16-bit (T.81 Table B.2) and its
-/// sampling factors at most 4, so the largest grid is about 2^38 bytes. On a 32-bit target it is
+/// sampling factors at most 4, so the largest grid, a progressive component's `i32`
+/// coefficients, is about 2^34 bytes. On a 32-bit target it is
 /// reachable by a frame the caller's [`DecodeLimits`](gamut_core::DecodeLimits) were widened to
 /// admit: the frame-level check bounds `X · Y · Nf`, which a 65535 × 65535 grey frame passes, but
 /// its block-padded plane is 65536² = 2^32 samples, and the unchecked product wrapped to `0`, so
 /// the plane never grew and the first block write indexed past it. (The default limits keep every
-/// grid under 2^30 bytes.)
+/// grid under 2^31 bytes.)
 pub(crate) fn buffer_len<T>(factors: &[usize]) -> Result<usize> {
     factors
         .iter()
