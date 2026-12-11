@@ -215,9 +215,12 @@ own rows: the `exifEX:` (Exif 2.21+) properties of every tag gamut-exif catalogu
 targets for `Software` (`xmp:CreatorTool`) and the capture dates (`exif:DateTimeOriginal`,
 `exif:DateTimeDigitized`), written beside the MWG ones and read where those are absent; their
 forms are pinned in `tests/exif_xmp_dc010.rs`. A date's `OffsetTime*` tag travels as the XMP
-date's zone designator, both ways (DC-010 Table 12 note c). Not yet mapped: the four DC-010
-structures exiv2 flattens to byte lists (`OECF`, `SpatialFrequencyResponse`, `CFAPattern`,
-`DeviceSettingDescription`), and `GPSProcessingMethod` / `GPSAreaInformation`.
+date's zone designator, both ways (DC-010 Table 12 note c). Six of exiv2's rows take DC-010's form
+instead of exiv2's: `OECF`, `SpatialFrequencyResponse`, `CFAPattern` and `DeviceSettingDescription`
+map to DC-010's XMP structures where exiv2 lists the record's bytes, and `GPSProcessingMethod` /
+`GPSAreaInformation` map to their decoded text where exiv2 spells the character code into it.
+Reading XMP, exiv2's forms are accepted too. DC-010's `LearningOptOutIn` and `DevelopmentType`
+have no row: gamut-exif does not catalogue those tags.
 
 ## Usage
 

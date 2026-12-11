@@ -256,6 +256,44 @@ fn each_exif_ex_row_writes_dc010s_form_and_reads_it_back() {
 }
 
 #[test]
+fn source_exposure_times_map_to_dc010s_exif_ex_structure() {
+    // Figure 25 of DC-008, little-endian: seven summary times, one sequence of two images.
+    let mut record = Vec::new();
+    for (n, d) in [(3u32, 1u32), (2, 1), (2, 1), (1, 1), (1, 1), (1, 1), (1, 1)] {
+        record.extend(n.to_le_bytes());
+        record.extend(d.to_le_bytes());
+    }
+    record.extend([1, 0, 2, 0]);
+    for (n, d) in [(1u32, 1u32), (1, 1)] {
+        record.extend(n.to_le_bytes());
+        record.extend(d.to_le_bytes());
+    }
+    let value = Value::Undefined(record);
+    let name = "SourceExposureTimesOfCompositeImage";
+    let tag = ExifTag::SourceExposureTimesOfCompositeImage;
+    let Some(XmpValue::Structured(fields)) = to_xmp(tag, value.clone(), EXIF_EX, name) else {
+        panic!("no structure");
+    };
+    let field = |name: &str| {
+        fields
+            .iter()
+            .find(|f| f.namespace == EXIF_EX.uri() && f.name == name)
+            .map(|f| f.value.clone())
+    };
+    assert_eq!(field("TotalExposurePeriod"), Some(simple("3/1")));
+    assert_eq!(field("NumberOfSequences"), Some(simple("1")));
+    assert_eq!(field("NumberOfImagesInSequences"), Some(simple("2")));
+    assert_eq!(field("Values"), Some(seq(&["1/1", "1/1"])));
+    let mut xmp = XmpMeta::new();
+    xmp.set(gamut_metadata::xmp::XmpProperty::new(
+        EXIF_EX.uri(),
+        name,
+        XmpValue::Structured(fields),
+    ));
+    assert_eq!(back(&xmp, tag), Some(value));
+}
+
+#[test]
 fn gps_h_positioning_error_maps_to_the_exif_namespace() {
     let ns = WellKnownNs::Exif;
     let error = Value::Rational(vec![(5, 2)]);

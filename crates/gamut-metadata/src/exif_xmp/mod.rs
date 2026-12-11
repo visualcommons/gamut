@@ -11,12 +11,10 @@
 //! `convert.cpp`, the table behind `copyExifToXmp` / `copyXmpToExif`), whose date rows follow the
 //! MWG guidelines: `DateTime` ↔ `xmp:ModifyDate`, `DateTimeOriginal` ↔ `photoshop:DateCreated`,
 //! `DateTimeDigitized` ↔ `xmp:CreateDate`, and `ImageDescription`/`Artist`/`Copyright` ↔
-//! `dc:description`/`dc:creator`/`dc:rights`. Six of exiv2's rows are left out because exiv2
-//! writes them in a form CIPA DC-010 does not define: `OECF`, `SpatialFrequencyResponse`,
-//! `CFAPattern` and `DeviceSettingDescription` are XMP *structures* in DC-010 §7.9, which exiv2
-//! flattens to a list of byte values, and `GPSProcessingMethod` and `GPSAreaInformation` are text,
-//! which exiv2 writes with their character-code prefix spelled into it. Their conversion is not
-//! implemented yet.
+//! `dc:description`/`dc:creator`/`dc:rights`. Six of exiv2's rows are written in CIPA DC-010's
+//! form rather than exiv2's (see *Value forms*): `OECF`, `SpatialFrequencyResponse`,
+//! `CFAPattern` and `DeviceSettingDescription`, and `GPSProcessingMethod` and
+//! `GPSAreaInformation`.
 //!
 //! After exiv2's rows come the rows of CIPA DC-010-2026 its table does not have:
 //!
@@ -29,8 +27,9 @@
 //! - **`exifEX:`** (`http://cipa.jp/exif/1.0/`, Exif 2.21 and later): every property DC-010 gives
 //!   a tag gamut-exif catalogues — `Gamma`, `PhotographicSensitivity` (a simple value holding the
 //!   tag's first value, DC-010 §4, beside the obsolete `exif:ISOSpeedRatings` array),
-//!   `SensitivityType` and the ISO 12232 values, `LightSource`, `CompositeImage` and
-//!   `SourceImageNumberOfCompositeImage`, the shooting-situation tags (`Temperature` …
+//!   `SensitivityType` and the ISO 12232 values, `LightSource`, `CompositeImage`,
+//!   `SourceImageNumberOfCompositeImage` and `SourceExposureTimesOfCompositeImage` (the A.2.4.9
+//!   structure, below), the shooting-situation tags (`Temperature` …
 //!   `CameraElevationAngle`), `ImageUniqueID`, the body and lens tags (`CameraOwnerName` …
 //!   `LensSerialNumber`), the Exif 3.0 authorship and software tags (`ImageTitle` …
 //!   `MetadataEditingSoftware`), `GPSAltitudeRef` and `InteroperabilityIndex` (Table 19 spells
@@ -50,6 +49,27 @@
 //! more than one value maps to an ordered array with **one entry per value** (`tiff:BitsPerSample`
 //! = `8`, `8`, `8`), where exiv2 writes a single entry holding the values space-separated. Reading
 //! XMP back, an array entry is split on whitespace, so both forms are accepted.
+//!
+//! Six of exiv2's rows take DC-010's form instead of exiv2's, each pinned by the exiv2
+//! differential (over the corpus, and over a stream that holds all six in either byte order):
+//!
+//! - **Records.** `OECF` and `SpatialFrequencyResponse` (the OECF/SFR structure, DC-010 A.2.4.5:
+//!   `Columns`, `Names`, `Rows`, `Values`), `CFAPattern` (A.2.4.1: `Columns`, `Rows`, `Values`)
+//!   and `DeviceSettingDescription` (A.2.4.2: `Columns`, `Rows`, `Values`) hold a small binary
+//!   record whose layout DC-008 gives; DC-010 makes each an XMP structure with `exif:` fields,
+//!   where exiv2 writes the record's bytes in decimal. A record converts only at exactly the
+//!   length its counts call for, so the structure carries every byte of it. `CFAPattern`
+//!   dimensions that only fit when byte-swapped (cameras write them so: exiv2's
+//!   `exiv2-bug884c.jpg`) are read swapped and written back in the stream's order. Reading XMP,
+//!   exiv2's decimal bytes are accepted as the record itself, and `DeviceSettings`'s strings are
+//!   read from `Settings`, XMP Part 2's name for the field, where `Values` is absent.
+//!   `SourceExposureTimesOfCompositeImage`, an `exifEX:` row exiv2 does not have, is the same
+//!   kind of record (A.2.4.9, `exifEX:` fields).
+//! - **GPS text.** `GPSProcessingMethod` and `GPSAreaInformation` (DC-010 §8.3 Text) map to their
+//!   text decoded from its character code as for `UserComment`, where exiv2 writes the code's
+//!   name in front of it (`charset=Ascii HYBRID-FIX`). Reading XMP, the text is written with the
+//!   `ASCII` code, or `UNICODE` where it is not ASCII; exiv2's `charset=Name` prefix is accepted
+//!   and names the code. Text with no prefix gets `ASCII` where exiv2 writes the undefined code.
 //!
 //! Three smaller differences, each pinned by the exiv2 differential or, where exiv2 has no answer,
 //! by this module's tests:
@@ -109,6 +129,7 @@
 //! assert_eq!(back.datetime_original(), Some("2024:05:06 07:08:09"));
 //! ```
 
+mod records;
 mod table;
 mod to_exif;
 mod to_xmp;
@@ -118,7 +139,9 @@ use std::iter;
 use ExifTag as T;
 use gamut_exif::{Exif, ExifTag};
 use gamut_xmp::{XmpMeta, XmpProperty};
-use table::Conv::{Comment, Date, Flash, GpsCoord, GpsTime, GpsVersion, Plain, Version};
+use table::Conv::{
+    CodedText, Comment, Date, Flash, GpsCoord, GpsTime, GpsVersion, Plain, Record, Version,
+};
 use table::{ROWS, Row};
 use to_exif::to_exif;
 use to_xmp::to_xmp;
@@ -219,7 +242,7 @@ fn companions(row: &Row) -> Vec<ExifTag> {
         Date(subsec, offset) => vec![subsec, offset],
         GpsCoord(reference) => vec![reference],
         GpsTime => vec![T::GpsDateStamp],
-        Plain(_) | Version | GpsVersion | Flash | Comment => Vec::new(),
+        Plain(_) | Version | GpsVersion | Flash | Comment | Record(_) | CodedText => Vec::new(),
     }
 }
 

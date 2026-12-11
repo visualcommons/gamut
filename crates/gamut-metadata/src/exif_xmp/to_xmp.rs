@@ -5,7 +5,10 @@ use WellKnownNs::Exif as ExifNs;
 use gamut_exif::{ByteOrder, Exif, ExifTag, Value, as_text};
 use gamut_xmp::{WellKnownNs, XmpArray, XmpItem, XmpProperty, XmpValue};
 
-use super::table::Conv::{Comment, Date, Flash, GpsCoord, GpsTime, GpsVersion, Plain, Version};
+use super::records::record_to_xmp;
+use super::table::Conv::{
+    CodedText, Comment, Date, Flash, GpsCoord, GpsTime, GpsVersion, Plain, Record, Version,
+};
 use super::table::Row;
 use super::table::Shape::{self, First, LangAlt, Seq, Text};
 
@@ -24,6 +27,11 @@ pub(super) fn to_xmp(exif: &Exif, row: &Row) -> Option<XmpValue> {
             .filter(|text| !text.is_empty())
             .map(|text| lang_alt(&text)),
         GpsTime => gps_time_to_xmp(exif, value).map(XmpValue::Simple),
+        Record(layout) => record_to_xmp(value, layout, exif.byte_order()),
+        // DC-010 §8.3 Text: the decoded text alone. exiv2 writes `charset=Ascii …` into it.
+        CodedText => comment_to_xmp(value, exif.byte_order())
+            .filter(|text| !text.is_empty())
+            .map(XmpValue::Simple),
     }
 }
 
@@ -315,7 +323,7 @@ pub(super) fn parse_long(text: &str) -> Option<i64> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::test_support::{ascii, exif};
+    use super::super::test_support::{ascii, exif, row_for};
     use super::super::to_exif::flash_to_exif;
     use super::*;
 
@@ -487,6 +495,38 @@ mod tests {
             None
         );
         assert_eq!(comment_to_xmp(&ascii("ASCII\0\0\0text"), le), None);
+    }
+
+    #[test]
+    fn gps_text_maps_to_its_decoded_text_alone() {
+        let row = row_for(T::GpsProcessingMethod);
+        let mut source = exif();
+        let text = |source: &Exif| to_xmp(source, row);
+        source.set_tag(
+            T::GpsProcessingMethod,
+            Value::Undefined(b"ASCII\0\0\0GPS\0".to_vec()),
+        );
+        assert_eq!(text(&source), Some(XmpValue::Simple("GPS".into())));
+        source.set_tag(
+            T::GpsProcessingMethod,
+            Value::Undefined(b"UNICODE\0Z\0\xFC\0".to_vec()),
+        );
+        assert_eq!(text(&source), Some(XmpValue::Simple("Zü".into())));
+        source.set_tag(T::GpsProcessingMethod, Value::Undefined(vec![0; 8]));
+        assert_eq!(text(&source), None);
+    }
+
+    #[test]
+    fn a_record_maps_in_the_streams_byte_order() {
+        let row = row_for(T::CfaPattern);
+        let mut source = Exif::new(ByteOrder::BigEndian);
+        // 1 × 2 in big-endian; read little-endian it would be 256 × 512.
+        source.set_tag(T::CfaPattern, Value::Undefined(vec![0, 1, 0, 2, 0, 1]));
+        let Some(XmpValue::Structured(fields)) = to_xmp(&source, row) else {
+            panic!("no structure")
+        };
+        assert_eq!(fields[0].text(), Some("1"));
+        assert_eq!(fields[1].text(), Some("2"));
     }
 
     #[test]

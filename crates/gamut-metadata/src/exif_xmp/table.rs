@@ -37,6 +37,10 @@ pub(super) enum Conv {
     Comment,
     /// `GPSTimeStamp` (plus `GPSDateStamp`) ↔ an ISO 8601 date.
     GpsTime,
+    /// A binary record ↔ its DC-010 Annex A structure (see [`super::records`]).
+    Record(Layout),
+    /// `GPSProcessingMethod`/`GPSAreaInformation` (character code + text) ↔ DC-010 §8.3's Text.
+    CodedText,
 }
 
 /// One row of the mapping: an EXIF tag, its XMP property, and how the two convert.
@@ -58,10 +62,14 @@ const fn row(tag: ExifTag, ns: WellKnownNs, name: &'static str, conv: Conv) -> R
     }
 }
 
-use Conv::{Comment, Date, Flash, GpsCoord, GpsTime, GpsVersion, Plain, Version};
+use Conv::{
+    CodedText, Comment, Date, Flash, GpsCoord, GpsTime, GpsVersion, Plain, Record, Version,
+};
 use ExifTag as T;
 use Shape::{First, LangAlt, Seq, Text};
 use WellKnownNs::{DublinCore as Dc, Exif as ExifNs, ExifEx, Photoshop, Tiff, Xmp};
+
+use super::records::Layout::{self, Cfa, CompositeTimes, DeviceSettings, Oecf, Sfr};
 
 /// The mapping: exiv2's rows in its `conversion_` order, then the CIPA DC-010 rows exiv2's table
 /// does not have. A tag may have more than one row (one property per row); a property has one.
@@ -163,6 +171,7 @@ pub(super) const ROWS: &[Row] = &[
         "ISOSpeedRatings",
         Plain(Seq),
     ),
+    row(T::Oecf, ExifNs, "OECF", Record(Oecf)),
     row(
         T::ShutterSpeedValue,
         ExifNs,
@@ -186,6 +195,12 @@ pub(super) const ROWS: &[Row] = &[
     row(T::SubjectArea, ExifNs, "SubjectArea", Plain(Seq)),
     row(T::FlashEnergy, ExifNs, "FlashEnergy", Plain(Text)),
     row(
+        T::SpatialFrequencyResponse,
+        ExifNs,
+        "SpatialFrequencyResponse",
+        Record(Sfr),
+    ),
+    row(
         T::FocalPlaneXResolution,
         ExifNs,
         "FocalPlaneXResolution",
@@ -208,6 +223,7 @@ pub(super) const ROWS: &[Row] = &[
     row(T::SensingMethod, ExifNs, "SensingMethod", Plain(Text)),
     row(T::FileSource, ExifNs, "FileSource", Plain(Text)),
     row(T::SceneType, ExifNs, "SceneType", Plain(Text)),
+    row(T::CfaPattern, ExifNs, "CFAPattern", Record(Cfa)),
     row(T::CustomRendered, ExifNs, "CustomRendered", Plain(Text)),
     row(T::ExposureMode, ExifNs, "ExposureMode", Plain(Text)),
     row(T::WhiteBalance, ExifNs, "WhiteBalance", Plain(Text)),
@@ -223,6 +239,12 @@ pub(super) const ROWS: &[Row] = &[
     row(T::Contrast, ExifNs, "Contrast", Plain(Text)),
     row(T::Saturation, ExifNs, "Saturation", Plain(Text)),
     row(T::Sharpness, ExifNs, "Sharpness", Plain(Text)),
+    row(
+        T::DeviceSettingDescription,
+        ExifNs,
+        "DeviceSettingDescription",
+        Record(DeviceSettings),
+    ),
     row(
         T::SubjectDistanceRange,
         ExifNs,
@@ -288,6 +310,18 @@ pub(super) const ROWS: &[Row] = &[
         Plain(Text),
     ),
     row(T::GpsDestDistance, ExifNs, "GPSDestDistance", Plain(Text)),
+    row(
+        T::GpsProcessingMethod,
+        ExifNs,
+        "GPSProcessingMethod",
+        CodedText,
+    ),
+    row(
+        T::GpsAreaInformation,
+        ExifNs,
+        "GPSAreaInformation",
+        CodedText,
+    ),
     row(T::GpsDifferential, ExifNs, "GPSDifferential", Plain(Text)),
     // ---- Beyond exiv2's table: CIPA DC-010-2026 ----
     // Each row below comes after every exiv2 row, so where two rows share a tag the exiv2 row's
@@ -352,6 +386,12 @@ pub(super) const ROWS: &[Row] = &[
         ExifEx,
         "SourceImageNumberOfCompositeImage",
         Plain(Seq),
+    ),
+    row(
+        T::SourceExposureTimesOfCompositeImage,
+        ExifEx,
+        "SourceExposureTimesOfCompositeImage",
+        Record(CompositeTimes),
     ),
     row(T::Temperature, ExifEx, "Temperature", Plain(Text)),
     row(T::Humidity, ExifEx, "Humidity", Plain(Text)),

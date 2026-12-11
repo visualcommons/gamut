@@ -5,7 +5,10 @@ use WellKnownNs::Exif as ExifNs;
 use gamut_exif::{ByteOrder, ExifTag, FieldType, Value};
 use gamut_xmp::{WellKnownNs, XmpArray, XmpItem, XmpProperty, XmpValue};
 
-use super::table::Conv::{Comment, Date, Flash, GpsCoord, GpsTime, GpsVersion, Plain, Version};
+use super::records::record_to_exif;
+use super::table::Conv::{
+    CodedText, Comment, Date, Flash, GpsCoord, GpsTime, GpsVersion, Plain, Record, Version,
+};
 use super::table::Row;
 use super::to_xmp::parse_long;
 
@@ -24,10 +27,45 @@ pub(super) fn to_exif(prop: &XmpProperty, row: &Row, order: ByteOrder) -> Vec<(E
         GpsCoord(reference) => return coord_to_exif(prop, row.tag, reference),
         Comment => xmp_text(prop).map(|text| comment_to_exif(&text, order)),
         GpsTime => return gps_time_to_exif(prop),
+        Record(layout) => record_to_exif(prop, layout, order).or_else(|| flat_bytes(prop)),
+        CodedText => xmp_text(prop).and_then(|text| coded_text_to_exif(&text, order)),
     };
     value
         .map(|value| vec![(row.tag, value)])
         .unwrap_or_default()
+}
+
+/// exiv2's form of a record — the record's bytes in decimal, space-separated, in one simple
+/// value — read back as those bytes, so the XMP exiv2 has written keeps its record.
+fn flat_bytes(prop: &XmpProperty) -> Option<Value> {
+    let XmpValue::Simple(text) = &prop.value else {
+        return None;
+    };
+    let bytes = bytes_of(text.split_whitespace())?;
+    (!bytes.is_empty()).then_some(Value::Undefined(bytes))
+}
+
+/// `GPSProcessingMethod`/`GPSAreaInformation` text → the eight-byte character code and the text
+/// (DC-008 §4.6.7.1.28 / Table 9): `ASCII` when the text is ASCII, else `UNICODE` as for
+/// `UserComment`. exiv2's form, `charset=Name text`, names its code (`Ascii`, `Jis`, `Unicode`,
+/// `Undefined`, exiv2's `CharsetInfo` names), which is then kept; another name does not convert.
+fn coded_text_to_exif(text: &str, order: ByteOrder) -> Option<Value> {
+    let (name, text) = match text.strip_prefix("charset=") {
+        Some(rest) => {
+            let (name, text) = rest.split_once(' ').unwrap_or((rest, ""));
+            (name.trim_matches('"'), text)
+        }
+        None if text.is_ascii() => ("Ascii", text),
+        None => ("Unicode", text),
+    };
+    let code: &[u8; 8] = match name {
+        "Ascii" => b"ASCII\0\0\0",
+        "Jis" => b"JIS\0\0\0\0\0",
+        "Undefined" => &[0; 8],
+        "Unicode" => return Some(comment_to_exif(text, order)),
+        _ => return None,
+    };
+    Some(Value::Undefined([code, text.as_bytes()].concat()))
 }
 
 /// The text of a property the way exiv2 reads one: a simple value's text; a language
@@ -120,13 +158,13 @@ fn bytes_of<'a>(tokens: impl Iterator<Item = &'a str>) -> Option<Vec<u8>> {
 }
 
 /// An unsigned rational written `num/den`.
-fn parse_rational(token: &str) -> Option<(u32, u32)> {
+pub(super) fn parse_rational(token: &str) -> Option<(u32, u32)> {
     let (n, d) = token.split_once('/')?;
     Some((n.parse().ok()?, d.parse().ok()?))
 }
 
 /// A signed rational written `num/den`.
-fn parse_srational(token: &str) -> Option<(i32, i32)> {
+pub(super) fn parse_srational(token: &str) -> Option<(i32, i32)> {
     let (n, d) = token.split_once('/')?;
     Some((n.parse().ok()?, d.parse().ok()?))
 }
@@ -469,6 +507,53 @@ mod tests {
         assert_eq!(float_to_rational(21_474_837.0), Some((21_474_836, 1)));
         assert_eq!(float_to_rational(3e9), None);
         assert_eq!(float_to_rational(-1.0), None);
+    }
+
+    #[test]
+    fn gps_text_takes_the_ascii_code_or_unicode_or_the_code_exiv2_names() {
+        let le = ByteOrder::LittleEndian;
+        let coded = |text: &str| coded_text_to_exif(text, le);
+        let undefined = |bytes: &[u8]| Some(Value::Undefined(bytes.to_vec()));
+        assert_eq!(coded("GPS"), undefined(b"ASCII\0\0\0GPS"));
+        assert_eq!(coded("Zé"), undefined(b"UNICODE\0Z\0\xE9\0"));
+        assert_eq!(
+            coded("charset=Ascii HYBRID-FIX"),
+            undefined(b"ASCII\0\0\0HYBRID-FIX")
+        );
+        assert_eq!(coded("charset=\"Jis\" a b"), undefined(b"JIS\0\0\0\0\0a b"));
+        assert_eq!(
+            coded("charset=Undefined x"),
+            undefined(b"\0\0\0\0\0\0\0\0x")
+        );
+        assert_eq!(
+            coded_text_to_exif("charset=Unicode h", ByteOrder::BigEndian),
+            undefined(b"UNICODE\0\0h")
+        );
+        assert_eq!(coded("charset=Ascii"), undefined(b"ASCII\0\0\0"));
+        assert_eq!(coded("charset=Latin1 x"), None);
+    }
+
+    #[test]
+    fn a_record_reads_back_from_exiv2s_decimal_bytes() {
+        let prop = |value| XmpProperty::new(ExifNs.uri(), "CFAPattern", value);
+        let row = row_for(T::CfaPattern);
+        let le = ByteOrder::LittleEndian;
+        assert_eq!(
+            to_exif(&prop(XmpValue::Simple("2 0 2 0 0 1 1 2".into())), row, le),
+            [(
+                T::CfaPattern,
+                Value::Undefined(vec![2, 0, 2, 0, 0, 1, 1, 2])
+            )]
+        );
+        for bad in ["", "2 0 256", "x"] {
+            assert_eq!(
+                to_exif(&prop(XmpValue::Simple(bad.into())), row, le),
+                [],
+                "{bad}"
+            );
+        }
+        let seq = XmpValue::Array(XmpArray::Seq(vec![XmpItem::simple("2")]));
+        assert_eq!(to_exif(&prop(seq), row, le), []);
     }
 
     #[test]

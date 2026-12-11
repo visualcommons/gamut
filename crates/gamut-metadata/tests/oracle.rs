@@ -9,7 +9,13 @@
 //! does not — or the reverse — fails. What differs on purpose is stated once, below, and applied
 //! as a narrow normalisation of exiv2's side:
 //!
-//! - **[`NOT_MAPPED`]**: the six exiv2 rows gamut leaves out (see the `exif_xmp` module docs).
+//! - **Records** ([`RECORDS`]): exiv2 writes `OECF`, `SpatialFrequencyResponse`, `CFAPattern` and
+//!   `DeviceSettingDescription` as the record's bytes in decimal, gamut as CIPA DC-010's structure;
+//!   gamut's structure must map back to exactly exiv2's bytes. Reading XMP, gamut accepts exiv2's
+//!   form too, so those tags are compared directly.
+//! - **GPS text** ([`CODED`]): exiv2 writes `charset=Ascii ` in front of the text, gamut the text
+//!   alone (DC-010 §8.3); exiv2's prefix is dropped before comparing. Reading XMP, text with no
+//!   prefix becomes `ASCII`-coded where exiv2 writes the undefined code ([`same_value`]).
 //! - **The DC-010 rows beyond exiv2's table** ([`beyond_exiv2`], issue #1249): where one stands
 //!   beside an exiv2 row for the same tag ([`TWINS`]) its value is checked against that row's;
 //!   reading XMP, the full packet must write every tag the packet without them writes, unchanged.
@@ -25,7 +31,7 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use gamut_metadata::exif::{ByteOrder, Exif, ExifTag, FieldType, Ifd, IfdKind, Value};
+use gamut_metadata::exif::{ByteOrder, Exif, ExifTag, ExifWriter, FieldType, Ifd, IfdKind, Value};
 use gamut_metadata::xmp::{XmpArray, XmpItem, XmpMeta, XmpProperty, XmpValue};
 use gamut_metadata::{ExifConflictPolicy, exif_to_xmp, xmp_to_exif};
 
@@ -61,16 +67,18 @@ const CORPUS: &[&str] = &[
     "Reagan.tiff",
 ];
 
-/// The exiv2 rows gamut does not map: DC-010 structures exiv2 flattens to byte lists, and the GPS
-/// text tags exiv2 converts with their character-code prefix spelled into the text.
-const NOT_MAPPED: &[&str] = &[
+/// The four exiv2 rows whose tag holds a binary record: exiv2 writes the record's bytes in decimal,
+/// gamut the DC-010 Annex A structure (see the `exif_xmp` module docs).
+const RECORDS: &[&str] = &[
     "OECF",
     "SpatialFrequencyResponse",
     "CFAPattern",
     "DeviceSettingDescription",
-    "GPSProcessingMethod",
-    "GPSAreaInformation",
 ];
+
+/// The two GPS text rows, whose text exiv2 writes after its character code's name
+/// (`charset=Ascii HYBRID-FIX`) and gamut writes alone (DC-010 §8.3).
+const CODED: &[&str] = &["GPSProcessingMethod", "GPSAreaInformation"];
 
 const TIFF: &str = "http://ns.adobe.com/tiff/1.0/";
 const EXIF: &str = "http://ns.adobe.com/exif/1.0/";
@@ -131,9 +139,37 @@ fn exif_of(name: &str) -> Vec<u8> {
         .unwrap_or_else(|| panic!("{name} carries no EXIF"))
 }
 
-/// Whether a property is one the comparison covers: in a mapped namespace and not left out.
+/// Whether a property is one the comparison covers: in a mapped namespace.
 fn covered(prop: &XmpProperty) -> bool {
-    NAMESPACES.contains(&prop.namespace.as_str()) && !NOT_MAPPED.contains(&prop.name.as_str())
+    NAMESPACES.contains(&prop.namespace.as_str())
+}
+
+/// The record a structure-valued `exif:` property maps back to, in the stream's byte order.
+fn record_of(prop: &XmpProperty, order: ByteOrder) -> Option<Vec<u8>> {
+    let tag = ExifTag::ALL.iter().find(|t| t.name() == prop.name)?;
+    let mut xmp = XmpMeta::new();
+    xmp.set(prop.clone());
+    let mut exif = Exif::new(order);
+    xmp_to_exif(&xmp, &mut exif, ExifConflictPolicy::XmpWins);
+    match exif.get_tag(*tag)? {
+        Value::Undefined(bytes) => Some(bytes.clone()),
+        _ => None,
+    }
+}
+
+/// exiv2's form of a record: its bytes in decimal.
+fn flat_record(prop: &XmpProperty) -> Option<Vec<u8>> {
+    prop.text()?
+        .split_whitespace()
+        .map(|t| t.parse().ok())
+        .collect()
+}
+
+/// A `CFAPattern` record with its two `SHORT` dimensions byte-swapped.
+fn swap_dimensions(record: &[u8]) -> Vec<u8> {
+    let mut out = record.to_vec();
+    out[..4].copy_from_slice(&[record[1], record[0], record[3], record[2]]);
+    out
 }
 
 /// The numeric ordered arrays, whose exiv2 form is one space-separated entry.
@@ -167,55 +203,96 @@ fn covered_props(xmp: XmpMeta) -> BTreeMap<(String, String), XmpProperty> {
         .collect()
 }
 
+/// Runs both converters over one TIFF stream and compares the XMP they write; returns how many
+/// properties were compared, and how many of them were [`RECORDS`] or [`CODED`] rows.
+fn compare_exif_to_xmp(label: &str, tiff: &[u8]) -> (usize, usize) {
+    let packet = exiv2_oracle::copy_exif_to_xmp(tiff).unwrap();
+    let theirs = XmpMeta::parse(&packet).unwrap();
+    let mut theirs: BTreeMap<_, _> = covered_props(theirs)
+        .into_iter()
+        .map(|(k, p)| (k, split_entries(p)))
+        .collect();
+
+    let source = Exif::parse(tiff).unwrap();
+    let mut ours = XmpMeta::new();
+    exif_to_xmp(&source, &mut ours, ExifConflictPolicy::ExifWins);
+    let mut ours = covered_props(ours);
+    assert!(
+        theirs.keys().all(|(ns, name)| !beyond_exiv2(ns, name)),
+        "{label}: exiv2 wrote a DC-010 property beyond its table"
+    );
+    for &((ns, prop), (twin_ns, twin)) in TWINS {
+        let Some(ours) = ours.remove(&(ns.to_owned(), prop.to_owned())) else {
+            continue;
+        };
+        let theirs = &theirs[&(twin_ns.to_owned(), twin.to_owned())].value;
+        let theirs = match theirs {
+            XmpValue::Array(XmpArray::Seq(items)) => {
+                XmpValue::Simple(items.first().and_then(XmpItem::text).unwrap().to_owned())
+            }
+            other => other.clone(),
+        };
+        assert_eq!(ours.value, theirs, "{label}: {prop} beside {twin}");
+    }
+    ours.retain(|(ns, prop), _| !beyond_exiv2(ns, prop));
+
+    // The records: gamut's structure must carry exactly the bytes exiv2 lists — save that
+    // `CFAPattern` dimensions a camera wrote in the opposite byte order come back in the
+    // stream's (see the `exif_xmp` module docs).
+    let mut reached = 0;
+    for name in RECORDS {
+        let key = (EXIF.to_owned(), (*name).to_owned());
+        let (Some(o), Some(t)) = (ours.get(&key), theirs.get(&key)) else {
+            continue;
+        };
+        let ours_record = record_of(o, source.byte_order()).unwrap();
+        let theirs_record = flat_record(t).unwrap();
+        assert!(
+            ours_record == theirs_record
+                || (*name == "CFAPattern" && swap_dimensions(&ours_record) == theirs_record),
+            "{label}: {name}: ours {o:?} is {ours_record:?}, exiv2 lists {theirs_record:?}"
+        );
+        theirs.insert(key, o.clone());
+        reached += 1;
+    }
+    // The GPS text: exiv2's text after its `charset=Name ` prefix.
+    for name in CODED {
+        let key = (EXIF.to_owned(), (*name).to_owned());
+        if let Some(t) = theirs.get_mut(&key)
+            && let XmpValue::Simple(text) = &mut t.value
+            && let Some((_, rest)) = text
+                .strip_prefix("charset=")
+                .and_then(|r| r.split_once(' '))
+        {
+            *text = rest.to_owned();
+            reached += 1;
+        }
+    }
+
+    assert_eq!(
+        ours.keys().collect::<Vec<_>>(),
+        theirs.keys().collect::<Vec<_>>(),
+        "{label}: the mapped property sets differ"
+    );
+    for (key, prop) in &ours {
+        assert_eq!(prop.value, theirs[key].value, "{label}: {key:?}");
+    }
+    (ours.len(), reached)
+}
+
 #[test]
 fn exif_to_xmp_matches_exiv2_copy_exif_to_xmp_over_the_corpus() {
-    let mut compared = 0;
+    let (mut compared, mut reached) = (0, 0);
     for name in CORPUS {
-        let tiff = exif_of(name);
-        let packet = exiv2_oracle::copy_exif_to_xmp(&tiff).unwrap();
-        let theirs = XmpMeta::parse(&packet).unwrap();
-        let theirs: BTreeMap<_, _> = covered_props(theirs)
-            .into_iter()
-            .map(|(k, p)| (k, split_entries(p)))
-            .collect();
-
-        let mut ours = XmpMeta::new();
-        exif_to_xmp(
-            &Exif::parse(&tiff).unwrap(),
-            &mut ours,
-            ExifConflictPolicy::ExifWins,
-        );
-        let mut ours = covered_props(ours);
-        assert!(
-            theirs.keys().all(|(ns, name)| !beyond_exiv2(ns, name)),
-            "{name}: exiv2 wrote a DC-010 property beyond its table"
-        );
-        for &((ns, prop), (twin_ns, twin)) in TWINS {
-            let Some(ours) = ours.remove(&(ns.to_owned(), prop.to_owned())) else {
-                continue;
-            };
-            let theirs = &theirs[&(twin_ns.to_owned(), twin.to_owned())].value;
-            let theirs = match theirs {
-                XmpValue::Array(XmpArray::Seq(items)) => {
-                    XmpValue::Simple(items.first().and_then(XmpItem::text).unwrap().to_owned())
-                }
-                other => other.clone(),
-            };
-            assert_eq!(ours.value, theirs, "{name}: {prop} beside {twin}");
-        }
-        ours.retain(|(ns, prop), _| !beyond_exiv2(ns, prop));
-
-        assert_eq!(
-            ours.keys().collect::<Vec<_>>(),
-            theirs.keys().collect::<Vec<_>>(),
-            "{name}: the mapped property sets differ"
-        );
-        for (key, prop) in &ours {
-            assert_eq!(prop.value, theirs[key].value, "{name}: {key:?}");
-        }
-        compared += ours.len();
+        let (c, r) = compare_exif_to_xmp(name, &exif_of(name));
+        compared += c;
+        reached += r;
     }
     assert!(compared > 500, "only {compared} properties compared");
+    assert!(
+        reached > 0,
+        "no corpus file reached a record or GPS text row"
+    );
 }
 
 /// The tags of the three directories the mapping writes, keyed by (directory, tag).
@@ -258,19 +335,14 @@ fn same_value(dir: u8, tag: u16, ours: &Value, theirs: &Value) -> bool {
         (Value::Ascii(a), Value::Ascii(b)) if dir == 1 && (0x9290..=0x9292).contains(&tag) => {
             a.trim_start_matches('0') == b
         }
+        // GPS text with no `charset=` name (what exiv2 writes for the undefined code): gamut
+        // writes the `ASCII` code DC-008 Table 9 gives ASCII text, exiv2 the undefined one.
+        (Value::Undefined(a), Value::Undefined(b)) if dir == 2 && (0x1B..=0x1C).contains(&tag) => {
+            a == b || (a.starts_with(b"ASCII\0\0\0") && b.starts_with(&[0; 8]) && a[8..] == b[8..])
+        }
         _ => ours == theirs,
     }
 }
-
-/// The [`NOT_MAPPED`] rows' tags, which exiv2 writes back and gamut does not.
-const NOT_MAPPED_TAGS: &[(u8, u16)] = &[
-    (1, 0x8828), // OECF
-    (1, 0xA20C), // SpatialFrequencyResponse
-    (1, 0xA302), // CFAPattern
-    (1, 0xA40B), // DeviceSettingDescription
-    (2, 0x001B), // GPSProcessingMethod
-    (2, 0x001C), // GPSAreaInformation
-];
 
 /// A [`tags`] key: (directory, tag).
 type Key = (u8, u16);
@@ -346,9 +418,6 @@ fn compare_xmp_to_exif(label: &str, packet: &[u8]) -> usize {
     for (key, value) in &ours {
         assert_eq!(with_dc010.get(key), Some(value), "{label}: {key:?}");
     }
-    for key in NOT_MAPPED_TAGS {
-        theirs.remove(key);
-    }
     // exiv2's `ExifParser::encode` drops IFD0 `PhotometricInterpretation` from every stream it
     // writes (its `filteredIfd0Tags`), so the oracle cannot report that tag.
     ours.remove(&(0, 0x0106));
@@ -412,4 +481,100 @@ fn xmp_to_exif_matches_exiv2_copy_xmp_to_exif_over_the_files_own_xmp() {
         }
     }
     assert!(compared > 0, "no file's own XMP mapped to a tag");
+}
+
+/// UCS-2 text in `order`.
+fn ucs2(text: &str, order: ByteOrder) -> Vec<u8> {
+    text.encode_utf16()
+        .flat_map(|unit| match order {
+            ByteOrder::LittleEndian => unit.to_le_bytes(),
+            ByteOrder::BigEndian => unit.to_be_bytes(),
+        })
+        .collect()
+}
+
+/// A stream holding every [`RECORDS`] and [`CODED`] row, laid out as DC-008 gives them (no
+/// corpus file carries `OECF`, `SpatialFrequencyResponse` or `DeviceSettingDescription`).
+fn records_stream(order: ByteOrder) -> Vec<u8> {
+    let short = |v: u16| match order {
+        ByteOrder::LittleEndian => v.to_le_bytes(),
+        ByteOrder::BigEndian => v.to_be_bytes(),
+    };
+    let long = |v: u32| match order {
+        ByteOrder::LittleEndian => v.to_le_bytes(),
+        ByteOrder::BigEndian => v.to_be_bytes(),
+    };
+    let table = |names: &[&str], rows: u16, values: &[(u32, u32)]| {
+        let mut out = [short(u16::try_from(names.len()).unwrap()), short(rows)].concat();
+        for name in names {
+            out.extend_from_slice(name.as_bytes());
+            out.push(0);
+        }
+        for &(n, d) in values {
+            out.extend_from_slice(&long(n));
+            out.extend_from_slice(&long(d));
+        }
+        out
+    };
+    let mut exif = Exif::new(order);
+    let minus_three = (-3i32).cast_unsigned();
+    let oecf = table(
+        &["log exposure", "R", "G"],
+        2,
+        &[
+            (minus_three, 1),
+            (102, 10),
+            (124, 10),
+            (minus_three, 2),
+            (481, 10),
+            (475, 10),
+        ],
+    );
+    exif.set_tag(ExifTag::Oecf, Value::Undefined(oecf));
+    let sfr = table(&["lw/ph", "width"], 2, &[(1, 10), (1, 1), (2, 10), (9, 10)]);
+    exif.set_tag(ExifTag::SpatialFrequencyResponse, Value::Undefined(sfr));
+    let cfa = [short(2), short(2)]
+        .concat()
+        .into_iter()
+        .chain([1, 0, 2, 1]);
+    exif.set_tag(ExifTag::CfaPattern, Value::Undefined(cfa.collect()));
+    let mut settings = [short(2), short(1)].concat();
+    for setting in ["Mode: P", "Café"] {
+        settings.extend(ucs2(setting, order));
+        settings.extend([0, 0]);
+    }
+    exif.set_tag(
+        ExifTag::DeviceSettingDescription,
+        Value::Undefined(settings),
+    );
+    exif.set_tag(
+        ExifTag::GpsProcessingMethod,
+        Value::Undefined(b"ASCII\0\0\0HYBRID-FIX".to_vec()),
+    );
+    // No `UNICODE` text: the vendored exiv2 is built without iconv, so its `copyExifToXmp`
+    // fails on one; the `exif_xmp` module's tests pin that code.
+    let area = match order {
+        ByteOrder::LittleEndian => b"JIS\0\0\0\0\0Tokyo".to_vec(),
+        ByteOrder::BigEndian => [&[0; 8][..], b"Surrey, England"].concat(),
+    };
+    exif.set_tag(ExifTag::GpsAreaInformation, Value::Undefined(area));
+    ExifWriter::new().with_marker(false).write(&exif).unwrap()
+}
+
+#[test]
+fn the_record_and_gps_text_rows_match_exiv2_in_either_byte_order() {
+    for order in [ByteOrder::LittleEndian, ByteOrder::BigEndian] {
+        let label = format!("{order:?} records");
+        let tiff = records_stream(order);
+        let (_, reached) = compare_exif_to_xmp(&label, &tiff);
+        // Four records and the `charset=`-named text; the undefined-code text has no prefix.
+        let named = if order == ByteOrder::LittleEndian {
+            2
+        } else {
+            1
+        };
+        assert_eq!(reached, RECORDS.len() + named, "{label}");
+        let packet = exiv2_oracle::copy_exif_to_xmp(&tiff).unwrap();
+        assert_eq!(compare_xmp_to_exif(&label, &packet), 6, "{label}");
+    }
 }
