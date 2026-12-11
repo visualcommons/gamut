@@ -1,9 +1,10 @@
 //! Differential cross-check of the HDR static-metadata chunks (`cICP`, `mDCV`, `cLLI`) against a
-//! vendored **libpng**: the encoder's chunks reach the reference reader intact and in the position
-//! the PNG specification requires.
+//! vendored **libpng**: the encoder's chunks reach the reference reader, which parses them into
+//! the values written, in the position the PNG specification requires.
 
 use gamut_core::{Dimensions, ImageRef, Indexed8};
 use gamut_png::{Palette, PngEncoder};
+use libpng_oracle::OracleMasteringDisplay;
 
 /// The chunk types of `png`, in file order.
 fn chunk_types(png: &[u8]) -> Vec<[u8; 4]> {
@@ -18,16 +19,18 @@ fn chunk_types(png: &[u8]) -> Vec<[u8; 4]> {
 }
 
 /// The HDR static metadata reaches the reference reader in the chunks §11.3.2.7 and §11.3.2.8
-/// define, with the bytes Tables 19 and 20 lay out, before `PLTE` as §5.6 Table 5 requires. The
-/// vendored libpng 1.6.43 predates both chunks, so it keeps them as unknown chunks and reports
-/// their payloads verbatim (`libpng_oracle::KEPT_UNKNOWN_CHUNKS`); what libpng attests is the
-/// framing, the CRC and the position, and the expected bytes below are the spec's own examples.
-/// A value-level cross-check in both directions waits on a vendored libpng >= 1.6.45 (#1256).
+/// define, before `PLTE` as §5.6 Table 5 requires, and libpng's own `mDCV` and `cLLI` readers
+/// (`png_get_mDCV_fixed` / `png_get_cLLI_fixed`) parse them into the values written. libpng
+/// reports the chromaticities × 100 000 in white, red, green, blue order, so each 0.00002 code
+/// point written reads back doubled, white point first (`libpng_oracle::OracleMasteringDisplay`);
+/// the luminances share the chunks' 0.0001 cd/m² units. libpng does not read `cICP` through this
+/// oracle, which still sees it verbatim.
 ///
-/// A palette image, so the position claim has a `PLTE` to be measured against. The level is set
+/// A palette image, so the position claim has a `PLTE` to be measured against — libpng drops
+/// either chunk after `PLTE` as "out of place", which `warnings` would count. The level is set
 /// from the ISOBMFF-shaped whole-cd/m² type, which converts exactly.
 #[test]
-fn hdr_chunks_reach_libpng_verbatim_before_plte() {
+fn hdr_chunks_reach_libpng_as_values_before_plte() {
     let (w, h) = (6u32, 4u32);
     let palette = Palette::new(&[[0, 0, 0], [255, 0, 0], [0, 0, 255]]).unwrap();
     let indices: Vec<u8> = (0..(w * h) as usize).map(|i| (i % 3) as u8).collect();
@@ -58,24 +61,18 @@ fn hdr_chunks_reach_libpng_verbatim_before_plte() {
     assert_eq!(dec.warnings, 0, "libpng dropped nothing");
     assert_eq!(dec.pixels, indices);
     assert_eq!(
-        dec.unknown_chunks,
-        [
-            (*b"cICP", vec![9, 16, 0, 1]),
-            (
-                *b"mDCV",
-                vec![
-                    0x8A, 0x48, 0x39, 0x08, 0x21, 0x34, 0x9B, 0xAA, 0x19, 0x96, 0x08,
-                    0xFC, // RGB
-                    0x3D, 0x13, 0x40, 0x42, // D65
-                    0x02, 0x62, 0x5A, 0x00, 0x00, 0x00, 0x00, 0x05, // 4000 and 0.0005 cd/m²
-                ]
-            ),
-            (
-                *b"cLLI",
-                vec![0x00, 0x98, 0x96, 0x80, 0x00, 0x26, 0x25, 0xA0]
-            ),
-        ]
+        dec.mastering_display,
+        Some(OracleMasteringDisplay {
+            chromaticities: [
+                31_270, 32_900, // D65
+                70_800, 29_200, 17_000, 79_700, 13_100, 4_600, // BT.2020 RGB
+            ],
+            max_luminance: 40_000_000, // 4000 cd/m²
+            min_luminance: 5,          // 0.0005 cd/m²
+        })
     );
+    assert_eq!(dec.content_light_level, Some([10_000_000, 2_500_000]));
+    assert_eq!(dec.unknown_chunks, [(*b"cICP", vec![9, 16, 0, 1])]);
 
     let types = chunk_types(&png);
     let at = |ty: &[u8; 4]| types.iter().position(|t| t == ty).expect("chunk present");

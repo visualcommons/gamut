@@ -133,7 +133,8 @@ fn curves() -> [FfmpegCurve; 5] {
 /// Sweeps every pixel of `CHANNELS³` at every peak, desat and curve, and returns the largest
 /// error of the mapper against the oracle at `coeffs`, measured as `|got − want| / (|want| + 1)`:
 /// relative for bright outputs, and absolute against the SDR output scale (target peak ≤ 1) where
-/// the output is near zero — Hable's `f32` evaluation cancels there, as `operators.rs` records.
+/// the output is near zero — Hable's `f32` evaluation cancels there, as
+/// `operators/test_support.rs` records.
 fn worst_error(coeffs: [f64; 3]) -> (f64, String) {
     let mut worst = (0.0_f64, String::new());
     for curve in curves() {

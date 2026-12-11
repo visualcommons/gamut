@@ -10,9 +10,9 @@
 //! it in prose — "for a finite, non-negative input, every built-in operator returns a
 //! non-negative output and **never NaN** … every built-in is monotonic non-decreasing in `x` up
 //! to f32 rounding" — and until now nothing quantified over the input domain to check it. The
-//! per-operator tests in `operators.rs` pin fixed points and reference values, which is a
-//! different and complementary claim: they say *where the curve goes*, these say *what shape it
-//! has everywhere*.
+//! per-operator tests in `operators/{simple,hable,drago}.rs` pin fixed points and reference
+//! values, which is a different and complementary claim: they say *where the curve goes*, these
+//! say *what shape it has everywhere*.
 //!
 //! Inputs are normalised into a bounded, finite, non-negative range by [`normalise_input`], so an
 //! arbitrary byte string from a fuzz driver maps to a cheap case. Normalising is the **caller's**

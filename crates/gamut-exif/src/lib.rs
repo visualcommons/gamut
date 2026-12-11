@@ -111,6 +111,9 @@ pub use maker_note::canon::CanonMakerNote;
 pub use maker_note::fujifilm::FujifilmMakerNote;
 pub use maker_note::leica::{Leica4Tags, Leica9Tags, LeicaMakerNote};
 pub use maker_note::nikon::{Nikon2Tags, Nikon3Tags, NikonMakerNote, NikonRecord, NikonRecordKind};
+pub use maker_note::olympus::{
+    OlympusCameraSettingsTags, OlympusEquipmentTags, OlympusMakerNote, OlympusTags,
+};
 pub use maker_note::sony::SonyMakerNote;
 pub use maker_note::{MakerNote, MakerNoteDialect, MakerNoteLayout, MakerNoteVendor, OffsetBase};
 pub use reader::{ExifReader, ReadOutcome};
