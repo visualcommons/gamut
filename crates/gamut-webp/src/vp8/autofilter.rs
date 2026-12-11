@@ -132,27 +132,35 @@ pub(super) fn search(
     frame: &Frame<'_>,
 ) -> [u8; NUM_SEGMENTS] {
     let start = segment_levels(header);
-    let mut trials = vec![(start, trial(recon, header, frame, start))];
+    let score = |levels| trial(recon, header, frame, levels);
+    let (best, start_sse) = search_levels(start, score);
+    // The per-segment charge ignores the edges segments share, so keep the combination only if
+    // the whole frame measures lower; a tie keeps the derived levels, which come first.
+    let total = |sse: [u64; NUM_SEGMENTS]| sse.into_iter().sum::<u64>();
+    [(start, start_sse), (best, score(best))]
+        .into_iter()
+        .min_by_key(|&(_, sse)| total(sse))
+        .map_or(start, |(levels, _)| levels)
+}
+
+/// The per-segment grid and refinement over `score`, which charges a trial's error to each
+/// segment: returns each segment's best level and the error `start` scored.
+fn search_levels(
+    start: [u8; NUM_SEGMENTS],
+    mut score: impl FnMut([u8; NUM_SEGMENTS]) -> [u64; NUM_SEGMENTS],
+) -> ([u8; NUM_SEGMENTS], [u64; NUM_SEGMENTS]) {
+    let mut trials = vec![(start, score(start))];
     for level in (0..=MAX_LEVEL).step_by(COARSE_STEP) {
         let levels = [level; NUM_SEGMENTS];
-        trials.push((levels, trial(recon, header, frame, levels)));
+        trials.push((levels, score(levels)));
     }
     let mut best = best_per_segment(&trials);
     for delta in REFINE_DELTAS {
         let levels = best.map(|b| b.saturating_add_signed(delta).min(MAX_LEVEL));
-        trials.push((levels, trial(recon, header, frame, levels)));
+        trials.push((levels, score(levels)));
         best = best_per_segment(&trials);
     }
-    // The per-segment charge ignores the edges segments share, so keep the combination only if
-    // the whole frame measures lower; a tie keeps the derived levels, which come first.
-    let total = |sse: [u64; NUM_SEGMENTS]| sse.into_iter().sum::<u64>();
-    [
-        (start, trials[0].1),
-        (best, trial(recon, header, frame, best)),
-    ]
-    .into_iter()
-    .min_by_key(|&(_, sse)| total(sse))
-    .map_or(start, |(levels, _)| levels)
+    (best, trials[0].1)
 }
 
 /// Each segment's level from the trial that measured its error lowest; on a tie the earliest
@@ -267,6 +275,24 @@ mod tests {
             segment_sse(&recon, &frame),
             [(48 + 12) * 9, (384 + 96) * 9, 0, 0]
         );
+    }
+
+    /// The module's reachability claim: against a per-segment error that falls strictly towards a
+    /// target level, the grid and its refinement land every segment on its target, for every level
+    /// in `0..=63`. Each refinement step is needed in both directions somewhere in that range.
+    #[test]
+    fn search_levels_reaches_every_level() {
+        for target in 0..=MAX_LEVEL {
+            // Four distinct targets per pass, so the segments are searched independently.
+            let targets = [target, MAX_LEVEL - target, target / 2, (target + 32) % 64];
+            let score = |levels: [u8; NUM_SEGMENTS]| {
+                core::array::from_fn(|s| u64::from(levels[s].abs_diff(targets[s])))
+            };
+            let start = [MAX_LEVEL; NUM_SEGMENTS];
+            let (best, start_sse) = search_levels(start, score);
+            assert_eq!(best, targets, "target {target}");
+            assert_eq!(start_sse, score(start));
+        }
     }
 
     /// A flat frame reconstructs exactly and no filter level moves a sample, so every trial ties

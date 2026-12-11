@@ -292,6 +292,31 @@ fn segment_alphas(
     (alphas, betas)
 }
 
+/// libwebp's `SimplifySegments`: segments equal in both quantizer and filter level merge into
+/// the first of them, the survivors move to the front in order, and the trailing slots repeat the
+/// last survivor, since the segment header codes all four whatever the count. Returns the
+/// compacted `(quantizer, filter level)` pairs, each original segment's new index, and the count.
+fn simplify_segments(
+    mut params: [(u8, u8); NUM_SEGMENTS],
+) -> ([(u8, u8); NUM_SEGMENTS], [usize; NUM_SEGMENTS], usize) {
+    let mut remap = [0usize; NUM_SEGMENTS];
+    let mut count = 1;
+    for s in 1..NUM_SEGMENTS {
+        match (0..count).find(|&t| params[t] == params[s]) {
+            Some(t) => remap[s] = t,
+            None => {
+                params[count] = params[s];
+                remap[s] = count;
+                count += 1;
+            }
+        }
+    }
+    for s in count..NUM_SEGMENTS {
+        params[s] = params[count - 1];
+    }
+    (params, remap, count)
+}
+
 /// Runs the analysis and SNS over `src` for a frame coded at `quality` with SNS `strength`
 /// (`0..=100`; `0` leaves every segment at the base quantizer) and loop-filter
 /// `filter_strength` (`0..=100`, [`quant::filter_level`]). Segments merge where both their
@@ -334,28 +359,11 @@ pub(super) fn plan_segments(
     let c_base = quality_to_compression(quality);
     // Each segment's (quantizer, loop-filter level): `VP8SetSegmentParams`, then
     // `SetupFilterStrength`.
-    let mut params: [(u8, u8); NUM_SEGMENTS] = core::array::from_fn(|s| {
+    let params: [(u8, u8); NUM_SEGMENTS] = core::array::from_fn(|s| {
         let q = segment_quant(c_base, amp, alphas[s]);
         (q, quant::filter_level(q, betas[s], filter_strength))
     });
-
-    // `SimplifySegments`: segments equal in both quantizer and filter level merge into the first
-    // of them.
-    let mut remap = [0usize; NUM_SEGMENTS];
-    let mut count = 1;
-    for s in 1..NUM_SEGMENTS {
-        match (0..count).find(|&t| params[t] == params[s]) {
-            Some(t) => remap[s] = t,
-            None => {
-                params[count] = params[s];
-                remap[s] = count;
-                count += 1;
-            }
-        }
-    }
-    for s in count..NUM_SEGMENTS {
-        params[s] = params[count - 1];
-    }
+    let (params, remap, count) = simplify_segments(params);
 
     let uv_alpha = (uv_alpha_sum / total as i64) as i32;
     let dq_uv_ac =
@@ -385,6 +393,24 @@ mod tests {
     use crate::vp8::bool_coder::BoolDecoder;
     use crate::vp8::encoder::pad_plane;
     use crate::vp8::header::{self, UNCOMPRESSED_CHUNK_LEN};
+
+    /// `SimplifySegments` replicates the last survivor over the trailing slots, which the header
+    /// codes; the slot after the survivors held a merged duplicate of segment 0, not of the last
+    /// survivor, so a copy of the wrong slot shows.
+    #[test]
+    fn simplify_segments_merges_equal_pairs_and_repeats_the_last_survivor() {
+        let (a, b) = ((30, 12), (44, 20));
+        assert_eq!(
+            simplify_segments([a, b, a, a]),
+            ([a, b, b, b], [0, 1, 0, 0], 2)
+        );
+        let c = (50, 25);
+        assert_eq!(
+            simplify_segments([a, b, b, c]),
+            ([a, b, c, c], [0, 1, 1, 2], 3)
+        );
+        assert_eq!(simplify_segments([a; 4]), ([a; 4], [0; 4], 1));
+    }
 
     /// BT.601 limited-range planes of an RGBA fixture, as the lossy encoder converts them.
     fn planes(rgba: &[u8], w: u32, h: u32) -> Vp8Planes {
