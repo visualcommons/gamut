@@ -1,11 +1,11 @@
 //! A read-only view of an Olympus or OM System `MakerNote` (issue #982).
 
-use gamut_core::ErrorKind;
 use gamut_ifd::{ByteOrder, Ifd, IfdReader, ReadAt, Value};
 
 use super::{
-    MakerNote, MakerNoteDialect, MakerNoteLayout, Placed, decode_lenient, open_note_ifd, single,
-    text,
+    MakerNote, MakerNoteDialect, MakerNoteLayout, Placed, bytes, decode_lenient, longs,
+    open_note_ifd, rational, read_subdirectory_at, short, shorts, srational, sshort, sshorts, text,
+    undefined,
 };
 use crate::error::Result;
 use crate::value::{Rational, SRational};
@@ -220,12 +220,7 @@ fn read_subdirectory<S: ReadAt>(
     let Some(at) = at else {
         return Ok(None);
     };
-    let raw = match reader.read_ifd(u64::from(at)) {
-        Ok(raw) => raw,
-        Err(error) if error.kind() == ErrorKind::InvalidInput => return Ok(None),
-        Err(error) => return Err(error.into()),
-    };
-    decode_lenient(reader, &raw).map(Some)
+    read_subdirectory_at(reader, u64::from(at))
 }
 
 /// The tags of exiv2's main Olympus table (`OlympusMakerNote::tagInfo_[]`) that an
@@ -724,63 +719,6 @@ impl<'a> OlympusCameraSettingsTags<'a> {
     #[must_use]
     pub fn image_stabilization(&self) -> Option<u32> {
         self.ifd.get_u32(0x0604)
-    }
-}
-
-fn undefined(ifd: &Ifd, tag: u16) -> Option<&[u8]> {
-    match ifd.get(tag)? {
-        Value::Undefined(values) => Some(values),
-        _ => None,
-    }
-}
-
-fn bytes(ifd: &Ifd, tag: u16) -> Option<&[u8]> {
-    match ifd.get(tag)? {
-        Value::Byte(values) => Some(values),
-        _ => None,
-    }
-}
-
-fn shorts(ifd: &Ifd, tag: u16) -> Option<&[u16]> {
-    match ifd.get(tag)? {
-        Value::Short(values) => Some(values),
-        _ => None,
-    }
-}
-
-fn short(ifd: &Ifd, tag: u16) -> Option<u16> {
-    single(shorts(ifd, tag)?)
-}
-
-fn sshorts(ifd: &Ifd, tag: u16) -> Option<&[i16]> {
-    match ifd.get(tag)? {
-        Value::SShort(values) => Some(values),
-        _ => None,
-    }
-}
-
-fn sshort(ifd: &Ifd, tag: u16) -> Option<i16> {
-    single(sshorts(ifd, tag)?)
-}
-
-fn longs(ifd: &Ifd, tag: u16) -> Option<&[u32]> {
-    match ifd.get(tag)? {
-        Value::Long(values) => Some(values),
-        _ => None,
-    }
-}
-
-fn rational(ifd: &Ifd, tag: u16) -> Option<Rational> {
-    match ifd.get(tag)? {
-        Value::Rational(values) => single(values).map(Rational::from),
-        _ => None,
-    }
-}
-
-fn srational(ifd: &Ifd, tag: u16) -> Option<SRational> {
-    match ifd.get(tag)? {
-        Value::SRational(values) => single(values).map(SRational::from),
-        _ => None,
     }
 }
 
