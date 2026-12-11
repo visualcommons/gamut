@@ -3,34 +3,88 @@
 //! The ids are hand-transcribed from libjxl 0.12.0's `jxl/encode.h`, and a wrong one would not fail
 //! to link: it would silently set a different option. libjxl validates each option's value range
 //! per id inside `JxlEncoderFrameSettingsSetOption`, so the accepted range narrows down which
-//! option an id names: it singles out `DECODING_SPEED` and `PROGRESSIVE_DC`, but only places
-//! `RESPONSIVE` / `PROGRESSIVE_AC` / `QPROGRESSIVE_AC` in the shared tri-state class. Those three
-//! are told apart by gamut-jxl's `tests/frame_settings.rs`, whose direct libjxl encodes name each
-//! option by its literal `encode.h` id.
+//! option an id names: it singles out `DECODING_SPEED`, `PROGRESSIVE_DC` and `BROTLI_EFFORT`, and
+//! `PHOTON_NOISE` as the one float option accepting ISO-scale values, but only places
+//! `RESPONSIVE` / `PROGRESSIVE_AC` / `QPROGRESSIVE_AC` / `KEEP_INVISIBLE` in the shared tri-state
+//! class. Those four are told apart by gamut-jxl's `tests/frame_settings.rs`, whose direct libjxl
+//! encodes name each option by its literal `encode.h` id.
+//!
+//! The two frame-free entry points beside the options, `JxlEncoderSetExtraChannelDistance` and
+//! `JxlEncoderDistanceFromQuality`, are pinned here by the values libjxl documents for them, so a
+//! mistyped signature (an argument order or width libjxl does not have) fails here first.
+
+use core::mem::MaybeUninit;
 
 use gamut_jxl_sys::encode::{
-    JxlEncoder, JxlEncoderCreate, JxlEncoderDestroy, JxlEncoderFrameSettingId,
-    JxlEncoderFrameSettings, JxlEncoderFrameSettingsCreate, JxlEncoderFrameSettingsSetOption,
+    JxlEncoder, JxlEncoderCreate, JxlEncoderDestroy, JxlEncoderDistanceFromQuality,
+    JxlEncoderFrameSettingId, JxlEncoderFrameSettings, JxlEncoderFrameSettingsCreate,
+    JxlEncoderFrameSettingsSetFloatOption, JxlEncoderFrameSettingsSetOption,
+    JxlEncoderInitBasicInfo, JxlEncoderSetBasicInfo, JxlEncoderSetExtraChannelDistance,
     JxlEncoderStatus,
 };
+use gamut_jxl_sys::types::JxlBasicInfo;
 
-/// Whether libjxl accepts `value` for `id` on a fresh encoder's default frame settings.
-fn accepts(id: JxlEncoderFrameSettingId, value: i64) -> bool {
-    // SAFETY: a null memory manager selects the default allocator. The frame settings are owned by
-    // the encoder, which is destroyed exactly once after its last use.
+/// Runs `call` on the default frame settings of a fresh encoder whose basic info declares
+/// `extra_channels` extra channels (none set at all when `None`), and reports whether it succeeded.
+fn with_settings(
+    extra_channels: Option<u32>,
+    call: impl FnOnce(*mut JxlEncoderFrameSettings) -> JxlEncoderStatus,
+) -> bool {
+    // SAFETY: a null memory manager selects the default allocator. `info` is zeroed (a valid value
+    // for this POD struct) before libjxl fills in its defaults. The frame settings are owned by the
+    // encoder, which is destroyed exactly once after its last use.
     unsafe {
         let enc: *mut JxlEncoder = JxlEncoderCreate(core::ptr::null());
         assert!(!enc.is_null(), "JxlEncoderCreate returned null");
+        if let Some(extra) = extra_channels {
+            let mut info = MaybeUninit::<JxlBasicInfo>::zeroed();
+            JxlEncoderInitBasicInfo(info.as_mut_ptr());
+            let mut info = info.assume_init();
+            info.xsize = 8;
+            info.ysize = 8;
+            info.num_extra_channels = extra;
+            info.alpha_bits = if extra > 0 { 8 } else { 0 };
+            assert_eq!(
+                JxlEncoderSetBasicInfo(enc, &info),
+                JxlEncoderStatus::SUCCESS,
+                "JxlEncoderSetBasicInfo failed"
+            );
+        }
         let settings: *mut JxlEncoderFrameSettings =
             JxlEncoderFrameSettingsCreate(enc, core::ptr::null());
         assert!(
             !settings.is_null(),
             "JxlEncoderFrameSettingsCreate returned null"
         );
-        let status = JxlEncoderFrameSettingsSetOption(settings, id, value);
+        let status = call(settings);
         JxlEncoderDestroy(enc);
         status == JxlEncoderStatus::SUCCESS
     }
+}
+
+/// Whether libjxl accepts `value` for `id` on a fresh encoder's default frame settings.
+fn accepts(id: JxlEncoderFrameSettingId, value: i64) -> bool {
+    // SAFETY: `settings` is the live frame-settings pointer `with_settings` hands over.
+    with_settings(None, |settings| unsafe {
+        JxlEncoderFrameSettingsSetOption(settings, id, value)
+    })
+}
+
+/// Whether libjxl accepts float `value` for `id` on a fresh encoder's default frame settings.
+fn accepts_float(id: JxlEncoderFrameSettingId, value: f32) -> bool {
+    // SAFETY: as in `accepts`.
+    with_settings(None, |settings| unsafe {
+        JxlEncoderFrameSettingsSetFloatOption(settings, id, value)
+    })
+}
+
+/// Whether libjxl accepts distance `distance` for extra channel `index` of an image declaring
+/// `extra_channels` extra channels.
+fn accepts_extra_channel_distance(extra_channels: u32, index: usize, distance: f32) -> bool {
+    // SAFETY: as in `accepts`.
+    with_settings(Some(extra_channels), |settings| unsafe {
+        JxlEncoderSetExtraChannelDistance(settings, index, distance)
+    })
 }
 
 #[test]
@@ -53,15 +107,59 @@ fn progressive_dc_is_the_minus_one_to_two_option() {
 }
 
 #[test]
-fn responsive_and_both_ac_progressions_are_tri_state_options() {
+fn responsive_both_ac_progressions_and_keep_invisible_are_tri_state_options() {
     for id in [
         JxlEncoderFrameSettingId::RESPONSIVE,
         JxlEncoderFrameSettingId::PROGRESSIVE_AC,
         JxlEncoderFrameSettingId::QPROGRESSIVE_AC,
+        JxlEncoderFrameSettingId::KEEP_INVISIBLE,
     ] {
         assert!(accepts(id, -1), "{id:?} must accept the encoder default");
         assert!(accepts(id, 1), "{id:?} must accept on");
         assert!(!accepts(id, -2), "{id:?} must refuse -2");
         assert!(!accepts(id, 2), "{id:?} must refuse 2");
     }
+}
+
+#[test]
+fn brotli_effort_is_the_minus_one_to_eleven_option() {
+    let id = JxlEncoderFrameSettingId::BROTLI_EFFORT;
+    assert!(accepts(id, -1));
+    assert!(accepts(id, 0));
+    assert!(accepts(id, 11));
+    assert!(!accepts(id, -2));
+    assert!(!accepts(id, 12));
+}
+
+#[test]
+fn photon_noise_is_the_non_negative_float_option() {
+    let id = JxlEncoderFrameSettingId::PHOTON_NOISE;
+    // An ISO far above the 0..=100 percent range of libjxl's other float options.
+    assert!(accepts_float(id, 0.0));
+    assert!(accepts_float(id, 3200.0));
+    assert!(!accepts_float(id, -1.0));
+    // A float option: the integer setter refuses it outright.
+    assert!(!accepts(id, 0));
+    assert!(!accepts(id, 3200));
+}
+
+#[test]
+fn extra_channel_distance_takes_an_index_below_the_extra_channel_count() {
+    assert!(accepts_extra_channel_distance(1, 0, 0.0));
+    assert!(accepts_extra_channel_distance(1, 0, 25.0));
+    assert!(accepts_extra_channel_distance(1, 0, -1.0));
+    assert!(!accepts_extra_channel_distance(1, 1, 1.0));
+    assert!(!accepts_extra_channel_distance(0, 0, 1.0));
+    assert!(!accepts_extra_channel_distance(1, 0, 25.5));
+    assert!(!accepts_extra_channel_distance(1, 0, -0.5));
+}
+
+#[test]
+fn distance_from_quality_hits_libjxl_s_documented_anchors() {
+    // SAFETY: a pure function of its argument.
+    let distance = |quality: f32| unsafe { JxlEncoderDistanceFromQuality(quality) };
+    assert_eq!(distance(100.0), 0.0);
+    assert_eq!(distance(250.0), 0.0);
+    assert_eq!(distance(90.0), 1.0);
+    assert_eq!(distance(0.0), 25.0);
 }
