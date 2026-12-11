@@ -216,6 +216,12 @@ fn cells(columns: u16, rows: u16) -> usize {
     usize::from(columns) * usize::from(rows)
 }
 
+/// Whether `bytes` is exactly `count` eight-byte rationals. Checked: a hostile count times eight
+/// overflows a 32-bit `usize` (wasm32).
+fn holds_rationals(bytes: &[u8], count: usize) -> bool {
+    count.checked_mul(8) == Some(bytes.len())
+}
+
 /// OECF/SFR (Figure 16 / Figure 20): columns, rows, the column names, then the values row by
 /// row → `Columns`, `Names`, `Rows`, `Values` (A.2.4.5's field order).
 fn table_to_xmp(cursor: &mut Cursor<'_>, signed: bool) -> Option<Vec<XmpProperty>> {
@@ -224,7 +230,7 @@ fn table_to_xmp(cursor: &mut Cursor<'_>, signed: bool) -> Option<Vec<XmpProperty
     let names = (0..columns)
         .map(|_| cursor.ascii().map(str::to_owned))
         .collect::<Option<Vec<_>>>()?;
-    if cursor.bytes.len() != cells(columns, rows) * 8 {
+    if !holds_rationals(cursor.bytes, cells(columns, rows)) {
         return None;
     }
     let values = (0..cells(columns, rows))
@@ -371,7 +377,7 @@ fn composite_to_xmp(cursor: &mut Cursor<'_>) -> Option<Vec<XmpProperty>> {
     fields.push(simple(ns, "NumberOfSequences", sequences.to_string()));
     if sequences != 0 {
         let images = cursor.u16()?;
-        if cursor.bytes.len() != cells(sequences, images) * 8 {
+        if !holds_rationals(cursor.bytes, cells(sequences, images)) {
             return None;
         }
         let times = (0..cells(sequences, images))
@@ -470,6 +476,13 @@ mod tests {
         .concat();
         assert_eq!(to_xmp(&be, Layout::Oecf, BE).unwrap(), expected);
         assert_eq!(to_exif(expected, Layout::Oecf, BE), Some(be));
+    }
+
+    #[test]
+    fn a_rational_count_that_overflows_holds_nothing() {
+        assert!(holds_rationals(&[0; 16], 2));
+        assert!(!holds_rationals(&[0; 16], 1));
+        assert!(!holds_rationals(&[0; 16], usize::MAX / 4));
     }
 
     #[test]
