@@ -113,26 +113,27 @@ impl Vp8xHeader {
     /// height product above `2^32 - 1`, which §2.7 forbids. (The dimensions themselves need no
     /// check: 24 bits stored 1-based can only land in `1..=2^24`.)
     pub fn parse(payload: &[u8]) -> Result<Self> {
-        if payload.len() < VP8X_PAYLOAD_LEN {
+        // Destructured rather than indexed: the pattern is the length check, so no byte below is
+        // read without having been proved present. The two reserved fields are bytes 1..4.
+        let &[flags, _, _, _, w0, w1, w2, h0, h1, h2, ..] = payload else {
             return Err(Error::invalid_input(
                 env!("CARGO_PKG_NAME"),
                 "VP8X: chunk payload shorter than 10 bytes",
             )
             .with_byte_offset(payload.len() as u64));
-        }
-        let flags = payload[0];
+        };
         // A zero-padded little-endian read rather than three OR'd byte lanes, whose `|` had an
-        // equivalent `^` twin; the rewrite also takes the two killable `<<` sites with it, so this
-        // closure now carries no mutants at all and the canvas round-trip tests are its cover.
-        let le24 = |b: &[u8]| u32::from_le_bytes([b[0], b[1], b[2], 0]);
+        // equivalent `^` twin; the rewrite also takes the two killable `<<` sites with it, so the
+        // reads carry no mutants at all and the canvas round-trip tests are their cover. A 24-bit
+        // value is at most 2^24 - 1, so the `+ 1` cannot overflow.
         let header = Self {
             icc_profile: flags & 0x20 != 0,
             alpha: flags & 0x10 != 0,
             exif_metadata: flags & 0x08 != 0,
             xmp_metadata: flags & 0x04 != 0,
             animation: flags & 0x02 != 0,
-            canvas_width: le24(&payload[4..7]) + 1,
-            canvas_height: le24(&payload[7..10]) + 1,
+            canvas_width: u32::from_le_bytes([w0, w1, w2, 0]) + 1,
+            canvas_height: u32::from_le_bytes([h0, h1, h2, 0]) + 1,
         };
         header
             .validate_canvas()
