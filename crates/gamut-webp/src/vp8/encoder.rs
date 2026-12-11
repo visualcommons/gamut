@@ -121,6 +121,11 @@ pub struct EncodeOptions {
     /// Compression effort: which coding tools the encoder may spend time on. Every level emits a
     /// conformant key frame, so this trades encode time for size, never correctness.
     pub effort: Effort,
+    /// Loop-filter strength, `0..=100` (saturating), each segment's level is derived from
+    /// ([`quant::filter_level`]); `0` turns the filter off.
+    pub filter_strength: u8,
+    /// Loop-filter sharpness, `0..=7` (saturating), written to the frame header.
+    pub filter_sharpness: u8,
 }
 
 impl Default for EncodeOptions {
@@ -130,6 +135,8 @@ impl Default for EncodeOptions {
             partitions: 1,
             loop_filter_deltas: LoopFilterDeltas::default(),
             effort: Effort::Default,
+            filter_strength: 60,
+            filter_sharpness: 0,
         }
     }
 }
@@ -272,14 +279,16 @@ fn optimize_coeff_probs(counts: &tokens::CoeffCounts) -> tokens::CoeffProbs {
     probs
 }
 
-/// Picks a loop-filter strength from the base quantizer — stronger quantization deblocks harder. A
-/// coarse heuristic (true filter-level selection is part of issue #32); a level of 0 disables it.
-fn filter_level(quant_index: u8) -> u8 {
-    quant_index / 2
-}
-
-/// Builds the minimal key-frame header for the given dimensions, base quantizer, and filter type.
-fn frame_header(width: u32, height: u32, quant_index: u8, simple_filter: bool) -> Vp8FrameHeader {
+/// Builds the minimal key-frame header for the given dimensions, base quantizer, and filter type,
+/// with the loop filter at `level` and `sharpness` (saturated to its 3-bit field).
+fn frame_header(
+    width: u32,
+    height: u32,
+    quant_index: u8,
+    simple_filter: bool,
+    level: u8,
+    sharpness: u8,
+) -> Vp8FrameHeader {
     Vp8FrameHeader {
         width: width as u16,
         height: height as u16,
@@ -291,8 +300,8 @@ fn frame_header(width: u32, height: u32, quant_index: u8, simple_filter: bool) -
         segmentation: Segmentation::default(),
         loop_filter: LoopFilterParams {
             simple: simple_filter,
-            level: filter_level(quant_index),
-            sharpness: 0,
+            level,
+            sharpness: sharpness.min(7),
             deltas: LoopFilterDeltas::default(),
         },
         token_partitions: 1,
@@ -702,21 +711,36 @@ pub fn encode_frame_filtered(
                 &source,
                 sns.quality,
                 sns.strength,
+                opts.filter_strength,
                 fast,
             ))
         }
     };
     let base_q = plan.as_ref().map_or_else(|&q| q, |p| p.quant[0]);
-    let mut header = frame_header(width, height, base_q, opts.simple_filter);
+    // The frame level is the largest segment level, as libwebp's header carries it: a frame level
+    // of 0 turns the filter off for every segment, so it must be 0 only when every segment is.
+    // A fixed quantizer is one segment of complexity `beta = 0` (libwebp's `ResetAllMBInfo`).
+    let level = plan.as_ref().map_or_else(
+        |&q| quant::filter_level(q, 0, opts.filter_strength),
+        |p| p.filter.into_iter().fold(0, u8::max),
+    );
+    let mut header = frame_header(
+        width,
+        height,
+        base_q,
+        opts.simple_filter,
+        level,
+        opts.filter_sharpness,
+    );
     let segment_map = match plan {
         Ok(plan) => {
             header.quant.uv_dc_delta = plan.uv_dc_delta;
             header.quant.uv_ac_delta = plan.uv_ac_delta;
             let mut map = plan.map;
             if plan.count > 1 {
-                // Delta mode against segment 0's quantizer, which is the frame's base: the
-                // per-segment values libwebp writes absolutely, while every segment keeps the
-                // frame's loop-filter level.
+                // Delta mode, the quantizers against segment 0's, which is the frame's base, and
+                // the filter levels against the frame level: the per-segment values libwebp
+                // writes absolutely.
                 let tree_probs = measured_segment_tree_probs(&map);
                 // Every node measuring `255` means the map is not sent (libwebp's
                 // `SetSegmentProbas`), so the decoder reads every macroblock as segment 0. That
@@ -733,7 +757,7 @@ pub fn encode_frame_filtered(
                     update_map,
                     abs_delta: false,
                     quantizer: plan.quant.map(|q| (i16::from(q) - i16::from(base_q)) as i8),
-                    filter_strength: [0; 4],
+                    filter_strength: plan.filter.map(|f| (i16::from(f) - i16::from(level)) as i8),
                     tree_probs,
                 };
             }
@@ -980,19 +1004,22 @@ mod tests {
     /// consistency check still passes (#110). The segment the encoder used is recorded in
     /// `MbRecord::segment` and transmitted from there, so the stream stays internally coherent:
     /// both decoders read the same declared map, agree with each other, and agree with the
-    /// encoder's reconstruction. The loop filter does read the true map, but this configuration
-    /// sets `filter_strength: [0; 4]`, so that cannot separate them either.
+    /// encoder's reconstruction. The loop filter does read the true map, and since issue #1205
+    /// segments carry their own filter levels, but where two segments' levels agree that cannot
+    /// separate them either.
     ///
     /// What changes is only *which quantizer each macroblock got* -- a worse encode that is still
     /// a valid one. That is the same blind spot the tiff codecs had, and it needs the same answer:
     /// assert the output, not its self-consistency.
     ///
     /// Re-pinning is expected when the encoder legitimately improves; the commit that moves this
-    /// number says why. Same contract as `tests/default_bytes.rs`.
+    /// number says why. Same contract as `tests/default_bytes.rs`. Issue #1205 moved it 937 → 940
+    /// bytes: the per-segment filter levels in the segment header, and the frame level
+    /// `SetupFilterStrength` derives in place of `quantizer / 2`.
     /// Pinned from the current encoder; see `segmented_stream_is_byte_stable`.
-    const SEGMENTED_GOLDEN_LEN: usize = 937;
+    const SEGMENTED_GOLDEN_LEN: usize = 940;
     /// FNV-1a over the same bytes.
-    const SEGMENTED_GOLDEN_DIGEST: u64 = 6_097_463_668_424_892_297;
+    const SEGMENTED_GOLDEN_DIGEST: u64 = 11_682_581_327_498_115_516;
 
     /// `SetSegmentProbas`' rounding at each node, its untouched-node default, and a zero branch
     /// that is never taken measuring `0`.
@@ -1094,7 +1121,7 @@ mod tests {
     fn frame_header_carries_quant_index_and_filter_type() {
         // The minimal key-frame header must carry the requested base quantizer and filter type:
         // deleting either struct field would silently fall back to the default (y_ac 0 / normal).
-        let simple = frame_header(176, 144, 100, true);
+        let simple = frame_header(176, 144, 100, true, 20, 3);
         assert_eq!(
             simple.quant.y_ac, 100,
             "base quantizer index must be stored"
@@ -1103,9 +1130,22 @@ mod tests {
             simple.loop_filter.simple,
             "the simple-filter request must be stored"
         );
+        assert_eq!(
+            (simple.loop_filter.level, simple.loop_filter.sharpness),
+            (20, 3)
+        );
         assert!(
-            !frame_header(176, 144, 100, false).loop_filter.simple,
+            !frame_header(176, 144, 100, false, 20, 3).loop_filter.simple,
             "a normal-filter request must not set the simple flag"
+        );
+        // Sharpness is a 3-bit field: a larger request saturates rather than wrapping.
+        assert_eq!(
+            frame_header(16, 16, 0, false, 0, 8).loop_filter.sharpness,
+            7
+        );
+        assert_eq!(
+            frame_header(16, 16, 0, false, 0, 7).loop_filter.sharpness,
+            7
         );
     }
 

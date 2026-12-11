@@ -107,6 +107,36 @@ impl QuantFactors {
     }
 }
 
+/// Computed loop-filter levels below this are coded as `0` (libwebp's `FSTRENGTH_CUTOFF`): so weak
+/// a filter has close to no visible effect, and skipping it saves the decoder the pass.
+const FILTER_LEVEL_CUTOFF: i32 = 2;
+
+/// The loop-filter level libwebp's `SetupFilterStrength` (`src/enc/quant_enc.c`) gives a segment
+/// coded at `quant_index` with complexity `beta` (`0..=255`, the segment's place between the
+/// frame's least and most textured, `SetSegmentAlphas`) at filter `strength` (`0..=100`,
+/// saturating; libwebp's `filter_strength`, default `60`).
+///
+/// The quantizer's AC step, quartered, is the edge step the filter must at least smooth; it is
+/// scaled by `5·strength` and divided by `256 + beta`, so flatter segments filter more gently, then
+/// clipped to the 6-bit level with anything under [`FILTER_LEVEL_CUTOFF`] turned off.
+///
+/// libwebp maps that step through `VP8FilterStrengthFromDelta(sharpness, step)`, but it does so
+/// while the encoder's filter header still holds `ResetFilterHeader`'s sharpness `0` — the
+/// configured `filter_sharpness` is installed only afterwards, and a single-pass encode never runs
+/// this again — and the sharpness-`0` row of that table is the identity clipped to `63`. So the
+/// level is `min(step, 63)` scaled, and sharpness reaches only the frame header, where it moves the
+/// decoder's interior-edge limits (RFC 6386 §15.4), never the level.
+#[must_use]
+pub fn filter_level(quant_index: u8, beta: u8, strength: u8) -> u8 {
+    let step = (i32::from(ac_q(i32::from(quant_index))) >> 2).min(63);
+    let f = step * 5 * i32::from(strength.min(100)) / (256 + i32::from(beta));
+    if f < FILTER_LEVEL_CUTOFF {
+        0
+    } else {
+        f.min(63) as u8
+    }
+}
+
 /// Dequantizes a coefficient `level` by a dequant `factor`, stored as a 16-bit signed integer
 /// (RFC 6386 §14.1): the product wraps to 16 bits exactly as the reference does.
 #[must_use]
@@ -254,6 +284,27 @@ mod tests {
             QuantFactors::new(i32::from(idx2.y_ac), &idx2).uv_ac,
             AC_QLOOKUP[0]
         );
+    }
+
+    /// `SetupFilterStrength` hand-evaluated at its boundaries: the step's `63` cap (q 127's step is
+    /// 71) where the level stays under the clip, the level's own `63` clip, the cutoff on both
+    /// sides of `2`, the `256 + beta` divisor, and strength saturating at `100`. The encoder's
+    /// oracle tests check the same function against libwebp's frame headers.
+    #[test]
+    fn filter_level_follows_setup_filter_strength() {
+        assert_eq!(filter_level(26, 0, 60), 8, "q 26: step 30 >> 2 = 7");
+        assert_eq!(filter_level(127, 0, 40), 49, "step capped at 63, not 71");
+        assert_eq!(filter_level(127, 0, 100), 63, "level clipped to 63");
+        assert_eq!(filter_level(4, 0, 60), 2, "exactly the cutoff is kept");
+        assert_eq!(filter_level(4, 0, 50), 0, "under the cutoff is off");
+        assert_eq!(
+            filter_level(26, 255, 60),
+            4,
+            "complex segments divide by 511"
+        );
+        assert_eq!(filter_level(26, 0, 0), 0, "strength 0 turns the filter off");
+        assert_eq!(filter_level(26, 0, 255), filter_level(26, 0, 100));
+        assert_eq!(filter_level(26, 0, 100), 13);
     }
 
     #[test]

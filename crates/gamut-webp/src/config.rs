@@ -439,9 +439,34 @@ pub struct WebpConfig {
     /// effort and strength code every macroblock at libwebp's quantizer. `0` leaves every segment
     /// at the base quantizer, which codes a single segment.
     ///
-    /// Applies to [`WebpMode::Lossy`] only. Per-segment loop-filter strength is not derived yet
-    /// (issue #1205); every segment filters at the frame's level.
+    /// Applies to [`WebpMode::Lossy`] only. Each segment also gets its own loop-filter level (see
+    /// [`filter_strength`](Self::filter_strength)), and segments equal in quantizer but not in
+    /// filter level stay apart, as in libwebp — so a strength of `0` codes a single segment only
+    /// when the filter levels agree too (always, at a `filter_strength` of `0`).
     pub sns_strength: u8,
+    /// Loop-filter (deblocking) strength, `0..=100` (libwebp's `filter_strength`, cwebp's `-f`,
+    /// default `60` as in libwebp); values above `100` behave as `100`. `0` turns the loop filter
+    /// off.
+    ///
+    /// Each segment's filter level is libwebp's `SetupFilterStrength`:
+    /// `⌊min(ac_step(q_s) / 4, 63) · 5·strength / (256 + beta_s)⌋`, clipped to `63` and coded as
+    /// `0` below `2`, where `q_s` is the segment's quantizer and `beta_s` (`0..=255`) its
+    /// complexity among the frame's segments — flatter segments filter more gently. The frame
+    /// header's level is the largest segment level. With SNS off and one segment the header
+    /// carries libwebp's level for the same quality, strength and sharpness. From
+    /// [`Effort::Moderate`] up libwebp can raise a level further by an edge statistic its
+    /// rate-distortion mode search gathers, which gamut's encoder has no equivalent of.
+    ///
+    /// Applies to [`WebpMode::Lossy`] only.
+    pub filter_strength: u8,
+    /// Loop-filter sharpness, `0..=7` (libwebp's `filter_sharpness`, cwebp's `-sharpness`,
+    /// default `0`); values above `7` behave as `7`. Written to the frame header's
+    /// `sharpness_level`: a sharper setting lowers the decoder's interior-edge limits (RFC 6386
+    /// §15.4), so fine detail is filtered less. It does not change the filter level — libwebp
+    /// derives the level before it installs the configured sharpness, and gamut follows it.
+    ///
+    /// Applies to [`WebpMode::Lossy`] only.
+    pub filter_sharpness: u8,
 }
 
 impl Default for WebpConfig {
@@ -455,6 +480,8 @@ impl Default for WebpConfig {
             exact: Exact::ByMode,
             chroma_downsampling: ChromaDownsampling::Box,
             sns_strength: 50,
+            filter_strength: 60,
+            filter_sharpness: 0,
         }
     }
 }
@@ -495,6 +522,8 @@ mod tests {
         assert_eq!(c.exact, Exact::ByMode);
         assert_eq!(c.chroma_downsampling, ChromaDownsampling::Box);
         assert_eq!(c.sns_strength, 50, "libwebp's default");
+        assert_eq!(c.filter_strength, 60, "libwebp's default");
+        assert_eq!(c.filter_sharpness, 0, "libwebp's default");
         assert_eq!(Exact::default(), Exact::ByMode);
         assert_eq!(WebpMode::default(), WebpMode::Lossless);
     }

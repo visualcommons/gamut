@@ -303,6 +303,26 @@ impl WebpEncoder {
         self
     }
 
+    /// Sets the loop-filter strength, `0..=100` (libwebp's `filter_strength`, cwebp's `-f`,
+    /// default `60`); `0` turns the loop filter off. See
+    /// [`WebpConfig::filter_strength`](crate::WebpConfig::filter_strength). Values above `100`
+    /// behave as `100`. A lossless encode ignores it. Calling this twice keeps the last value.
+    #[must_use]
+    pub fn with_filter_strength(mut self, strength: u8) -> Self {
+        self.config.filter_strength = strength;
+        self
+    }
+
+    /// Sets the loop-filter sharpness, `0..=7` (libwebp's `filter_sharpness`, cwebp's
+    /// `-sharpness`, default `0`). See
+    /// [`WebpConfig::filter_sharpness`](crate::WebpConfig::filter_sharpness). Values above `7`
+    /// behave as `7`. A lossless encode ignores it. Calling this twice keeps the last value.
+    #[must_use]
+    pub fn with_filter_sharpness(mut self, sharpness: u8) -> Self {
+        self.config.filter_sharpness = sharpness;
+        self
+    }
+
     /// Encodes the lossless codestream, applying near-lossless preprocessing when configured.
     ///
     /// With a strength set, the image is coded **both ways** and the smaller result kept. That
@@ -442,6 +462,8 @@ impl WebpEncoder {
             None => {
                 let opts = EncodeOptions {
                     effort: self.config.effort,
+                    filter_strength: self.config.filter_strength,
+                    filter_sharpness: self.config.filter_sharpness,
                     ..EncodeOptions::default()
                 };
                 // Up to four quantizer segments at every effort, as libwebp's default
@@ -765,6 +787,8 @@ mod tests {
             exact: Exact::Clean,
             chroma_downsampling: ChromaDownsampling::Sharp,
             sns_strength: 7,
+            filter_strength: 9,
+            filter_sharpness: 4,
         };
         assert_eq!(WebpEncoder::from_config(config).config(), config);
     }
@@ -877,7 +901,29 @@ mod tests {
             "deltas are against segment 0, the frame's base"
         );
         assert!(shaped.quantizer[1..].iter().any(|&d| d != 0));
-        assert!(!segmentation(WebpEncoder::lossy(75).with_sns_strength(0)).enabled);
+        // SNS off leaves one quantizer, but segments still differ in loop-filter level (issue
+        // #1205), as libwebp keeps them; with the filter off too they merge into one.
+        let unshaped = segmentation(WebpEncoder::lossy(75).with_sns_strength(0));
+        assert!(unshaped.enabled);
+        assert_eq!(unshaped.quantizer, [0; 4]);
+        assert!(unshaped.filter_strength.iter().any(|&d| d != 0));
+        let unfiltered = WebpEncoder::lossy(75)
+            .with_sns_strength(0)
+            .with_filter_strength(0);
+        assert!(!segmentation(unfiltered).enabled);
+    }
+
+    #[test]
+    fn filter_knobs_set_the_config_and_the_last_call_wins() {
+        let enc = WebpEncoder::lossy(40)
+            .with_filter_strength(10)
+            .with_filter_strength(30)
+            .with_filter_sharpness(2)
+            .with_filter_sharpness(6);
+        assert_eq!(
+            (enc.config().filter_strength, enc.config().filter_sharpness),
+            (30, 6)
+        );
     }
 
     #[test]
@@ -1143,6 +1189,11 @@ mod tests {
     /// The base quantizer index (`y_ac_qi`, RFC 6386 §9.6) in the frame header of the `VP8 ` chunk
     /// of the WebP file `file`.
     fn base_q_index(file: &[u8]) -> u8 {
+        vp8_frame_header(file).quant.y_ac
+    }
+
+    /// The frame header of the `VP8 ` chunk of the WebP file `file`.
+    fn vp8_frame_header(file: &[u8]) -> crate::vp8::header::Vp8FrameHeader {
         use gamut_riff::{RiffReader, WebpChunkId};
 
         use crate::vp8::bool_coder::BoolDecoder;
@@ -1159,7 +1210,7 @@ mod tests {
         let chunk = read_uncompressed_chunk(vp8).unwrap();
         let part0_end = UNCOMPRESSED_CHUNK_LEN + chunk.first_partition_size as usize;
         let mut dec = BoolDecoder::new(&vp8[UNCOMPRESSED_CHUNK_LEN..part0_end]);
-        read_frame_header(&chunk, &mut dec).0.quant.y_ac
+        read_frame_header(&chunk, &mut dec).0
     }
 
     #[test]
@@ -1184,6 +1235,7 @@ mod tests {
                     segments: 1,
                     method: 4,
                     filter_strength: 60,
+                    filter_sharpness: 0,
                     sns_strength: 0,
                 },
             );
@@ -1200,6 +1252,62 @@ mod tests {
                 base_q_index(&libwebp),
                 "base quantizer at quality {quality}"
             );
+        }
+    }
+
+    /// The frame header's loop-filter `(level, sharpness)` of a lossy WebP file.
+    fn loop_filter(file: &[u8]) -> (u8, u8) {
+        let lf = vp8_frame_header(file).loop_filter;
+        (lf.level, lf.sharpness)
+    }
+
+    #[test]
+    fn filter_level_and_sharpness_match_libwebp_without_sns() {
+        // Differential against libwebp (issue #1205): with SNS off and one segment, libwebp's
+        // frame header carries `SetupFilterStrength`'s level for the base quantizer, the
+        // `filter_strength` and complexity `beta = 0`, and the configured `filter_sharpness`, so
+        // the same quality, strength and sharpness must put the same pair in gamut's header.
+        // Method 2: from method 3 libwebp may raise the level by an edge statistic of its RD mode
+        // search (`VP8AdjustFilterStrength`), which gamut has no equivalent of. One macroblock is
+        // one segment in gamut at SNS 0 whatever the filter strength.
+        use libwebp_oracle::fixtures::photo_like_rgba;
+        use libwebp_oracle::{LibwebpLossyConfig, libwebp_encode_lossy_rgba_config};
+
+        let (w, h) = (16u32, 16u32);
+        let rgba = photo_like_rgba(w, h, 0x00c0_ffee);
+        for quality in (0u8..=100).step_by(3) {
+            for (strength, sharpness) in [(60u8, 0u8), (0, 5), (20, 7), (100, 3), (45, 1)] {
+                let libwebp = libwebp_encode_lossy_rgba_config(
+                    &rgba,
+                    w,
+                    h,
+                    &LibwebpLossyConfig {
+                        quality: f32::from(quality),
+                        filter_type: 1,
+                        segments: 1,
+                        method: 2,
+                        filter_strength: i32::from(strength),
+                        filter_sharpness: i32::from(sharpness),
+                        sns_strength: 0,
+                    },
+                );
+                let mut gamut = Vec::new();
+                WebpEncoder::lossy(quality)
+                    .with_effort(Effort::Fast)
+                    .with_sns_strength(0)
+                    .with_filter_strength(strength)
+                    .with_filter_sharpness(sharpness)
+                    .encode_image(
+                        ImageRef::<Rgba8>::new(&rgba, dims(w, h)).unwrap(),
+                        &mut gamut,
+                    )
+                    .expect("encode");
+                assert_eq!(
+                    loop_filter(&gamut),
+                    loop_filter(&libwebp),
+                    "quality {quality}, strength {strength}, sharpness {sharpness}"
+                );
+            }
         }
     }
 

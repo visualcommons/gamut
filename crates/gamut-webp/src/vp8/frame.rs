@@ -589,7 +589,9 @@ mod tests {
             mb_cols: w / 16,
             mb_rows: h / 16,
         };
-        let plan = crate::vp8::analysis::plan_segments(&source, sns.quality, sns.strength, false);
+        let filter = EncodeOptions::default().filter_strength;
+        let plan =
+            crate::vp8::analysis::plan_segments(&source, sns.quality, sns.strength, filter, false);
         assert!(plan.count > 1, "segmentation must be on");
         assert_eq!(plan.map.iter().filter(|&&s| s != 0).count(), 1);
 

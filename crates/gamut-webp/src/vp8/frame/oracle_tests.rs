@@ -254,10 +254,12 @@ fn gamut_lossy_loop_filter_deltas_match_libwebp_bit_exact() {
 
     // Guard: the deltas must actually change libwebp's decoded output, else a silently-dropped
     // delta would make the conformance assertions below vacuous.
+    // Quantizer 48 filters at level 15 by default (issue #1205's `SetupFilterStrength`). At 16 the
+    // level is 5, and this fixture's decoded luma came out the same with and without the delta.
     {
         let yuv = detailed(48, 48);
         let base = write_simple_lossy(
-            &encode_frame(&yuv, 16)
+            &encode_frame(&yuv, 48)
                 .expect("fixture fits the partition-size fields")
                 .0,
         )
@@ -265,7 +267,7 @@ fn gamut_lossy_loop_filter_deltas_match_libwebp_bit_exact() {
         let with = write_simple_lossy(
             &encode_frame_filtered(
                 &yuv,
-                16,
+                48,
                 EncodeOptions {
                     loop_filter_deltas: cases[0],
                     ..Default::default()
@@ -379,6 +381,7 @@ fn gamut_decodes_libwebp_lossy_forced_features_bit_exact() {
         segments: 1,
         method: 4,
         filter_strength: 60,
+        filter_sharpness: 0,
         sns_strength: 50,
     };
 
