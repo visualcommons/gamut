@@ -77,7 +77,9 @@ reading.
 ## Where each crate stands
 
 The survey ran at `master@a0727765`; the limits column and the defects below were restated at
-`master@eb3cd469`, after #1226 moved every decoder onto the workspace's default caps. The full survey for each crate, with its allocation-site
+`master@eb3cd469`, after #1226 moved every decoder onto the workspace's default caps. The `gamut-jxl` row alone was
+restated whole at #1266's branch head (`9b892fc7`, on `master@ebddfe41`): its counts and verdicts
+are of that head's source, after its own fixes. The full survey for each crate, with its allocation-site
 list, is in its issue. "Index", "arith" and "cast" are the `indexing_slicing`,
 `arithmetic_side_effects` and `cast_possible_truncation` counts. `unwrap`, `expect`, `panic!` and
 `unreachable!` counted **zero** in every crate below, and every crate holds item 5.
