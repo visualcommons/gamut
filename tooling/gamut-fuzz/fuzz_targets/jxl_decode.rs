@@ -15,7 +15,7 @@
 //! is reported upstream and pinned by a named case in `gamut-jxl`'s own suite that reaches it
 //! through gamut's API.
 //!
-//! Four calls, each its own path through the wrapper:
+//! Five calls, each its own path through the wrapper:
 //!
 //! - [`JxlDecoder::info`] — the header parse alone;
 //! - [`JxlDecoder::embedded_icc_profile`] — the header parse through the colour encoding, which
@@ -23,30 +23,55 @@
 //! - [`JxlDecoder::metadata_boxes`] — gamut-jxl's own walk of the ISOBMFF container's top-level
 //!   boxes (`Exif`, `xml `, and the `brob` wrapper it refuses), which never touches the codestream;
 //! - `decode_image` to `Rgba8`, with the `permissive` policy so every coded layout converts rather
-//!   than being refused at the layout check — and, only where that full decode **fails**,
-//!   [`JxlDecoder::decode_partial`], the truncation-tolerant path, which is
-//!   reached by exactly the inputs the full decode refuses.
+//!   than being refused at the layout check, through a decoder carrying one [`Decline`] backend, so
+//!   every decode also runs the backend dispatch: the header probe and the caller's limits checked
+//!   against it before any backend is asked (#1266) — and, only where that full decode **fails**,
+//!   [`JxlDecoder::decode_partial`], the truncation-tolerant path, which is reached by exactly the
+//!   inputs the full decode refuses;
+//! - where it **succeeds**, `decode_image` to `Rgba16`, the 16-bit output path with its own
+//!   aligned buffer and two-byte sample reassembly, reached only by inputs the 8-bit decode already
+//!   accepted so a refused input pays for one entropy decode, not two.
 //!
 //! This target lists **no check beyond the crash oracle**, like `dng_decode`.
 
 #![no_main]
 
 use gamut_core::convert::ConvertPolicy;
-use gamut_core::{DecodeImage, Rgba8};
-use gamut_jxl::{DecodeLimits, JxlDecoder};
+use gamut_core::{DecodeImage, Error, Result, Rgba8, Rgba16};
+use gamut_jxl::{DecodeLimits, JxlCodestreamDecoder, JxlDecoded, JxlDecoder, JxlStreamInfo};
 use libfuzzer_sys::fuzz_target;
 
 /// The decoded sample budget the target sets: 64 MiB, the decoder's default before #1226.
 const MAX_IMAGE_BYTES: usize = 64 << 20;
 
+/// A backend that declines every stream, so the decode falls through to the built-in tail after
+/// the dispatch has probed the header and checked it against the limits.
+struct Decline;
+
+impl JxlCodestreamDecoder for Decline {
+    fn supports(&mut self, _info: &JxlStreamInfo) -> bool {
+        false
+    }
+
+    fn decode(&mut self, _info: &JxlStreamInfo, _codestream: &[u8]) -> Result<JxlDecoded> {
+        Err(Error::unsupported(
+            "gamut-fuzz",
+            "the declining backend never decodes",
+        ))
+    }
+}
+
 fuzz_target!(|data: &[u8]| {
     let decoder = JxlDecoder::new()
         .with_limits(DecodeLimits::new().with_max_image_bytes(MAX_IMAGE_BYTES))
-        .with_convert_policy(ConvertPolicy::permissive());
+        .with_convert_policy(ConvertPolicy::permissive())
+        .with_backend(Decline);
     let _ = decoder.info(data);
     let _ = decoder.embedded_icc_profile(data);
     let _ = decoder.metadata_boxes(data);
     if DecodeImage::<Rgba8>::decode_image(&decoder, data).is_err() {
         let _ = decoder.decode_partial::<Rgba8>(data);
+    } else {
+        let _ = DecodeImage::<Rgba16>::decode_image(&decoder, data);
     }
 });
