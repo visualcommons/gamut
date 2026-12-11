@@ -244,10 +244,16 @@ fn table_to_xmp(cursor: &mut Cursor<'_>, signed: bool) -> Option<Vec<XmpProperty
     ])
 }
 
-/// The OECF/SFR structure → its record.
+/// The OECF/SFR structure → its record. DC-010-2026 Table A.4 spells the column count
+/// `exif:Columus`, a slip for the `Columns` its Tables A.1 and A.2 and the field's own
+/// description ("Number of columns") use: `Columns` is what is written, and `Columus` is read where
+/// `Columns` is absent, so a writer that copied the table's spelling keeps its structure.
 fn table_to_exif(fields: &Fields<'_>, signed: bool, out: &mut Writer) -> Option<()> {
     let ns = field_ns(Layout::Oecf);
-    let (columns, rows) = (fields.short(ns, "Columns")?, fields.short(ns, "Rows")?);
+    let columns = fields
+        .short(ns, "Columns")
+        .or_else(|| fields.short(ns, "Columus"))?;
+    let rows = fields.short(ns, "Rows")?;
     let names = fields.texts(ns, "Names")?;
     let values = fields.texts(ns, "Values")?;
     if names.len() != usize::from(columns) || values.len() != cells(columns, rows) {
@@ -554,6 +560,17 @@ mod tests {
         assert_eq!(to_exif(fields, Layout::Sfr, LE), None);
         let flat = XmpProperty::new(ns, "OECF", XmpValue::Simple("2 0".into()));
         assert_eq!(record_to_exif(&flat, Layout::Oecf, LE), None);
+    }
+
+    #[test]
+    fn a_table_structure_reads_table_a4s_columus_spelling() {
+        let ns = exif_ns();
+        let fields = to_xmp(OECF_LE, Layout::Oecf, LE).unwrap();
+        let columus = edit(&fields, "Columns", Some(simple(ns, "Columus", "2".into())));
+        assert_eq!(to_exif(columus, Layout::Oecf, LE).as_deref(), Some(OECF_LE));
+        // `Columns` wins where both are present.
+        let both = edit(&fields, "Columus", Some(simple(ns, "Columus", "3".into())));
+        assert_eq!(to_exif(both, Layout::Oecf, LE).as_deref(), Some(OECF_LE));
     }
 
     #[test]

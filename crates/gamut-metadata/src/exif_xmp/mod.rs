@@ -54,7 +54,8 @@
 //! differential (over the corpus, and over a stream that holds all six in either byte order):
 //!
 //! - **Records.** `OECF` and `SpatialFrequencyResponse` (the OECF/SFR structure, DC-010 A.2.4.5:
-//!   `Columns`, `Names`, `Rows`, `Values`), `CFAPattern` (A.2.4.1: `Columns`, `Rows`, `Values`)
+//!   `Columns`, `Names`, `Rows`, `Values`; Table A.4's `Columus`, a slip for `Columns`, is also
+//!   read), `CFAPattern` (A.2.4.1: `Columns`, `Rows`, `Values`)
 //!   and `DeviceSettingDescription` (A.2.4.2: `Columns`, `Rows`, `Values`) hold a small binary
 //!   record whose layout DC-008 gives; DC-010 makes each an XMP structure with `exif:` fields,
 //!   where exiv2 writes the record's bytes in decimal. A record converts only at exactly the
