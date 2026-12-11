@@ -1069,7 +1069,7 @@ fn decode_masked_areas(ifd: &TrackedIfd) -> Result<Option<Vec<[u32; 4]>>> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use gamut_ifd::{IfdReader, TiffFile};
 
     use super::*;
@@ -1366,7 +1366,7 @@ mod tests {
 
     /// A 4 × 2 Bayer DNG as [`DngEncoder::new`](crate::DngEncoder::new) writes it: a 2 × 1 RGB
     /// preview in IFD 0, the raw image in its `SubIFDs` child, and a `NewRawImageDigest`.
-    fn small_dng() -> Vec<u8> {
+    pub(crate) fn small_dng() -> Vec<u8> {
         let raw = RawImage::new_cfa(
             Dimensions::new(4, 2).expect("dimensions"),
             12,
