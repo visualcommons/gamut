@@ -279,7 +279,10 @@ mod tests {
 
     /// The module's reachability claim: against a per-segment error that falls strictly towards a
     /// target level, the grid and its refinement land every segment on its target, for every level
-    /// in `0..=63`. Each refinement step is needed in both directions somewhere in that range.
+    /// in `0..=63`. Every refinement step is needed somewhere in that range, in both directions
+    /// except the first step down: the grid breaks a tie towards the lower coarse level, so a
+    /// strictly falling error never needs it (that step is pinned by
+    /// `search_levels_steps_down_half_a_coarse_step_first`).
     #[test]
     fn search_levels_reaches_every_level() {
         for target in 0..=MAX_LEVEL {
