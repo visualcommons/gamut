@@ -76,16 +76,17 @@ any of the above would not.
   near-zero outputs have no relative digits left in f32: Hable's `partial` cancels and Drago's
   `ln(x + 1)` rounds `x + 1` to 1) — from 0 through subnormals, every decade, and a dense
   `[0, 16]` grid to `f32::MAX`, with `+∞` required exactly where the `f64` value exceeds f32. The
-  bound is claimed at representative parameters: degenerate ones the constructors still admit
-  (a Hable white of `1e-30`, a `ReinhardExtended` white below about `1e-8`, where `x²` underflows
-  ahead of the `/white²` that would restore it) keep only the never-NaN contract. A caller who needs `f64` end to end evaluates the published formula directly, as
+  bound is claimed at representative parameters, which for `ReinhardExtended` span its whole
+  admitted white range (`≈ 1.08e-19` to `1.8e19`, #1253): degenerate ones the constructors still
+  admit (a Hable white of `1e-30`) keep only the never-NaN contract. A caller who needs `f64` end to end evaluates the published formula directly, as
   `gamut-color` does.
 - **Numeric contract over literal transcription at f32 extremes.** Every operator is NaN-free
   across the entire f32 input range: `Aces` evaluates at `min(x, 8)` inside its exact saturation
   region, `Hable` clamps its argument where the curve sits within one ULP of its asymptote (both
-  branchless), `ReinhardExtended` evaluates Eq (4) as `t + (x·t)/white²` with `t = x/(1 + x)`,
+  branchless), `ReinhardExtended` evaluates Eq (4) as `t + x·(t/white²)` with `t = x/(1 + x)`,
   which is the association that saturates only when the exact value genuinely exceeds f32 rather
-  than when an intermediate does (#471). Each deviation is derived and justified in
+  than when an intermediate does (#471), and that does not underflow its `x²/white²` term ahead
+  of the division that would restore it (#1253). Each deviation is derived and justified in
   `references/tonemap/README.md`; all published golden values are unchanged.
 - **`Aces` names the Narkowicz fit.** The official colour-coupled ACES RRT+ODT — and the Hill
   fit — need 3×3 matrices and could never be a scalar `ToneCurve`, so there is no ambiguity to

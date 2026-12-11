@@ -150,18 +150,20 @@ impl ToneCurve for ReinhardExtended {
         //
         // `t = x / (1 + x)` is bounded by 1, and the algebra
         //
-        //     x · (1 + x/white²) / (1 + x)  =  t + (x·t) / white²
+        //     x · (1 + x/white²) / (1 + x)  =  t + x · (t / white²)
         //
-        // divides `x·t = x²/(1 + x) < x` by white² rather than `x` itself. That matters at the
-        // bottom of the admitted white range: the earlier form computed `x / white²` on its own,
-        // which reaches +inf for white just above the `white_sq.is_normal()` threshold even when
-        // the whole expression is comfortably inside f32 (#471). It also lands `map(white)` on
-        // exactly 1.0 at extreme whites, where the earlier order returned 0.999999940.
+        // never forms `x / white²` on its own. That matters at the bottom of the admitted white
+        // range, where that quotient reaches +inf for white just above the `white_sq.is_normal()`
+        // threshold even when the whole expression is comfortably inside f32 (#471): `t / white²`
+        // is at most `1 / f32::MIN_POSITIVE`, which is finite. Dividing before multiplying also
+        // keeps the `x²/white²` term from underflowing: the intermediate form `(x·t) / white²`
+        // rounded `x·t ≈ x²` to zero for `x` near `f32::MIN_POSITIVE` while the quotient it would
+        // have produced was still 40% of the exact value at white 1.7141993e-19 (#1253).
         //
         // What remains is only the contract's permitted saturation: this form overflows just when
         // the exact value does. See references/tonemap/README.md.
         let t = x / (1.0 + x);
-        t + (x * t) / self.white_sq
+        t + x * (t / self.white_sq)
     }
 }
 
@@ -931,11 +933,20 @@ mod tests {
     fn reinhard_extended_tracks_f64_oracle() {
         // Reinhard et al. 2002, Eq (4), in its published (unfactored) association.
         //
-        // The whites are representative, not the admitted extremes. Below a white of about 1e-8
-        // the f32 product `x·t ≈ x²` underflows for tiny `x` while `x²/white²` is still a
-        // visible share of the exact value (40% at white `1.7141993e-19`, `x = f32::MIN_POSITIVE`),
-        // so there only the never-NaN contract holds; the #471 saturation tests cover that end.
-        for white in [DEFAULT_REINHARD_WHITE, 4.0, 1e-4, 1e6, 1.8e19] {
+        // `1.0842022e-19` is the smallest admitted white (its square is the first normal f32) and
+        // `1.7141993e-19` is #471's worst case. Near there an
+        // association that forms `x·t ≈ x²` before dividing by white² underflows for tiny `x`
+        // while `x²/white²` is still 40% of the exact value at `x = f32::MIN_POSITIVE` (#1253).
+        for white in [
+            1.0842022e-19,
+            1.7141993e-19,
+            1e-8,
+            1e-4,
+            DEFAULT_REINHARD_WHITE,
+            4.0,
+            1e6,
+            1.8e19,
+        ] {
             let c = ReinhardExtended::new(white).expect("valid white point");
             let w = f64::from(white);
             assert_tracks_f64(&c, ORACLE_SUBNORMAL, |x| {
