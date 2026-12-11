@@ -438,9 +438,10 @@ fn decode_raw<S: ConvSample>(
     let total = bytes_per_row.checked_mul(height as usize).ok_or_else(|| {
         Error::invalid_input(env!("CARGO_PKG_NAME"), "JXL: image dimensions overflow")
     })?;
-    let (mut backing, offset) = aligned_backing(total, needs_row_alignment(S::BYTES));
 
-    // WithImageInfo -> WithFrameInfo: parse the frame header.
+    // WithImageInfo -> WithFrameInfo: parse the frame header. The raster is sized only after it
+    // (in both arms below), so a stream that ends after its image header costs the rejecting path
+    // no allocation at all: the header alone may declare up to the caller's limits.
     let decoder = match decoder.process(&mut input).map_err(map_decode_error)? {
         ProcessingResult::Complete { result } => result,
         ProcessingResult::NeedsMoreInput { size_hint, .. } => {
@@ -449,8 +450,10 @@ fn decode_raw<S: ConvSample>(
             }
             // No frame header yet, so there is nothing to draw: flushing here would re-enter
             // jxl-rs's header parser on empty input, hit its out-of-input error, and write
-            // nothing. The buffer `aligned_backing` zeroed is the honest answer, and skipping
-            // the call keeps the flush machinery out of a stage that cannot benefit from it.
+            // nothing. A zeroed buffer is the honest answer — the blank raster `HeaderOnly`
+            // promises, bounded by the limits checked above — and skipping the call keeps the
+            // flush machinery out of a stage that cannot benefit from it.
+            let (backing, offset) = aligned_backing(total, needs_row_alignment(S::BYTES));
             return Ok((
                 RawFrame {
                     dims,
@@ -469,7 +472,10 @@ fn decode_raw<S: ConvSample>(
         }
     };
 
-    // WithFrameInfo -> WithImageInfo: render pixels into our buffer.
+    // WithFrameInfo -> WithImageInfo: render pixels into our buffer. jxl-rs renders into a caller
+    // buffer of the full raster, and a few dozen coded bytes can legitimately describe a raster of
+    // any size up to the limits, so from here the bound is the caller's limits, not the input length.
+    let (mut backing, offset) = aligned_backing(total, needs_row_alignment(S::BYTES));
     let report = {
         let buf = JxlOutputBuffer::new(
             &mut backing[offset..offset + total],
