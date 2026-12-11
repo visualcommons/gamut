@@ -1,5 +1,5 @@
 //! Encoder configuration: the [`Effort`] speed/density dial, the [`ModularMode`] coding-tool
-//! selector, the [`FrameSettings`] progression and decoding-speed overrides (over [`Toggle`],
+//! selector, the [`FrameSettings`] per-frame overrides (over [`Toggle`],
 //! [`ProgressiveDc`] and [`DecodingSpeed`]), the validated lossy [`Distance`] newtype, the output
 //! [`Container`] selector, the [`ColorSpec`] colour signalling, and the internal [`Mode`] that makes
 //! a lossless-with-a-distance state unrepresentable.
@@ -242,7 +242,8 @@ impl DecodingSpeed {
     }
 }
 
-/// The progression and decoding-speed frame settings, each left to libjxl unless set.
+/// libjxl's per-frame encoder settings beyond the mode, effort and coding tool, each left to libjxl
+/// unless set.
 ///
 /// Plain `Copy` data, built from [`FrameSettings::default`] with the chainable `with_*` methods and
 /// handed to [`JxlEncoder::with_frame_settings`](crate::JxlEncoder::with_frame_settings):
@@ -254,13 +255,17 @@ impl DecodingSpeed {
 /// | [`progressive_dc`](Self::progressive_dc) | `PROGRESSIVE_DC` (lower-resolution DC passes) | VarDCT |
 /// | [`responsive`](Self::responsive) | `RESPONSIVE` (progressive Modular) | Modular parts |
 /// | [`decoding_speed`](Self::decoding_speed) | `DECODING_SPEED` (tier `0..=4`) | both |
+/// | [`keep_invisible`](Self::keep_invisible) | `KEEP_INVISIBLE` (colour under alpha `0`) | images with alpha |
+/// | [`brotli_effort`](Self::brotli_effort) | `BROTLI_EFFORT` (`0..=11`) | JPEG recompression data |
+/// | [`photon_noise_iso`](Self::photon_noise_iso) | `PHOTON_NOISE` (film-grain synthesis) | VarDCT |
 ///
-/// Every field defaults to its encoder-default variant, which leaves that setting **unsent**, so
+/// Every field defaults to its encoder-default value, which leaves that setting **unsent**, so
 /// the default value encodes exactly as an encoder that never named it. A set field is forwarded to
 /// libjxl as-is, and how the settings combine is libjxl's behaviour, reproduced rather than
 /// second-guessed: an AC progression also turns responsive mode on, and on a lossless (Modular)
 /// frame additionally forces the quantized progression; responsive mode also governs the
-/// Modular-coded parts of a lossy VarDCT frame.
+/// Modular-coded parts of a lossy VarDCT frame; a lossless frame keeps invisible pixels unless
+/// [`keep_invisible`](Self::keep_invisible) is `Off`, a lossy one drops them unless it is `On`.
 ///
 /// [`Effort`] and [`ModularMode`] are libjxl frame settings too, but predate this struct and stay
 /// separate builders on the encoder.
@@ -276,6 +281,12 @@ pub struct FrameSettings {
     responsive: Toggle,
     /// The decoding-speed tier.
     decoding_speed: DecodingSpeed,
+    /// Whether the colour of fully transparent pixels is preserved.
+    keep_invisible: Toggle,
+    /// The Brotli effort (`0..=11`), or `None` to leave it to libjxl.
+    brotli_effort: Option<u8>,
+    /// The photon-noise ISO, or `None` to leave it to libjxl (which adds none).
+    photon_noise_iso: Option<u32>,
 }
 
 // Not `const fn`: cargo-mutants' `Default::default()` body replacement is unviable in a const fn,
@@ -316,6 +327,64 @@ impl FrameSettings {
         self
     }
 
+    /// Sets whether the colour of fully transparent (alpha `0`) pixels is preserved
+    /// (`KEEP_INVISIBLE`). Returns the updated settings.
+    ///
+    /// libjxl's own choice, [`Toggle::EncoderDefault`], keeps them in a lossless frame and lets a
+    /// lossy one replace them with whatever codes cheapest; `On` keeps them in a lossy frame too
+    /// (e.g. for an image whose alpha is later edited), and `Off` lets even a lossless frame
+    /// discard them — the decoded image is then bit-exact only where alpha is non-zero. An image
+    /// without alpha has no invisible pixels, so the setting changes nothing there.
+    #[must_use]
+    pub fn with_keep_invisible(mut self, keep_invisible: Toggle) -> Self {
+        self.keep_invisible = keep_invisible;
+        self
+    }
+
+    /// Sets the Brotli effort, `0` (fastest) to `11` (densest) (`BROTLI_EFFORT`). Returns the
+    /// updated settings.
+    ///
+    /// libjxl uses Brotli for the JPEG reconstruction data of
+    /// [`JxlEncoder::recompress_jpeg`](crate::JxlEncoder::recompress_jpeg) (the one path where this
+    /// setting is forwarded and observable: unset, libjxl derives it from the [`Effort`]) and for
+    /// compressed metadata boxes, which gamut does not write — so a pixel encode's bytes do not
+    /// depend on it. An effort above `11` is refused with a typed error when encoding.
+    #[must_use]
+    pub fn with_brotli_effort(mut self, brotli_effort: u8) -> Self {
+        self.brotli_effort = Some(brotli_effort);
+        self
+    }
+
+    /// Sets photon-noise synthesis at the given ISO-like strength (`PHOTON_NOISE`, `cjxl
+    /// --photon_noise_iso`). Returns the updated settings.
+    ///
+    /// The encoder signals film-grain noise for the decoder to add, the grainier the higher the ISO
+    /// — `100` is subtle, `3200` heavy; `0` adds none, as unset does. It is a VarDCT (lossy) tool;
+    /// libjxl leaves a lossless frame's samples exact. Forwarded to libjxl's float setting as an
+    /// `f32`, exact for every ISO up to `2^24`.
+    #[must_use]
+    pub fn with_photon_noise_iso(mut self, iso: u32) -> Self {
+        self.photon_noise_iso = Some(iso);
+        self
+    }
+
+    /// Refuses a set value libjxl would reject, so neither the built-in encoder nor a pushed
+    /// backend ever sees it: today only a [`brotli_effort`](Self::brotli_effort) above `11`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an [`ErrorKind::InvalidInput`](gamut_core::ErrorKind::InvalidInput) error for a
+    /// Brotli effort above `11`.
+    pub(crate) fn validate(&self) -> Result<()> {
+        if self.brotli_effort.is_some_and(|effort| effort > 11) {
+            return Err(Error::invalid_input(
+                env!("CARGO_PKG_NAME"),
+                "JXL: Brotli effort must be in 0..=11",
+            ));
+        }
+        Ok(())
+    }
+
     /// The spectral AC progression setting.
     #[must_use]
     pub fn progressive_ac(&self) -> Toggle {
@@ -344,6 +413,24 @@ impl FrameSettings {
     #[must_use]
     pub fn decoding_speed(&self) -> DecodingSpeed {
         self.decoding_speed
+    }
+
+    /// The invisible-pixel preservation setting.
+    #[must_use]
+    pub fn keep_invisible(&self) -> Toggle {
+        self.keep_invisible
+    }
+
+    /// The Brotli effort, or `None` when left to libjxl.
+    #[must_use]
+    pub fn brotli_effort(&self) -> Option<u8> {
+        self.brotli_effort
+    }
+
+    /// The photon-noise ISO, or `None` when left to libjxl.
+    #[must_use]
+    pub fn photon_noise_iso(&self) -> Option<u32> {
+        self.photon_noise_iso
     }
 }
 
@@ -428,6 +515,61 @@ impl Default for Distance {
     /// The "visually lossless" default distance of `1.0`.
     fn default() -> Self {
         Self(1.0)
+    }
+}
+
+/// A validated Butteraugli target distance for the **alpha** channel, coded apart from the colour
+/// [`Distance`] (libjxl's `JxlEncoderSetExtraChannelDistance`, `cjxl -a`).
+///
+/// Unlike [`Distance`] this one includes `0.0`, which here means **lossless alpha** — the case it
+/// exists for: a lossy colour image whose alpha must survive bit-exact
+/// ([`AlphaDistance::LOSSLESS`]). An [`AlphaDistance`] is guaranteed finite and in the closed range
+/// `[0.0, 25.0]`; libjxl raises a positive value below `0.01` to `0.01`. Set it with
+/// [`JxlEncoder::with_alpha_distance`](crate::JxlEncoder::with_alpha_distance).
+#[derive(Debug, Clone, Copy, PartialEq, PartialOrd)]
+pub struct AlphaDistance(f32);
+
+impl AlphaDistance {
+    /// Lossless alpha: distance `0.0`.
+    pub const LOSSLESS: Self = Self(0.0);
+
+    /// Creates an [`AlphaDistance`], rejecting non-finite values and anything outside
+    /// `[0.0, 25.0]`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an [`ErrorKind::InvalidInput`](gamut_core::ErrorKind::InvalidInput) error if
+    /// `distance` is NaN or infinite, negative, or exceeds `25.0`.
+    pub fn new(distance: f32) -> Result<Self> {
+        // NaN and the infinities fall outside the range too.
+        if (0.0..=25.0).contains(&distance) {
+            Ok(Self(distance))
+        } else {
+            Err(Error::invalid_input(
+                env!("CARGO_PKG_NAME"),
+                "JXL: alpha distance must be finite and in [0, 25]",
+            ))
+        }
+    }
+
+    /// The wrapped distance value.
+    #[must_use]
+    pub fn get(self) -> f32 {
+        self.0
+    }
+
+    /// Whether the alpha channel is coded losslessly (distance `0.0`).
+    #[must_use]
+    pub fn is_lossless(self) -> bool {
+        self.0 == 0.0
+    }
+}
+
+impl From<Distance> for AlphaDistance {
+    /// The same distance for alpha as a colour [`Distance`]: every [`Distance`] is a valid
+    /// [`AlphaDistance`].
+    fn from(distance: Distance) -> Self {
+        Self(distance.get())
     }
 }
 
@@ -670,6 +812,9 @@ mod tests {
         assert_eq!(fs.progressive_dc(), ProgressiveDc::EncoderDefault);
         assert_eq!(fs.responsive(), Toggle::EncoderDefault);
         assert_eq!(fs.decoding_speed(), DecodingSpeed::EncoderDefault);
+        assert_eq!(fs.keep_invisible(), Toggle::EncoderDefault);
+        assert_eq!(fs.brotli_effort(), None);
+        assert_eq!(fs.photon_noise_iso(), None);
     }
 
     #[test]
@@ -694,6 +839,36 @@ mod tests {
         let fs = base.with_decoding_speed(DecodingSpeed::Tier3);
         assert_eq!(fs.decoding_speed(), DecodingSpeed::Tier3);
         assert_eq!(fs.with_decoding_speed(DecodingSpeed::EncoderDefault), base);
+
+        let fs = base.with_keep_invisible(Toggle::On);
+        assert_eq!(fs.keep_invisible(), Toggle::On);
+        assert_eq!(fs.with_keep_invisible(Toggle::EncoderDefault), base);
+
+        // The numeric settings have no "unset" value to write back, so each is compared with
+        // the default on every other field instead.
+        let fs = base.with_brotli_effort(9);
+        assert_eq!(fs.brotli_effort(), Some(9));
+        assert_eq!(fs.photon_noise_iso(), None);
+        assert_eq!(fs.keep_invisible(), Toggle::EncoderDefault);
+        assert_ne!(fs, base);
+
+        let fs = base.with_photon_noise_iso(3200);
+        assert_eq!(fs.photon_noise_iso(), Some(3200));
+        assert_eq!(fs.brotli_effort(), None);
+        assert_eq!(fs.decoding_speed(), DecodingSpeed::EncoderDefault);
+        assert_ne!(fs, base);
+    }
+
+    #[test]
+    fn frame_settings_validate_refuses_only_a_brotli_effort_above_eleven() {
+        let base = FrameSettings::default();
+        assert!(base.validate().is_ok());
+        assert!(base.with_brotli_effort(0).validate().is_ok());
+        assert!(base.with_brotli_effort(11).validate().is_ok());
+        assert!(base.with_brotli_effort(12).validate().is_err());
+        assert!(base.with_brotli_effort(u8::MAX).validate().is_err());
+        // Every other field takes only values libjxl accepts.
+        assert!(base.with_photon_noise_iso(u32::MAX).validate().is_ok());
     }
 
     #[test]
@@ -748,6 +923,31 @@ mod tests {
         assert!(Distance::from_quality(-1.0).is_err());
         assert!(Distance::from_quality(f32::NEG_INFINITY).is_err());
         assert!(Distance::from_quality(f32::NAN).is_err());
+    }
+
+    #[test]
+    fn alpha_distance_accepts_the_closed_interval_including_lossless() {
+        assert_eq!(AlphaDistance::new(0.0).unwrap(), AlphaDistance::LOSSLESS);
+        assert_eq!(AlphaDistance::new(0.0).unwrap().get(), 0.0);
+        assert_eq!(AlphaDistance::new(2.5).unwrap().get(), 2.5);
+        assert_eq!(AlphaDistance::new(25.0).unwrap().get(), 25.0);
+        assert!(AlphaDistance::LOSSLESS.is_lossless());
+        assert!(!AlphaDistance::new(f32::MIN_POSITIVE).unwrap().is_lossless());
+    }
+
+    #[test]
+    fn alpha_distance_rejects_out_of_range_and_non_finite() {
+        assert!(AlphaDistance::new(-0.001).is_err());
+        assert!(AlphaDistance::new(25.0001).is_err());
+        assert!(AlphaDistance::new(f32::NAN).is_err());
+        assert!(AlphaDistance::new(f32::INFINITY).is_err());
+        assert!(AlphaDistance::new(f32::NEG_INFINITY).is_err());
+    }
+
+    #[test]
+    fn alpha_distance_from_distance_keeps_the_value() {
+        let d = Distance::new(3.5).unwrap();
+        assert_eq!(AlphaDistance::from(d).get(), 3.5);
     }
 
     #[test]
