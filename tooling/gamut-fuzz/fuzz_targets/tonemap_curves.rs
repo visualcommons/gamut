@@ -62,8 +62,8 @@ impl Operator {
 /// Parameters go through `normalise_input`, the same mapping the property's strategies use, so
 /// both tiers search the same space rather than merely calling the same functions. A constructor
 /// that rejects its parameter yields `None` and the input is skipped: the rejected ranges are
-/// pinned by the `*_rejects_invalid_*` unit tests in `operators.rs`, and a law about curve *shape*
-/// has nothing to say about a curve that was never built.
+/// pinned by the `*_rejects_invalid_*` unit tests in `operators/{simple,hable,drago}.rs`, and a
+/// law about curve *shape* has nothing to say about a curve that was never built.
 fn build(selector: u8, param: f32) -> Option<Operator> {
     Some(match selector % 8 {
         0 => Operator::Linear(Linear),
