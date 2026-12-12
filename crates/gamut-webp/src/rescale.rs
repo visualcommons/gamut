@@ -236,10 +236,10 @@ impl Rescaler {
             core::mem::swap(&mut self.irow, &mut self.frow);
         }
         for channel in 0..self.channels {
-            let samples = src[channel..].iter().step_by(self.channels).copied();
             if self.x_expand {
-                self.import_expand(channel, samples);
+                self.import_expand(channel, src);
             } else {
+                let samples = src[channel..].iter().step_by(self.channels).copied();
                 self.import_shrink(channel, samples);
             }
         }
@@ -251,27 +251,33 @@ impl Rescaler {
         self.y_accum -= self.y_sub;
     }
 
-    /// `WebPRescalerImportRowExpand_C` for one channel: bilinear interpolation between the two
-    /// source samples straddling each output position.
-    fn import_expand(&mut self, channel: usize, mut samples: impl Iterator<Item = u8>) {
-        let (x_add, x_sub) = (i64::from(self.x_add), i64::from(self.x_sub));
-        let mut left = samples.next().map_or(0, u32::from);
-        // A single-column source interpolates between its one sample and itself.
-        let mut right = samples.next().map_or(left, u32::from);
-        let mut accum = x_add;
-        let outputs = self.frow[channel..].iter_mut().step_by(self.channels);
-        for (i, out) in outputs.enumerate() {
-            if i > 0 {
-                accum -= x_sub;
-                if accum < 0 {
-                    left = right;
-                    right = samples.next().map_or(right, u32::from);
-                    accum += x_add;
-                }
-            }
-            *out = right
-                .wrapping_mul(self.x_add)
-                .wrapping_add(left.wrapping_sub(right).wrapping_mul(accum as u32));
+    /// `WebPRescalerImportRowExpand_C` for one channel of the interleaved row `src`: bilinear
+    /// interpolation between the two source samples straddling each output position.
+    ///
+    /// libwebp walks the source with an accumulator it advances whenever the accumulator goes
+    /// negative. Output `i` sits `i × x_sub` steps of `1 / x_add` into the source, so this computes
+    /// each output from that position directly, as `left × (x_add − frac) + right × frac` — libwebp's
+    /// `right × x_add + (left − right) × accum` with `accum = x_add − frac`, wrap-around included.
+    /// Where libwebp's accumulator lands exactly on zero it weights its right sample fully and this
+    /// weights the next left sample fully, which is the same sample. The direct form drops the
+    /// advance comparison, whose `<` / `<=` mutants were equivalent for that reason.
+    fn import_expand(&mut self, channel: usize, src: &[u8]) {
+        let (x_add, x_sub, channels) = (self.x_add, self.x_sub, self.channels);
+        // A single-column source (`x_sub == 0`) only ever reads its one sample, at full weight.
+        let sample = |k: u64| {
+            src.get(k as usize * channels + channel)
+                .map_or(0, |&s| u32::from(s))
+        };
+        let outputs = self.frow[channel..].iter_mut().step_by(channels);
+        for (i, out) in (0u64..).zip(outputs) {
+            let position = i * u64::from(x_sub);
+            let (k, frac) = (
+                position / u64::from(x_add),
+                (position % u64::from(x_add)) as u32,
+            );
+            *out = sample(k)
+                .wrapping_mul(x_add - frac)
+                .wrapping_add(sample(k + 1).wrapping_mul(frac));
         }
     }
 
@@ -298,31 +304,31 @@ impl Rescaler {
         }
     }
 
-    /// Whether an output row is ready (`WebPRescalerHasPendingOutput`, less the row count
-    /// [`rescale_plane`] bounds).
+    /// Whether an output row is ready: `WebPRescalerHasPendingOutput`, less its
+    /// `WebPRescalerOutputDone` half, which [`rescale_plane`] keeps by exporting each destination
+    /// row once.
     fn has_pending_output(&self) -> bool {
         self.y_accum <= 0
     }
 
-    /// `WebPRescalerExportRow`: emits one destination row into `out`.
-    fn export_row(&mut self, out: &mut Vec<u8>) {
+    /// `WebPRescalerExportRow`: emits one destination row into `line`.
+    fn export_row(&mut self, line: &mut [u8]) {
         if self.y_expand {
             // `WebPRescalerExportRowExpand_C`. libwebp special-cases `y_accum == 0`, where its
             // `u32` weight `A` would be `ONE`; as `u64` the general blend computes `frow` exactly.
             let b = u64::from(frac((-self.y_accum) as u64, self.y_sub as u64));
             let a = ONE - b;
-            for (&f, &i) in self.frow.iter().zip(&self.irow) {
+            for ((px, &f), &i) in line.iter_mut().zip(&self.frow).zip(&self.irow) {
                 let j = (a * u64::from(f) + b * u64::from(i) + ROUNDER) >> RFIX;
-                out.push(clamp_u8(mult_fix(j, u64::from(self.fy_scale))));
+                *px = clamp_u8(mult_fix(j, u64::from(self.fy_scale)));
             }
         } else {
             // `WebPRescalerExportRowShrink_C`. libwebp branches on `yscale == 0`, whose arm is
             // this one with `carry == 0`.
             let yscale = self.fy_scale.wrapping_mul((-self.y_accum) as u32);
-            for (acc, &f) in self.irow.iter_mut().zip(&self.frow) {
+            for ((px, acc), &f) in line.iter_mut().zip(&mut self.irow).zip(&self.frow) {
                 let carry = ((u64::from(f) * u64::from(yscale)) >> RFIX) as u32;
-                let v = mult_fix(u64::from(acc.wrapping_sub(carry)), self.fxy_scale);
-                out.push(clamp_u8(v));
+                *px = clamp_u8(mult_fix(u64::from(acc.wrapping_sub(carry)), self.fxy_scale));
                 *acc = carry;
             }
         }
@@ -331,7 +337,13 @@ impl Rescaler {
 }
 
 /// Rescales a row-major plane of `channels` interleaved 8-bit samples per pixel from `src` to `dst`
-/// dimensions, as libwebp's `WebPRescalerImport` / `WebPRescalerExport` loop does.
+/// dimensions, as libwebp's `WebPRescalerImport` / `WebPRescalerExport` loop does: source rows are
+/// imported until an output row is pending, then it is exported.
+///
+/// Walking the destination rows bounds the loop by its output, where libwebp walks the source and
+/// stops exporting at `WebPRescalerOutputDone`: the accumulator schedule pends exactly the
+/// destination's rows by the last source row, except that a single source row (`y_add == 0`) keeps
+/// one pending forever, which libwebp's bound and this one both cut at the destination height.
 pub(crate) fn rescale_plane(
     plane: &[u8],
     src: (usize, usize),
@@ -339,18 +351,14 @@ pub(crate) fn rescale_plane(
     channels: usize,
 ) -> Vec<u8> {
     let mut rescaler = Rescaler::new(src, dst, channels);
-    let out_row = dst.0 * channels;
-    let mut out = Vec::with_capacity(out_row * dst.1);
-    for row in plane.chunks_exact(src.0 * channels) {
-        rescaler.import_row(row);
-        // Bounded by the destination rows not yet exported, as `WebPRescalerHasPendingOutput`'s
-        // `WebPRescalerOutputDone` half bounds libwebp's loop.
-        for _ in out.len() / out_row..dst.1 {
-            if !rescaler.has_pending_output() {
-                break;
-            }
-            rescaler.export_row(&mut out);
+    let mut rows = plane.chunks_exact(src.0 * channels);
+    let mut out = vec![0; dst.0 * channels * dst.1];
+    for line in out.chunks_exact_mut(dst.0 * channels) {
+        while !rescaler.has_pending_output() {
+            let Some(row) = rows.next() else { break };
+            rescaler.import_row(row);
         }
+        rescaler.export_row(line);
     }
     out
 }
@@ -406,7 +414,9 @@ fn mult_argb(argb: u32, inverse: bool) -> u32 {
             // `Mult`: libwebp's `uint32_t` arithmetic, wrap-around included.
             let mult =
                 |x: u32| (x & 0xff).wrapping_mul(scale).wrapping_add(1 << (MFIX - 1)) >> MFIX;
-            (argb & 0xff00_0000) | mult(argb) | mult(argb >> 8) << 8 | mult(argb >> 16) << 16
+            // libwebp ORs the four lanes together; each `Mult` is at most 255, so the lanes are
+            // disjoint and a sum is the same value without an equivalent `|` / `^` mutant.
+            (argb & 0xff00_0000) + mult(argb) + (mult(argb >> 8) << 8) + (mult(argb >> 16) << 16)
         }
     }
 }
