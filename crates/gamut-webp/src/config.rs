@@ -265,6 +265,51 @@ impl NearLossless {
     }
 }
 
+/// A peak signal-to-noise ratio, in hundredths of a decibel — the unit of
+/// [`WebpConfig::target_psnr`] (libwebp's `target_PSNR`, cwebp's `-psnr`).
+///
+/// Held as an integer so [`WebpConfig`] stays `Eq` and crosses a C or FFI boundary as a plain
+/// `u16`; [`from_db`](Self::from_db) and [`db`](Self::db) convert to and from decibels. The
+/// range is `0.00..=655.35` dB, far above the `99` dB libwebp reports for an exact
+/// reconstruction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct Psnr(u16);
+
+impl Psnr {
+    /// The ratio `hundredths / 100` dB.
+    #[must_use]
+    pub const fn from_hundredths(hundredths: u16) -> Self {
+        Self(hundredths)
+    }
+
+    /// The ratio nearest `db` decibels, or `None` if `db` is not a finite value in
+    /// `0.0..=655.35`.
+    #[must_use]
+    pub fn from_db(db: f64) -> Option<Self> {
+        let hundredths = (db * 100.0).round();
+        (0.0..=f64::from(u16::MAX))
+            .contains(&hundredths)
+            // Kept only when in range, where the (saturating) cast is exact.
+            .then_some(Self(hundredths as u16))
+    }
+
+    /// The ratio in hundredths of a decibel.
+    #[must_use]
+    pub const fn hundredths(self) -> u16 {
+        self.0
+    }
+
+    /// The ratio in decibels.
+    #[must_use]
+    pub fn db(self) -> f64 {
+        f64::from(self.0) / 100.0
+    }
+}
+
+/// The default [`WebpConfig::passes`]: the number of encodes a rate target may spend, libvips'
+/// default once a target is set.
+pub(crate) const DEFAULT_PASSES: u8 = 3;
+
 /// Which WebP bitstream the encoder produces.
 ///
 /// `#[non_exhaustive]`: modes are an open set — variants for deferred coding strategies are added
@@ -442,6 +487,43 @@ pub struct WebpConfig {
     /// Applies to [`WebpMode::Lossy`] only. Per-segment loop-filter strength is not derived yet
     /// (issue #1205); every segment filters at the frame's level.
     pub sns_strength: u8,
+    /// A byte budget for the whole file, or `None` (the default) to encode once at
+    /// [`quality`](Self::quality) — libwebp's `target_size` (cwebp's `-size`, libvips'
+    /// `target_size`).
+    ///
+    /// With a target set, a [`WebpMode::Lossy`] encode searches the quality over at most
+    /// [`passes`](Self::passes) full encodes, starting at [`quality`](Self::quality), and keeps the
+    /// **largest file that fits the budget**; when no pass fits, it keeps the smallest it reached.
+    /// The search holds a bracket — the highest quality seen to fit and the lowest seen not to —
+    /// and each pass encodes a quality strictly inside it, interpolated from the sizes at its ends
+    /// (halving it while one end is still unmeasured), so it stops early once the two ends are
+    /// adjacent qualities. That is the tolerance: a search that runs to completion returns the file
+    /// at a quality `q` that fits, with `q + 1` measured not to (or `q = 100`), so no quality step
+    /// fits the budget more closely from above it. Every pass narrows the bracket, so however
+    /// large `passes` is the search ends once that holds; fewer passes keep the best file found
+    /// so far, which need not fit.
+    ///
+    /// The budget counts every byte the encoder writes — the RIFF header, the `ALPH` chunk and
+    /// any metadata included — not only the `VP8 ` bitstream libwebp's estimate counts. Applies to
+    /// [`WebpMode::Lossy`] only; a lossless encode, whose size is not a quality dial, ignores it.
+    /// It takes precedence over [`target_psnr`](Self::target_psnr), as in libwebp.
+    pub target_size: Option<u32>,
+    /// A fidelity target, or `None` (the default) to encode once at [`quality`](Self::quality) —
+    /// libwebp's `target_PSNR` (cwebp's `-psnr`).
+    ///
+    /// The PSNR is measured as libwebp measures it, over the Y′CbCr 4:2:0 planes the encoder codes
+    /// (every luma and chroma sample counted once, an exact reconstruction reporting `99` dB),
+    /// against the reconstruction the coded stream decodes to. The search is
+    /// [`target_size`](Self::target_size)'s, keeping the **smallest file that reaches the target**,
+    /// or the highest-PSNR file it reached when none does; its tolerance is the same one quality
+    /// step. Applies to [`WebpMode::Lossy`] only, and is ignored when a `target_size` is set.
+    pub target_psnr: Option<Psnr>,
+    /// The most encodes a [`target_size`](Self::target_size) or
+    /// [`target_psnr`](Self::target_psnr) search may run (libwebp's `pass`, libvips' `passes`);
+    /// default `3`. `0` behaves as `1`, which encodes once at [`quality`](Self::quality). The
+    /// search may stop sooner (see `target_size`). Without a target it is unused: the encoder
+    /// runs exactly once.
+    pub passes: u8,
 }
 
 impl Default for WebpConfig {
@@ -455,6 +537,9 @@ impl Default for WebpConfig {
             exact: Exact::ByMode,
             chroma_downsampling: ChromaDownsampling::Box,
             sns_strength: 50,
+            target_size: None,
+            target_psnr: None,
+            passes: DEFAULT_PASSES,
         }
     }
 }
@@ -495,6 +580,12 @@ mod tests {
         assert_eq!(c.exact, Exact::ByMode);
         assert_eq!(c.chroma_downsampling, ChromaDownsampling::Box);
         assert_eq!(c.sns_strength, 50, "libwebp's default");
+        assert_eq!(
+            (c.target_size, c.target_psnr),
+            (None, None),
+            "no rate target"
+        );
+        assert_eq!(c.passes, 3, "libvips' default once a target is set");
         assert_eq!(Exact::default(), Exact::ByMode);
         assert_eq!(WebpMode::default(), WebpMode::Lossless);
     }
@@ -565,6 +656,19 @@ mod tests {
                 1u16 << (bits - 1),
                 "strength {strength}"
             );
+        }
+    }
+
+    #[test]
+    fn psnr_converts_between_hundredths_and_decibels() {
+        assert_eq!(Psnr::from_db(42.5), Some(Psnr::from_hundredths(4250)));
+        assert_eq!(Psnr::from_db(0.004), Some(Psnr::from_hundredths(0)));
+        assert_eq!(Psnr::from_db(30.126), Some(Psnr::from_hundredths(3013)));
+        assert_eq!(Psnr::from_db(655.35), Some(Psnr::from_hundredths(u16::MAX)));
+        assert_eq!(Psnr::from_hundredths(4250).hundredths(), 4250);
+        assert_eq!(Psnr::from_hundredths(4250).db(), 42.5);
+        for refused in [-0.01, 655.36, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert_eq!(Psnr::from_db(refused), None, "{refused}");
         }
     }
 

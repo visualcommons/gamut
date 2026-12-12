@@ -36,7 +36,10 @@
 //!   curve, and spatial noise shaping ([`WebpConfig::sns_strength`]) spreads it over up to four
 //!   macroblock segments exactly as libwebp does. The encoder has no rate-distortion mode search,
 //!   so quality is a quantizer dial rather than a rate target; [`Effort`] tunes how hard it looks
-//!   within that dial. Sharp-YUV chroma ([`WebpConfig::chroma_downsampling`]) is opt-in.
+//!   within that dial. A rate target is opt-in on top of it: [`WebpConfig::target_size`] (a byte
+//!   budget) or [`WebpConfig::target_psnr`] searches the quality over at most
+//!   [`WebpConfig::passes`] whole encodes, as libwebp's `target_size` / `target_PSNR` / `pass` do.
+//!   Sharp-YUV chroma ([`WebpConfig::chroma_downsampling`]) is opt-in.
 //! - **Lossless** — reproduces the input exactly, unless [`NearLossless`] preprocessing is
 //!   configured (see below); the quality value is the search budget there, not a fidelity dial.
 //!
@@ -156,6 +159,7 @@ mod config;
 mod decoder;
 mod encoder;
 mod metadata;
+mod rate;
 mod transparent;
 mod vp8;
 mod vp8l;
@@ -165,7 +169,7 @@ pub use backend::{
     WebpCodestream, WebpCodestreamDecoder, WebpCodestreamEncoder, WebpEncodeRequest, WebpRasterRef,
     WebpStreamInfo,
 };
-pub use config::{Effort, Exact, LosslessPreset, NearLossless, WebpConfig, WebpMode};
+pub use config::{Effort, Exact, LosslessPreset, NearLossless, Psnr, WebpConfig, WebpMode};
 pub use decoder::WebpDecoder;
 pub use encoder::{WebpEncodeReport, WebpEncoder};
 // The shared vocabulary types this crate's signatures take and return, so a caller needs no direct
