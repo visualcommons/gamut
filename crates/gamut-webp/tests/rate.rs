@@ -42,11 +42,29 @@ fn noise(w: u32, h: u32) -> Vec<u8> {
         .collect()
 }
 
+/// Flat shapes with hard edges over a soft gradient — the photographic-graphic mix in between.
+fn shapes(w: u32, h: u32) -> Vec<u8> {
+    (0..w * h)
+        .flat_map(|i| {
+            let (x, y) = (i % w, i / w);
+            let (dx, dy) = (x.abs_diff(w / 3), y.abs_diff(h / 2));
+            if dx * dx + dy * dy < (w / 5) * (w / 5) {
+                [220, 40, 30]
+            } else if x > w / 2 && y > h / 4 && y < h * 3 / 4 {
+                [30, 60, (x * 2) as u8]
+            } else {
+                [(y * 2) as u8, (x + y) as u8, 128]
+            }
+        })
+        .collect()
+}
+
 /// The fixed corpus.
 fn corpus() -> Vec<(&'static str, Vec<u8>, Dimensions)> {
     vec![
-        ("textured 48x40", textured(48, 40), dims(48, 40)),
-        ("noise 32x32", noise(32, 32), dims(32, 32)),
+        ("textured 96x80", textured(96, 80), dims(96, 80)),
+        ("noise 48x48", noise(48, 48), dims(48, 48)),
+        ("shapes 96x96", shapes(96, 96), dims(96, 96)),
     ]
 }
 
@@ -82,32 +100,34 @@ fn recorded(encoder: WebpEncoder, pixels: &[u8], d: Dimensions) -> (Vec<u8>, Vec
 
 #[test]
 fn the_pass_count_bounds_the_encodes() {
-    let (pixels, d) = (textured(48, 40), dims(48, 40));
-    // A one-byte budget fits nothing, so the search walks down from 75 by halving until it has
-    // encoded quality 0: eight encodes. Below that, the pass count is what stops it.
-    const WALK: [u8; 8] = [75, 37, 18, 9, 4, 2, 1, 0];
-    for passes in 0..=9u8 {
-        let (_, tried) = recorded(
+    // Run to completion, the search for a mid-range budget takes some number of encodes `n`;
+    // given fewer passes it stops after exactly that many, at the same qualities in the same
+    // order, and given more it still stops at `n`.
+    for (name, pixels, d) in corpus() {
+        let budget = encode(&WebpEncoder::lossy(55), &pixels, d).len() + 3;
+        let search = |passes: u8| {
             WebpEncoder::lossy(75)
-                .with_target_size(Some(1))
-                .with_passes(passes),
-            &pixels,
-            d,
-        );
-        assert_eq!(
-            tried,
-            WALK[..usize::from(passes.clamp(1, 8))],
-            "{passes} passes"
-        );
+                .with_target_size(Some(u32::try_from(budget).unwrap()))
+                .with_passes(passes)
+        };
+        let (_, walk) = recorded(search(u8::MAX), &pixels, d);
+        assert!(walk.len() > 3, "{name}: {walk:?} is too short to bound");
+        for passes in 0..=walk.len() + 1 {
+            let passes = u8::try_from(passes).unwrap();
+            let (_, tried) = recorded(search(passes), &pixels, d);
+            let n = usize::from(passes).clamp(1, walk.len());
+            assert_eq!(tried, walk[..n], "{name}: {passes} passes");
+        }
     }
 }
 
 #[test]
 fn a_size_target_is_met_to_one_quality_step() {
     for (name, pixels, d) in corpus() {
-        let sizes: Vec<usize> = (0..=100u8)
-            .map(|q| encode(&WebpEncoder::lossy(q), &pixels, d).len())
+        let files: Vec<Vec<u8>> = (0..=100u8)
+            .map(|q| encode(&WebpEncoder::lossy(q), &pixels, d))
             .collect();
+        let sizes: Vec<usize> = files.iter().map(Vec::len).collect();
         let (smallest, largest) = (sizes.iter().min().unwrap(), sizes.iter().max().unwrap());
         // Budgets across the whole range, and past either end of it.
         let budgets = (0..=8).map(|k| smallest + (largest - smallest) * k / 8);
@@ -116,9 +136,13 @@ fn a_size_target_is_met_to_one_quality_step() {
                 .with_target_size(Some(u32::try_from(budget).unwrap()))
                 .with_passes(u8::MAX);
             let file = encode(&encoder, &pixels, d);
-            let q = (0..=100u8)
-                .find(|&q| encode(&WebpEncoder::lossy(q), &pixels, d) == file)
+            // Neighbouring qualities can code identical bytes; the kept one is the last of its
+            // run, since the quality above it was measured not to fit.
+            let q = files
+                .iter()
+                .rposition(|f| *f == file)
                 .expect("the kept file is one quality's encode");
+            let q = u8::try_from(q).unwrap();
             let at = |q: u8| sizes[usize::from(q)];
             if budget < *smallest {
                 assert_eq!(file.len(), *smallest, "{name}: nothing fits {budget}");
@@ -135,8 +159,9 @@ fn a_size_target_is_met_to_one_quality_step() {
 
 #[test]
 fn the_default_three_passes_land_near_the_budget() {
-    // Not the completed search's guarantee, but what three encodes buy on this corpus: within 15%
-    // of a budget taken from the middle of the quality range.
+    // Not the completed search's guarantee, but what three encodes buy on this corpus: a budget
+    // some quality meets exactly is fitted, with at most 15% of it left unspent (10.5% is the
+    // worst case today, `shapes` at quality 50's budget).
     for (name, pixels, d) in corpus() {
         for q in [30u8, 50, 70, 90] {
             let budget = encode(&WebpEncoder::lossy(q), &pixels, d).len();
@@ -145,10 +170,10 @@ fn the_default_three_passes_land_near_the_budget() {
                 &pixels,
                 d,
             );
-            assert!(tried.len() <= 3, "{name}: {tried:?}");
-            let ratio = file.len() as f64 / budget as f64;
+            assert_eq!(tried.len(), 3, "{name}: {tried:?}");
+            assert!(file.len() <= budget, "{name}: {} for {budget}", file.len());
             assert!(
-                (0.85..=1.15).contains(&ratio),
+                file.len() * 100 >= budget * 85,
                 "{name}: {} for {budget}",
                 file.len()
             );

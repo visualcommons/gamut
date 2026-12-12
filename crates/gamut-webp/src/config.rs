@@ -495,13 +495,13 @@ pub struct WebpConfig {
     /// [`passes`](Self::passes) full encodes, starting at [`quality`](Self::quality), and keeps the
     /// **largest file that fits the budget**; when no pass fits, it keeps the smallest it reached.
     /// The search holds a bracket — the highest quality seen to fit and the lowest seen not to —
-    /// and each pass encodes a quality strictly inside it, interpolated from the sizes at its ends
-    /// (halving it while one end is still unmeasured), so it stops early once the two ends are
-    /// adjacent qualities. That is the tolerance: a search that runs to completion returns the file
-    /// at a quality `q` that fits, with `q + 1` measured not to (or `q = 100`), so no quality step
-    /// fits the budget more closely from above it. Every pass narrows the bracket, so however
-    /// large `passes` is the search ends once that holds; fewer passes keep the best file found
-    /// so far, which need not fit.
+    /// and each pass encodes a quality strictly inside it: where the line through the two latest
+    /// measured sizes meets the budget (the bracket's two ends, once both are measured), or its
+    /// midpoint when no such line exists. Every pass narrows the bracket, and the search stops
+    /// early once its ends are adjacent qualities. That is the tolerance: a search that runs to
+    /// completion keeps the file at a quality `q` that fits, with `q + 1` measured not to (or
+    /// `q = 100`). Fewer passes keep the best file found so far, which need not fit; on small
+    /// synthetic images the default three land within 15% under a budget some quality meets.
     ///
     /// The budget counts every byte the encoder writes — the RIFF header, the `ALPH` chunk and
     /// any metadata included — not only the `VP8 ` bitstream libwebp's estimate counts. Applies to

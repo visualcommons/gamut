@@ -919,10 +919,17 @@ mod tests {
     #[test]
     fn a_psnr_target_keeps_the_lowest_quality_that_reaches_it() {
         let (pixels, d) = textured_rgba();
-        let at = |q: u8| encode_rgba(&WebpEncoder::lossy(q), &pixels, d);
-        let psnr_at = |q: u8| file_psnr(&WebpEncoder::lossy(q), &pixels, d, &at(q));
-        for target_db in [28.0, 33.0, 38.0] {
-            let target = Psnr::from_db(target_db).unwrap();
+        let files: Vec<Vec<u8>> = (0..=100u8)
+            .map(|q| encode_rgba(&WebpEncoder::lossy(q), &pixels, d))
+            .collect();
+        let psnrs: Vec<f64> = files
+            .iter()
+            .map(|f| file_psnr(&WebpEncoder::lossy(75), &pixels, d, f))
+            .collect();
+        // Targets reached in the interior of the quality range, rounded down to the type's
+        // hundredths so the quality they come from reaches them.
+        for from in [20usize, 50, 80] {
+            let target = Psnr::from_hundredths((psnrs[from] * 100.0).floor() as u16);
             let file = encode_rgba(
                 &WebpEncoder::lossy(75)
                     .with_target_psnr(Some(target))
@@ -930,14 +937,15 @@ mod tests {
                 &pixels,
                 d,
             );
-            let q = (0..=100u8)
-                .find(|&q| at(q) == file)
+            // Neighbouring qualities can code identical bytes; the kept one is the first of its
+            // run, since the quality below it was measured to fall short.
+            let q = files
+                .iter()
+                .position(|f| *f == file)
                 .expect("the kept file is one quality's encode");
-            assert!(psnr_at(q) >= target.db(), "{target_db} dB at q {q}");
-            assert!(
-                q == 0 || psnr_at(q - 1) < target.db(),
-                "{target_db} dB at q {q}"
-            );
+            assert!(q <= from, "{target:?}: q {q}");
+            assert!(psnrs[q] >= target.db(), "{target:?} at q {q}");
+            assert!(q == 0 || psnrs[q - 1] < target.db(), "{target:?} at q {q}");
             assert!(
                 gamut_riff::WebpLayout::parse(&file).unwrap().alph.is_some(),
                 "the alpha rides along"

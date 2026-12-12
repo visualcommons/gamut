@@ -56,25 +56,36 @@ struct Edge {
 /// The next quality strictly inside the bracket `lo..hi`, or `None` once the two ends are adjacent
 /// and no quality is left between them.
 ///
-/// With both ends measured the target is interpolated linearly between their values; with one end
-/// still a virtual one outside `0..=100`, the bracket is halved. Either way the result is clamped
+/// The guess is the secant through two measurements: the bracket's ends once both are measured
+/// (interpolating), or, while one end is still a virtual one outside `0..=100`, the measured end
+/// and `previous`, the measurement before it on the same side (extrapolating). With only one
+/// measurement, or two of equal value, the bracket is halved. Either way the result is clamped
 /// strictly inside, so every pass shrinks the bracket.
-fn next_quality(goal: Goal, lo: Edge, hi: Edge) -> Option<u8> {
+fn next_quality(goal: Goal, lo: Edge, hi: Edge, previous: Option<Edge>) -> Option<u8> {
     let span = hi.quality - lo.quality;
     if span < 2 {
         return None;
     }
-    let fraction = match (lo.value, hi.value) {
-        // `hi` is on the high side and `lo` on the low one, so `b > a` and the target lies in
-        // `a..=b`: the fraction is in `0.0..=1.0`.
-        (Some(a), Some(b)) => (goal.target() - a) / (b - a),
-        _ => 0.5,
+    let pair = match (lo.value, hi.value) {
+        (Some(_), Some(_)) => Some((lo, hi)),
+        (Some(_), None) => previous.map(|p| (p, lo)),
+        _ => previous.map(|p| (p, hi)),
     };
-    let guess = (f64::from(lo.quality) + fraction * f64::from(span)).round();
-    // `guess` lies in `lo.quality..=hi.quality`, inside `-1..=101`, so the cast is exact.
-    let quality = (guess as i16).clamp(lo.quality + 1, hi.quality - 1);
+    let guess = pair
+        .and_then(|(a, b)| secant(goal.target(), a, b))
+        .unwrap_or(f64::from(lo.quality) + f64::from(span) / 2.0);
+    // `as` saturates a guess far outside the bracket, which the clamp then pulls inside it.
+    let quality = (guess.round() as i16).clamp(lo.quality + 1, hi.quality - 1);
     // Strictly inside `-1..=101`, so in `0..=100`.
     u8::try_from(quality).ok()
+}
+
+/// The quality at which the line through measurements `a` and `b` reaches `target`, or `None`
+/// when the line is flat (or either is unmeasured) and so reaches it nowhere or everywhere.
+fn secant(target: f64, a: Edge, b: Edge) -> Option<f64> {
+    let (va, vb) = (a.value?, b.value?);
+    let guess = f64::from(a.quality) + (target - va) * f64::from(b.quality - a.quality) / (vb - va);
+    guess.is_finite().then_some(guess)
 }
 
 /// Runs the search: at most `max(passes, 1)` calls of `encode`, the first at `start` (clamped to
@@ -106,6 +117,7 @@ pub(crate) fn search(
     let mut quality = start.min(100);
     let mut kept = Vec::new();
     let mut kept_on_goal_side = false;
+    let mut previous = None;
     for _ in 0..passes.max(1) {
         let (file, value) = encode(quality)?;
         let low = goal.is_low(value);
@@ -123,10 +135,11 @@ pub(crate) fn search(
             kept = file;
             kept_on_goal_side = on_goal_side;
         }
-        match next_quality(goal, lo, hi) {
+        match next_quality(goal, lo, hi, previous) {
             Some(next) => quality = next,
             None => break,
         }
+        previous = Some(edge);
     }
     Ok(kept)
 }
@@ -189,13 +202,38 @@ mod tests {
         assert_eq!(run(Goal::Size(1), 40, 0, size), (vec![40], 40));
     }
 
+    /// A flat curve, every quality 5000 bytes: no secant through two of its points reaches a
+    /// target, so the search halves its bracket each pass.
+    fn flat(_: u8) -> f64 {
+        5000.0
+    }
+
     #[test]
-    fn the_pass_count_bounds_the_encodes() {
-        // A curve no target meets exactly keeps the bracket open for as long as there are passes.
-        for passes in 1..=6 {
-            let (tried, _) = run(Goal::Size(1), 75, passes, |q| 1000.0 + f64::from(q).powi(3));
-            assert_eq!(tried.len(), usize::from(passes), "{passes} passes");
+    fn a_flat_curve_halves_the_bracket_and_the_pass_count_bounds_the_walk() {
+        // Halving `-1..18` gives 8.5, rounded away from zero to 9; the walk ends when the bracket
+        // closes at `-1..0`, keeping quality 0, the last (and so presumed smallest) miss.
+        const WALK: [u8; 8] = [75, 37, 18, 9, 4, 2, 1, 0];
+        assert_eq!(run(Goal::Size(10), 75, 20, flat), (WALK.to_vec(), 0));
+        for passes in 1..=8 {
+            let (tried, kept) = run(Goal::Size(10), 75, passes, flat);
+            let n = usize::from(passes);
+            assert_eq!((tried, kept), (WALK[..n].to_vec(), WALK[n - 1]));
         }
+    }
+
+    #[test]
+    fn extrapolates_from_two_measurements_on_one_side() {
+        // 75 and 37 both miss 1100; the line through them reaches it at 10, which fits exactly;
+        // `10..37` then interpolates to 10 again, clamped inside to 11, which misses.
+        assert_eq!(
+            run(Goal::Size(1100), 75, 10, size),
+            (vec![75, 37, 10, 11], 10)
+        );
+        // From below: 20 and 61 both fit 1900; the line through them reaches it at 90.
+        assert_eq!(
+            run(Goal::Size(1900), 20, 10, size),
+            (vec![20, 61, 90, 91], 90)
+        );
     }
 
     #[test]
@@ -222,22 +260,17 @@ mod tests {
 
     #[test]
     fn a_size_search_that_never_fits_keeps_the_smallest_file() {
-        // Halving `-1..18` gives 8.5, rounded away from zero to 9.
-        let (tried, kept) = run(Goal::Size(10), 75, 4, size);
-        assert_eq!(tried, [75, 37, 18, 9]);
-        assert_eq!(kept, 9);
-        // Run to completion it reaches quality 0 and stops, the bracket closed at `-1..0`.
-        assert_eq!(
-            run(Goal::Size(10), 75, 20, size),
-            (vec![75, 37, 18, 9, 4, 2, 1, 0], 0)
-        );
+        // The line through 75 and 37 reaches 10 bytes far below quality 0, clamped to 0; the
+        // bracket then closes at `-1..0`.
+        assert_eq!(run(Goal::Size(10), 75, 20, size), (vec![75, 37, 0], 0));
     }
 
     #[test]
     fn a_size_search_that_always_fits_keeps_the_largest_file() {
-        let (tried, kept) = run(Goal::Size(u32::MAX), 75, 20, size);
-        assert_eq!(tried, [75, 88, 95, 98, 100]);
-        assert_eq!(kept, 100);
+        assert_eq!(
+            run(Goal::Size(u32::MAX), 75, 20, size),
+            (vec![75, 88, 100], 100)
+        );
     }
 
     #[test]
@@ -259,12 +292,12 @@ mod tests {
 
     #[test]
     fn only_a_landing_on_the_kept_side_displaces_one_there() {
-        // A convex curve, 1000 + q² bytes, against 2100: 75 and 37 miss (the later, smaller miss
-        // displacing the earlier while nothing fits), 18, 32 and 33 fit (each displacing the last),
-        // and 34 (2156 bytes) misses again — which must not displace 33 (2089).
+        // A convex curve, 1000 + q² bytes, against 2100: 75, 37 and 35 miss (each later, smaller
+        // miss displacing the earlier while nothing fits), 33 (2089 bytes) fits, and 34 (2156)
+        // misses again — which must not displace 33.
         let convex = |q: u8| 1000.0 + f64::from(q).powi(2);
         let (tried, kept) = run(Goal::Size(2100), 75, 6, convex);
-        assert_eq!(tried, [75, 37, 18, 32, 33, 34]);
+        assert_eq!(tried, [75, 37, 35, 33, 34]);
         assert_eq!(kept, 33);
         assert_eq!(run(Goal::Size(2100), 75, 2, convex).1, 37);
     }
