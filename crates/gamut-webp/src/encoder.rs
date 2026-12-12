@@ -24,9 +24,10 @@ use crate::backend::{
     EncoderRegistry, Vp8Planes, WebpCodestream, WebpCodestreamEncoder, WebpEncodeRequest,
     WebpRasterRef, encode_with_backends,
 };
-use crate::config::{Effort, Exact, NearLossless, WebpConfig, WebpMode};
+use crate::config::{Effort, Exact, NearLossless, Psnr, WebpConfig, WebpMode};
+use crate::rate::{self, Goal};
 use crate::transparent::{cleanup_yuva, clear_transparent_argb};
-use crate::vp8::frame::{EncodeOptions, Sns, encode_frame_filtered};
+use crate::vp8::frame::{EncodeOptions, Sns, decode_frame, encode_frame_filtered};
 use crate::vp8l::encoder::encode as encode_vp8l;
 use crate::vp8l::near_lossless;
 use crate::vp8l::transform::make_argb;
@@ -303,6 +304,37 @@ impl WebpEncoder {
         self
     }
 
+    /// Sets (or, with `None`, clears) a byte budget for the whole file — libwebp's `target_size`
+    /// (cwebp's `-size`). A lossy encode then searches its quality over at most
+    /// [`passes`](WebpConfig::passes) encodes for the largest file that fits; see
+    /// [`WebpConfig::target_size`]. A lossless encode ignores it. Calling this twice keeps the
+    /// last value.
+    #[must_use]
+    pub fn with_target_size(mut self, bytes: Option<u32>) -> Self {
+        self.config.target_size = bytes;
+        self
+    }
+
+    /// Sets (or, with `None`, clears) a PSNR target — libwebp's `target_PSNR` (cwebp's `-psnr`).
+    /// A lossy encode then searches its quality over at most [`passes`](WebpConfig::passes)
+    /// encodes for the smallest file that reaches it; see [`WebpConfig::target_psnr`]. Ignored
+    /// when a [`target_size`](Self::with_target_size) is set, and by a lossless encode. Calling
+    /// this twice keeps the last value.
+    #[must_use]
+    pub fn with_target_psnr(mut self, psnr: Option<Psnr>) -> Self {
+        self.config.target_psnr = psnr;
+        self
+    }
+
+    /// Sets the most encodes a rate-target search may run — libwebp's `pass`, libvips' `passes`
+    /// (default `3`; `0` behaves as `1`). See [`WebpConfig::passes`]. Without a target it is
+    /// unused. Calling this twice keeps the last value.
+    #[must_use]
+    pub fn with_passes(mut self, passes: u8) -> Self {
+        self.config.passes = passes;
+        self
+    }
+
     /// Encodes the lossless codestream, applying near-lossless preprocessing when configured.
     ///
     /// With a strength set, the image is coded **both ways** and the smaller result kept. That
@@ -403,24 +435,52 @@ impl WebpEncoder {
         }
     }
 
-    /// Encodes the lossy codestream for the RGB image `rgb`, via a backend when one accepts, else
-    /// the built-in VP8 encoder.
+    /// Encodes the lossy file for the RGB image `rgb`: converts it to the planes VP8 codes, then
+    /// codes them and hands the `VP8 ` payload to `wrap`, which returns the finished file.
+    ///
+    /// With no [`target_size`](WebpConfig::target_size) or [`target_psnr`](WebpConfig::target_psnr)
+    /// that is one encode at the configured quality. With one, it is the bounded quality search of
+    /// [`rate::search`], each pass a whole encode and wrap, so a size budget is measured on the
+    /// finished file.
+    fn encode_lossy_file(
+        &self,
+        rgb: ImageRef<'_, Rgb8>,
+        clean_under: Option<&[u8]>,
+        wrap: impl Fn(&[u8]) -> Result<Vec<u8>>,
+    ) -> Result<Vec<u8>> {
+        let yuv = self.vp8_planes(rgb, clean_under)?;
+        let goal = match (self.config.target_size, self.config.target_psnr) {
+            (Some(bytes), _) => Goal::Size(bytes),
+            (None, Some(psnr)) => Goal::Psnr(psnr.db()),
+            (None, None) => return wrap(&self.encode_vp8_codestream(&yuv, self.config.quality)?),
+        };
+        rate::search(goal, self.config.quality, self.config.passes, |quality| {
+            let payload = self.encode_vp8_codestream(&yuv, quality)?;
+            let file = wrap(&payload)?;
+            let value = match goal {
+                // A RIFF file's length fits its `uint32` size field, so `f64` holds it exactly.
+                Goal::Size(_) => file.len() as f64,
+                Goal::Psnr(_) => {
+                    rate::psnr(yuv.planes(), decode_frame(&payload)?.to_yuv420()?.planes())
+                }
+            };
+            Ok((file, value))
+        })
+    }
+
+    /// Converts the RGB image `rgb` to the planes the lossy codestream codes.
     ///
     /// WebP/VP8 is limited-range BT.601 4:2:0 (what libwebp and browsers decode; see
     /// [`ColorRange`]), so this is the one place the colour conversion happens for both RGB and
     /// RGBA input. `clean_under` is the alpha plane whose `alpha = 0` samples have their colour
     /// cleaned after that conversion (libwebp's `WebPCleanupTransparentArea`), or `None` to code the
     /// colour as given. Cleaning is host-side, so a backend receives the cleaned planes.
-    fn encode_vp8_codestream(
-        &self,
-        rgb: ImageRef<'_, Rgb8>,
-        clean_under: Option<&[u8]>,
-    ) -> Result<Vec<u8>> {
+    fn vp8_planes(&self, rgb: ImageRef<'_, Rgb8>, clean_under: Option<&[u8]>) -> Result<Vp8Planes> {
         // `from_rgb8_bt601` builds 4:2:0 planes by contract, which `try_from` re-checks.
         let planar =
             Planar8::from_rgb8_bt601(rgb, ColorRange::Limited, self.config.chroma_downsampling);
-        let yuv = &match clean_under {
-            None => Vp8Planes::try_from(planar)?,
+        match clean_under {
+            None => Vp8Planes::try_from(planar),
             Some(alpha) => {
                 let dims = rgb.dimensions();
                 let mut planes = planar.planes().map(<[u8]>::to_vec);
@@ -430,12 +490,16 @@ impl WebpEncoder {
                     dims.width() as usize,
                     dims.height() as usize,
                 );
-                Vp8Planes::from_planes(dims, planes)?
+                Vp8Planes::from_planes(dims, planes)
             }
-        };
-        let req =
-            WebpEncodeRequest::new(WebpCodestream::Vp8, rgb.dimensions(), self.config.quality)
-                .with_effort(self.config.effort);
+        }
+    }
+
+    /// Encodes the lossy codestream for `yuv` at `quality`, via a backend when one accepts, else
+    /// the built-in VP8 encoder.
+    fn encode_vp8_codestream(&self, yuv: &Vp8Planes, quality: u8) -> Result<Vec<u8>> {
+        let req = WebpEncodeRequest::new(WebpCodestream::Vp8, yuv.dimensions(), quality)
+            .with_effort(self.config.effort);
         let raster = WebpRasterRef::Yuv420(yuv);
         match encode_with_backends(&self.backends, &req, &raster)? {
             Some(payload) => Ok(payload),
@@ -447,7 +511,7 @@ impl WebpEncoder {
                 // Up to four quantizer segments at every effort, as libwebp's default
                 // `segments = 4`; strength 0 settles on one.
                 let sns = Sns {
-                    quality: self.config.quality,
+                    quality,
                     strength: self.config.sns_strength,
                 };
                 Ok(encode_frame_filtered(yuv, sns, opts)?.0)
@@ -551,10 +615,9 @@ impl WebpEncoder {
                 let bitstream = self.encode_lossless(&argb, dims)?;
                 self.wrap(dims, WebpCodestream::Vp8l, &bitstream, None, false)
             }
-            WebpMode::Lossy => {
-                let payload = self.encode_vp8_codestream(ImageRef::new(pixels, dims)?, None)?;
-                self.wrap(dims, WebpCodestream::Vp8, &payload, None, false)
-            }
+            WebpMode::Lossy => self.encode_lossy_file(ImageRef::new(pixels, dims)?, None, |vp8| {
+                self.wrap(dims, WebpCodestream::Vp8, vp8, None, false)
+            }),
         }?;
         let written = file.len();
         out.extend_from_slice(&file);
@@ -602,22 +665,24 @@ impl WebpEncoder {
                 // libwebp cleans before it codes (and so quantizes) the alpha plane. An opaque
                 // image is not special-cased: the cleanup finds nothing to clean there.
                 let clean_under = (!preserve).then_some(alpha.as_slice());
-                let vp8 = self.encode_vp8_codestream(ImageRef::new(&rgb, dims)?, clean_under)?;
-                if transparent {
-                    // The configured effort reaches the alpha coder too: rungs 5-6 search every
-                    // `ALPH` pre-filter, which a default-effort call here would never reach. The
-                    // alpha quality decides whether the plane is level-reduced first.
-                    let alph = alpha::write_alph_with_effort(
-                        &alpha,
-                        dims.width() as usize,
-                        dims.height() as usize,
-                        self.config.effort,
-                        self.config.alpha_quality,
-                    )?;
-                    self.wrap(dims, WebpCodestream::Vp8, &vp8, Some(&alph), true)
-                } else {
-                    self.wrap(dims, WebpCodestream::Vp8, &vp8, None, false)
-                }
+                // The configured effort reaches the alpha coder too: rungs 5-6 search every
+                // `ALPH` pre-filter, which a default-effort call here would never reach. The
+                // alpha quality decides whether the plane is level-reduced first. The chunk does
+                // not depend on the colour quality, so a rate search codes it once.
+                let alph = transparent
+                    .then(|| {
+                        alpha::write_alph_with_effort(
+                            &alpha,
+                            dims.width() as usize,
+                            dims.height() as usize,
+                            self.config.effort,
+                            self.config.alpha_quality,
+                        )
+                    })
+                    .transpose()?;
+                self.encode_lossy_file(ImageRef::new(&rgb, dims)?, clean_under, |vp8| {
+                    self.wrap(dims, WebpCodestream::Vp8, vp8, alph.as_deref(), transparent)
+                })
             }
         }?;
         let written = file.len();
@@ -765,8 +830,171 @@ mod tests {
             exact: Exact::Clean,
             chroma_downsampling: ChromaDownsampling::Sharp,
             sns_strength: 7,
+            target_size: Some(1234),
+            target_psnr: Psnr::from_db(38.5),
+            passes: 9,
         };
         assert_eq!(WebpEncoder::from_config(config).config(), config);
+    }
+
+    #[test]
+    fn rate_setters_set_their_knobs_and_the_last_call_wins() {
+        let base = WebpEncoder::lossy(40);
+        let enc = base
+            .clone()
+            .with_target_size(Some(10))
+            .with_target_size(Some(20))
+            .with_target_psnr(Psnr::from_db(30.0))
+            .with_target_psnr(Psnr::from_db(31.0))
+            .with_passes(5)
+            .with_passes(6);
+        let got = enc.config();
+        assert_eq!(
+            (got.target_size, got.target_psnr, got.passes),
+            (Some(20), Psnr::from_db(31.0), 6)
+        );
+        assert_eq!(
+            WebpConfig {
+                target_size: None,
+                target_psnr: None,
+                passes: 3,
+                ..got
+            },
+            base.config(),
+            "no other knob moves"
+        );
+        let cleared = enc.with_target_size(None).with_target_psnr(None).config();
+        assert_eq!((cleared.target_size, cleared.target_psnr), (None, None));
+    }
+
+    /// A textured 48×40 RGBA image whose alpha has a transparent corner.
+    fn textured_rgba() -> (Vec<u8>, Dimensions) {
+        let (w, h) = (48u32, 40u32);
+        let pixels = (0..w * h)
+            .flat_map(|i| {
+                let (x, y) = (i % w, i / w);
+                let n = (x.wrapping_mul(2_654_435_761) ^ y.wrapping_mul(40_503)) >> 7;
+                [
+                    (x * 5 + n % 23) as u8,
+                    (y * 6 + n % 31) as u8,
+                    ((x ^ y) * 3) as u8,
+                    if x < 8 && y < 8 { 0 } else { 255 },
+                ]
+            })
+            .collect();
+        (pixels, dims(w, h))
+    }
+
+    fn encode_rgba(encoder: &WebpEncoder, pixels: &[u8], d: Dimensions) -> Vec<u8> {
+        let mut out = Vec::new();
+        EncodeImage::<Rgba8>::encode_image(encoder, ImageRef::new(pixels, d).unwrap(), &mut out)
+            .unwrap();
+        out
+    }
+
+    /// The PSNR libwebp's `target_PSNR` measures, of a lossy file against the planes `encoder`
+    /// codes for `pixels`: read back through the frame decoder, as the search measures it.
+    fn file_psnr(encoder: &WebpEncoder, pixels: &[u8], d: Dimensions, file: &[u8]) -> f64 {
+        let rgb: Vec<u8> = pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .flat_map(|p| [p[0], p[1], p[2]])
+            .collect();
+        let alpha: Vec<u8> = pixels.as_chunks::<4>().0.iter().map(|p| p[3]).collect();
+        let source = encoder
+            .vp8_planes(ImageRef::new(&rgb, d).unwrap(), Some(&alpha))
+            .unwrap();
+        let layout = gamut_riff::WebpLayout::parse(file).unwrap();
+        let (_, payload) = layout.bitstream.unwrap();
+        rate::psnr(
+            source.planes(),
+            decode_frame(payload).unwrap().to_yuv420().unwrap().planes(),
+        )
+    }
+
+    /// Records the quality of every encode request and declines it, so the built-in tail codes it.
+    #[derive(Clone, Default)]
+    struct QualityRecorder(Arc<Mutex<Vec<u8>>>);
+
+    impl WebpCodestreamEncoder for QualityRecorder {
+        fn supports(&mut self, req: &WebpEncodeRequest) -> bool {
+            self.0.lock().unwrap().push(req.quality());
+            false
+        }
+
+        fn encode(&mut self, _: &WebpEncodeRequest, _: &WebpRasterRef<'_>) -> Result<Vec<u8>> {
+            unreachable!("declined in supports")
+        }
+    }
+
+    /// A PSNR search over the real encoder keeps the smallest file that reaches the target among
+    /// the qualities it tried, and closes its bracket: the lowest reaching quality tried has the
+    /// quality below it tried and falling short. The `ALPH` chunk rides along in every pass, coded
+    /// once.
+    #[test]
+    fn a_psnr_target_keeps_the_smallest_reaching_file_it_tried() {
+        let (pixels, d) = textured_rgba();
+        let files: Vec<Vec<u8>> = (0..=100u8)
+            .map(|q| encode_rgba(&WebpEncoder::lossy(q), &pixels, d))
+            .collect();
+        let psnrs: Vec<f64> = files
+            .iter()
+            .map(|f| file_psnr(&WebpEncoder::lossy(75), &pixels, d, f))
+            .collect();
+        // Targets reached in the interior of the quality range, rounded down to the type's
+        // hundredths so the quality they come from reaches them.
+        for from in [20usize, 50, 80] {
+            let target = Psnr::from_hundredths((psnrs[from] * 100.0).floor() as u16);
+            let recorder = QualityRecorder::default();
+            let file = encode_rgba(
+                &WebpEncoder::lossy(75)
+                    .with_target_psnr(Some(target))
+                    .with_passes(u8::MAX)
+                    .with_backend(recorder.clone()),
+                &pixels,
+                d,
+            );
+            let tried: Vec<usize> = recorder
+                .0
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|&q| q.into())
+                .collect();
+            let reached: Vec<usize> = tried
+                .iter()
+                .copied()
+                .filter(|&q| psnrs[q] >= target.db())
+                .collect();
+            let q = *reached.iter().min().expect("a tried quality reaches it");
+            assert!(q <= from, "{target:?}: q {q}");
+            assert!(
+                q == 0 || (tried.contains(&(q - 1)) && psnrs[q - 1] < target.db()),
+                "{target:?} at q {q}, tried {tried:?}"
+            );
+            let smallest = reached.iter().map(|&q| files[q].len()).min();
+            assert_eq!(Some(file.len()), smallest, "{target:?}, tried {tried:?}");
+            assert!(files.contains(&file), "{target:?}: one quality's encode");
+            assert!(
+                gamut_riff::WebpLayout::parse(&file).unwrap().alph.is_some(),
+                "the alpha rides along"
+            );
+        }
+    }
+
+    /// With both targets set the size budget wins, as in libwebp.
+    #[test]
+    fn a_size_target_takes_precedence_over_a_psnr_target() {
+        let (pixels, d) = textured_rgba();
+        let size_only = WebpEncoder::lossy(75)
+            .with_target_size(Some(900))
+            .with_passes(8);
+        let both = size_only.clone().with_target_psnr(Psnr::from_db(45.0));
+        assert_eq!(
+            encode_rgba(&both, &pixels, d),
+            encode_rgba(&size_only, &pixels, d)
+        );
     }
 
     #[test]
