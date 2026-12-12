@@ -20,12 +20,17 @@
 //! libwebp-exact YUV→RGB inverse that makes the RGB byte-identical to `dwebp`'s default decode,
 //! which the crate's oracle tests pin. [`WebpDecoder::with_chroma_upsampling`] selects
 //! [`ChromaUpsampling::Nearest`] (`dwebp -nofancy`).
+//!
+//! Alpha is presented straight (unassociated), as WebP stores it, unless
+//! [`WebpDecoder::with_premultiplied_output`] asks for it premultiplied, which
+//! [`gamut_core::convert::premultiply_alpha`] then does.
 
+use core::num::NonZeroUsize;
 use std::fmt;
 use std::sync::{Arc, Mutex};
 
 use gamut_color::{ChromaUpsampling, ColorRange};
-use gamut_core::convert::{ConvertPolicy, RawImage, convert_from_raw};
+use gamut_core::convert::{ConvertPolicy, RawImage, convert_from_raw, premultiply_alpha};
 use gamut_core::{
     DecodeImage, DecodeLimits, Dimensions, Error, ImageBuf, Pixel, PixelFormat, RawMetadata,
     Result, Rgb8, Rgba8,
@@ -73,6 +78,8 @@ pub struct WebpDecoder {
     limits: DecodeLimits,
     /// How a lossy bitstream's 4:2:0 chroma is reconstructed.
     upsampling: ChromaUpsampling,
+    /// Whether an alpha-carrying layout is presented with premultiplied (associated) alpha.
+    premultiplied: bool,
 }
 
 impl Default for WebpDecoder {
@@ -88,14 +95,15 @@ impl fmt::Debug for WebpDecoder {
             .field("backends", &self.backends.len())
             .field("limits", &self.limits)
             .field("upsampling", &self.upsampling)
+            .field("premultiplied", &self.premultiplied)
             .finish_non_exhaustive()
     }
 }
 
 impl WebpDecoder {
     /// Creates a decoder with the default configuration: no backends, the lossless
-    /// [`ConvertPolicy`], the workspace's default [`DecodeLimits`] (no byte budget), and
-    /// [`ChromaUpsampling::Interpolated`].
+    /// [`ConvertPolicy`], the workspace's default [`DecodeLimits`] (no byte budget),
+    /// [`ChromaUpsampling::Interpolated`], and unpremultiplied (straight) alpha.
     #[must_use]
     pub fn new() -> Self {
         Self {
@@ -103,7 +111,41 @@ impl WebpDecoder {
             policy: ConvertPolicy::default(),
             limits: DecodeLimits::new(),
             upsampling: ChromaUpsampling::default(),
+            premultiplied: false,
         }
+    }
+
+    /// Accepts a thread budget, for symmetry with
+    /// [`WebpEncoder::with_threads`](crate::WebpEncoder::with_threads) and libwebp's
+    /// `use_threads`, and **currently ignores it**: every decode runs on the calling thread,
+    /// whatever the count. The decoded pixels never depend on it, now or once it is honoured.
+    ///
+    /// libwebp's decoder threads only pipeline a lossy frame's loop filter behind its
+    /// macroblock parsing, row by row; gamut's VP8 decoder reconstructs a whole frame before it
+    /// filters, so there is no second stage to overlap yet. The setting is accepted rather than
+    /// absent so a caller can pass one budget to both directions and gain from it when it lands;
+    /// `STATUS.md` tracks it.
+    #[must_use]
+    pub fn with_threads(self, threads: NonZeroUsize) -> Self {
+        let _ = threads;
+        self
+    }
+
+    /// Presents alpha-carrying output with premultiplied (associated) alpha when `premultiplied`
+    /// is `true` — libwebp's `MODE_rgbA` — instead of the straight alpha WebP stores. Off by
+    /// default.
+    ///
+    /// Each colour sample of a [`Rgba8`] decode becomes `round(colour × alpha / 255)` by
+    /// [`gamut_core::convert::premultiply_alpha`], the one place gamut premultiplies, so a fully
+    /// transparent pixel decodes to transparent black and an opaque one is unchanged. That is the
+    /// correctly rounded product; libwebp's `MODE_rgbA` uses a fixed-point multiply that truncates
+    /// instead, so its premultiplied colour can sit one below gamut's. Premultiplying discards
+    /// colour precision under partial alpha — see `premultiply_alpha` — and a [`Rgb8`] decode,
+    /// which carries no alpha, is unaffected.
+    #[must_use]
+    pub fn with_premultiplied_output(mut self, premultiplied: bool) -> Self {
+        self.premultiplied = premultiplied;
+        self
     }
 
     /// Sets the resource bounds ([`DecodeLimits`]) the decoder enforces; a frame over any of them is
@@ -357,10 +399,16 @@ impl WebpDecoder {
         }
     }
 
-    /// Decodes `data` and presents it as pixel layout `P`.
+    /// Decodes `data` and presents it as pixel layout `P`, premultiplying its alpha when
+    /// [`with_premultiplied_output`](Self::with_premultiplied_output) asks (a layout without alpha
+    /// is left as it is).
     fn present<P: Pixel<Sample = u8>>(&self, data: &[u8]) -> Result<ImageBuf<P>> {
         let (dims, format, pixels) = self.decode_native(data)?;
-        convert_from_raw(RawImage::new(&pixels, format, dims)?, self.policy)
+        let mut image = convert_from_raw(RawImage::new(&pixels, format, dims)?, self.policy)?;
+        if self.premultiplied {
+            premultiply_alpha(&mut image);
+        }
+        Ok(image)
     }
 }
 
@@ -416,12 +464,97 @@ mod tests {
                     .with_max_pixels(6)
                     .with_max_image_bytes(7),
             )
-            .with_chroma_upsampling(ChromaUpsampling::Nearest);
+            .with_chroma_upsampling(ChromaUpsampling::Nearest)
+            .with_premultiplied_output(true);
         assert_eq!(
             format!("{decoder:?}"),
             "WebpDecoder { backends: 0, limits: DecodeLimits { max_width: 3, max_height: 5, \
-             max_pixels: 6, max_image_bytes: 7 }, upsampling: Nearest, .. }"
+             max_pixels: 6, max_image_bytes: 7 }, upsampling: Nearest, premultiplied: true, .. }"
         );
+        assert!(
+            !WebpDecoder::new().premultiplied,
+            "straight alpha by default"
+        );
+    }
+
+    /// The thread budget is accepted and, for now, changes nothing: every other setting survives
+    /// it.
+    #[test]
+    fn with_threads_keeps_every_other_setting() {
+        let decoder = WebpDecoder::new()
+            .with_limits(DecodeLimits::new().with_max_width(9))
+            .with_chroma_upsampling(ChromaUpsampling::Nearest)
+            .with_premultiplied_output(true);
+        let threaded = decoder.clone().with_threads(NonZeroUsize::new(4).unwrap());
+        assert_eq!(format!("{threaded:?}"), format!("{decoder:?}"));
+    }
+
+    /// Encodes a 23×17 RGBA image whose alpha sweeps every value, with colour that is not already
+    /// premultiplied, through `encoder`.
+    fn sweeping_alpha_file(encoder: &crate::WebpEncoder) -> Vec<u8> {
+        use gamut_core::{EncodeImage, ImageRef};
+        let (w, h) = (23u32, 17u32);
+        let rgba: Vec<u8> = (0..w * h)
+            .flat_map(|i| [200, (i * 3) as u8, 77, (i * 5 % 256) as u8])
+            .collect();
+        let mut file = Vec::new();
+        encoder
+            .encode_image(
+                ImageRef::<Rgba8>::new(&rgba, Dimensions::new(w, h).unwrap()).unwrap(),
+                &mut file,
+            )
+            .unwrap();
+        file
+    }
+
+    /// Premultiplied output is the straight decode put through `gamut_core`'s
+    /// `premultiply_alpha`, byte for byte, for alpha carried in a lossless `VP8L` stream and in a
+    /// lossy file's `ALPH` chunk alike — and it actually moves the colour of this image.
+    #[test]
+    fn premultiplied_output_is_the_straight_decode_premultiplied() {
+        for encoder in [
+            crate::WebpEncoder::lossless(),
+            crate::WebpEncoder::lossy(80),
+        ] {
+            let file = sweeping_alpha_file(&encoder);
+            let mut want: ImageBuf<Rgba8> = WebpDecoder::new().decode_image(&file).unwrap();
+            let straight = want.clone();
+            premultiply_alpha(&mut want);
+            let got: ImageBuf<Rgba8> = WebpDecoder::new()
+                .with_premultiplied_output(true)
+                .decode_image(&file)
+                .unwrap();
+            assert_eq!(got, want);
+            assert_ne!(
+                got, straight,
+                "the fixture's colour is not premultiplied already"
+            );
+            let off: ImageBuf<Rgba8> = WebpDecoder::new()
+                .with_premultiplied_output(true)
+                .with_premultiplied_output(false)
+                .decode_image(&file)
+                .unwrap();
+            assert_eq!(off, straight, "the last call wins");
+        }
+    }
+
+    /// An `Rgb8` decode has no alpha to associate, so premultiplication leaves it alone — even when
+    /// a policy drops a real alpha channel on the way.
+    #[test]
+    fn premultiplied_output_leaves_rgb_untouched() {
+        use gamut_core::convert::AlphaPolicy;
+        let file = sweeping_alpha_file(&crate::WebpEncoder::lossless());
+        let policy = ConvertPolicy::lossless().with_alpha(AlphaPolicy::Drop);
+        let straight: ImageBuf<Rgb8> = WebpDecoder::new()
+            .with_convert_policy(policy)
+            .decode_image(&file)
+            .unwrap();
+        let premultiplied: ImageBuf<Rgb8> = WebpDecoder::new()
+            .with_convert_policy(policy)
+            .with_premultiplied_output(true)
+            .decode_image(&file)
+            .unwrap();
+        assert_eq!(premultiplied, straight);
     }
 
     #[test]

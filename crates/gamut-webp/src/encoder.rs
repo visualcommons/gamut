@@ -4,10 +4,12 @@
 //! Both the lossless **VP8L** path (see [`crate::vp8l::encoder`]) and the lossy **VP8** path are
 //! implemented, via the [`EncodeImage<Rgb8>`](gamut_core::EncodeImage) and `EncodeImage<Rgba8>`
 //! impls; transparent lossy images use the extended (`VP8X`) format with an `ALPH` alpha chunk
-//! (raw or VP8L-compressed, whichever is smaller, searched at the configured effort; lossless at
+//! (raw or VP8L-compressed, whichever is smaller, searched at the configured effort and alpha
+//! filter, or raw only under [`AlphaCompression::Raw`](crate::AlphaCompression::Raw); lossless at
 //! the default alpha quality `100`, level-reduced first below it), as does any image carrying
 //! embedded metadata.
 
+use core::num::NonZeroUsize;
 use core::ops::Range;
 use std::fmt;
 use std::sync::{Arc, Mutex};
@@ -19,12 +21,15 @@ use gamut_riff::{
     write_simple_lossless, write_simple_lossy,
 };
 
-use crate::alpha;
+use crate::alpha::{self, AlphSettings};
 use crate::backend::{
     EncoderRegistry, Vp8Planes, WebpCodestream, WebpCodestreamEncoder, WebpEncodeRequest,
     WebpRasterRef, encode_with_backends,
 };
-use crate::config::{Effort, Exact, NearLossless, Psnr, WebpConfig, WebpMode};
+use crate::config::{
+    AlphaCompression, AlphaFilter, Effort, Exact, NearLossless, Psnr, WebpConfig, WebpMode,
+};
+use crate::parallel;
 use crate::rate::{self, Goal};
 use crate::transparent::{cleanup_yuva, clear_transparent_argb};
 use crate::vp8::frame::{EncodeOptions, Sns, decode_frame, encode_frame_filtered};
@@ -58,6 +63,26 @@ fn reservation_len(len: usize) -> Result<u32> {
             "WebP: C2PA reservation exceeds the uint32 chunk size field",
         )
     })
+}
+
+/// The share of a `threads` budget a lossy encode's `ALPH` payload is coded on, beside the colour
+/// on the calling thread — every thread but that one — or `None` when the budget is the calling
+/// thread alone and nothing is spawned.
+///
+/// The colour gets one thread because that is all the VP8 coder uses. The `ALPH` plane spends its
+/// share racing each `VP8L` encode's candidate plans, so the encode as a whole never runs more
+/// than `threads` at once.
+fn alpha_share(threads: NonZeroUsize) -> Option<NonZeroUsize> {
+    NonZeroUsize::new(threads.get() - 1)
+}
+
+/// What the colour half of a lossy encode hands back: the coded `VP8 ` payload when there is no
+/// rate target, or else the planes the search codes at each of its qualities, with its target.
+enum LossyColour {
+    /// The payload coded once at the configured quality.
+    Coded(Vec<u8>),
+    /// The planes and target of a [`rate::search`].
+    Search(Vp8Planes, Goal),
 }
 
 /// Encodes 8-bit RGB images to WebP.
@@ -272,6 +297,28 @@ impl WebpEncoder {
         self
     }
 
+    /// Sets which pre-filters a transparent lossy encode's `ALPH` plane tries — libwebp's
+    /// `alpha_filtering` (see [`AlphaFilter`] for what each setting tries). The default
+    /// [`AlphaFilter::ByEffort`] lets the [`Effort`] ladder choose. The decoded alpha is the same
+    /// under every setting; only the payload size and the encode time move. Applies to
+    /// [`WebpMode::Lossy`] only. Calling this twice keeps the last value.
+    #[must_use]
+    pub fn with_alpha_filter(mut self, filter: AlphaFilter) -> Self {
+        self.config.alpha_filter = filter;
+        self
+    }
+
+    /// Sets how a transparent lossy encode stores its `ALPH` plane — libwebp's
+    /// `alpha_compression`. The default [`AlphaCompression::Lossless`] codes it through `VP8L`;
+    /// [`AlphaCompression::Raw`] stores the filtered bytes as they are. Either way the decoded
+    /// alpha is exact (at the default [`alpha_quality`](WebpConfig::alpha_quality)). Applies to
+    /// [`WebpMode::Lossy`] only. Calling this twice keeps the last value.
+    #[must_use]
+    pub fn with_alpha_compression(mut self, compression: AlphaCompression) -> Self {
+        self.config.alpha_compression = compression;
+        self
+    }
+
     /// Sets whether the colour under fully transparent pixels is preserved or cleaned before
     /// coding — libwebp's `exact` (see [`Exact`]). The default [`Exact::ByMode`] cleans a lossy
     /// encode and preserves a lossless one; pixels with `alpha > 0` are never touched.
@@ -332,6 +379,37 @@ impl WebpEncoder {
     #[must_use]
     pub fn with_passes(mut self, passes: u8) -> Self {
         self.config.passes = passes;
+        self
+    }
+
+    /// Caps the threads an encode may use at `threads` — the workspace's thread type, as
+    /// [`gamut_avif::AvifEncoder::with_threads`](https://docs.rs/gamut-avif) takes it, so
+    /// [`std::thread::available_parallelism`] passes straight in for every core the machine
+    /// reports. libwebp's `thread_level` is the on/off form of the same knob. The default is one:
+    /// an encoder without this call spawns no thread.
+    ///
+    /// **The output does not depend on it.** Every thread count codes exactly the bytes one thread
+    /// does, so this is purely a time-for-memory control. What runs in parallel:
+    ///
+    /// - A `VP8L` encode — a lossless image, and each lossless-compressed `ALPH` candidate — races
+    ///   its effort rung's candidate plans (transform chain, palette order, colour cache, grouping,
+    ///   LZ77 parse) up to `threads` at a time, and compares them in the order one thread does.
+    ///   This is libwebp's own use of threads in a lossless encode, which tries its candidate
+    ///   configurations concurrently.
+    /// - A transparent lossy encode codes its `ALPH` plane on a scoped thread, on the rest of the
+    ///   budget, while the colour is converted and coded on the calling thread — as libwebp codes
+    ///   alpha in a worker beside the colour. With a [rate target](Self::with_target_size), the
+    ///   search's passes start once the `ALPH` payload they measure is ready.
+    ///
+    /// A lossy `VP8` frame is coded on one thread, so an opaque lossy encode does not get faster.
+    /// Each concurrent candidate holds its own coded copy of the image, so peak memory grows with
+    /// the count. A thread the platform refuses to spawn has its work done on the calling thread
+    /// instead: running out of threads costs time, never the encode, which is also how a `wasm32`
+    /// target without threads runs everything serially. A [backend](Self::with_backend) always
+    /// runs on the calling thread. Calling this twice keeps the last value.
+    #[must_use]
+    pub fn with_threads(mut self, threads: NonZeroUsize) -> Self {
+        self.config.threads = threads;
         self
     }
 
@@ -431,28 +509,72 @@ impl WebpEncoder {
         };
         match encode_with_backends(&self.backends, &req, &raster)? {
             Some(payload) => Ok(payload),
-            None => encode_vp8l(argb, dims, self.config.effort, self.config.quality),
+            None => encode_vp8l(
+                argb,
+                dims,
+                self.config.effort,
+                self.config.quality,
+                self.config.threads,
+            ),
         }
     }
 
-    /// Encodes the lossy file for the RGB image `rgb`: converts it to the planes VP8 codes, then
-    /// codes them and hands the `VP8 ` payload to `wrap`, which returns the finished file.
+    /// The rate target a lossy encode searches for, if any: a byte budget takes precedence over a
+    /// PSNR target, as in libwebp.
+    fn goal(&self) -> Option<Goal> {
+        match (self.config.target_size, self.config.target_psnr) {
+            (Some(bytes), _) => Some(Goal::Size(bytes)),
+            (None, psnr) => psnr.map(|psnr| Goal::Psnr(psnr.db())),
+        }
+    }
+
+    /// Encodes the lossy file for the RGB image `rgb`: converts it to the planes VP8 codes, codes
+    /// them, and wraps the `VP8 ` payload — with an `ALPH` chunk coded from `alpha` when that is
+    /// `Some` — into the finished file. `clean_under` is [`vp8_planes`](Self::vp8_planes)'.
     ///
     /// With no [`target_size`](WebpConfig::target_size) or [`target_psnr`](WebpConfig::target_psnr)
     /// that is one encode at the configured quality. With one, it is the bounded quality search of
     /// [`rate::search`], each pass a whole encode and wrap, so a size budget is measured on the
     /// finished file.
+    ///
+    /// The `ALPH` payload does not depend on the colour, so it is coded once, beside the colour
+    /// ([`alph_beside`](Self::alph_beside)): with a thread to spare, on its own thread while this
+    /// one converts the planes and — without a target — codes them. A rate search needs the
+    /// payload's size for every pass, so its passes wait for it.
     fn encode_lossy_file(
         &self,
         rgb: ImageRef<'_, Rgb8>,
         clean_under: Option<&[u8]>,
-        wrap: impl Fn(&[u8]) -> Result<Vec<u8>>,
+        alpha: Option<&[u8]>,
     ) -> Result<Vec<u8>> {
-        let yuv = self.vp8_planes(rgb, clean_under)?;
-        let goal = match (self.config.target_size, self.config.target_psnr) {
-            (Some(bytes), _) => Goal::Size(bytes),
-            (None, Some(psnr)) => Goal::Psnr(psnr.db()),
-            (None, None) => return wrap(&self.encode_vp8_codestream(&yuv, self.config.quality)?),
+        let dims = rgb.dimensions();
+        let colour = || -> Result<LossyColour> {
+            let yuv = self.vp8_planes(rgb, clean_under)?;
+            Ok(match self.goal() {
+                None => LossyColour::Coded(self.encode_vp8_codestream(&yuv, self.config.quality)?),
+                Some(goal) => LossyColour::Search(yuv, goal),
+            })
+        };
+        // The alpha's error is the one reported when both fail, as when it was coded first.
+        let (alph, colour) = match alpha {
+            None => (None, colour()),
+            Some(plane) => {
+                let (alph, colour) = self.alph_beside(plane, dims, colour);
+                (Some(alph?), colour)
+            }
+        };
+        let wrap = |vp8: &[u8]| {
+            self.wrap(
+                dims,
+                WebpCodestream::Vp8,
+                vp8,
+                alph.as_deref(),
+                alph.is_some(),
+            )
+        };
+        let (yuv, goal) = match colour? {
+            LossyColour::Coded(vp8) => return wrap(&vp8),
+            LossyColour::Search(yuv, goal) => (yuv, goal),
         };
         rate::search(goal, self.config.quality, self.config.passes, |quality| {
             let payload = self.encode_vp8_codestream(&yuv, quality)?;
@@ -466,6 +588,43 @@ impl WebpEncoder {
             };
             Ok((file, value))
         })
+    }
+
+    /// Codes the `ALPH` payload for the `width × height` alpha `plane` of `dims` while `colour`
+    /// runs, returning both results.
+    ///
+    /// With a [thread budget](Self::with_threads) of two or more the payload is coded on a scoped
+    /// thread on [`alpha_share`] of the budget, while `colour` — which may reach a codestream
+    /// backend — keeps the calling thread. With one, the payload is coded first and `colour` after,
+    /// on the calling thread. The payload is the same either way.
+    fn alph_beside<C>(
+        &self,
+        plane: &[u8],
+        dims: Dimensions,
+        colour: impl FnOnce() -> C,
+    ) -> (Result<Vec<u8>>, C) {
+        let config = self.config;
+        let alph = |threads| {
+            // The configured effort reaches the alpha coder too: rungs 5-6 search every `ALPH`
+            // pre-filter, which a default-effort call here would never reach. The alpha quality
+            // decides whether the plane is level-reduced first.
+            alpha::write_alph(
+                plane,
+                dims.width() as usize,
+                dims.height() as usize,
+                AlphSettings {
+                    effort: config.effort,
+                    quality: config.alpha_quality,
+                    filter: config.alpha_filter,
+                    compression: config.alpha_compression,
+                    threads,
+                },
+            )
+        };
+        match alpha_share(config.threads) {
+            Some(share) => parallel::join(&|| alph(share), colour),
+            None => (alph(NonZeroUsize::MIN), colour()),
+        }
     }
 
     /// Converts the RGB image `rgb` to the planes the lossy codestream codes.
@@ -615,9 +774,7 @@ impl WebpEncoder {
                 let bitstream = self.encode_lossless(&argb, dims)?;
                 self.wrap(dims, WebpCodestream::Vp8l, &bitstream, None, false)
             }
-            WebpMode::Lossy => self.encode_lossy_file(ImageRef::new(pixels, dims)?, None, |vp8| {
-                self.wrap(dims, WebpCodestream::Vp8, vp8, None, false)
-            }),
+            WebpMode::Lossy => self.encode_lossy_file(ImageRef::new(pixels, dims)?, None, None),
         }?;
         let written = file.len();
         out.extend_from_slice(&file);
@@ -665,24 +822,13 @@ impl WebpEncoder {
                 // libwebp cleans before it codes (and so quantizes) the alpha plane. An opaque
                 // image is not special-cased: the cleanup finds nothing to clean there.
                 let clean_under = (!preserve).then_some(alpha.as_slice());
-                // The configured effort reaches the alpha coder too: rungs 5-6 search every
-                // `ALPH` pre-filter, which a default-effort call here would never reach. The
-                // alpha quality decides whether the plane is level-reduced first. The chunk does
-                // not depend on the colour quality, so a rate search codes it once.
-                let alph = transparent
-                    .then(|| {
-                        alpha::write_alph_with_effort(
-                            &alpha,
-                            dims.width() as usize,
-                            dims.height() as usize,
-                            self.config.effort,
-                            self.config.alpha_quality,
-                        )
-                    })
-                    .transpose()?;
-                self.encode_lossy_file(ImageRef::new(&rgb, dims)?, clean_under, |vp8| {
-                    self.wrap(dims, WebpCodestream::Vp8, vp8, alph.as_deref(), transparent)
-                })
+                // Only a transparent image carries an `ALPH` chunk; the chunk does not depend on
+                // the colour quality, so a rate search codes it once.
+                self.encode_lossy_file(
+                    ImageRef::new(&rgb, dims)?,
+                    clean_under,
+                    transparent.then_some(alpha.as_slice()),
+                )
             }
         }?;
         let written = file.len();
@@ -827,12 +973,15 @@ mod tests {
             effort: Effort::Fast,
             near_lossless: NearLossless::from_libwebp_strength(40),
             alpha_quality: 41,
+            alpha_filter: AlphaFilter::Best,
+            alpha_compression: AlphaCompression::Raw,
             exact: Exact::Clean,
             chroma_downsampling: ChromaDownsampling::Sharp,
             sns_strength: 7,
             target_size: Some(1234),
             target_psnr: Psnr::from_db(38.5),
             passes: 9,
+            threads: NonZeroUsize::new(5).unwrap(),
         };
         assert_eq!(WebpEncoder::from_config(config).config(), config);
     }
@@ -1263,6 +1412,178 @@ mod tests {
             rung6.len(),
             rung4.len()
         );
+    }
+
+    fn threads(n: usize) -> NonZeroUsize {
+        NonZeroUsize::new(n).unwrap()
+    }
+
+    #[test]
+    fn with_threads_sets_the_knob_and_the_last_call_wins() {
+        let base = WebpEncoder::lossy(40);
+        let got = base
+            .clone()
+            .with_threads(threads(4))
+            .with_threads(threads(3))
+            .config();
+        assert_eq!(got.threads, threads(3));
+        assert_eq!(
+            WebpConfig {
+                threads: NonZeroUsize::MIN,
+                ..got
+            },
+            base.config(),
+            "no other knob moves"
+        );
+    }
+
+    /// The `ALPH` coder gets every thread but the calling one, and with one thread there is no
+    /// share to spawn.
+    #[test]
+    fn alpha_share_is_every_thread_but_the_callers() {
+        assert_eq!(alpha_share(NonZeroUsize::MIN), None);
+        assert_eq!(alpha_share(threads(2)), Some(threads(1)));
+        assert_eq!(alpha_share(threads(8)), Some(threads(7)));
+    }
+
+    /// Every thread count codes the bytes one thread does (issue #1241), on each path the budget
+    /// reaches: lossless RGB and RGBA (the `VP8L` plan race, with near-lossless's second encode),
+    /// and transparent lossy, at the default effort and at the top rung where the `ALPH` coder
+    /// races all four filters, with and without a size target.
+    #[test]
+    fn output_is_the_same_at_every_thread_count() {
+        let (pixels, d) = textured_rgba();
+        let rgb: Vec<u8> = pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .flat_map(|p| [p[0], p[1], p[2]])
+            .collect();
+        let encoders = [
+            WebpEncoder::lossless(),
+            WebpEncoder::lossless()
+                .with_effort(Effort::Slowest)
+                .with_near_lossless(NearLossless::from_libwebp_strength(60)),
+            WebpEncoder::lossy(60),
+            WebpEncoder::lossy(60).with_effort(Effort::Slowest),
+            WebpEncoder::lossy(60).with_target_size(Some(1500)),
+        ];
+        for (i, encoder) in encoders.iter().enumerate() {
+            let encode = |n: usize| {
+                let enc = encoder.clone().with_threads(threads(n));
+                let mut rgb_file = Vec::new();
+                enc.encode_image(ImageRef::<Rgb8>::new(&rgb, d).unwrap(), &mut rgb_file)
+                    .expect("rgb encode");
+                (rgb_file, encode_rgba(&enc, &pixels, d))
+            };
+            let one = encode(1);
+            for n in [2, 3, 8] {
+                assert_eq!(encode(n), one, "encoder {i} at {n} threads");
+            }
+        }
+    }
+
+    /// Records the thread every encode request is offered on, and declines it.
+    #[derive(Clone, Default)]
+    struct ThreadRecorder(Arc<Mutex<Vec<std::thread::ThreadId>>>);
+
+    impl WebpCodestreamEncoder for ThreadRecorder {
+        fn supports(&mut self, _req: &WebpEncodeRequest) -> bool {
+            self.0.lock().unwrap().push(std::thread::current().id());
+            false
+        }
+
+        fn encode(&mut self, _: &WebpEncodeRequest, _: &WebpRasterRef<'_>) -> Result<Vec<u8>> {
+            unreachable!("declined in supports")
+        }
+    }
+
+    /// A backend is only ever offered a job on the calling thread, whatever the budget: the
+    /// colour of a transparent lossy encode stays there while its `ALPH` plane is coded beside it.
+    #[test]
+    fn backends_are_offered_jobs_on_the_calling_thread_only() {
+        let (pixels, d) = textured_rgba();
+        for encoder in [WebpEncoder::lossy(60), WebpEncoder::lossless()] {
+            let recorder = ThreadRecorder::default();
+            let _ = encode_rgba(
+                &encoder
+                    .with_threads(threads(4))
+                    .with_backend(recorder.clone()),
+                &pixels,
+                d,
+            );
+            let seen = recorder.0.lock().unwrap().clone();
+            assert!(!seen.is_empty(), "the backend was offered the job");
+            assert!(seen.iter().all(|&id| id == std::thread::current().id()));
+        }
+    }
+
+    #[test]
+    fn alpha_filter_and_compression_setters_set_their_knobs_and_the_last_call_wins() {
+        let base = WebpEncoder::lossy(40);
+        let enc = base
+            .clone()
+            .with_alpha_filter(AlphaFilter::Best)
+            .with_alpha_filter(AlphaFilter::None)
+            .with_alpha_compression(AlphaCompression::Raw);
+        let got = enc.config();
+        assert_eq!(
+            (got.alpha_filter, got.alpha_compression),
+            (AlphaFilter::None, AlphaCompression::Raw)
+        );
+        assert_eq!(
+            WebpConfig {
+                alpha_filter: AlphaFilter::ByEffort,
+                alpha_compression: AlphaCompression::Lossless,
+                ..got
+            },
+            base.config(),
+            "no other knob moves"
+        );
+        assert_eq!(
+            enc.with_alpha_compression(AlphaCompression::Lossless)
+                .config()
+                .alpha_compression,
+            AlphaCompression::Lossless
+        );
+    }
+
+    /// The lossy RGBA path hands the configured alpha filter and compression to the `ALPH` coder:
+    /// on the wrapping ramp a pre-filter wins, so `Best` stores a filtered compressed plane, `None`
+    /// an unfiltered one, and `Raw` an uncompressed one (`ALPH` header bits 2-3 and 0-1, RFC 9649
+    /// §2.7.1) — all of which decode to the source alpha.
+    #[test]
+    fn lossy_rgba_codes_alph_with_the_configured_filter_and_compression() {
+        let (w, h) = (32usize, 32usize);
+        let rgba: Vec<u8> = (0..w * h)
+            .flat_map(|i| [0x40, 0x80, 0xc0, ((i % w) * 7 + (i / w) * 13) as u8])
+            .collect();
+        let alph_of = |enc: WebpEncoder| -> u8 {
+            let mut file = Vec::new();
+            enc.encode_image(
+                ImageRef::<Rgba8>::new(&rgba, dims(w as u32, h as u32)).unwrap(),
+                &mut file,
+            )
+            .expect("rgba encode");
+            let decoded: ImageBuf<Rgba8> = crate::WebpDecoder::new()
+                .decode_image(&file)
+                .expect("rgba decode");
+            assert_eq!(decoded.as_samples().as_chunks::<4>().0.len(), w * h);
+            for (got, want) in decoded.as_samples().chunks(4).zip(rgba.chunks(4)) {
+                assert_eq!(got[3], want[3], "alpha is exact");
+            }
+            gamut_riff::WebpLayout::parse(&file)
+                .expect("own output parses")
+                .alph
+                .expect("transparent lossy output carries ALPH")[0]
+        };
+        let best = alph_of(WebpEncoder::lossy(75).with_alpha_filter(AlphaFilter::Best));
+        assert_eq!(best & 0x03, 1, "lossless storage");
+        assert_ne!((best >> 2) & 0x03, 0, "Best finds the winning pre-filter");
+        let none = alph_of(WebpEncoder::lossy(75).with_alpha_filter(AlphaFilter::None));
+        assert_eq!(none & 0x0f, 0x01, "None stores the plane unfiltered");
+        let raw = alph_of(WebpEncoder::lossy(75).with_alpha_compression(AlphaCompression::Raw));
+        assert_eq!(raw & 0x03, 0, "Raw stores the plane uncompressed");
     }
 
     #[test]

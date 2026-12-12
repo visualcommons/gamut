@@ -65,6 +65,10 @@
 //! against ~3.3 ms at rung 4. Rungs 0–2 are the escape hatch when encode time matters more than
 //! bytes.
 //!
+//! [`WebpEncoder::with_threads`] spends a thread budget on that search — racing a `VP8L`
+//! encode's candidate plans concurrently, and coding a transparent lossy image's `ALPH` plane
+//! beside its colour — without changing a byte of the output. The default is one thread.
+//!
 //! [`WebpEncoder::with_near_lossless`] takes a [`NearLossless`] strength on libwebp's scale. It
 //! rounds the source's colour channels to a coarser grid **before** lossless coding, so the coded
 //! stream is still bit-exact — to that quantized image. Red, green and blue move by at most
@@ -79,6 +83,16 @@
 //! libwebp's own level quantizer, so the decoded alpha is byte for byte the plane libwebp would
 //! produce. See [`WebpConfig::alpha_quality`] for the level mapping and the size trade-off. A
 //! lossless encode carries alpha inside its VP8L bitstream and keeps it bit-exact regardless.
+//!
+//! How the `ALPH` plane is stored is chosen too, without touching the decoded alpha:
+//! [`WebpEncoder::with_alpha_filter`] (libwebp's `alpha_filtering`) picks which of the four
+//! RFC 9649 pre-filters an [`AlphaFilter`] setting tries, and
+//! [`WebpEncoder::with_alpha_compression`] (libwebp's `alpha_compression`) stores the plane raw
+//! ([`AlphaCompression::Raw`]) instead of coding it through `VP8L`.
+//!
+//! On decode, alpha comes back straight, as WebP stores it;
+//! [`WebpDecoder::with_premultiplied_output`] (libwebp's `MODE_rgbA`) premultiplies an
+//! [`Rgba8`](gamut_core::Rgba8) decode through [`gamut_core::convert::premultiply_alpha`].
 //!
 //! # Colour under transparent pixels
 //!
@@ -159,6 +173,7 @@ mod config;
 mod decoder;
 mod encoder;
 mod metadata;
+mod parallel;
 mod rate;
 mod transparent;
 mod vp8;
@@ -169,7 +184,10 @@ pub use backend::{
     WebpCodestream, WebpCodestreamDecoder, WebpCodestreamEncoder, WebpEncodeRequest, WebpRasterRef,
     WebpStreamInfo,
 };
-pub use config::{Effort, Exact, LosslessPreset, NearLossless, Psnr, WebpConfig, WebpMode};
+pub use config::{
+    AlphaCompression, AlphaFilter, Effort, Exact, LosslessPreset, NearLossless, Psnr, WebpConfig,
+    WebpMode,
+};
 pub use decoder::WebpDecoder;
 pub use encoder::{WebpEncodeReport, WebpEncoder};
 // The shared vocabulary types this crate's signatures take and return, so a caller needs no direct
