@@ -12,6 +12,32 @@
 //! work-stealing pool to schedule any better.
 
 use core::num::NonZeroUsize;
+use std::thread::{Scope, ScopedJoinHandle};
+
+/// Where the helpers get their threads from: the platform, or — in this module's tests — a spawner
+/// that refuses every spawn, so the fallback a threadless target takes is reached on a host that
+/// has threads.
+trait Spawn {
+    /// Spawns `job` on `scope`, or reports that no thread can be created for it.
+    fn spawn<'scope, T: Send + 'scope>(
+        &self,
+        scope: &'scope Scope<'scope, '_>,
+        job: impl FnOnce() -> T + Send + 'scope,
+    ) -> std::io::Result<ScopedJoinHandle<'scope, T>>;
+}
+
+/// The platform's threads, via [`std::thread::Builder::spawn_scoped`].
+struct OsThreads;
+
+impl Spawn for OsThreads {
+    fn spawn<'scope, T: Send + 'scope>(
+        &self,
+        scope: &'scope Scope<'scope, '_>,
+        job: impl FnOnce() -> T + Send + 'scope,
+    ) -> std::io::Result<ScopedJoinHandle<'scope, T>> {
+        std::thread::Builder::new().spawn_scoped(scope, job)
+    }
+}
 
 /// Runs `job` on every item of `items`, at most `threads` at a time, and hands each result to
 /// `sink` in item order.
@@ -24,6 +50,17 @@ pub(crate) fn for_each_in_order<I: Sync, T: Send>(
     threads: NonZeroUsize,
     items: &[I],
     job: &(impl Fn(&I) -> T + Sync),
+    sink: impl FnMut(T),
+) {
+    for_each_in_order_on(&OsThreads, threads, items, job, sink);
+}
+
+/// [`for_each_in_order`] over the threads `spawner` hands out.
+fn for_each_in_order_on<I: Sync, T: Send>(
+    spawner: &impl Spawn,
+    threads: NonZeroUsize,
+    items: &[I],
+    job: &(impl Fn(&I) -> T + Sync),
     mut sink: impl FnMut(T),
 ) {
     for wave in items.chunks(threads.get()) {
@@ -33,10 +70,7 @@ pub(crate) fn for_each_in_order<I: Sync, T: Send>(
         std::thread::scope(|scope| {
             let spawned: Vec<_> = rest
                 .iter()
-                .map(|item| {
-                    let handle = std::thread::Builder::new().spawn_scoped(scope, move || job(item));
-                    (item, handle)
-                })
+                .map(|item| (item, spawner.spawn(scope, move || job(item))))
                 .collect();
             sink(job(first));
             for (item, handle) in spawned {
@@ -58,8 +92,17 @@ pub(crate) fn for_each_in_order<I: Sync, T: Send>(
 /// calling thread once `b` has finished — which is why `a` is `Fn`: the spawn attempt borrows it,
 /// so a refused spawn leaves it to call here.
 pub(crate) fn join<A: Send, B>(a: &(impl Fn() -> A + Sync), b: impl FnOnce() -> B) -> (A, B) {
+    join_on(&OsThreads, a, b)
+}
+
+/// [`join`] over the thread `spawner` hands out.
+fn join_on<A: Send, B>(
+    spawner: &impl Spawn,
+    a: &(impl Fn() -> A + Sync),
+    b: impl FnOnce() -> B,
+) -> (A, B) {
     std::thread::scope(|scope| {
-        let spawned = std::thread::Builder::new().spawn_scoped(scope, a);
+        let spawned = spawner.spawn(scope, a);
         let b = b();
         let a = match spawned {
             Ok(handle) => handle
@@ -140,6 +183,49 @@ mod tests {
     #[test]
     fn join_returns_both_results_in_place() {
         assert_eq!(join(&|| 1u8, || "b"), (1, "b"));
+    }
+
+    /// A platform with no threads to give, as `wasm32` without atomics: every spawn is refused.
+    struct NoThreads;
+
+    impl Spawn for NoThreads {
+        fn spawn<'scope, T: Send + 'scope>(
+            &self,
+            _: &'scope Scope<'scope, '_>,
+            _: impl FnOnce() -> T + Send + 'scope,
+        ) -> std::io::Result<ScopedJoinHandle<'scope, T>> {
+            Err(std::io::ErrorKind::Unsupported.into())
+        }
+    }
+
+    /// With every spawn refused, each refused job still runs — on the calling thread — and its
+    /// result still arrives in item order, at a budget that would otherwise spawn.
+    #[test]
+    fn for_each_in_order_runs_refused_jobs_on_the_caller_in_item_order() {
+        let items: Vec<u32> = (0..7).collect();
+        let caller = std::thread::current().id();
+        let mut got = Vec::new();
+        for_each_in_order_on(
+            &NoThreads,
+            n(3),
+            &items,
+            &|&i| (i * 10, std::thread::current().id()),
+            |r| got.push(r),
+        );
+        assert_eq!(
+            got,
+            items.iter().map(|i| (i * 10, caller)).collect::<Vec<_>>()
+        );
+    }
+
+    /// With the spawn refused, `a` still runs — on the calling thread — and lands in its own slot.
+    #[test]
+    fn join_runs_a_refused_job_on_the_caller() {
+        let caller = std::thread::current().id();
+        assert_eq!(
+            join_on(&NoThreads, &|| (1u8, std::thread::current().id()), || "b"),
+            ((1, caller), "b")
+        );
     }
 
     #[test]
