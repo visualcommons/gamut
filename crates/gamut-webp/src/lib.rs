@@ -80,6 +80,12 @@
 //! produce. See [`WebpConfig::alpha_quality`] for the level mapping and the size trade-off. A
 //! lossless encode carries alpha inside its VP8L bitstream and keeps it bit-exact regardless.
 //!
+//! How the `ALPH` plane is stored is chosen too, without touching the decoded alpha:
+//! [`WebpEncoder::with_alpha_filter`] (libwebp's `alpha_filtering`) picks which of the four
+//! RFC 9649 pre-filters an [`AlphaFilter`] setting tries, and
+//! [`WebpEncoder::with_alpha_compression`] (libwebp's `alpha_compression`) stores the plane raw
+//! ([`AlphaCompression::Raw`]) instead of coding it through `VP8L`.
+//!
 //! # Colour under transparent pixels
 //!
 //! The RGB of an `alpha = 0` pixel is invisible but still costs bits. [`WebpEncoder::with_exact`]
@@ -169,7 +175,10 @@ pub use backend::{
     WebpCodestream, WebpCodestreamDecoder, WebpCodestreamEncoder, WebpEncodeRequest, WebpRasterRef,
     WebpStreamInfo,
 };
-pub use config::{Effort, Exact, LosslessPreset, NearLossless, Psnr, WebpConfig, WebpMode};
+pub use config::{
+    AlphaCompression, AlphaFilter, Effort, Exact, LosslessPreset, NearLossless, Psnr, WebpConfig,
+    WebpMode,
+};
 pub use decoder::WebpDecoder;
 pub use encoder::{WebpEncodeReport, WebpEncoder};
 // The shared vocabulary types this crate's signatures take and return, so a caller needs no direct

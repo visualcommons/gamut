@@ -377,6 +377,71 @@ impl Exact {
     }
 }
 
+/// Which `ALPH` pre-filters (RFC 9649 §2.7.1, field `F`) a transparent lossy encode tries —
+/// libwebp's `alpha_filtering` (cwebp's `-alpha_filter`), plus the effort-driven default.
+///
+/// The filter predicts each alpha value from its neighbours (left, top, or the clipped gradient)
+/// and stores the residual. It is lossless whatever is chosen, so **the decoded alpha never
+/// depends on this setting** — only the `ALPH` payload's size and the time spent finding it do.
+/// Where several filters are tried the smallest payload wins, ties going to the earlier filter in
+/// the order *none, horizontal, vertical, gradient*.
+///
+/// A raw ([`AlphaCompression::Raw`]) plane is the same size under every filter, so there the
+/// filter is chosen by estimate instead: the one whose residuals have the least total magnitude
+/// (as signed bytes), which is what a later general-purpose compressor would see. Under
+/// [`None`](Self::None) a raw plane is stored unfiltered.
+///
+/// | Setting | Raw candidate | Lossless (`VP8L`) candidates |
+/// | --- | --- | --- |
+/// | [`ByEffort`](Self::ByEffort) | estimated | none below [`Effort::Slower`]; all four at `Slower` and `Slowest` |
+/// | [`None`](Self::None) | none | none |
+/// | [`Fast`](Self::Fast) | estimated | none, then the estimated one |
+/// | [`Best`](Self::Best) | estimated | all four |
+///
+/// So the payload is non-increasing from `None` through `Fast` to `Best`: each tries everything
+/// the one before it does. libwebp's `fast` uses its own estimator and adds the unfiltered
+/// candidate only above `method` 3 or for many-coloured planes; gamut's `Fast` always tries it.
+///
+/// The discriminants are permanent and append-only, so the setting crosses a C or FFI boundary as
+/// its `u8`; they are **not** libwebp's `alpha_filtering` numbers, which have no slot for
+/// [`ByEffort`](Self::ByEffort).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[repr(u8)]
+pub enum AlphaFilter {
+    /// The pre-filters the [`Effort`] ladder picks (the default): the unfiltered `VP8L` candidate
+    /// below [`Effort::Slower`], every filter at `Slower` and `Slowest`.
+    #[default]
+    ByEffort = 0,
+    /// No filtering — libwebp's `alpha_filtering = 0`.
+    None = 1,
+    /// The unfiltered plane and one estimated filter — libwebp's `alpha_filtering = 1` (its
+    /// default).
+    Fast = 2,
+    /// Every filter — libwebp's `alpha_filtering = 2`.
+    Best = 3,
+}
+
+/// How a transparent lossy encode stores its `ALPH` plane (RFC 9649 §2.7.1, field `C`) —
+/// libwebp's `alpha_compression` (cwebp's `-alpha_method 0` for raw).
+///
+/// Both storage methods are lossless, so the decoded alpha does not depend on this setting.
+///
+/// The discriminants are permanent and append-only, so the setting crosses a C or FFI boundary as
+/// its `u8`; they are **not** libwebp's `alpha_compression` numbers (where `0` is raw).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[repr(u8)]
+pub enum AlphaCompression {
+    /// Code the plane as a headerless `VP8L` image (`C = 1`) — or store it raw where that is no
+    /// larger, which only a tiny or incompressible plane reaches (the default; libwebp's
+    /// `alpha_compression = 1`).
+    #[default]
+    Lossless = 0,
+    /// Store the filtered plane uncompressed (`C = 0`): one byte per pixel and no `VP8L` encode —
+    /// libwebp's `alpha_compression = 0`. For a container that compresses the file again, or a
+    /// caller trading size for encode time.
+    Raw = 1,
+}
+
 /// Configuration for a [`WebpEncoder`](crate::WebpEncoder).
 ///
 /// `quality` ranges `0..=100` and drives both modes: for [`WebpMode::Lossy`] it is the usual quality
@@ -458,6 +523,14 @@ pub struct WebpConfig {
     /// predictors already code almost for free, can grow when quantized into steps. libwebp shares
     /// both behaviours.
     pub alpha_quality: u8,
+    /// Which pre-filters the `ALPH` plane tries (libwebp's `alpha_filtering`); default
+    /// [`AlphaFilter::ByEffort`]. Applies to [`WebpMode::Lossy`] only, like
+    /// [`alpha_quality`](Self::alpha_quality), and never changes the decoded alpha.
+    pub alpha_filter: AlphaFilter,
+    /// How the `ALPH` plane is stored (libwebp's `alpha_compression`); default
+    /// [`AlphaCompression::Lossless`]. Applies to [`WebpMode::Lossy`] only, and never changes the
+    /// decoded alpha.
+    pub alpha_compression: AlphaCompression,
     /// Whether the colour under fully transparent pixels is preserved or cleaned before coding
     /// (libwebp's `exact`). The default [`Exact::ByMode`] cleans a [`WebpMode::Lossy`] encode and
     /// preserves a [`WebpMode::Lossless`] one; see [`Exact`].
@@ -539,6 +612,8 @@ impl Default for WebpConfig {
             effort: Effort::Default,
             near_lossless: None,
             alpha_quality: 100,
+            alpha_filter: AlphaFilter::ByEffort,
+            alpha_compression: AlphaCompression::Lossless,
             exact: Exact::ByMode,
             chroma_downsampling: ChromaDownsampling::Box,
             sns_strength: 50,
@@ -582,6 +657,10 @@ mod tests {
         assert_eq!(c.effort, Effort::Default);
         assert_eq!(c.near_lossless, None);
         assert_eq!(c.alpha_quality, 100, "alpha is lossless by default");
+        assert_eq!(c.alpha_filter, AlphaFilter::ByEffort);
+        assert_eq!(c.alpha_compression, AlphaCompression::Lossless);
+        assert_eq!(AlphaFilter::default(), AlphaFilter::ByEffort);
+        assert_eq!(AlphaCompression::default(), AlphaCompression::Lossless);
         assert_eq!(c.exact, Exact::ByMode);
         assert_eq!(c.chroma_downsampling, ChromaDownsampling::Box);
         assert_eq!(c.sns_strength, 50, "libwebp's default");
@@ -614,6 +693,16 @@ mod tests {
         assert_eq!(Exact::ByMode as u8, 0);
         assert_eq!(Exact::Preserve as u8, 1);
         assert_eq!(Exact::Clean as u8, 2);
+    }
+
+    #[test]
+    fn alpha_filter_and_compression_discriminants_are_permanent() {
+        assert_eq!(AlphaFilter::ByEffort as u8, 0);
+        assert_eq!(AlphaFilter::None as u8, 1);
+        assert_eq!(AlphaFilter::Fast as u8, 2);
+        assert_eq!(AlphaFilter::Best as u8, 3);
+        assert_eq!(AlphaCompression::Lossless as u8, 0);
+        assert_eq!(AlphaCompression::Raw as u8, 1);
     }
 
     #[test]

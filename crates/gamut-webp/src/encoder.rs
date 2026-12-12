@@ -4,7 +4,8 @@
 //! Both the lossless **VP8L** path (see [`crate::vp8l::encoder`]) and the lossy **VP8** path are
 //! implemented, via the [`EncodeImage<Rgb8>`](gamut_core::EncodeImage) and `EncodeImage<Rgba8>`
 //! impls; transparent lossy images use the extended (`VP8X`) format with an `ALPH` alpha chunk
-//! (raw or VP8L-compressed, whichever is smaller, searched at the configured effort; lossless at
+//! (raw or VP8L-compressed, whichever is smaller, searched at the configured effort and alpha
+//! filter, or raw only under [`AlphaCompression::Raw`](crate::AlphaCompression::Raw); lossless at
 //! the default alpha quality `100`, level-reduced first below it), as does any image carrying
 //! embedded metadata.
 
@@ -19,12 +20,14 @@ use gamut_riff::{
     write_simple_lossless, write_simple_lossy,
 };
 
-use crate::alpha;
+use crate::alpha::{self, AlphSettings};
 use crate::backend::{
     EncoderRegistry, Vp8Planes, WebpCodestream, WebpCodestreamEncoder, WebpEncodeRequest,
     WebpRasterRef, encode_with_backends,
 };
-use crate::config::{Effort, Exact, NearLossless, Psnr, WebpConfig, WebpMode};
+use crate::config::{
+    AlphaCompression, AlphaFilter, Effort, Exact, NearLossless, Psnr, WebpConfig, WebpMode,
+};
 use crate::rate::{self, Goal};
 use crate::transparent::{cleanup_yuva, clear_transparent_argb};
 use crate::vp8::frame::{EncodeOptions, Sns, decode_frame, encode_frame_filtered};
@@ -269,6 +272,28 @@ impl WebpEncoder {
     #[must_use]
     pub fn with_alpha_quality(mut self, alpha_quality: u8) -> Self {
         self.config.alpha_quality = alpha_quality;
+        self
+    }
+
+    /// Sets which pre-filters a transparent lossy encode's `ALPH` plane tries — libwebp's
+    /// `alpha_filtering` (see [`AlphaFilter`] for what each setting tries). The default
+    /// [`AlphaFilter::ByEffort`] lets the [`Effort`] ladder choose. The decoded alpha is the same
+    /// under every setting; only the payload size and the encode time move. Applies to
+    /// [`WebpMode::Lossy`] only. Calling this twice keeps the last value.
+    #[must_use]
+    pub fn with_alpha_filter(mut self, filter: AlphaFilter) -> Self {
+        self.config.alpha_filter = filter;
+        self
+    }
+
+    /// Sets how a transparent lossy encode stores its `ALPH` plane — libwebp's
+    /// `alpha_compression`. The default [`AlphaCompression::Lossless`] codes it through `VP8L`;
+    /// [`AlphaCompression::Raw`] stores the filtered bytes as they are. Either way the decoded
+    /// alpha is exact (at the default [`alpha_quality`](WebpConfig::alpha_quality)). Applies to
+    /// [`WebpMode::Lossy`] only. Calling this twice keeps the last value.
+    #[must_use]
+    pub fn with_alpha_compression(mut self, compression: AlphaCompression) -> Self {
+        self.config.alpha_compression = compression;
         self
     }
 
@@ -671,12 +696,16 @@ impl WebpEncoder {
                 // not depend on the colour quality, so a rate search codes it once.
                 let alph = transparent
                     .then(|| {
-                        alpha::write_alph_with_effort(
+                        alpha::write_alph(
                             &alpha,
                             dims.width() as usize,
                             dims.height() as usize,
-                            self.config.effort,
-                            self.config.alpha_quality,
+                            AlphSettings {
+                                effort: self.config.effort,
+                                quality: self.config.alpha_quality,
+                                filter: self.config.alpha_filter,
+                                compression: self.config.alpha_compression,
+                            },
                         )
                     })
                     .transpose()?;
@@ -827,6 +856,8 @@ mod tests {
             effort: Effort::Fast,
             near_lossless: NearLossless::from_libwebp_strength(40),
             alpha_quality: 41,
+            alpha_filter: AlphaFilter::Best,
+            alpha_compression: AlphaCompression::Raw,
             exact: Exact::Clean,
             chroma_downsampling: ChromaDownsampling::Sharp,
             sns_strength: 7,
@@ -1263,6 +1294,74 @@ mod tests {
             rung6.len(),
             rung4.len()
         );
+    }
+
+    #[test]
+    fn alpha_filter_and_compression_setters_set_their_knobs_and_the_last_call_wins() {
+        let base = WebpEncoder::lossy(40);
+        let enc = base
+            .clone()
+            .with_alpha_filter(AlphaFilter::Best)
+            .with_alpha_filter(AlphaFilter::None)
+            .with_alpha_compression(AlphaCompression::Raw);
+        let got = enc.config();
+        assert_eq!(
+            (got.alpha_filter, got.alpha_compression),
+            (AlphaFilter::None, AlphaCompression::Raw)
+        );
+        assert_eq!(
+            WebpConfig {
+                alpha_filter: AlphaFilter::ByEffort,
+                alpha_compression: AlphaCompression::Lossless,
+                ..got
+            },
+            base.config(),
+            "no other knob moves"
+        );
+        assert_eq!(
+            enc.with_alpha_compression(AlphaCompression::Lossless)
+                .config()
+                .alpha_compression,
+            AlphaCompression::Lossless
+        );
+    }
+
+    /// The lossy RGBA path hands the configured alpha filter and compression to the `ALPH` coder:
+    /// on the wrapping ramp a pre-filter wins, so `Best` stores a filtered compressed plane, `None`
+    /// an unfiltered one, and `Raw` an uncompressed one (`ALPH` header bits 2-3 and 0-1, RFC 9649
+    /// §2.7.1) — all of which decode to the source alpha.
+    #[test]
+    fn lossy_rgba_codes_alph_with_the_configured_filter_and_compression() {
+        let (w, h) = (32usize, 32usize);
+        let rgba: Vec<u8> = (0..w * h)
+            .flat_map(|i| [0x40, 0x80, 0xc0, ((i % w) * 7 + (i / w) * 13) as u8])
+            .collect();
+        let alph_of = |enc: WebpEncoder| -> u8 {
+            let mut file = Vec::new();
+            enc.encode_image(
+                ImageRef::<Rgba8>::new(&rgba, dims(w as u32, h as u32)).unwrap(),
+                &mut file,
+            )
+            .expect("rgba encode");
+            let decoded: ImageBuf<Rgba8> = crate::WebpDecoder::new()
+                .decode_image(&file)
+                .expect("rgba decode");
+            assert_eq!(decoded.as_samples().as_chunks::<4>().0.len(), w * h);
+            for (got, want) in decoded.as_samples().chunks(4).zip(rgba.chunks(4)) {
+                assert_eq!(got[3], want[3], "alpha is exact");
+            }
+            gamut_riff::WebpLayout::parse(&file)
+                .expect("own output parses")
+                .alph
+                .expect("transparent lossy output carries ALPH")[0]
+        };
+        let best = alph_of(WebpEncoder::lossy(75).with_alpha_filter(AlphaFilter::Best));
+        assert_eq!(best & 0x03, 1, "lossless storage");
+        assert_ne!((best >> 2) & 0x03, 0, "Best finds the winning pre-filter");
+        let none = alph_of(WebpEncoder::lossy(75).with_alpha_filter(AlphaFilter::None));
+        assert_eq!(none & 0x0f, 0x01, "None stores the plane unfiltered");
+        let raw = alph_of(WebpEncoder::lossy(75).with_alpha_compression(AlphaCompression::Raw));
+        assert_eq!(raw & 0x03, 0, "Raw stores the plane uncompressed");
     }
 
     #[test]

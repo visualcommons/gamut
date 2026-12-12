@@ -12,7 +12,9 @@
 //! (issue #1163).
 
 use gamut_core::{DecodeImage, Dimensions, EncodeImage, ImageBuf, ImageRef, Rgb8, Rgba8};
-use gamut_webp::{ChromaUpsampling, Exact, WebpDecoder, WebpEncoder};
+use gamut_webp::{
+    AlphaCompression, AlphaFilter, ChromaUpsampling, Effort, Exact, WebpDecoder, WebpEncoder,
+};
 use libwebp_oracle::fixtures::{LARGE_DIMENSIONS, pattern_rgba, photo_like_rgba};
 use libwebp_oracle::{libwebp_decode_rgba, libwebp_encode_lossless_rgba, libwebp_get_info};
 
@@ -335,7 +337,7 @@ fn libwebp_decodes_segmented_lossy_to_gamuts_pixels() {
     // fixture uses only segments 0 and 3, which drives one tree node's probability to 0; the
     // photo-like one spreads macroblocks over all four. Every effort rung and both chroma
     // downsamplers run, at a coarse and a fine quality.
-    use gamut_webp::{ChromaDownsampling, Effort};
+    use gamut_webp::ChromaDownsampling;
 
     let (w, h) = (48u32, 40u32);
     let two_tone: Vec<u8> = (0..w * h)
@@ -490,6 +492,64 @@ fn libwebp_decodes_gamut_lossy_alpha_exactly() {
             lib_alpha, src_alpha,
             "libwebp must recover gamut's exact alpha at {w}x{h}"
         );
+    }
+}
+
+/// Every [`AlphaFilter`] setting under both [`AlphaCompression`]s decodes in libwebp to the same,
+/// exact alpha (issue #1241): the filter and the storage choose only how the `ALPH` payload is
+/// coded. Two planes — the wrapping ramp, where a pre-filter wins, and a grainy one, where the
+/// unfiltered `VP8L` candidate does — at `Slowest`, so `ByEffort` searches all four filters, and
+/// at the default effort, where it tries none.
+#[test]
+fn libwebp_decodes_every_alpha_filter_and_compression_to_the_same_alpha() {
+    use libwebp_oracle::libwebp_decode_rgba;
+
+    let (w, h) = (37u32, 23u32);
+    let ramp = |x: u32, y: u32| (x * 7 + y * 13) as u8;
+    let grain = |x: u32, y: u32| (x.wrapping_mul(2_654_435_761) ^ y.wrapping_mul(40_503)) as u8;
+    for (label, alpha) in [
+        ("ramp", &ramp as &dyn Fn(u32, u32) -> u8),
+        ("grain", &grain),
+    ] {
+        let rgba: Vec<u8> = (0..w * h)
+            .flat_map(|i| {
+                let (x, y) = (i % w, i / w);
+                [(x * 5) as u8, (y * 9) as u8, 0x60, alpha(x, y)]
+            })
+            .collect();
+        let src_alpha: Vec<u8> = rgba.as_chunks::<4>().0.iter().map(|p| p[3]).collect();
+        for effort in [Effort::Default, Effort::Slowest] {
+            for filter in [
+                AlphaFilter::ByEffort,
+                AlphaFilter::None,
+                AlphaFilter::Fast,
+                AlphaFilter::Best,
+            ] {
+                for compression in [AlphaCompression::Lossless, AlphaCompression::Raw] {
+                    let mut file = Vec::new();
+                    WebpEncoder::lossy(70)
+                        .with_effort(effort)
+                        .with_alpha_filter(filter)
+                        .with_alpha_compression(compression)
+                        .encode_image(
+                            ImageRef::<Rgba8>::new(&rgba, Dimensions::new(w, h).unwrap()).unwrap(),
+                            &mut file,
+                        )
+                        .expect("gamut rgba encode");
+                    let lib_alpha: Vec<u8> = libwebp_decode_rgba(&file)
+                        .rgba
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .map(|p| p[3])
+                        .collect();
+                    assert_eq!(
+                        lib_alpha, src_alpha,
+                        "{label} at {effort:?}, {filter:?}, {compression:?}"
+                    );
+                }
+            }
+        }
     }
 }
 
