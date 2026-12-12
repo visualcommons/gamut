@@ -12,6 +12,8 @@
 //! **level-reduced** (`P=1`) by a port of libwebp's `QuantizeLevels` before it is filtered, so what
 //! the filters and coders then store exactly is the quantized plane.
 
+use core::num::NonZeroUsize;
+
 use gamut_core::{Dimensions, Error, Result};
 use gamut_dsp::math::clip_pixel8;
 
@@ -328,7 +330,7 @@ fn write_compressed_alph(
     height: usize,
     pre: Preprocessing,
     method: FilterMethod,
-    effort: Effort,
+    settings: AlphSettings,
 ) -> Result<Vec<u8>> {
     let residuals = filter(plane, width, height, method);
     // Opaque alpha (bits 24-31) plus the residual in green (bits 8-15): disjoint lanes, added
@@ -341,7 +343,13 @@ fn write_compressed_alph(
     // The plane is searched at the default lossless quality whatever the colour's `quality`: that
     // is the colour image's dial, not the alpha plane's, and this budget is the one the `ALPH`
     // encode ran at before lossless quality reached the VP8L search (issue #1240).
-    let stream = encode_image(&argb, dims, effort, DEFAULT_QUALITY)?;
+    let stream = encode_image(
+        &argb,
+        dims,
+        settings.effort,
+        DEFAULT_QUALITY,
+        settings.threads,
+    )?;
     let mut out = Vec::with_capacity(1 + stream.len());
     out.push(header_byte(pre, method, 1)); // C = 1 (lossless)
     out.extend_from_slice(&stream);
@@ -361,6 +369,9 @@ pub(crate) struct AlphSettings {
     pub(crate) filter: AlphaFilter,
     /// Whether the `VP8L` path is tried at all.
     pub(crate) compression: AlphaCompression,
+    /// The threads each `VP8L` encode may race its candidate plans on; the payload does not
+    /// depend on it.
+    pub(crate) threads: NonZeroUsize,
 }
 
 /// The pre-filters the lossless-compressed (`C=1`) path tries under `filter` at `effort`, in
@@ -443,7 +454,7 @@ pub(crate) fn write_alph(
     }
     // The compressed path's pre-filter is a free choice the decoder inverts either way.
     for method in compressed_methods(settings.filter, settings.effort, estimate) {
-        let candidate = write_compressed_alph(plane, width, height, pre, method, settings.effort)?;
+        let candidate = write_compressed_alph(plane, width, height, pre, method, settings)?;
         if candidate.len() < best.len() {
             best = candidate;
         }
@@ -557,6 +568,28 @@ mod tests {
             quality,
             filter: AlphaFilter::default(),
             compression: AlphaCompression::default(),
+            threads: NonZeroUsize::MIN,
+        }
+    }
+
+    /// The payload does not depend on the thread budget: at the top rung, where every filter is a
+    /// full `VP8L` race, each thread count codes the bytes one thread does.
+    #[test]
+    fn write_alph_is_the_same_at_every_thread_count() {
+        let (w, h) = (48, 40);
+        for plane in [banded(w, h), pattern(w, h)] {
+            let at = |threads| {
+                let settings = AlphSettings {
+                    effort: Effort::Slowest,
+                    threads: NonZeroUsize::new(threads).unwrap(),
+                    ..at_quality(100)
+                };
+                write_alph(&plane, w, h, settings).unwrap()
+            };
+            let one = at(1);
+            for threads in [2, 3, 16] {
+                assert_eq!(at(threads), one, "{threads} threads");
+            }
         }
     }
 
@@ -708,7 +741,7 @@ mod tests {
             FilterMethod::Gradient,
         ] {
             let payload =
-                write_compressed_alph(&plane, w, h, Preprocessing::None, method, Effort::default())
+                write_compressed_alph(&plane, w, h, Preprocessing::None, method, at_quality(100))
                     .expect("the plane matches the dimensions");
             assert_eq!(
                 payload[0] & 0x03,
@@ -745,7 +778,7 @@ mod tests {
             h,
             Preprocessing::None,
             FilterMethod::None,
-            Effort::default(),
+            at_quality(100),
         )
         .unwrap();
         assert_eq!(chunk[0] & 0x3, 1, "compression method is lossless");

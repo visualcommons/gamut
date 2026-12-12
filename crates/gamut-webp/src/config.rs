@@ -1,6 +1,8 @@
 //! Encoder configuration: lossless vs. lossy selection, the quality knob, the compression effort
 //! ladder, and the `cwebp -z` lossless presets.
 
+use core::num::NonZeroUsize;
+
 use gamut_color::ChromaDownsampling;
 
 /// Compression effort: the encode-time/output-size trade-off, from fastest ([`Effort::Fastest`])
@@ -602,6 +604,12 @@ pub struct WebpConfig {
     /// search may stop sooner (see `target_size`). Without a target it is unused: the encoder
     /// runs exactly once.
     pub passes: u8,
+    /// The most threads an encode may use (libwebp's `thread_level`, as a count) — the workspace's
+    /// thread type, shared with `gamut-avif`, so [`std::thread::available_parallelism`] passes
+    /// straight in. Defaults to one, which spawns no thread. **The output does not depend on it**;
+    /// see [`WebpEncoder::with_threads`](crate::WebpEncoder::with_threads) for what runs in
+    /// parallel.
+    pub threads: NonZeroUsize,
 }
 
 impl Default for WebpConfig {
@@ -620,6 +628,7 @@ impl Default for WebpConfig {
             target_size: None,
             target_psnr: None,
             passes: DEFAULT_PASSES,
+            threads: NonZeroUsize::MIN,
         }
     }
 }
@@ -670,6 +679,7 @@ mod tests {
             "no rate target"
         );
         assert_eq!(c.passes, 3, "libvips' default once a target is set");
+        assert_eq!(c.threads, NonZeroUsize::MIN, "one thread: nothing spawned");
         assert_eq!(Exact::default(), Exact::ByMode);
         assert_eq!(WebpMode::default(), WebpMode::Lossless);
     }

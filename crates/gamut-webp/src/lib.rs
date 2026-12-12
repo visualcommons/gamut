@@ -65,6 +65,10 @@
 //! against ~3.3 ms at rung 4. Rungs 0–2 are the escape hatch when encode time matters more than
 //! bytes.
 //!
+//! [`WebpEncoder::with_threads`] spends a thread budget on that search — racing a `VP8L`
+//! encode's candidate plans concurrently, and coding a transparent lossy image's `ALPH` plane
+//! beside its colour — without changing a byte of the output. The default is one thread.
+//!
 //! [`WebpEncoder::with_near_lossless`] takes a [`NearLossless`] strength on libwebp's scale. It
 //! rounds the source's colour channels to a coarser grid **before** lossless coding, so the coded
 //! stream is still bit-exact — to that quantized image. Red, green and blue move by at most
@@ -165,6 +169,7 @@ mod config;
 mod decoder;
 mod encoder;
 mod metadata;
+mod parallel;
 mod rate;
 mod transparent;
 mod vp8;

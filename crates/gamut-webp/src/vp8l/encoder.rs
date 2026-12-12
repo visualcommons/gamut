@@ -14,9 +14,12 @@
 //! with the normal code-length code. Single-symbol codes (e.g. a solid color, or the unused distance
 //! code) consume no bits, exactly as the decoder expects.
 
+use core::num::NonZeroUsize;
+
 use gamut_core::{Dimensions, Error, Result};
 
 use crate::config::Effort;
+use crate::parallel::for_each_in_order;
 use crate::vp8l::bit_io::BitWriter;
 use crate::vp8l::color_cache::{ColorCache, MAX_CACHE_BITS};
 use crate::vp8l::div_round_up;
@@ -84,13 +87,20 @@ impl Token {
 
 /// Encodes an ARGB image (scan order, `0xAARRGGBB`) to a VP8L bitstream body — the bytes that go
 /// inside the `VP8L` chunk, signature byte included — searching the candidates [`enumerate`] offers
-/// at `effort` and lossless `quality` (`0..=100`, clamped).
+/// at `effort` and lossless `quality` (`0..=100`, clamped), up to `threads` of them at once. The
+/// bytes do not depend on `threads`.
 ///
 /// # Errors
 ///
 /// Returns an [`ErrorKind::InvalidInput`](gamut_core::ErrorKind::InvalidInput) error if
 /// `argb.len()` does not equal `width * height`, or the dimensions are out of the VP8L range.
-pub fn encode(argb: &[u32], dims: Dimensions, effort: Effort, quality: u8) -> Result<Vec<u8>> {
+pub fn encode(
+    argb: &[u32],
+    dims: Dimensions,
+    effort: Effort,
+    quality: u8,
+    threads: NonZeroUsize,
+) -> Result<Vec<u8>> {
     check_dimensions(argb, dims)?;
     let alpha_is_used = argb.iter().any(|&p| alpha(p) != 0xff);
     let header = Vp8lHeader::from_dimensions(dims, alpha_is_used)?;
@@ -100,7 +110,7 @@ pub fn encode(argb: &[u32], dims: Dimensions, effort: Effort, quality: u8) -> Re
     // body can be encoded independently and concatenated rather than spliced bit by bit — which is
     // what lets candidate bodies be measured against each other before one is chosen.
     let mut out = w.finish();
-    out.extend_from_slice(&best_body(argb, dims, effort, quality));
+    out.extend_from_slice(&best_body(argb, dims, effort, quality, threads));
     Ok(out)
 }
 
@@ -118,9 +128,10 @@ pub fn encode_image(
     dims: Dimensions,
     effort: Effort,
     quality: u8,
+    threads: NonZeroUsize,
 ) -> Result<Vec<u8>> {
     check_dimensions(argb, dims)?;
-    Ok(best_body(argb, dims, effort, quality))
+    Ok(best_body(argb, dims, effort, quality, threads))
 }
 
 /// Encodes the image body under every candidate plan [`enumerate`] offers for `effort` and
@@ -128,20 +139,33 @@ pub fn encode_image(
 ///
 /// Candidates are compared in **bits**, not bytes: the body is byte-padded only once, when it is
 /// flushed, and `ceil` is monotone, so minimising bits also minimises the finished chunk.
-fn best_body(argb: &[u32], dims: Dimensions, effort: Effort, quality: u8) -> Vec<u8> {
+///
+/// Up to `threads` plans are coded at once ([`for_each_in_order`]); their results are compared in
+/// ladder order all the same, so the body chosen — and every byte of it — is the one a single
+/// thread chooses.
+fn best_body(
+    argb: &[u32],
+    dims: Dimensions,
+    effort: Effort,
+    quality: u8,
+    threads: NonZeroUsize,
+) -> Vec<u8> {
     // Built once and shared: every palette candidate needs it, and it is an O(n) hash pass.
     let palette = build_palette(argb);
     let mut best: Option<(usize, Vec<u8>)> = None;
-    for plan in enumerate(effort, quality) {
+    let code = |plan: &Vp8lPlan| {
         let mut w = BitWriter::new();
-        if !write_image_body(&mut w, argb, dims, &plan, palette.as_deref()) {
-            continue; // The plan does not apply to this image (a palette plan without a palette).
+        // `None` when the plan does not apply to this image (a palette plan without a palette).
+        write_image_body(&mut w, argb, dims, plan, palette.as_deref())
+            .then(|| (w.bit_len(), w.finish()))
+    };
+    for_each_in_order(threads, &enumerate(effort, quality), &code, |body| {
+        if let Some((bits, bytes)) = body
+            && best.as_ref().is_none_or(|(best_bits, _)| bits < *best_bits)
+        {
+            best = Some((bits, bytes));
         }
-        let bits = w.bit_len();
-        if best.as_ref().is_none_or(|(best_bits, _)| bits < *best_bits) {
-            best = Some((bits, w.finish()));
-        }
-    }
+    });
     // `enumerate` always offers at least one plan, and `Structure::Auto` always applies.
     best.map(|(_, bytes)| bytes).unwrap_or_default()
 }
@@ -739,7 +763,14 @@ mod tests {
 
     fn round_trip(argb: &[u32], width: u32, height: u32) {
         let dims = Dimensions::new(width, height).unwrap();
-        let bitstream = encode(argb, dims, Effort::default(), DEFAULT_QUALITY).expect("encode");
+        let bitstream = encode(
+            argb,
+            dims,
+            Effort::default(),
+            DEFAULT_QUALITY,
+            NonZeroUsize::MIN,
+        )
+        .expect("encode");
         let (decoded_dims, pixels) = decode(&bitstream).expect("decode");
         assert_eq!(decoded_dims, dims);
         assert_eq!(pixels, argb, "round-trip mismatch at {width}x{height}");
@@ -1153,6 +1184,7 @@ mod tests {
             Dimensions::new(4, 4).unwrap(),
             Effort::default(),
             DEFAULT_QUALITY,
+            NonZeroUsize::MIN,
         )
         .unwrap();
         let mut r = crate::vp8l::bit_io::BitReader::new(&bitstream);
@@ -1167,7 +1199,8 @@ mod tests {
                 &[0, 0, 0],
                 Dimensions::new(2, 2).unwrap(),
                 Effort::default(),
-                DEFAULT_QUALITY
+                DEFAULT_QUALITY,
+                NonZeroUsize::MIN,
             ),
             Err(error) if error.kind() == gamut_core::ErrorKind::InvalidInput
         ));
