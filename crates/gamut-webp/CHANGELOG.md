@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- *(webp)* scaled decode: `WebpDecoder::with_target_size(TargetSize)` decodes straight to a target
+  size (libwebp's `use_scaling`, libvips' `webpload` `scale`) through a port of libwebp's
+  `WebPRescaler`, byte-identical to libwebp's scaled decode; the decode limits then bound the
+  output size. Off by default (issue #1212).
+
 ### Changed
 
 - *(webp)* [**breaking**] **output-changing for every lossy encode:** `WebpConfig::quality` now selects the VP8

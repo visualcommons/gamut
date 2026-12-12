@@ -25,7 +25,7 @@
 // like `1..16`), where explicit indices read closer to the spec than iterator adaptors.
 #![allow(clippy::needless_range_loop)]
 
-pub(crate) use super::decoder::decode_frame;
+pub(crate) use super::decoder::{decode_frame, decode_frame_with_loop_filter};
 #[cfg(test)]
 pub(crate) use super::encoder::encode_frame;
 pub(crate) use super::encoder::{EncodeOptions, Sns, encode_frame_filtered};

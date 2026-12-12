@@ -94,6 +94,13 @@
 //! [`WebpDecoder::with_premultiplied_output`] (libwebp's `MODE_rgbA`) premultiplies an
 //! [`Rgba8`](gamut_core::Rgba8) decode through [`gamut_core::convert::premultiply_alpha`].
 //!
+//! # Scaled decode
+//!
+//! [`WebpDecoder::with_target_size`] decodes straight to a [`TargetSize`] — libwebp's
+//! `use_scaling`, the path libvips' `webpload` `scale` takes for thumbnails — through a port of
+//! libwebp's rescaler, byte-identical to libwebp's scaled decode. The decode limits then bound the
+//! output size rather than the file's.
+//!
 //! # Colour under transparent pixels
 //!
 //! The RGB of an `alpha = 0` pixel is invisible but still costs bits. [`WebpEncoder::with_exact`]
@@ -175,6 +182,7 @@ mod encoder;
 mod metadata;
 mod parallel;
 mod rate;
+mod rescale;
 mod transparent;
 mod vp8;
 mod vp8l;
@@ -204,3 +212,4 @@ pub use metadata::{
     C2PA_NOT_VALIDATED, C2paChunkPosition, C2paStoreSummary, C2paSummary, C2paUnreadChunk,
     c2pa_span, c2pa_summary,
 };
+pub use rescale::TargetSize;
