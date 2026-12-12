@@ -913,11 +913,27 @@ mod tests {
         )
     }
 
-    /// A PSNR search over the real encoder keeps the smallest file that reaches the target: the
-    /// lowest quality whose decoded planes reach it, the quality below falling short. The `ALPH`
-    /// chunk rides along in every pass, coded once.
+    /// Records the quality of every encode request and declines it, so the built-in tail codes it.
+    #[derive(Clone, Default)]
+    struct QualityRecorder(Arc<Mutex<Vec<u8>>>);
+
+    impl WebpCodestreamEncoder for QualityRecorder {
+        fn supports(&mut self, req: &WebpEncodeRequest) -> bool {
+            self.0.lock().unwrap().push(req.quality());
+            false
+        }
+
+        fn encode(&mut self, _: &WebpEncodeRequest, _: &WebpRasterRef<'_>) -> Result<Vec<u8>> {
+            unreachable!("declined in supports")
+        }
+    }
+
+    /// A PSNR search over the real encoder keeps the smallest file that reaches the target among
+    /// the qualities it tried, and closes its bracket: the lowest reaching quality tried has the
+    /// quality below it tried and falling short. The `ALPH` chunk rides along in every pass, coded
+    /// once.
     #[test]
-    fn a_psnr_target_keeps_the_lowest_quality_that_reaches_it() {
+    fn a_psnr_target_keeps_the_smallest_reaching_file_it_tried() {
         let (pixels, d) = textured_rgba();
         let files: Vec<Vec<u8>> = (0..=100u8)
             .map(|q| encode_rgba(&WebpEncoder::lossy(q), &pixels, d))
@@ -930,22 +946,36 @@ mod tests {
         // hundredths so the quality they come from reaches them.
         for from in [20usize, 50, 80] {
             let target = Psnr::from_hundredths((psnrs[from] * 100.0).floor() as u16);
+            let recorder = QualityRecorder::default();
             let file = encode_rgba(
                 &WebpEncoder::lossy(75)
                     .with_target_psnr(Some(target))
-                    .with_passes(u8::MAX),
+                    .with_passes(u8::MAX)
+                    .with_backend(recorder.clone()),
                 &pixels,
                 d,
             );
-            // Neighbouring qualities can code identical bytes; the kept one is the first of its
-            // run, since the quality below it was measured to fall short.
-            let q = files
+            let tried: Vec<usize> = recorder
+                .0
+                .lock()
+                .unwrap()
                 .iter()
-                .position(|f| *f == file)
-                .expect("the kept file is one quality's encode");
+                .map(|&q| q.into())
+                .collect();
+            let reached: Vec<usize> = tried
+                .iter()
+                .copied()
+                .filter(|&q| psnrs[q] >= target.db())
+                .collect();
+            let q = *reached.iter().min().expect("a tried quality reaches it");
             assert!(q <= from, "{target:?}: q {q}");
-            assert!(psnrs[q] >= target.db(), "{target:?} at q {q}");
-            assert!(q == 0 || psnrs[q - 1] < target.db(), "{target:?} at q {q}");
+            assert!(
+                q == 0 || (tried.contains(&(q - 1)) && psnrs[q - 1] < target.db()),
+                "{target:?} at q {q}, tried {tried:?}"
+            );
+            let smallest = reached.iter().map(|&q| files[q].len()).min();
+            assert_eq!(Some(file.len()), smallest, "{target:?}, tried {tried:?}");
+            assert!(files.contains(&file), "{target:?}: one quality's encode");
             assert!(
                 gamut_riff::WebpLayout::parse(&file).unwrap().alph.is_some(),
                 "the alpha rides along"

@@ -5,8 +5,9 @@
 //! 1. **The pass count bounds the encodes.** Observed through a backend that records each request
 //!    and declines it, so the built-in VP8 tail still runs and the output is the crate's own.
 //! 2. **The documented tolerance.** Across a range of byte budgets on a fixed corpus, a search run to
-//!    completion keeps the file at the quality `q` that fits with `q + 1` not fitting — the closest
-//!    any quality step gets from below — and, when no quality fits, the smallest file there is.
+//!    completion has tried a quality `q` that fits with `q + 1` tried and not fitting, and keeps
+//!    the largest fitting file it tried (by size, not by pass order) — and, when no quality fits,
+//!    the smallest file there is.
 //! 3. **No target, no change.** Without a target the encoder runs once at its quality, whatever the
 //!    pass count, and writes the bytes it always did.
 
@@ -135,24 +136,25 @@ fn a_size_target_is_met_to_one_quality_step() {
             let encoder = WebpEncoder::lossy(75)
                 .with_target_size(Some(u32::try_from(budget).unwrap()))
                 .with_passes(u8::MAX);
-            let file = encode(&encoder, &pixels, d);
-            // Neighbouring qualities can code identical bytes; the kept one is the last of its
-            // run, since the quality above it was measured not to fit.
-            let q = files
-                .iter()
-                .rposition(|f| *f == file)
-                .expect("the kept file is one quality's encode");
-            let q = u8::try_from(q).unwrap();
+            let (file, tried) = recorded(encoder, &pixels, d);
+            assert!(files.contains(&file), "{name}: one quality's encode");
             let at = |q: u8| sizes[usize::from(q)];
+            let fits: Vec<u8> = tried.iter().copied().filter(|&q| at(q) <= budget).collect();
             if budget < *smallest {
+                assert!(fits.is_empty());
                 assert_eq!(file.len(), *smallest, "{name}: nothing fits {budget}");
-            } else {
-                assert!(file.len() <= budget, "{name}: q {q} misses {budget}");
-                assert!(
-                    q == 100 || at(q + 1) > budget,
-                    "{name}: q {q} short of {budget}"
-                );
+                continue;
             }
+            // The highest fitting quality tried has the step above it tried and missing — the
+            // bracket closed — and the kept file is the largest that fits among all tried, which
+            // on these non-monotone curves need not be that quality's.
+            let q = *fits.iter().max().expect("some tried quality fits");
+            assert!(
+                q == 100 || (tried.contains(&(q + 1)) && at(q + 1) > budget),
+                "{name}: q {q} short of {budget}, tried {tried:?}"
+            );
+            let largest_fit = fits.iter().map(|&q| at(q)).max();
+            assert_eq!(Some(file.len()), largest_fit, "{name}: {budget}");
         }
     }
 }

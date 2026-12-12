@@ -43,6 +43,30 @@ impl Goal {
     fn keeps_low(self) -> bool {
         matches!(self, Self::Size(_))
     }
+
+    /// How strongly the search prefers a pass among those on the same side of the target, higher
+    /// first: on the goal's side the largest file that fits a budget or the smallest file (by
+    /// `len`) that reaches a PSNR; on the other side the smallest file over the budget or the
+    /// highest PSNR short of the target. A size goal's measured `value` is the file's length.
+    fn preference(self, on_goal_side: bool, value: f64, len: usize) -> f64 {
+        match self {
+            Self::Size(_) => {
+                if on_goal_side {
+                    value
+                } else {
+                    -value
+                }
+            }
+            // A file length is far below 2^53, so the conversion is exact.
+            Self::Psnr(_) => {
+                if on_goal_side {
+                    -(len as f64)
+                } else {
+                    value
+                }
+            }
+        }
+    }
 }
 
 /// One end of the search bracket: a quality and, once encoded, its measured value. The two ends
@@ -93,9 +117,11 @@ fn secant(target: f64, a: Edge, b: Edge) -> Option<f64> {
 ///
 /// `encode` codes one quality and returns the finished file with its measured value — its length
 /// for [`Goal::Size`], its PSNR for [`Goal::Psnr`]. Each result lands on one side of the target and
-/// becomes that side's bracket end. The file kept is the latest on the goal's side (the largest
-/// that fits a budget, the smallest that reaches a PSNR), or, while no pass has landed there, the
-/// latest on the other side — the closest the search reached.
+/// becomes that side's bracket end. The file kept is chosen by measurement, not by order: of the
+/// passes on the goal's side, the largest file that fits a budget or the smallest that reaches a
+/// PSNR; while no pass has landed there, the closest the search reached — the smallest file over
+/// the budget, or the highest PSNR short of the target. Ties keep the earlier pass. On a monotone
+/// curve that is the bracket's end on that side; on a non-monotone one an earlier pass can beat it.
 ///
 /// # Errors
 ///
@@ -116,7 +142,9 @@ pub(crate) fn search(
     };
     let mut quality = start.min(100);
     let mut kept = Vec::new();
-    let mut kept_on_goal_side = false;
+    // The kept pass's side and preference, compared side first: any pass on the goal's side beats
+    // every pass off it.
+    let mut best: Option<(bool, f64)> = None;
     let mut previous = None;
     for _ in 0..passes.max(1) {
         let (file, value) = encode(quality)?;
@@ -131,9 +159,13 @@ pub(crate) fn search(
             hi = edge;
         }
         let on_goal_side = low == goal.keeps_low();
-        if on_goal_side || !kept_on_goal_side {
+        let score = (
+            on_goal_side,
+            goal.preference(on_goal_side, value, file.len()),
+        );
+        if best.is_none_or(|best| score > best) {
             kept = file;
-            kept_on_goal_side = on_goal_side;
+            best = Some(score);
         }
         match next_quality(goal, lo, hi, previous) {
             Some(next) => quality = next,
@@ -171,12 +203,13 @@ mod tests {
     use super::*;
 
     /// Runs a search over a synthetic quality→value curve, returning the qualities it encoded in
-    /// order and the quality whose "file" it kept (each file is its quality's one byte).
+    /// order and the quality whose "file" it kept (each file is its quality repeated `q + 1` times,
+    /// so a higher quality is a longer file).
     fn run(goal: Goal, start: u8, passes: u8, curve: impl Fn(u8) -> f64) -> (Vec<u8>, u8) {
         let mut tried = Vec::new();
         let kept = search(goal, start, passes, |q| {
             tried.push(q);
-            Ok((vec![q], curve(q)))
+            Ok((vec![q; usize::from(q) + 1], curve(q)))
         })
         .expect("the synthetic encode never fails");
         (tried, kept[0])
@@ -211,13 +244,13 @@ mod tests {
     #[test]
     fn a_flat_curve_halves_the_bracket_and_the_pass_count_bounds_the_walk() {
         // Halving `-1..18` gives 8.5, rounded away from zero to 9; the walk ends when the bracket
-        // closes at `-1..0`, keeping quality 0, the last (and so presumed smallest) miss.
+        // closes at `-1..0`. Every miss measures the same, so the tie keeps the first, 75.
         const WALK: [u8; 8] = [75, 37, 18, 9, 4, 2, 1, 0];
-        assert_eq!(run(Goal::Size(10), 75, 20, flat), (WALK.to_vec(), 0));
+        assert_eq!(run(Goal::Size(10), 75, 20, flat), (WALK.to_vec(), 75));
         for passes in 1..=8 {
             let (tried, kept) = run(Goal::Size(10), 75, passes, flat);
             let n = usize::from(passes);
-            assert_eq!((tried, kept), (WALK[..n].to_vec(), WALK[n - 1]));
+            assert_eq!((tried, kept), (WALK[..n].to_vec(), 75));
         }
     }
 
@@ -300,6 +333,32 @@ mod tests {
         assert_eq!(tried, [75, 37, 35, 33, 34]);
         assert_eq!(kept, 33);
         assert_eq!(run(Goal::Size(2100), 75, 2, convex).1, 37);
+    }
+
+    #[test]
+    fn a_size_search_keeps_the_largest_fit_even_when_an_earlier_pass_found_it() {
+        // The linear curve with a dip at 50 (1100 bytes): 75 misses 1500, 37 (1370) fits, and the
+        // secant through them lands on 50, which fits too but smaller — the latest fit, not the
+        // largest, so 37 stays kept.
+        let dipped = |q: u8| if q == 50 { 1100.0 } else { size(q) };
+        let (tried, kept) = run(Goal::Size(1500), 75, 3, dipped);
+        assert_eq!(tried, [75, 37, 50]);
+        assert_eq!(kept, 37);
+    }
+
+    #[test]
+    fn a_psnr_search_keeps_the_smallest_reaching_file_even_when_an_earlier_pass_found_it() {
+        // PSNR 20 + q/5 against 30 dB: 75 reaches it, 37 falls short, and 50 reaches it again —
+        // but codes a 200-byte file, larger than 75's 76 bytes, so 75's stays kept.
+        let mut tried = Vec::new();
+        let kept = search(Goal::Psnr(30.0), 75, 3, |q| {
+            tried.push(q);
+            let len = if q == 50 { 200 } else { usize::from(q) + 1 };
+            Ok((vec![q; len], 20.0 + f64::from(q) / 5.0))
+        })
+        .expect("the synthetic encode never fails");
+        assert_eq!(tried, [75, 37, 50]);
+        assert_eq!(kept, vec![75; 76]);
     }
 
     #[test]

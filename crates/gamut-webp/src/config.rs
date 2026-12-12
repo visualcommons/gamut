@@ -499,8 +499,11 @@ pub struct WebpConfig {
     /// measured sizes meets the budget (the bracket's two ends, once both are measured), or its
     /// midpoint when no such line exists. Every pass narrows the bracket, and the search stops
     /// early once its ends are adjacent qualities. That is the tolerance: a search that runs to
-    /// completion keeps the file at a quality `q` that fits, with `q + 1` measured not to (or
-    /// `q = 100`). Fewer passes keep the best file found so far, which need not fit; on small
+    /// completion has measured a quality `q` that fits with `q + 1` measured not to (or
+    /// `q = 100`), and keeps a file at least as large as `q`'s — larger only when an earlier pass
+    /// fit with more bytes, which a file size that is not monotone in quality allows. The choice is
+    /// by measured size, never by which pass came last. Fewer passes keep the best file found so
+    /// far, which need not fit; on small
     /// synthetic images the default three land within 15% under a budget some quality meets.
     ///
     /// The budget counts every byte the encoder writes — the RIFF header, the `ALPH` chunk and
@@ -515,8 +518,10 @@ pub struct WebpConfig {
     /// (every luma and chroma sample counted once, an exact reconstruction reporting `99` dB),
     /// against the reconstruction the coded stream decodes to. The search is
     /// [`target_size`](Self::target_size)'s, keeping the **smallest file that reaches the target**,
-    /// or the highest-PSNR file it reached when none does; its tolerance is the same one quality
-    /// step. Applies to [`WebpMode::Lossy`] only, and is ignored when a `target_size` is set.
+    /// or the highest-PSNR file it reached when none does, chosen by measured size and PSNR rather
+    /// than pass order. Its tolerance is the same one quality step: run to completion, it has
+    /// measured a quality `q` that reaches the target with `q − 1` measured not to (or `q = 0`),
+    /// and keeps a file no larger than `q`'s. Applies to [`WebpMode::Lossy`] only, and is ignored when a `target_size` is set.
     pub target_psnr: Option<Psnr>,
     /// The most encodes a [`target_size`](Self::target_size) or
     /// [`target_psnr`](Self::target_psnr) search may run (libwebp's `pass`, libvips' `passes`);
