@@ -258,10 +258,11 @@ fn color_stream_requested_as_gray8_is_unsupported() {
 #[test]
 fn sixteen_bit_stream_requested_as_rgb8_downscales() {
     // Decoding a 16-bit lossless stream into an 8-bit request exercises jxl-rs's bit-depth
-    // reduction. jxl-rs does *not* truncate the high byte (`>> 8`); it renormalises through f32 and
-    // rounds — the exact observed rule is `round(v / 65535 * 255)` (nearest, ties away from zero),
-    // the natural full-range rescale. We assert that exact rule, and separately that it stays within
-    // ±1 of a plain high-byte truncation (a coarse sanity bound).
+    // reduction. jxl-rs does *not* truncate the high byte (`>> 8`); it renormalises through f32 to
+    // the full-range `x = v / 65535 * 255`, adds libjxl's 32×32 ordered dither (each offset strictly
+    // inside ±0.5, since jxl 0.8) and rounds. So every sample is `x` rounded down or up — which of
+    // the two is the dither's choice — and we assert exactly that bracket, and separately that it
+    // stays within ±1 of a plain high-byte truncation (a coarse sanity bound).
     let (w, h) = (16, 16);
     let dims = Dimensions::new(w, h).unwrap();
     let px16 = gen_u16(w, h, Rgb16::CHANNELS);
@@ -272,10 +273,11 @@ fn sixteen_bit_stream_requested_as_rgb8_downscales() {
     assert_eq!(out8.dimensions(), dims);
     for (i, &s16) in px16.iter().enumerate() {
         let got = out8.as_samples()[i];
-        let exact = (f32::from(s16) / 65535.0 * 255.0).round() as u8;
-        assert_eq!(
-            got, exact,
-            "16->8 rule mismatch at sample {i}: 0x{s16:04X} -> {got} (want {exact})"
+        let x = f32::from(s16) / 65535.0 * 255.0;
+        let (below, above) = (x.floor() as u8, x.ceil() as u8);
+        assert!(
+            got == below || got == above,
+            "16->8 rule mismatch at sample {i}: 0x{s16:04X} -> {got} (want {below} or {above})"
         );
         // Sanity: never more than one code off a naive high-byte truncation.
         let truncated = (s16 >> 8) as u8;
