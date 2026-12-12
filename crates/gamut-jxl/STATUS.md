@@ -8,7 +8,7 @@ crate [README](README.md#why-a-wrapper).
 
 **Architecture:** encode wraps **libjxl v0.12.0** (statically linked via
 [`gamut-jxl-sys`](../gamut-jxl-sys); source vendored by the BSD-3-Clause `jpegxl-src = "=0.12.0"`,
-bundled skcms, no lcms2); decode wraps the pure-Rust [`jxl` crate v0.4.3](https://crates.io/crates/jxl)
+bundled skcms, no lcms2); decode wraps the pure-Rust [`jxl` crate v0.8.0](https://crates.io/crates/jxl)
 (jxl-rs). The encoder is available on all targets except `wasm32` without emscripten:
 `wasm32-unknown-emscripten` links the emsdk-built libjxl (full encoder), while
 `wasm32-unknown-unknown`/`wasm32-wasip*` are decode-only — no C/C++ toolchain targets those ABIs.
@@ -124,9 +124,10 @@ on a hand-written golden bitstream.
   cost of one extra pass and allocation the previously fused loop avoided.
 - **Best-effort decode of truncated streams (issue #256).** `JxlDecoder::decode_partial` decodes an
   incomplete codestream to a `JxlPartialImage`: the best image it supports plus a `JxlPartialReport` — the
-  `is_complete()` flag, a `JxlRender` (`HeaderOnly` / `BestEffort` / `Complete`), jxl-rs's completed
-  -pass count and its further-bytes hint. Implemented over jxl-rs `flush_pixels`, at the end of the
-  buffer, in the default `JxlProgressiveMode::Pass`. What it yields is bounded by JPEG XL's own
+  `is_complete()` flag, a `JxlRender` (`HeaderOnly` / `BestEffort` / `Complete`), a completed-pass
+  count (always `0` since jxl-rs 0.8, which no longer exposes it; the field is kept so the report's
+  shape is stable) and jxl-rs's further-bytes hint. Implemented over jxl-rs `flush_pixels`, at the
+  end of the buffer, with jxl-rs's default options. What it yields is bounded by JPEG XL's own
   structure and documented as such: a truncated **VarDCT** stream renders groups with no detail pass
   from the upsampled DC image, so the result is a full-size coarse preview sharpening toward the
   front of the stream; a truncated **Modular** stream renders the groups that arrived exactly and
@@ -207,11 +208,10 @@ unlocks it.
   it is purely additive to the seam (the traits and the fallback contract do not change).
 - **Chunked / streaming decode input.** Partial *output* ships (`decode_partial`, above), but the
   decoder still consumes a whole buffer per call: there is no `feed(&[u8])` entry point that keeps a
-  decoder alive across chunks and re-renders as bytes arrive. Unlocks by holding jxl-rs's typestate
-  decoder across calls rather than driving it once. Progressive-mode control
-  (`JxlProgressiveMode::Eager`, which renders on every `process` rather than on completed passes)
-  belongs with it: the partial path deliberately keeps the `Pass` default so a complete stream
-  decodes identically through both entry points, and changing that needs a config surface.
+  decoder alive across chunks and re-renders as bytes arrive. Unlocks by holding jxl-rs's event
+  decoder across calls rather than driving it once. The partial path deliberately keeps jxl-rs's
+  default options so a complete stream decodes identically through both entry points; any
+  rendering-cadence control belongs with this item and needs a config surface.
 - **libjxl 0.12.x tracking.** The pin is exact (`jpegxl-src = "=0.12.0"` → libjxl 0.12.0). Bumps are
   deliberate: they must re-verify the FFI declarations against the new headers via the
   `gamut-jxl-sys` version-pin / symbol-drift test (`tests/version.rs`, asserting version `12000`) and
@@ -230,10 +230,13 @@ Relaxing any of these is additive if the charter ever changes, but none is plann
 
 ## jxl-rs spec-coverage ledger (issue #243 deliverable)
 
-jxl-rs 0.4.3 covers essentially the full ISO/IEC 18181-1 **pixel-decode** surface (VarDCT, Modular
+jxl-rs 0.8.0 covers essentially the full ISO/IEC 18181-1 **pixel-decode** surface (VarDCT, Modular
 incl. RCT/palette/squeeze, XYB, splines/patches/noise, spot colours, ICC incl.
 compressed-restricted, CICP, the `jxlc`/`jxlp`/`jxli` container framings, animation, progressive).
-The documented gaps, with upstream links (verified against the tracker 2026-07-11):
+The documented gaps, with upstream links. The tracker links were verified 2026-07-11 against
+jxl-rs 0.4.3; each gap below was re-checked against the published jxl 0.8.0 source (its
+`JxlDecoderOptions`, `Event` and render stages), and where 0.8.0 changed the picture the entry
+says so. The upstream issues' own open/closed state has not been re-read since 2026-07-11.
 
 - **No encoder.** jxl-rs ships a decoder only — the reason gamut wraps libjxl for the encode half.
 - **jbrd JPEG reconstruction.** Bit-exact JPEG-from-jbrd reconstruction is **not yet in a release**:
@@ -242,24 +245,32 @@ The documented gaps, with upstream links (verified against the tracker 2026-07-1
   [#513](https://github.com/libjxl/jxl-rs/issues/513) requests using the JXL decoder to decode
   *legacy* JPEG files (a distinct feature; open). gamut's `recompress_jpeg` **encode** side ships
   (libjxl-backed, oracle-verified bit-exact reconstruction); a pure-Rust *decode-side*
-  reconstruction API stays blocked on the upstream release. jxl-rs decodes the *pixels* of jbrd
+  reconstruction API stays blocked on the upstream release. jxl 0.8.0 still has none: it can hand
+  back the raw `jbrd` box (`JxlAuxBoxType::JPEG_RECONSTRUCTION_DATA` via `request_aux_boxes`), but
+  ships no JPEG reconstruction from it. jxl-rs decodes the *pixels* of jbrd
   streams today (covered by tests).
 - **HDR tone-mapping render stage.** Tracked as a WIP item on the render-stage tracking bug
   [#58](https://github.com/libjxl/jxl-rs/issues/58). gamut's tests confirm jxl-rs renders lossy
   XYB back to the embedded PQ encoding, but HDR→SDR tone mapping and general CMS transforms remain
-  the reason decode-side colour *management* is deferred.
+  the reason decode-side colour *management* is deferred. In jxl 0.8.0 `desired_intensity_target`
+  exists on `JxlDecoderOptions` but no render stage reads it, and `src/render/stages` has no
+  tone-mapping stage.
 - **Progressive / preview corners.** Unimplemented progressive types incl. preview frames and
   LfFrame-with-alpha ([#730](https://github.com/libjxl/jxl-rs/issues/730)); `flush_pixels` bugs
   ([#783](https://github.com/libjxl/jxl-rs/issues/783),
   [#771](https://github.com/libjxl/jxl-rs/issues/771)); high memory on progressive lossless
   ([#782](https://github.com/libjxl/jxl-rs/issues/782)). `JxlDecoder::decode_partial` (issue #256) now
   reaches the flush path, so the exposure is worth stating precisely: gamut calls `flush_pixels`
-  **exactly once, at end of input**, on a single visible frame, in the default
-  `JxlProgressiveMode::Pass`. It does not feed input in chunks, does not use `Eager`, and neither
-  produces nor requests preview frames (`skip_preview` defaults on, and gamut emits no preview) or
-  animation — so the preview half of #730 and the multi-chunk half of #783/#771 are unreachable from
-  gamut-produced streams. What *is* reached is the Modular partial-`LfGlobal` branch, the one place
-  jxl-rs hands a deliberately incomplete section to its bit reader. It is guarded by an all-lengths
+  **exactly once, at end of input**, on a single visible frame. jxl 0.8.0 has no progressive-mode
+  option at all (0.4.3's `JxlProgressiveMode` is gone); gamut drives its event decoder with
+  `JxlDecoderOptions::default()` plus `sample_limit`, feeding the whole buffer to `process` and
+  reading `Event::NeedMoreInput` as truncation. It does not feed input in chunks, and neither
+  produces nor requests preview frames (`skip_preview` defaults on in 0.8.0, and gamut emits no
+  preview) or animation (`coalescing` defaults on) — so the preview half of #730 and the
+  multi-chunk half of #783/#771 are unreachable from gamut-produced streams. What *is* reached is
+  the Modular partial-`LfGlobal` branch (0.8.0's `has_partial_lf` in
+  `codestream_parser/frame_info.rs`), the one place jxl-rs hands a deliberately incomplete section
+  to its bit reader. It is guarded by an all-lengths
   truncation sweep of lossless streams in both framings, plus the whole hostile corpus (junk bodies,
   short prefixes, every single-bit flip over the first 256 bytes) driven through the partial path in
   `tests/robustness.rs`; no panic has been observed. The default `DecodeImage` path never flushes.
@@ -267,7 +278,9 @@ The documented gaps, with upstream links (verified against the tracker 2026-07-1
   ([#674](https://github.com/libjxl/jxl-rs/issues/674)), and its box-header parser is
   `pub(super)`. gamut-jxl therefore locates the boxes with its own top-level box walk
   (`JxlDecoder::metadata`, #420, and its codestream-free half `JxlDecoder::metadata_boxes`, #627);
-  when jxl-rs exposes box events the walk can be replaced.
+  this gap dates from 0.4.3. jxl 0.8.0 now exposes the boxes (`request_aux_boxes` with
+  `JxlAuxBoxType::EXIF`/`XMP`, read back through `aux_boxes`), so the walk can be replaced; that
+  migration is not part of the 0.8.0 bump, and gamut-jxl still uses its own walk.
 - **CMYK.** Parsed but not presentable (see Out of scope).
 
 ## Oracle & test regime

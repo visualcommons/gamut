@@ -162,9 +162,9 @@ mod decode {
     /// - everything else (malformed codestream, unsupported-but-valid feature, allocation failure) →
     ///   the generic [`ErrorKind::InvalidInput`](gamut_core::ErrorKind::InvalidInput) fallback.
     ///
-    /// Truncation is *not* handled here: jxl-rs signals "needs more input" as a
-    /// [`ProcessingResult::NeedsMoreInput`](jxl::api::ProcessingResult), never an `Err`, so the
-    /// decoder maps truncation to an [`ErrorKind::InvalidInput`](gamut_core::ErrorKind::InvalidInput)
+    /// Truncation is *not* handled here: jxl-rs signals "needs more input" as an
+    /// [`Event::NeedMoreInput`](jxl::api::Event::NeedMoreInput), never an `Err`, so the decoder
+    /// maps truncation to an [`ErrorKind::InvalidInput`](gamut_core::ErrorKind::InvalidInput)
     /// error itself (see [`crate::decoder`]).
     pub(crate) fn map_decode_error(err: JxlError) -> Error {
         let detail = err.to_string();
@@ -173,7 +173,7 @@ mod decode {
                 env!("CARGO_PKG_NAME"),
                 "JXL: not a valid JPEG XL codestream",
             ),
-            // The decoder's `pixel_limit` guard rejects oversized images with this error.
+            // The decoder's `sample_limit` guard rejects oversized images with this error.
             JxlError::ImageSizeTooLarge(..)
             | JxlError::ImageDimensionTooLarge(..)
             | JxlError::InvalidImageSize(..)
@@ -187,18 +187,14 @@ mod decode {
                 env!("CARGO_PKG_NAME"),
                 "JXL: cannot decode a color image as grayscale",
             ),
-            // Output paths that would require a colour-management (ICC/CMS) transform, which gamut
-            // does not configure.
-            JxlError::ICCOutputNoCMS
-            | JxlError::NonXybOutputNoCMS
-            | JxlError::IccUnsupportedTransferFunction
-            | JxlError::TransferFunctionUnknown
-            | JxlError::CmsError(_)
-            | JxlError::CmsChannelCountIncrease { .. }
-            | JxlError::CmsConsumedChannelRequested { .. } => Error::unsupported(
-                env!("CARGO_PKG_NAME"),
-                "JXL: color management (ICC/CMS) is not supported",
-            ),
+            // Output whose colour encoding jxl-rs cannot express as an ICC profile; gamut runs no
+            // colour-management transform that could stand in for it.
+            JxlError::IccUnsupportedTransferFunction | JxlError::TransferFunctionUnknown => {
+                Error::unsupported(
+                    env!("CARGO_PKG_NAME"),
+                    "JXL: color management (ICC/CMS) is not supported",
+                )
+            }
             // The wrapper always hands jxl-rs exactly one correctly sized output buffer; a mismatch
             // is a bug in `crate::decoder`, not bad input.
             JxlError::WrongBufferCount(..) | JxlError::InvalidOutputBufferSize(..) => {
@@ -240,7 +236,7 @@ mod decode {
 
         #[test]
         fn oversized_maps_to_pixel_limit() {
-            // The `pixel_limit` decoder option rejects oversized images with `ImageSizeTooLarge`.
+            // The `sample_limit` decoder option rejects oversized images with `ImageSizeTooLarge`.
             for error in [
                 JxlError::ImageSizeTooLarge(1 << 20, 1 << 20),
                 JxlError::ImageDimensionTooLarge(1 << 40),
@@ -263,19 +259,23 @@ mod decode {
             );
         }
 
+        // One assertion per or-pattern alternative: the mutation gate deletes whole arms only.
         #[test]
-        fn color_management_errors_map_to_unsupported() {
-            for error in [
-                JxlError::ICCOutputNoCMS,
-                JxlError::NonXybOutputNoCMS,
-                JxlError::CmsError("boom".into()),
-            ] {
-                assert_mapped(
-                    map_decode_error(error),
-                    gamut_core::ErrorKind::Unsupported,
-                    "JXL: color management (ICC/CMS) is not supported",
-                );
-            }
+        fn an_unsupported_icc_transfer_function_maps_to_unsupported() {
+            assert_mapped(
+                map_decode_error(JxlError::IccUnsupportedTransferFunction),
+                gamut_core::ErrorKind::Unsupported,
+                "JXL: color management (ICC/CMS) is not supported",
+            );
+        }
+
+        #[test]
+        fn an_unknown_transfer_function_maps_to_unsupported() {
+            assert_mapped(
+                map_decode_error(JxlError::TransferFunctionUnknown),
+                gamut_core::ErrorKind::Unsupported,
+                "JXL: color management (ICC/CMS) is not supported",
+            );
         }
 
         #[test]
