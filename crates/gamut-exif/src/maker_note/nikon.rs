@@ -138,8 +138,8 @@ impl MakerNote {
 /// the outer TIFF header — and `Nikon\0`, four version bytes and an embedded TIFF header at byte
 /// 10 whose byte order the IFD follows and from which its offsets count
 /// ([`Nikon3`](MakerNoteDialect::Nikon3), every Nikon body since the early 2000s). The view
-/// decodes the IFD through [`gamut_ifd`] at that layout and keeps every entry as a [`Value`]
-/// ([`NikonMakerNote::ifd`]). Typed accessors follow exiv2's tables
+/// decodes the IFD through [`gamut_ifd`] at that layout and keeps every entry as a
+/// [`gamut_ifd::Value`] ([`NikonMakerNote::ifd`]). Typed accessors follow exiv2's tables
 /// (`third_party/exiv2/src/nikonmn_int.cpp`), which are also the differential oracle:
 /// [`nikon3`](Self::nikon3) for a `Nikon3` or `Nikon1` note, whose numbering `Nikon1` shares,
 /// and [`nikon2`](Self::nikon2) for a `Nikon2` note.
