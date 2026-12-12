@@ -90,6 +90,10 @@
 //! [`WebpEncoder::with_alpha_compression`] (libwebp's `alpha_compression`) stores the plane raw
 //! ([`AlphaCompression::Raw`]) instead of coding it through `VP8L`.
 //!
+//! On decode, alpha comes back straight, as WebP stores it;
+//! [`WebpDecoder::with_premultiplied_output`] (libwebp's `MODE_rgbA`) premultiplies an
+//! [`Rgba8`](gamut_core::Rgba8) decode through [`gamut_core::convert::premultiply_alpha`].
+//!
 //! # Colour under transparent pixels
 //!
 //! The RGB of an `alpha = 0` pixel is invisible but still costs bits. [`WebpEncoder::with_exact`]
