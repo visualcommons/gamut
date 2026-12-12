@@ -4,7 +4,8 @@
 //! through it, a gamut-encoded VP8 stream must decode in libwebp to the same YUV planes gamut's own
 //! decoder produces, and a libwebp-encoded file must decode identically in gamut. This crate wraps
 //! the libwebp entry points those checks need — decode to YUV/RGBA, lossless and lossy encode
-//! (including the advanced `WebPEncode` path, [`libwebp_encode_lossy_rgba_config`]), the
+//! (including the advanced `WebPEncode` path, [`libwebp_encode_lossy_rgba_config`]), the scaled
+//! decode through libwebp's in-decoder rescaler ([`libwebp_decode_rgba_scaled`]), the
 //! RGBA→YUV conversion, the `cwebp -z` lossless preset table ([`libwebp_lossless_preset`]), and
 //! libwebpmux's metadata read/write — behind a safe API.
 //!
@@ -627,6 +628,31 @@ pub fn libwebp_decode_rgba(webp: &[u8]) -> DecodedRgba {
 /// input.
 #[must_use]
 pub fn libwebp_decode_rgba_nofancy(webp: &[u8]) -> DecodedRgba {
+    decode_rgba_advanced(webp, |options| options.no_fancy_upsampling = 1)
+}
+
+/// Decodes a WebP file with libwebp's in-decoder rescaler (`WebPDecoderOptions::use_scaling`, the
+/// path libvips' `webpload` `scale` and `dwebp -scale` take) into interleaved 8-bit RGBA of
+/// `width`×`height`. A zero side is derived from the other by libwebp's
+/// `WebPRescalerGetScaledDimensions` (the source's aspect ratio, rounded up). Panics (these are
+/// tests) if libwebp rejects the input or the size.
+#[must_use]
+pub fn libwebp_decode_rgba_scaled(webp: &[u8], width: u32, height: u32) -> DecodedRgba {
+    let width = c_int::try_from(width).expect("scaled width fits a C int");
+    let height = c_int::try_from(height).expect("scaled height fits a C int");
+    decode_rgba_advanced(webp, |options| {
+        options.use_scaling = 1;
+        options.scaled_width = width;
+        options.scaled_height = height;
+    })
+}
+
+/// Decodes `webp` to RGBA through libwebp's advanced `WebPDecode` API, after `configure` has set
+/// the decoder options it needs. Panics if libwebp rejects the input.
+fn decode_rgba_advanced(
+    webp: &[u8],
+    configure: impl FnOnce(&mut libwebp_sys::WebPDecoderOptions),
+) -> DecodedRgba {
     // SAFETY: an all-zero `WebPDecoderConfig` is a valid starting value (plain integers and null
     // pointers); `WebPInitDecoderConfig` then initializes it for this libwebp's ABI.
     let mut config: libwebp_sys::WebPDecoderConfig = unsafe { std::mem::zeroed() };
@@ -634,7 +660,7 @@ pub fn libwebp_decode_rgba_nofancy(webp: &[u8]) -> DecodedRgba {
         unsafe { libwebp_sys::WebPInitDecoderConfig(&mut config) } != 0,
         "libwebp ABI mismatch"
     );
-    config.options.no_fancy_upsampling = 1;
+    configure(&mut config.options);
     config.output.colorspace = libwebp_sys::MODE_RGBA;
     // SAFETY: `webp` is a valid slice and `config` was initialized above; on success libwebp owns
     // an internal RGBA buffer described by `config.output`, released below.
