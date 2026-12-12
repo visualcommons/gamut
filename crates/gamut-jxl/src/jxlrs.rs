@@ -508,7 +508,7 @@ fn render_frame(
 }
 
 /// The error for a codestream that ends before a full image could be decoded. jxl-rs signals this as
-/// `NeedsMoreInput`; since the decoder is fed the whole buffer at once, needing more means the input
+/// [`Event::NeedMoreInput`], which [`render_frame`] matches; since the decoder is fed the whole buffer at once, needing more means the input
 /// was truncated.
 fn truncated() -> Error {
     Error::invalid_input(env!("CARGO_PKG_NAME"), "JXL: truncated codestream")
