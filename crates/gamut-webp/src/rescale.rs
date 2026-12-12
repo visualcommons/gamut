@@ -563,6 +563,13 @@ mod tests {
             rescale_plane(&[10, 20, 31, 41], (4, 1), (2, 1), 1),
             [15, 36]
         );
+        // 5 → 3 columns: each output covers 5/3 inputs, so a boundary sample is split between
+        // two outputs (the carried part libwebp calls `-accum`). On a ramp the box means are
+        // exact: (30 × ⅔) / (5/3), (30 × ⅓ + 60 + 90 × ⅓) / (5/3), (90 × ⅔ + 120) / (5/3).
+        assert_eq!(
+            rescale_plane(&[0, 30, 60, 90, 120], (5, 1), (3, 1), 1),
+            [12, 60, 108]
+        );
         // 1 → 4 rows: a single source row is repeated.
         assert_eq!(
             rescale_plane(&[7, 9], (2, 1), (2, 4), 1),
