@@ -283,22 +283,28 @@ impl Rescaler {
 
     /// `WebPRescalerImportRowShrink_C` for one channel: each output sums the source samples it
     /// covers, the boundary samples weighted by their fractional coverage.
+    ///
+    /// libwebp consumes samples `while (accum > 0) accum -= x_sub;`; this takes the same
+    /// `ceil(accum / x_sub)` samples in one step. The loop's `>` / `>=` mutants were equivalent: one
+    /// extra sample at `accum == 0` is subtracted back by the carry, and the carried sum rounds back
+    /// to that sample for every `x_sub` below 2²³, which a shrink of a 14-bit WebP side always is.
     fn import_shrink(&mut self, channel: usize, mut samples: impl Iterator<Item = u8>) {
-        let (x_add, x_sub) = (i64::from(self.x_add), i64::from(self.x_sub));
+        let (x_add, x_sub) = (u64::from(self.x_add), u64::from(self.x_sub));
         let mut sum = 0u32;
-        let mut accum = 0i64;
+        // The part of the last sample read that the next output still owes, `-accum` in libwebp:
+        // in `0..x_sub`, so with `x_add >= x_sub` every output reads at least one sample.
+        let mut owed = 0u64;
         let outputs = self.frow[channel..].iter_mut().step_by(self.channels);
         for out in outputs {
             let mut base = 0u32;
-            accum += x_add;
-            while accum > 0 {
-                let Some(sample) = samples.next() else { break };
-                accum -= x_sub;
+            let accum = x_add - owed;
+            let take = accum.div_ceil(x_sub);
+            owed = take * x_sub - accum;
+            for sample in samples.by_ref().take(take as usize) {
                 base = u32::from(sample);
                 sum = sum.wrapping_add(base);
             }
-            // `-accum` is the part of the last sample that belongs to the next output.
-            let carry = base.wrapping_mul((-accum) as u32);
+            let carry = base.wrapping_mul(owed as u32);
             *out = sum.wrapping_mul(self.x_sub).wrapping_sub(carry);
             sum = mult_fix(u64::from(carry), u64::from(self.fx_scale)) as u32;
         }
