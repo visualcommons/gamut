@@ -185,6 +185,18 @@ fn split_token_partitions(data: &[u8], n: usize) -> Result<Vec<BoolDecoder<'_>>>
 /// malformed stream, or an [`ErrorKind::Unsupported`](gamut_core::ErrorKind::Unsupported) error for
 /// an inter frame or an undefined bitstream version (> 3).
 pub fn decode_frame(data: &[u8]) -> Result<FrameBuffers> {
+    decode_frame_with_loop_filter(data, true)
+}
+
+/// [`decode_frame`], skipping the loop filter (RFC 6386 §15) when `loop_filter` is `false` — what
+/// libwebp's `bypass_filtering` does, and what its scaled decode does for a large reduction
+/// (`crate::rescale::bypasses_loop_filter`). Intra prediction reads unfiltered samples either way,
+/// so only the filter pass itself is skipped.
+///
+/// # Errors
+///
+/// As [`decode_frame`].
+pub fn decode_frame_with_loop_filter(data: &[u8], loop_filter: bool) -> Result<FrameBuffers> {
     let chunk = header::read_uncompressed_chunk(data)?;
     if chunk.width == 0 || chunk.height == 0 {
         return Err(Error::invalid_input(
@@ -301,14 +313,16 @@ pub fn decode_frame(data: &[u8]) -> Result<FrameBuffers> {
         }
     }
 
-    apply_loop_filter(
-        &mut recon,
-        &head.loop_filter,
-        &head.segmentation,
-        &segment_map,
-        &filter_interior,
-        &is_bpred_map,
-    );
+    if loop_filter {
+        apply_loop_filter(
+            &mut recon,
+            &head.loop_filter,
+            &head.segmentation,
+            &segment_map,
+            &filter_interior,
+            &is_bpred_map,
+        );
+    }
     Ok(recon)
 }
 
