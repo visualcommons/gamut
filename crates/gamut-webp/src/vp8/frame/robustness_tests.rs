@@ -48,8 +48,8 @@ fn vp8_decode_rejects_obviously_invalid_headers() {
 fn vp8_decode_survives_truncation() {
     let valid = valid_payload();
     assert!(decode_frame(&valid).is_ok(), "the baseline payload decodes");
-    // Truncating the valid payload at every length must never panic (it may error or decode
-    // garbage).
+    // Truncating the valid payload at every length must never panic. Which cuts still decode is
+    // libwebp's verdict, pinned by `oracle_tests::gamut_refuses_a_cut_short_frame_exactly_where_libwebp_does`.
     for len in 0..valid.len() {
         let _ = decode_frame(&valid[..len]);
     }

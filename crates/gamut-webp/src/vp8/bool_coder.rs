@@ -186,7 +186,8 @@ impl BoolEncoder {
 /// Reads the bools/literals/tree symbols written by a [`BoolEncoder`], in the same order and with
 /// the same probabilities. Reading past the end of the partition yields zero bits (matching the
 /// reference decoders' zero-padding) rather than panicking; [`BoolDecoder::is_past_end`] reports
-/// whether that has happened, so the codec layer can reject a truncated stream.
+/// whether a decision has needed such a bit, exactly when libwebp's reader latches its `eof_`, so
+/// the codec layer rejects a truncated stream where libwebp does.
 #[derive(Debug, Clone)]
 pub struct BoolDecoder<'a> {
     /// The partition bytes being decoded.
@@ -199,7 +200,10 @@ pub struct BoolDecoder<'a> {
     value: u32,
     /// Number of bits shifted into `value` since the last byte was pulled (`0..=7`).
     bit_count: i32,
-    /// Set once a read has consumed a (virtual) byte beyond the end of `input`.
+    /// The number of bits a decision may need before it is past the end: `input`'s, plus those of
+    /// any zero bytes [`with_zero_tail`](Self::with_zero_tail) counts as following it.
+    end_bits: usize,
+    /// Set once a decision has needed a bit beyond `end_bits` (libwebp's `eof_`).
     past_end: bool,
 }
 
@@ -208,34 +212,46 @@ impl<'a> BoolDecoder<'a> {
     /// `input` is shorter), per RFC 6386 §7.3 `init_bool_decoder`.
     #[must_use]
     pub fn new(input: &'a [u8]) -> Self {
+        Self::with_zero_tail(input, 0)
+    }
+
+    /// [`new`](Self::new) over `input` followed by `tail` zero bytes, which a decision may read
+    /// without being [past the end](Self::is_past_end). The bits read are the same either way —
+    /// past `input` they are zero — so only where the end lies moves.
+    #[must_use]
+    pub fn with_zero_tail(input: &'a [u8], tail: usize) -> Self {
         let b0 = input.first().copied().unwrap_or(0);
         let b1 = input.get(1).copied().unwrap_or(0);
+        let end = input.len() + tail;
         Self {
             input,
             pos: 2,
             range: 255,
             value: (u32::from(b0) << 8) | u32::from(b1),
             bit_count: 0,
-            past_end: input.len() < 2,
+            end_bits: 8 * end,
+            // libwebp's `VP8InitBitReader` loads its first byte at once, so an empty input is
+            // past its end before any decision.
+            past_end: end == 0,
         }
     }
 
-    /// Pulls the next input byte, returning `0` (and latching [`past_end`](Self::is_past_end)) once
-    /// the input is exhausted.
+    /// Pulls the next input byte, returning `0` once the input is exhausted.
     fn next_byte(&mut self) -> u32 {
-        let byte = match self.input.get(self.pos) {
-            Some(&b) => u32::from(b),
-            None => {
-                self.past_end = true;
-                0
-            }
-        };
+        let byte = self.input.get(self.pos).map_or(0, |&b| u32::from(b));
         self.pos += 1;
         byte
     }
 
     /// Decodes one bool encoded at probability `prob / 256` (RFC 6386 §7.3 `read_bool`).
     pub fn get_bool(&mut self, prob: Prob) -> bool {
+        // The decision reads the 8 bits that start `8 * (pos - 2) + bit_count` bits into the input
+        // (`value` is primed with two bytes, then takes one per 8 shifts), so it needs a byte past
+        // the end once `8 * (pos - 1) + bit_count` exceeds `end_bits`. That is when libwebp's
+        // reader, which loads a byte only when a decision finds fewer than 8 bits left
+        // (`VP8LoadFinalBytes`), latches `eof_`; this reader primes one byte further ahead, so it
+        // cannot use its own loads as the signal.
+        self.past_end |= 8 * (self.pos - 1) + self.bit_count as usize > self.end_bits;
         let split = 1 + (((self.range - 1) * u32::from(prob)) >> 8);
         let big_split = split << 8;
         let retval = if self.value >= big_split {
@@ -312,11 +328,11 @@ impl<'a> BoolDecoder<'a> {
         self.get_tree_start(tree, probs, 0)
     }
 
-    /// Whether a read has consumed input beyond the end of the partition (zero-padded). A correct,
-    /// untruncated stream never reads past its meaningful end by more than the coder's lookahead, so
-    /// the codec layer can use this to detect a malformed or truncated partition.
+    /// Whether a decision has needed a bit beyond the end of the partition, which then reads as
+    /// zero: libwebp's `eof_`, on which its decoder refuses the frame ("Premature end-of-file").
+    /// The flag latches, so checking it once a partition's last decision is made gives libwebp's
+    /// verdict.
     #[must_use]
-    #[cfg(test)]
     pub fn is_past_end(&self) -> bool {
         self.past_end
     }
@@ -659,16 +675,43 @@ mod tests {
     #[test]
     fn decoder_zero_pads_past_end() {
         // A valid 2-byte partition exhausted by reads must keep returning 0 (not panic) and latch
-        // the past-end flag once `next_byte` runs off the end.
+        // the past-end flag.
         let mut dec = BoolDecoder::new(&[0x00, 0x00]);
         assert!(
             !dec.is_past_end(),
             "two bytes prime the decoder without overrun"
         );
         for _ in 0..64 {
-            let _ = dec.get_flag();
+            assert!(!dec.get_flag());
         }
         assert!(dec.is_past_end());
+    }
+
+    /// The past-end flag latches on exactly the decision libwebp's `eof_` does: the first one that
+    /// starts with fewer than 8 of the input's bits left. Over `0xff` bytes every flag decodes
+    /// `true` and shifts once (from the initial range of 255 too, which a `false` would leave
+    /// unshifted), so decision `k` (from 1) starts `k - 1` bits in and needs bits up to `k + 7`;
+    /// an `len`-byte input supplies `8 * len`. An empty input is past its end before any
+    /// decision, as libwebp's reader loads its first byte at initialisation.
+    #[test]
+    fn past_end_latches_on_the_decision_libwebp_does() {
+        assert!(BoolDecoder::new(&[]).is_past_end());
+        for len in 1..=4usize {
+            let input = vec![0xffu8; len];
+            let mut dec = BoolDecoder::new(&input);
+            assert!(!dec.is_past_end(), "len {len}: fresh");
+            for k in 1..=8 * (len - 1) + 1 {
+                let _ = dec.get_flag();
+                assert!(
+                    !dec.is_past_end(),
+                    "len {len}: decision {k} is within the input"
+                );
+            }
+            let _ = dec.get_flag();
+            assert!(dec.is_past_end(), "len {len}: the next decision overruns");
+            let _ = dec.get_flag();
+            assert!(dec.is_past_end(), "len {len}: the flag latches");
+        }
     }
 
     #[test]

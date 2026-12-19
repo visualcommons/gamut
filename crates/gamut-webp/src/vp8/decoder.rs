@@ -145,35 +145,41 @@ fn decode_mb_tokens(
 /// Splits the token-partition section (everything after the control partition) into `n` boolean
 /// decoders (RFC 6386 §9.5): the first `n-1` partition sizes are 3-byte little-endian prefixes, the
 /// last partition's size is the remainder.
-fn split_token_partitions(data: &[u8], n: usize) -> Result<Vec<BoolDecoder<'_>>> {
-    let sizes_len = (n - 1) * 3;
-    if data.len() < sizes_len {
-        return Err(Error::invalid_input(
+///
+/// The last partition may read `pad` zero bytes past its end without running out (see
+/// [`decode_frame_with_loop_filter`]), and with them must hold at least one byte, as libwebp's
+/// `ParsePartitions` requires: an empty one is refused even when no macroblock row reads it.
+/// That refuses what gamut accepted before (#1264): an even-sized frame cut off exactly at the
+/// end of its earlier partitions, which libwebp rejects with "cannot parse partitions". No
+/// encoder emits one: a boolean coder's flush always writes bytes.
+fn split_token_partitions(data: &[u8], n: usize, pad: usize) -> Result<Vec<BoolDecoder<'_>>> {
+    // `split_at_checked` rather than a length comparison: the slice it yields is the bound, so no
+    // comparison operator is left whose `<=` twin moves only which error refuses an exact fit.
+    let (sizes, mut rest) = data.split_at_checked((n - 1) * 3).ok_or_else(|| {
+        Error::invalid_input(
             env!("CARGO_PKG_NAME"),
             "VP8: token-partition sizes truncated",
+        )
+    })?;
+    let mut decoders = Vec::with_capacity(n);
+    // A 24-bit little-endian size, read as one. Spelling it `s[0] | s[1] << 8 | s[2] << 16` puts
+    // each byte in its own lane, and disjoint lanes are where `|` and `^` agree -- unkillable
+    // mutants for no gain (#110).
+    for s in sizes.as_chunks::<3>().0 {
+        let size = u32::from_le_bytes([s[0], s[1], s[2], 0]) as usize;
+        let (partition, tail) = rest.split_at_checked(size).ok_or_else(|| {
+            Error::invalid_input(env!("CARGO_PKG_NAME"), "VP8: token partition exceeds frame")
+        })?;
+        decoders.push(BoolDecoder::new(partition));
+        rest = tail;
+    }
+    if rest.len() + pad == 0 {
+        return Err(Error::invalid_input(
+            env!("CARGO_PKG_NAME"),
+            "VP8: empty last token partition",
         ));
     }
-    let mut decoders = Vec::with_capacity(n);
-    let mut offset = sizes_len;
-    for i in 0..n {
-        let size = if i < n - 1 {
-            // A 24-bit little-endian size, read as one. Spelling it
-            // `s[0] | s[1] << 8 | s[2] << 16` puts each byte in its own lane, and disjoint lanes
-            // are where `|` and `^` agree -- unkillable mutants for no gain (#110).
-            let s = &data[i * 3..i * 3 + 3];
-            u32::from_le_bytes([s[0], s[1], s[2], 0]) as usize
-        } else {
-            data.len() - offset
-        };
-        let end = offset
-            .checked_add(size)
-            .filter(|&e| e <= data.len())
-            .ok_or_else(|| {
-                Error::invalid_input(env!("CARGO_PKG_NAME"), "VP8: token partition exceeds frame")
-            })?;
-        decoders.push(BoolDecoder::new(&data[offset..end]));
-        offset = end;
-    }
+    decoders.push(BoolDecoder::with_zero_tail(rest, pad));
     Ok(decoders)
 }
 
@@ -215,18 +221,25 @@ pub fn decode_frame_with_loop_filter(data: &[u8], loop_filter: bool) -> Result<F
             "VP8: unsupported bitstream version",
         ));
     }
-    let part0_end = UNCOMPRESSED_CHUNK_LEN + chunk.first_partition_size as usize;
-    if part0_end > data.len() {
-        return Err(Error::invalid_input(
-            env!("CARGO_PKG_NAME"),
-            "VP8: first partition exceeds frame",
-        ));
-    }
-    let mut modes = BoolDecoder::new(&data[UNCOMPRESSED_CHUNK_LEN..part0_end]);
+    // `read_uncompressed_chunk` has checked that `data` holds the 10-byte header. `split_at_checked`
+    // rather than comparing `part0_end` with the length: the split is the bound, and an exact fit
+    // (no token bytes) is `split_token_partitions`'s to judge.
+    let (part0, tokens) = data[UNCOMPRESSED_CHUNK_LEN..]
+        .split_at_checked(chunk.first_partition_size as usize)
+        .ok_or_else(|| {
+            Error::invalid_input(env!("CARGO_PKG_NAME"), "VP8: first partition exceeds frame")
+        })?;
+    let mut modes = BoolDecoder::new(part0);
     let (head, coeff_probs) = header::read_frame_header(&chunk, &mut modes);
     let seg_qf = segment_quant_factors(&head);
     let n = head.token_partitions as usize;
-    let mut residuals = split_token_partitions(&data[part0_end..], n)?;
+    // libwebp hands its VP8 decoder the file from the payload to the end of the input, not to the
+    // end of the chunk, so the last partition may read on into what follows: for a simple file,
+    // the zero byte that pads an odd-sized chunk (RFC 9649 §2.1) — exactly the zero bits this
+    // decoder reads past the payload. That byte is counted. Bytes beyond it (a later chunk) are
+    // not: a frame that runs on into them is refused here, where libwebp decodes it from those
+    // unrelated bytes.
+    let mut residuals = split_token_partitions(tokens, n, data.len() % 2)?;
     let mut recon = FrameBuffers::new(u32::from(chunk.width), u32::from(chunk.height));
 
     let mut above = vec![EntropyCtx::default(); recon.mb_cols];
@@ -311,6 +324,17 @@ pub fn decode_frame_with_loop_filter(data: &[u8], loop_filter: bool) -> Result<F
 
             (above_bmodes[mb_x], left_bmodes) = bmode_propagation(is_bpred, y_mode, &sub_modes);
         }
+        // libwebp's `ParseFrame` refuses a frame whose control partition or this row's token
+        // partition has run past its end ("Premature end-of-partition0" / "end-of-file"), checking
+        // after each row's modes and each macroblock's tokens. The flags latch, so checking both
+        // readers once per row reaches libwebp's verdict, and it stops the work one row after the
+        // data does instead of reconstructing the rest of a declared frame from zero bits (#1264).
+        if modes.is_past_end() || residuals[mb_y % n].is_past_end() {
+            return Err(Error::invalid_input(
+                env!("CARGO_PKG_NAME"),
+                "VP8: premature end of partition",
+            ));
+        }
     }
 
     if loop_filter {
@@ -366,7 +390,7 @@ mod tests {
         let (mut bitstream, _) =
             encode_frame(&yuv, 40).expect("fixture fits the partition-size fields");
         bitstream.truncate(UNCOMPRESSED_CHUNK_LEN + 1);
-        let _ = decode_frame(&bitstream);
+        assert!(decode_frame(&bitstream).is_err());
     }
 
     #[test]
@@ -393,35 +417,76 @@ mod tests {
     #[test]
     fn a_partition_size_uses_its_high_byte() {
         const SIZE: usize = 1 << 16;
-        // n = 2: three bytes of size table, then the first partition, then the second.
+        // n = 2: three bytes of size table, then the first partition, then a one-byte second.
         let mut data = vec![0x00u8, 0x00, 0x01]; // little-endian 0x010000 = 65536
-        data.resize(3 + SIZE, 0);
+        data.resize(3 + SIZE + 1, 0);
 
-        let parts = split_token_partitions(&data, 2).expect("exactly long enough");
+        let parts = split_token_partitions(&data, 2, 0).expect("exactly long enough");
         assert_eq!(parts.len(), 2);
 
-        data.pop();
+        data.truncate(3 + SIZE - 1);
         let err =
-            split_token_partitions(&data, 2).expect_err("one byte short of the declared size");
+            split_token_partitions(&data, 2, 0).expect_err("one byte short of the declared size");
         assert!(err.to_string().contains("exceeds frame"), "{err}");
     }
 
     #[test]
     fn split_token_partitions_size_table_boundary() {
-        // Exactly the size-table length (3 bytes for n = 2) with a zero first size is valid: two
-        // empty partitions. `<` widened to `<=` would wrongly reject it as truncated.
-        assert!(split_token_partitions(&[0, 0, 0], 2).is_ok());
-        // One byte short of the size table is truncated and must be rejected; `<` narrowed to `==`
-        // would skip the bounds check.
-        assert!(split_token_partitions(&[0, 0], 2).is_err());
+        // The size table and a one-byte last partition are enough: a zero first size is an empty
+        // partition, which libwebp accepts anywhere but last.
+        assert_eq!(
+            split_token_partitions(&[0, 0, 0, 0], 2, 0).unwrap().len(),
+            2
+        );
+        // One byte short of the size table is truncated.
+        let err = split_token_partitions(&[0, 0], 2, 0).unwrap_err();
+        assert!(err.to_string().contains("sizes truncated"), "{err}");
     }
 
+    /// libwebp's `ParsePartitions` refuses an empty last partition, so an exact fit of the size
+    /// table or of the earlier partitions is refused too (#1264) — unless a pad byte follows,
+    /// which libwebp counts as the partition's data.
     #[test]
-    fn decode_accepts_exact_fit_with_empty_token_partition() {
-        // A flat image quantizes to all-skip macroblocks, so the single token partition carries no
-        // tokens. Truncating the stream to exactly the end of the first partition leaves zero
-        // token-partition bytes — part0_end == data.len(). The `part0_end > data.len()` guard must
-        // accept this exact fit; `>=` would reject the valid (if minimal) stream.
+    fn an_empty_last_token_partition_is_refused_unless_padded() {
+        for (data, n) in [(&[][..], 1), (&[0, 0, 0][..], 2), (&[1, 0, 0, 7][..], 2)] {
+            let err = split_token_partitions(data, n, 0).unwrap_err();
+            assert!(err.to_string().contains("empty last"), "{data:?}: {err}");
+            let parts = split_token_partitions(data, n, 1).unwrap();
+            assert_eq!(parts.len(), n, "{data:?} padded");
+            assert!(!parts[n - 1].is_past_end(), "{data:?}: the pad is data");
+        }
+    }
+
+    /// A first-partition size one past the data is refused.
+    #[test]
+    fn decode_refuses_a_first_partition_past_the_data() {
+        let yuv = pattern(16, 16);
+        let (bits, _) = encode_frame(&yuv, 40).expect("fixture fits the partition-size fields");
+        let chunk = header::read_uncompressed_chunk(&bits).expect("chunk");
+        let end = UNCOMPRESSED_CHUNK_LEN + chunk.first_partition_size as usize;
+        let err = decode_frame(&bits[..end - 1]).err().unwrap();
+        assert!(err.to_string().contains("first partition"), "{err}");
+        assert!(decode_frame(&bits[..end]).is_err(), "no token partition");
+    }
+
+    /// A frame whose token partition ends before its macroblocks do is refused, as libwebp refuses
+    /// it, rather than reconstructed from the zero bits read past the end: a textured frame's
+    /// token partition cut to one byte.
+    #[test]
+    fn decode_refuses_a_token_partition_that_runs_out() {
+        let yuv = pattern(64, 64);
+        let (bits, _) = encode_frame(&yuv, 40).expect("fixture fits the partition-size fields");
+        let chunk = header::read_uncompressed_chunk(&bits).expect("chunk");
+        let end = UNCOMPRESSED_CHUNK_LEN + chunk.first_partition_size as usize;
+        let err = decode_frame(&bits[..end + 1]).err().unwrap();
+        assert!(err.to_string().contains("premature end"), "{err}");
+        assert!(decode_frame(&bits).is_ok());
+    }
+
+    /// A flat image codes every macroblock as skipped, so its token partition is never read: one
+    /// byte of it is enough, where an empty one is refused by the last-partition rule.
+    #[test]
+    fn decode_accepts_a_one_byte_token_partition_nothing_reads() {
         let (w, h) = (16u32, 16u32);
         let (cw, ch) = chroma_dims(w, h);
         let yuv = yuv420(
@@ -435,8 +500,8 @@ mod tests {
         let chunk = header::read_uncompressed_chunk(&bits).expect("chunk");
         let end = UNCOMPRESSED_CHUNK_LEN + chunk.first_partition_size as usize;
         assert!(
-            decode_frame(&bits[..end]).is_ok(),
-            "a stream ending exactly at the first partition (no token bytes) must decode"
+            decode_frame(&bits[..end + 1]).is_ok(),
+            "an all-skip frame never reads its token partition, so one byte of it decodes"
         );
     }
 }

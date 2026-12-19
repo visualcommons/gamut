@@ -42,6 +42,13 @@ pub struct DecodedYuv {
 /// bitstream decodes to the same integer YUV in any conformant decoder.
 #[must_use]
 pub fn libwebp_decode_yuv(webp: &[u8]) -> DecodedYuv {
+    try_libwebp_decode_yuv(webp).expect("libwebp YUV decode failed")
+}
+
+/// [`libwebp_decode_yuv`], returning `None` where libwebp refuses the file instead of panicking:
+/// the accept/reject verdict a differential robustness test compares.
+#[must_use]
+pub fn try_libwebp_decode_yuv(webp: &[u8]) -> Option<DecodedYuv> {
     let mut width: c_int = 0;
     let mut height: c_int = 0;
     let mut u_ptr: *mut u8 = std::ptr::null_mut();
@@ -62,7 +69,9 @@ pub fn libwebp_decode_yuv(webp: &[u8]) -> DecodedYuv {
             &mut uv_stride,
         )
     };
-    assert!(!y_ptr.is_null(), "libwebp YUV decode failed");
+    if y_ptr.is_null() {
+        return None;
+    }
     let (w, h) = (width as usize, height as usize);
     let (cw, ch) = (w.div_ceil(2), h.div_ceil(2));
     // SAFETY: each plane is valid for `rows * stride` bytes; we copy out `pw` per row, discarding pad.
@@ -79,13 +88,13 @@ pub fn libwebp_decode_yuv(webp: &[u8]) -> DecodedYuv {
     let v = copy_plane(v_ptr, uv_stride as usize, cw, ch);
     // SAFETY: `y_ptr` is the head of the single libwebp allocation backing all three planes.
     unsafe { libwebp_sys::WebPFree(y_ptr.cast::<c_void>()) };
-    DecodedYuv {
+    Some(DecodedYuv {
         width: width as u32,
         height: height as u32,
         y,
         u,
         v,
-    }
+    })
 }
 
 /// Runs libwebp's BT.601 RGB→YUV 4:2:0 conversion — the same one `WebPEncode` applies to lossy input
