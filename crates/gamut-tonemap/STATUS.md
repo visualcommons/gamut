@@ -166,10 +166,10 @@ any of the above would not.
 
 | Item | Notes | Status |
 |------|-------|--------|
-| Turnkey HDR→SDR helper | Pair a curve with `gamut-color` transfer functions (linearize → map → re-encode) the `gamut-color` runtime dependency it needs is already there for `Bt2390` (#1254). | ☐ |
+| Turnkey HDR→SDR helper | Pair a curve with `gamut-color` transfer functions (linearize → map → re-encode). No longer planned behind an optional feature: the `gamut-color` runtime dependency it needs is now unconditional for `Bt2390` (#1254), so a feature would gate no dependency. | ☐ |
 | Curve-composition combinators | e.g. `curve.then(other)` as a provided trait method; today compose with a closure: `\|x\| b.map(a.map(x))`. | ☐ |
 | Other filmic fits | The Narkowicz ACES fit ships; the Stephen Hill fit needs RRT/ODT matrices (colour-coupled), so it would be a new, non-scalar API. | ☐ |
-| `ToneOperator` selection of `Bt2390` | A plain-data / C route to the EETF needs four luminances (`LB`, `LW`, `Lmin`, `Lmax`) where `ToneParams` carries one curve parameter and a bias; additive once the record carries them. The ICtCp and Y′C′bC′r application options of BT.2408 Annex 5 need a colour-space conversion and are out of scope with it. | ☐ |
+| `ToneOperator` selection of `Bt2390` | A plain-data / C route to the EETF needs four luminances (`LB`, `LW`, `Lmin`, `Lmax`) where `ToneParams` carries one curve parameter and a bias; additive once the record carries them. The ICtCp and Y′C′bC′r application options of BT.2408 Annex 5 need a colour-space conversion and are out of scope with it. #1308. | ☐ |
 | BT.2446 Method A | HDR-to-SDR in a perceptually linearized luma domain with chroma correction, so a direct `ToneMapper`. #1255. | ☐ |
 
 ## Out of scope
