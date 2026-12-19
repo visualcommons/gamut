@@ -189,6 +189,8 @@ impl<S: ReadAt> IfdReader<S> {
         // "read" 8 bytes of a classic file's first directory that no structure claims.
         let len = source.len()?;
         let mut head = [0u8; 16];
+        // Both casts take a value `min` has held to at most 16, and `big` implies `len >= 8`, so
+        // `rest` is 0..=8 and every slice below stays inside the 16-byte `head`.
         let first8 = len.min(8) as usize;
         source.read_exact_at(0, &mut head[..first8])?;
         let big = first8 == 8 && (head[2..4] == [0x2b, 0x00] || head[2..4] == [0x00, 0x2b]);
@@ -364,27 +366,32 @@ impl<S: ReadAt> IfdReader<S> {
         let mut body = vec![0u8; body_len];
         self.source.read_exact_at(entries_start, &mut body)?;
 
-        let entry_size = self.variant.entry_size();
-        let offset_size = self.variant.offset_size();
-        let mut entries = Vec::with_capacity(count as usize);
-        for i in 0..count as usize {
-            let pos = i * entry_size;
-            let tag = u16_at(&body, pos, self.order)?;
-            let type_code = u16_at(&body, pos + 2, self.order)?;
-            let value_count = offset_at(&body, pos + 4, self.order, self.variant)?;
+        // `body` is exactly `count` records and then the pointer, which is shorter than a record
+        // (4 < 12, 8 < 20): the records are its whole chunks and the pointer the remainder, so
+        // the walk is bounded by the bytes read rather than by the declared count.
+        let records = body.chunks_exact(self.variant.entry_size());
+        let pointer = records.remainder();
+        // A record is tag (2), type (2), count and value word (one offset width each).
+        let word_at = 4 + self.variant.offset_size();
+        let mut entries = Vec::with_capacity(records.len());
+        let mut record_at = entries_start;
+        for record in records {
             let mut word = [0u8; 8];
-            let value_pos = pos + 4 + offset_size;
-            word[..offset_size].copy_from_slice(&body[value_pos..value_pos + offset_size]);
+            for (to, from) in word.iter_mut().zip(record.iter().skip(word_at)) {
+                *to = *from;
+            }
             entries.push(RawEntry {
-                tag,
-                type_code,
-                count: value_count,
-                offset: entries_start + (i as u64) * (entry_size as u64),
+                tag: u16_at(record, 0, self.order)?,
+                type_code: u16_at(record, 2, self.order)?,
+                count: offset_at(record, 4, self.order, self.variant)?,
+                offset: record_at,
                 word,
             });
+            // Cannot overflow: every record ends by `body_end`, which the checks above hold.
+            record_at += entry_size;
         }
         let next = if has_next {
-            offset_at(&body, count as usize * entry_size, self.order, self.variant)?
+            offset_at(pointer, 0, self.order, self.variant)?
         } else {
             0
         };
