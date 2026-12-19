@@ -54,6 +54,8 @@ tooling/gamut-fuzz/corpus/**
 !tooling/gamut-fuzz/corpus/avif_parse_decode/grid-2x2-limits-6.avif
 !tooling/gamut-fuzz/corpus/avif_parse_decode/overlay-two-inputs-limits-100px.avif
 !tooling/gamut-fuzz/corpus/av1_inspect/identity-444-5x3.obu
+!tooling/gamut-fuzz/corpus/av1_inspect/q16-40x24-444.obu
+!tooling/gamut-fuzz/corpus/av1_inspect/q50-37x23-420.obu
 !tooling/gamut-fuzz/corpus/cmm_transform/xyb-srgb.icc
 !tooling/gamut-fuzz/corpus/deflate_inflate_zlib/noise-stored.bin
 !tooling/gamut-fuzz/corpus/deflate_inflate_zlib/short-fixed.bin

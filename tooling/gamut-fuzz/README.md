@@ -166,7 +166,7 @@ defect, not a restatement of a documented default:
 | `webp_decode` | `gamut-webp` | `DecodeImage<Rgba8>` | a 64 MiB frame budget set by the target (#1025's `with_limits`), since the default admits a conformant 16 384 × 16 384 lossless frame that peaks above libFuzzer's 2048 MB RSS limit |
 | `riff_chunks` | `gamut-riff` | `RiffReader` (to `None`), `MetadataChunks::read`, `WebpLayout::parse`, `c2pa_summary` | — |
 | `jxl_decode` | `gamut-jxl` | `info`, `embedded_icc_profile`, `metadata_boxes`, `DecodeImage<Rgba8>`, and `decode_partial` where the full decode fails | a 64 MiB `DecodeLimits` byte budget set by the target (beneath the fixed `1 << 28`-sample jxl-rs ceiling); `decode` feature only (no libjxl build); `permissive` policy |
-| `av1_inspect` | `gamut-av1` | `Av1Decoder::inspect` | default `DecodeLimits` (headers only, nothing frame-sized allocated) |
+| `av1_inspect` | `gamut-av1` | `Av1Decoder::inspect`, then `Av1Decoder::decode` (the tile bodies and reconstruction) | `inspect` at the default `DecodeLimits` (headers only, nothing frame-sized allocated); `decode` under a 16 MiB decoded-size budget set by the target, since the default admits a 16 384 × 16 384 4:4:4 frame that peaks above libFuzzer's 2048 MB RSS limit |
 | `icc_parse` | `gamut-icc` | `IccProfile::parse` | lenient (strict only adds refusals) |
 | `exif_parse` | `gamut-exif` | `ExifReader::parse_with_report`, then `gps`, `thumbnail_bytes`, `MakerNote::canon` | `with_entry_recovery` and `with_byte_audit` on: the widest walk |
 | `xmp_parse` | `gamut-xmp` | `XmpMeta::parse` | — |
@@ -479,19 +479,22 @@ other to be rediscovered. Real-camera corpora are deliberately not vendored: the
 of megabytes and live in `justin13888/rawshift-test-fixtures` releases. What they would teach the
 engine is carried by a dictionary instead (next section).
 
-The #311 targets' seeds follow the same rule — small, well-formed, and written by this workspace —
-from one of two sources. Where a crate's own suite already tracks a fixture, the seed is a copy of
-it: `jpeg_decode/` holds `gamut-jpeg`'s `color_baseline.jpg` and `color_progressive.jpg` goldens
-(sequential and progressive scans enter the decoder through different code), `exif_parse/` holds
-`gamut-exif`'s `golden_bare_le.bin` and `golden_marker_le.bin` (a bare TIFF stream and an
-`Exif\0\0`-prefixed one), and `icc_parse/` holds `gamut-jpeg`'s vendored XYB profile. The rest were
-written by the workspace's encoders over one 5 × 3 image — an odd width, so no row is a multiple of
-a filter stride: `png_decode/` an RGB and an RGBA PNG; `webp_decode/` a lossless `VP8L` RGBA file
-and a lossy `VP8 ` RGB one; `riff_chunks/` a lossless `VP8X` file carrying the Exif golden above
-and an XMP packet as `EXIF` and `XMP ` chunks; `av1_inspect/` `encode_still_lossless_identity`'s
-4:4:4 temporal unit, the one profile the decoder accepts; `xmp_parse/` an `XmpMeta::to_bytes`
-packet with two properties; and `iptc_read_irb/` `IptcWriter::write_irb`'s block for a headline and
-a city.
+The #311 targets' seeds follow the same rule — small, well-formed, and tracked or written by this
+workspace — from one of two sources. Where a crate's own suite already tracks a fixture, the seed
+is a copy of it: `jpeg_decode/` holds `gamut-jpeg`'s `color_baseline.jpg` and
+`color_progressive.jpg` goldens (sequential and progressive scans enter the decoder through
+different code), `exif_parse/` holds `gamut-exif`'s `golden_bare_le.bin` and `golden_marker_le.bin`
+(a bare TIFF stream and an `Exif\0\0`-prefixed one), `icc_parse/` holds `gamut-jpeg`'s vendored
+XYB profile, and `av1_inspect/` holds two of `gamut-av1`'s libaom-encoded decode fixtures from
+`tests/data/av1-decode/` — `q16-40x24-444.obu` (a 40 × 24 4:4:4 lossy still) and `q50-37x23.obu`
+(a 37 × 23 4:2:0 one, committed here as `q50-37x23-420.obu`) — because only a lossy still reaches
+reconstruction. The rest were written by the workspace's encoders over one 5 × 3 image — an odd
+width, so no row is a multiple of a filter stride: `png_decode/` an RGB and an RGBA PNG;
+`webp_decode/` a lossless `VP8L` RGBA file and a lossy `VP8 ` RGB one; `riff_chunks/` a lossless
+`VP8X` file carrying the Exif golden above and an XMP packet as `EXIF` and `XMP ` chunks;
+`av1_inspect/` `encode_still_lossless_identity`'s 4:4:4 temporal unit, which the decoder refuses
+before its tile bodies are read; `xmp_parse/` an `XmpMeta::to_bytes` packet with two properties;
+and `iptc_read_irb/` `IptcWriter::write_irb`'s block for a headline and a city.
 
 `jxl_decode/` has **no seed**: the only JPEG XL encoder here is libjxl through `gamut-jxl-sys`, and
 the target is built without it. It starts cold: the engine synthesised the `FF 0A` signature and a

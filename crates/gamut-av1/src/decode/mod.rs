@@ -278,14 +278,11 @@ impl Av1Decoder {
             )?;
         }
         let (width, height) = (frame.frame_width, frame.frame_height);
-        let planes = decoder.into_planes(width as usize, height as usize, seq.color.subsampling);
-        // Every sample is an 8-bit value: the reconstruction clamps to `(1 << BitDepth) - 1`.
-        let narrow = |p: Vec<u16>| p.into_iter().map(|s| s as u8).collect::<Vec<u8>>();
-        let [y, u, v] = planes;
+        let planes = decoder.into_planes8(width as usize, height as usize, seq.color.subsampling);
         Planar8::from_planes_subsampled(
             Dimensions::new(width, height)?,
             seq.color.subsampling,
-            [narrow(y), narrow(u), narrow(v)],
+            planes,
         )
     }
 
