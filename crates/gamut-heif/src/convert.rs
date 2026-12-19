@@ -514,10 +514,16 @@ pub(crate) fn crop_clap<T: Copy + Default>(
 /// `left = (dim - crop)/2 + off_n/off_d`, evaluated exactly as
 /// `((dim - crop)·off_d + 2·off_n) / (2·off_d)`, or `None` when that is not an integer. `off_n`
 /// is signed (two's-complement bits); `off_d` is a positive denominator.
+///
+/// Evaluated in `i128`: `dim` and `crop` are `u32`s and `off_d` a `u32` the file chooses, so
+/// `(dim - crop)·off_d` spans ±2⁶⁴ and overflows `i64` (#1269). The quotient is at most
+/// `|dim - crop|/2 + |off_n|/off_d < 2³²` in magnitude, so it always fits back into `i64`.
 fn clap_offset(dim: i64, crop: i64, off_n: u32, off_d: u32) -> Option<i64> {
-    let num = (dim - crop) * i64::from(off_d) + 2 * i64::from(off_n as i32);
-    let den = 2 * i64::from(off_d);
-    (num % den == 0).then_some(num / den)
+    let num = i128::from(dim - crop) * i128::from(off_d) + 2 * i128::from(off_n as i32);
+    let den = 2 * i128::from(off_d);
+    (num % den == 0)
+        .then_some(num / den)
+        .and_then(|left| i64::try_from(left).ok())
 }
 
 // ---- overlay compositing ---------------------------------------------------------------------
@@ -1056,6 +1062,24 @@ mod tests {
         assert_eq!(crop(clap((2, 1), (5, 1), (0, 1), (1, 2))), outside);
         // The whole image is a window inside it.
         assert!(crop_clap(&src, 4, 4, &clap((4, 1), (4, 1), (0, 1), (0, 1)), ORIGIN).is_ok());
+    }
+
+    #[test]
+    fn clap_offset_holds_a_window_and_denominator_near_u32_max() {
+        // `(w - crop)·off_d` here is −4294967290 · 4294967295 ≈ −1.8·10¹⁹, past `i64::MIN`: every
+        // field is a `u32` the file chooses, and before #1269 this overflowed `clap_offset`'s
+        // `i64` (a debug-build panic; a wrapped offset in release). Exactly, the window starts
+        // 2147483645 pixels left of (above) the image.
+        let src = numbered(4, 4);
+        let (wide, far) = (u32::MAX - 1, u32::MAX);
+        let outside = Some("HEIF: clap crop window lies outside the image");
+        let crop = |c| refusal(crop_clap(&src, 4, 4, &c, ORIGIN)).1;
+        assert_eq!(crop(clap((wide, 1), (2, 1), (0, far), (0, 1))), outside);
+        assert_eq!(crop(clap((2, 1), (wide, 1), (0, 1), (0, far))), outside);
+        assert_eq!(
+            clap_offset(4, i64::from(wide), 0, far),
+            Some(-2_147_483_645)
+        );
     }
 
     #[test]
