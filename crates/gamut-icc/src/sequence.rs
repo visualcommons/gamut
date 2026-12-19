@@ -5,6 +5,7 @@
 //! elements per entry (walked with [`crate::mluc::mluc_len`]), while `psid` and `rcs2` index their
 //! variable-length sub-structures through explicit offset tables relative to the element start.
 
+use crate::budget::{Allowance, DecodeBudget};
 use crate::bytes::{ByteReader, pad_to_4, push_s15fixed16, push_xyz_number};
 use crate::error::{IccError, Result};
 use crate::header::ProfileId;
@@ -53,8 +54,12 @@ pub struct ProfileSequenceDesc {
     pub entries: Vec<ProfileDescription>,
 }
 
-/// Decodes a `profileSequenceDescType` element.
-pub(crate) fn decode_profile_sequence_desc(element: &[u8]) -> Result<ProfileSequenceDesc> {
+/// Decodes a `profileSequenceDescType` element. Its descriptions follow one another, so the element
+/// names nothing twice; `budget` reaches the `mluc` records inside them.
+pub(crate) fn decode_profile_sequence_desc(
+    element: &[u8],
+    budget: &mut DecodeBudget,
+) -> Result<ProfileSequenceDesc> {
     let mut r = ByteReader::at(element, 8)?;
     let count = r.u32()? as usize;
     let mut entries = Vec::new();
@@ -63,8 +68,8 @@ pub(crate) fn decode_profile_sequence_desc(element: &[u8]) -> Result<ProfileSequ
         let device_model = r.signature()?;
         let attributes = r.u64()?;
         let technology = r.signature()?;
-        let manufacturer_desc = decode_next_description(element, &mut r)?;
-        let model_desc = decode_next_description(element, &mut r)?;
+        let manufacturer_desc = decode_next_description(element, &mut r, budget)?;
+        let model_desc = decode_next_description(element, &mut r, budget)?;
         entries.push(ProfileDescription {
             device_manufacturer,
             device_model,
@@ -79,7 +84,11 @@ pub(crate) fn decode_profile_sequence_desc(element: &[u8]) -> Result<ProfileSequ
 
 /// Decodes the embedded description at the reader's current position and advances past it, including
 /// the 4-byte alignment padding writers place between descriptions.
-fn decode_next_description(element: &[u8], r: &mut ByteReader) -> Result<EmbeddedDescription> {
+fn decode_next_description(
+    element: &[u8],
+    r: &mut ByteReader,
+    budget: &mut DecodeBudget,
+) -> Result<EmbeddedDescription> {
     let rest = element
         .get(r.pos()..)
         .ok_or(IccError::Malformed("icc: pseq truncated"))?;
@@ -87,7 +96,7 @@ fn decode_next_description(element: &[u8], r: &mut ByteReader) -> Result<Embedde
     let slice = rest
         .get(..len)
         .ok_or(IccError::Malformed("icc: pseq description out of bounds"))?;
-    let desc = decode_embedded_description(slice)?;
+    let desc = decode_embedded_description(slice, budget)?;
     // Descriptions are padded to a 4-byte boundary; advance past the padding, but never beyond the
     // element (a writer may leave the final description unpadded).
     r.skip(len.next_multiple_of(4).min(rest.len()))?;
@@ -97,9 +106,12 @@ fn decode_next_description(element: &[u8], r: &mut ByteReader) -> Result<Embedde
 /// Decodes an embedded description in either the v4 `multiLocalizedUnicodeType` or the v2
 /// `textDescriptionType` form (both appear in `pseq`/`psid` depending on the source profile version;
 /// trailing bytes beyond the description are ignored).
-fn decode_embedded_description(bytes: &[u8]) -> Result<EmbeddedDescription> {
+fn decode_embedded_description(
+    bytes: &[u8],
+    budget: &mut DecodeBudget,
+) -> Result<EmbeddedDescription> {
     match &first_four(bytes)? {
-        b"mluc" => Ok(EmbeddedDescription::Mluc(decode_mluc(bytes)?)),
+        b"mluc" => Ok(EmbeddedDescription::Mluc(decode_mluc(bytes, budget)?)),
         b"desc" => Ok(EmbeddedDescription::TextDescription(
             decode_text_description(bytes)?,
         )),
@@ -182,9 +194,12 @@ pub struct ProfileSequenceIdentifier {
 /// The 16-byte profile-ID prefix of each profile-identifier structure.
 const PROFILE_ID_LEN: usize = 16;
 
-/// Decodes a `profileSequenceIdentifierType` element.
+/// Decodes a `profileSequenceIdentifierType` element. Positions naming more structure bytes than
+/// the element holds — one structure named by many positions (§10.20.1) — charge the excess to
+/// `budget`.
 pub(crate) fn decode_profile_sequence_identifier(
     element: &[u8],
+    budget: &mut DecodeBudget,
 ) -> Result<ProfileSequenceIdentifier> {
     let mut r = ByteReader::at(element, 8)?;
     let count = r.u32()? as usize;
@@ -205,6 +220,7 @@ pub(crate) fn decode_profile_sequence_identifier(
         positions.push((offset, size));
     }
     let mut entries = Vec::with_capacity(count);
+    let mut allowance = Allowance::of(element);
     for (offset, size) in positions {
         if size < PROFILE_ID_LEN {
             return Err(IccError::Malformed(
@@ -217,9 +233,10 @@ pub(crate) fn decode_profile_sequence_identifier(
         let structure = element
             .get(offset..end)
             .ok_or(IccError::Malformed("icc: psid structure out of bounds"))?;
+        allowance.take(size, budget)?;
         let mut id = [0u8; PROFILE_ID_LEN];
         id.copy_from_slice(&structure[..PROFILE_ID_LEN]);
-        let description = decode_embedded_description(&structure[PROFILE_ID_LEN..])?;
+        let description = decode_embedded_description(&structure[PROFILE_ID_LEN..], budget)?;
         entries.push(ProfileIdentifier {
             profile_id: ProfileId(id),
             description,
@@ -293,8 +310,12 @@ pub struct ResponseCurveSet16 {
     pub curves: Vec<ResponseCurve>,
 }
 
-/// Decodes a `responseCurveSet16Type` element.
-pub(crate) fn decode_response_curve_set16(element: &[u8]) -> Result<ResponseCurveSet16> {
+/// Decodes a `responseCurveSet16Type` element. Offsets naming more curve bytes than the element
+/// holds — one curve structure named by several measurement types — charge the excess to `budget`.
+pub(crate) fn decode_response_curve_set16(
+    element: &[u8],
+    budget: &mut DecodeBudget,
+) -> Result<ResponseCurveSet16> {
     let mut r = ByteReader::at(element, 8)?;
     let channels = r.u16()?;
     let measurement_count = r.u16()? as usize;
@@ -311,14 +332,28 @@ pub(crate) fn decode_response_curve_set16(element: &[u8]) -> Result<ResponseCurv
         offsets.push(r.u32()? as usize);
     }
     let mut curves = Vec::with_capacity(measurement_count);
+    let mut allowance = Allowance::of(element);
     for offset in offsets {
-        curves.push(decode_response_curve(element, offset, n)?);
+        curves.push(decode_response_curve(
+            element,
+            offset,
+            n,
+            &mut allowance,
+            budget,
+        )?);
     }
     Ok(ResponseCurveSet16 { channels, curves })
 }
 
-/// Decodes one response curve structure at `offset` for `n` channels.
-fn decode_response_curve(element: &[u8], offset: usize, n: usize) -> Result<ResponseCurve> {
+/// Decodes one response curve structure at `offset` for `n` channels, taking each part it reads
+/// from the set's `allowance` before reserving for it.
+fn decode_response_curve(
+    element: &[u8],
+    offset: usize,
+    n: usize,
+    allowance: &mut Allowance,
+    budget: &mut DecodeBudget,
+) -> Result<ResponseCurve> {
     let mut r = ByteReader::at(element, offset)?;
     let measurement_unit = r.signature()?;
     // Each channel carries a uInt32 response count and an XYZNumber (4 + 12 bytes); bound them
@@ -329,6 +364,8 @@ fn decode_response_curve(element: &[u8], offset: usize, n: usize) -> Result<Resp
             "icc: rcs2 channel data exceeds element",
         ));
     }
+    // The measurement unit and the channel data, both read before any response array.
+    allowance.take(4 + n * 16, budget)?;
     let mut counts = Vec::with_capacity(n);
     for _ in 0..n {
         counts.push(r.u32()? as usize);
@@ -348,6 +385,8 @@ fn decode_response_curve(element: &[u8], offset: usize, n: usize) -> Result<Resp
                 "icc: rcs2 response array exceeds element",
             ));
         }
+        // The product was checked just above.
+        allowance.take(count * 8, budget)?;
         let mut array = Vec::with_capacity(count);
         for _ in 0..count {
             let device_code = r.u16()?;
@@ -429,7 +468,69 @@ fn encode_response_curve(curve: &ResponseCurve, out: &mut Vec<u8>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::budget::OVER_BUDGET;
     use crate::mluc::MlucRecord;
+
+    /// [`super::decode_profile_sequence_desc`] under an unbounded budget.
+    fn decode_profile_sequence_desc(element: &[u8]) -> Result<ProfileSequenceDesc> {
+        super::decode_profile_sequence_desc(element, &mut DecodeBudget::new(u64::MAX))
+    }
+
+    /// [`super::decode_profile_sequence_identifier`] under an unbounded budget.
+    fn decode_profile_sequence_identifier(element: &[u8]) -> Result<ProfileSequenceIdentifier> {
+        super::decode_profile_sequence_identifier(element, &mut DecodeBudget::new(u64::MAX))
+    }
+
+    /// [`super::decode_response_curve_set16`] under an unbounded budget.
+    fn decode_response_curve_set16(element: &[u8]) -> Result<ResponseCurveSet16> {
+        super::decode_response_curve_set16(element, &mut DecodeBudget::new(u64::MAX))
+    }
+
+    /// Positions naming one structure past the element's own length charge the excess: 3
+    /// positions of a 48-byte structure (a profile ID and a 32-byte `mluc`) in an 84-byte element
+    /// name 144 bytes, 60 past it.
+    #[test]
+    fn psid_positions_naming_one_structure_are_charged_past_the_element() {
+        let mut e = b"psid\x00\x00\x00\x00".to_vec();
+        e.extend_from_slice(&3u32.to_be_bytes());
+        for _ in 0..3 {
+            e.extend_from_slice(&36u32.to_be_bytes()); // offset: after the positions table
+            e.extend_from_slice(&48u32.to_be_bytes()); // size
+        }
+        e.extend_from_slice(&[7; PROFILE_ID_LEN]);
+        encode_mluc(&en_us("ab"), &mut e);
+        assert_eq!(e.len(), 84);
+        let psid = super::decode_profile_sequence_identifier(&e, &mut DecodeBudget::new(60))
+            .expect("exactly fits");
+        assert_eq!(psid.entries.len(), 3);
+        let err = super::decode_profile_sequence_identifier(&e, &mut DecodeBudget::new(59))
+            .expect_err("one byte over");
+        assert_eq!(err.message(), OVER_BUDGET);
+    }
+
+    /// Measurement types naming one curve past the element's own length charge the excess, its
+    /// channel data and its response arrays alike: 3 offsets naming one 36-byte one-channel,
+    /// two-response curve in a 60-byte element name 108 bytes, 48 past it.
+    #[test]
+    fn rcs2_offsets_naming_one_curve_are_charged_past_the_element() {
+        let mut e = b"rcs2\x00\x00\x00\x00".to_vec();
+        e.extend_from_slice(&1u16.to_be_bytes()); // channels
+        e.extend_from_slice(&3u16.to_be_bytes()); // measurement types
+        for _ in 0..3 {
+            e.extend_from_slice(&24u32.to_be_bytes()); // offset: after the offset table
+        }
+        e.extend_from_slice(b"StaA");
+        e.extend_from_slice(&2u32.to_be_bytes()); // response count
+        e.extend_from_slice(&[0; 12]); // PCS XYZ
+        e.extend_from_slice(&[0; 16]); // two response16Numbers
+        assert_eq!(e.len(), 60);
+        let rcs = super::decode_response_curve_set16(&e, &mut DecodeBudget::new(48))
+            .expect("exactly fits");
+        assert_eq!(rcs.curves.len(), 3);
+        let err = super::decode_response_curve_set16(&e, &mut DecodeBudget::new(47))
+            .expect_err("one byte over");
+        assert_eq!(err.message(), OVER_BUDGET);
+    }
 
     fn en_us(text: &str) -> Mluc {
         Mluc {

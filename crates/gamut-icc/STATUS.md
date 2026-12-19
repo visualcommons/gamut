@@ -307,14 +307,28 @@ YCbCr or XYZ data colour space, and every other tag-content rule of §10.
 - **Applying transforms** (a CMM): gamut-icc parses and serializes profiles; evaluating a profile's
   device↔PCS conversion is out of scope. Curve/`XYZ`/matrix values expose `to_f64`/`eval` accessors
   as the seam.
-- **Shared element data decodes once per name** (#1318): ICC lets several tag-table rows name one
-  element (§7.3.1), several `mluc` records one string (§10.15) and several `psid` positions one
-  structure (§10.20.1), and nothing stops `dict` or `rcs2` records naming one item. The parser
-  decodes each name into its own copy, so the decoded model can grow with the square of the
-  profile's length: a 980 140-byte profile decoded 20 GB.
-  Every other allocation is bounded by the element it decodes (the #1276 audit, the gamut-icc row
-  of [`docs/security-audit.md`](../../docs/security-audit.md)). Sharing the decoded data is a
-  breaking change to the public model, planned in #1318.
+- **Shared element data decodes once per name, under a budget** (#1276; lifting it is #1318): ICC
+  lets several tag-table rows name one element (§7.3.1), several `mluc` records one string
+  (§10.15) and several `psid` positions one structure (§10.20.1), and nothing stops `dict` or
+  `rcs2` records naming one item. The parser decodes each name into its own copy, so unbounded the
+  decoded model grew with the square of the profile's length: a 980 140-byte profile decoded
+  20 GB. Each parse now holds a decode budget (`src/budget.rs`): the tag table and each record
+  table may name their own length for free, and only what they name past it is charged, before it
+  is decoded, against a budget of 32 times the profile's length by default
+  (`IccReader::with_max_shared_bytes` sets another). A profile in which nothing is named twice is
+  never charged. The default is derived from the largest family of tags that may name one
+  element, the 18 transform tags (`A2B0`–`A2B2`, `B2A0`–`B2A2`, `D2B0`–`D2B3`, `B2D0`–`B2D3`,
+  `gamt`, `pre0`–`pre2`), which repeat it under 17 times the profile's length.
+  **What it stops accepting**: a conformant profile that shares heavily — more than 32 times its
+  length in repeated names, such as thousands of tag rows or `mluc` records naming one element or
+  string — which `IccProfile::parse` now refuses with `"icc: shared element data exceeds the
+  decode budget"`, located at the tag whose element passed it. `IccReader::with_max_shared_bytes(u64::MAX)`
+  restores the old behaviour. `pseq` lays its descriptions out in sequence, and an `mAB `/`mBA `
+  names at most five stages, so neither is charged. Every other allocation is bounded by the
+  element it decodes (the #1276 audit, the gamut-icc row of
+  [`docs/security-audit.md`](../../docs/security-audit.md)). Sharing the decoded data, so that a
+  repeat costs nothing and the budget can be lifted, is a breaking change to the public model,
+  planned in #1318.
 - **`dictType` "present but not for display" marker** (§10.9): a display name/value with a nonzero
   offset and zero size decodes as absent, so that marker does not round-trip distinctly (the
   empty-vs-absent distinction for *value strings* **is** preserved). Documented in `src/dict.rs`.

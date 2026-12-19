@@ -1,6 +1,7 @@
 //! Language-tagged text elements: `multiLocalizedUnicodeType` (v4) and the legacy
 //! `textDescriptionType` (v2) (ICC.1:2022 §10.15; ICC.1:2001-04 §6.5.17).
 
+use crate::budget::{Allowance, DecodeBudget};
 use crate::bytes::ByteReader;
 use crate::error::{IccError, Result};
 
@@ -61,8 +62,9 @@ pub struct TextDescription {
     pub macintosh: Vec<u8>,
 }
 
-/// Decodes a `multiLocalizedUnicodeType` element.
-pub(crate) fn decode_mluc(element: &[u8]) -> Result<Mluc> {
+/// Decodes a `multiLocalizedUnicodeType` element. Records naming more string bytes than the
+/// element holds — one string named by many records (§10.15) — charge the excess to `budget`.
+pub(crate) fn decode_mluc(element: &[u8], budget: &mut DecodeBudget) -> Result<Mluc> {
     let mut r = ByteReader::at(element, 8)?;
     let count = r.u32()? as usize;
     let record_size = r.u32()? as usize;
@@ -93,6 +95,7 @@ pub(crate) fn decode_mluc(element: &[u8]) -> Result<Mluc> {
 
     // Pass 2: resolve each string from its offset (relative to the element start).
     let mut records = Vec::with_capacity(count);
+    let mut allowance = Allowance::of(element);
     for (language, country, length, offset) in metas {
         let end = offset
             .checked_add(length)
@@ -100,6 +103,7 @@ pub(crate) fn decode_mluc(element: &[u8]) -> Result<Mluc> {
         let bytes = element
             .get(offset..end)
             .ok_or(IccError::Malformed("icc: mluc string out of bounds"))?;
+        allowance.take(length, budget)?;
         records.push(MlucRecord {
             language,
             country,
@@ -299,9 +303,43 @@ fn decode_utf16be(bytes: &[u8]) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::budget::OVER_BUDGET;
+
+    /// [`super::decode_mluc`] under an unbounded budget, for the tests about the element itself.
+    fn decode_mluc(element: &[u8]) -> Result<Mluc> {
+        super::decode_mluc(element, &mut DecodeBudget::new(u64::MAX))
+    }
 
     fn utf16be(s: &str) -> Vec<u8> {
         s.encode_utf16().flat_map(u16::to_be_bytes).collect()
+    }
+
+    /// An `mluc` of `count` 12-byte records all naming one `string_len`-byte string.
+    fn mluc_naming_one_string(count: usize, string_len: usize) -> Vec<u8> {
+        let mut e = b"mluc\x00\x00\x00\x00".to_vec();
+        e.extend_from_slice(&(count as u32).to_be_bytes());
+        e.extend_from_slice(&12u32.to_be_bytes());
+        let storage = 16 + count * 12;
+        for _ in 0..count {
+            e.extend_from_slice(b"enUS");
+            e.extend_from_slice(&(string_len as u32).to_be_bytes());
+            e.extend_from_slice(&(storage as u32).to_be_bytes());
+        }
+        e.extend_from_slice(&utf16be(&"a".repeat(string_len / 2)));
+        e
+    }
+
+    /// Records naming one string past the element's own length charge the excess: exactly the
+    /// excess fits, one byte less refuses. 3 records of a 40-byte string in a 92-byte element name
+    /// 120 bytes, 28 past it.
+    #[test]
+    fn mluc_records_naming_one_string_are_charged_past_the_element() {
+        let e = mluc_naming_one_string(3, 40);
+        assert_eq!(e.len(), 92);
+        let mluc = super::decode_mluc(&e, &mut DecodeBudget::new(28)).expect("exactly fits");
+        assert_eq!(mluc.records.len(), 3);
+        let err = super::decode_mluc(&e, &mut DecodeBudget::new(27)).expect_err("one byte over");
+        assert_eq!(err.message(), OVER_BUDGET);
     }
 
     #[test]

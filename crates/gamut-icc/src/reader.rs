@@ -1,5 +1,6 @@
 //! The ICC profile reader.
 
+use crate::budget::DecodeBudget;
 use crate::error::Result;
 use crate::profile::IccProfile;
 
@@ -9,9 +10,26 @@ use crate::profile::IccProfile;
 /// [`with_strict`](IccReader::with_strict) to additionally reject non-conformant inputs that the lenient
 /// default tolerates (nonzero reserved header bytes; tags whose data overlaps the header or tag
 /// table).
+///
+/// # Shared element data
+///
+/// ICC lets one piece of element data be named more than once — several tag-table rows naming one
+/// element (ICC.1:2022 §7.3.1), several `mluc` records one string (§10.15), several `psid`
+/// positions one structure (§10.20.1), several `dict` or `rcs2` records one item — and the decoded
+/// model holds one copy per name. A parse therefore holds a budget of bytes it may decode more than
+/// once: each tag table or record table may name its own length for free, and only what it names
+/// beyond that is charged, before it is decoded. A profile in which nothing is named twice is
+/// never charged, whatever its size. The default budget is 32 times the profile's length; what it
+/// stops accepting is a profile whose sharing repeats more than that, which no profile whose
+/// largest group of tags naming one element is the 18 transform tags reaches through its tags
+/// alone. Past the budget the parse fails with [`IccError::MalformedAt`](crate::IccError::MalformedAt)
+/// located at the element whose name passed it. Set your own with
+/// [`with_max_shared_bytes`](IccReader::with_max_shared_bytes).
 #[derive(Debug, Clone, Default)]
 pub struct IccReader {
     strict: bool,
+    /// The decode budget in bytes; `None` is 32 times the profile's length.
+    max_shared_bytes: Option<u64>,
 }
 
 impl IccReader {
@@ -28,13 +46,26 @@ impl IccReader {
         self
     }
 
+    /// Sets how many bytes the parse may decode more than once (see
+    /// [Shared element data](IccReader#shared-element-data)), replacing the default of 32 times
+    /// the profile's length. `0` refuses every repeat; `u64::MAX` lifts the bound.
+    #[must_use]
+    pub fn with_max_shared_bytes(mut self, bytes: u64) -> Self {
+        self.max_shared_bytes = Some(bytes);
+        self
+    }
+
     /// Parses an ICC profile from its bytes.
     ///
     /// # Errors
     ///
     /// Returns [`IccError::MalformedAt`](crate::IccError::MalformedAt) if the profile is malformed,
-    /// or — in strict mode — non-conformant, located as [`IccProfile::parse`] documents.
+    /// or — in strict mode — non-conformant, located as [`IccProfile::parse`] documents, or if it
+    /// names shared element data past the reader's decode budget.
     pub fn parse(&self, bytes: &[u8]) -> Result<IccProfile> {
-        IccProfile::parse_with(bytes, self.strict)
+        let budget = self
+            .max_shared_bytes
+            .map_or_else(|| DecodeBudget::for_input(bytes.len()), DecodeBudget::new);
+        IccProfile::parse_with(bytes, self.strict, budget)
     }
 }
