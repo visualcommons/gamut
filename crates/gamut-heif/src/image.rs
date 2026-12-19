@@ -441,7 +441,7 @@ impl<'a> HeifItem<'a> {
     /// for monochrome).
     #[must_use]
     pub fn bits_per_channel(&self) -> Option<&'a [u8]> {
-        self.inner.properties.iter().find_map(|p| match &p.kind {
+        self.inner.properties.iter().find_map(|p| match &*p.kind {
             PropertyKind::PixelInformation { bits_per_channel } => {
                 Some(bits_per_channel.as_slice())
             }
@@ -454,7 +454,7 @@ impl<'a> HeifItem<'a> {
     /// de-matrix with, and [`icc_profile`](Self::icc_profile) the profile regardless of order.
     #[must_use]
     pub fn colour(&self) -> Option<&'a ColourInformation> {
-        self.inner.properties.iter().find_map(|p| match &p.kind {
+        self.inner.properties.iter().find_map(|p| match &*p.kind {
             PropertyKind::Colour(info) => Some(info),
             _ => None,
         })
@@ -470,7 +470,7 @@ impl<'a> HeifItem<'a> {
     pub fn presentation_colour(&self) -> Option<&'a ColourInformation> {
         let mut first = None;
         for property in &self.inner.properties {
-            if let PropertyKind::Colour(info) = &property.kind {
+            if let PropertyKind::Colour(info) = &*property.kind {
                 if matches!(info, ColourInformation::Nclx(_)) {
                     return Some(info);
                 }
@@ -484,7 +484,7 @@ impl<'a> HeifItem<'a> {
     /// `prof`), if any — the bytes `gamut-icc` parses, whatever order it shares with an `nclx`.
     #[must_use]
     pub fn icc_profile(&self) -> Option<&'a [u8]> {
-        self.inner.properties.iter().find_map(|p| match &p.kind {
+        self.inner.properties.iter().find_map(|p| match &*p.kind {
             PropertyKind::Colour(
                 ColourInformation::RestrictedIcc(profile)
                 | ColourInformation::UnrestrictedIcc(profile),
@@ -517,7 +517,7 @@ impl<'a> HeifItem<'a> {
     /// opaque. `None` if the item has no codec configuration. The codec binding types it.
     #[must_use]
     pub fn codec_configuration(&self) -> Option<(&'a [u8; 4], &'a [u8])> {
-        self.inner.properties.iter().find_map(|p| match &p.kind {
+        self.inner.properties.iter().find_map(|p| match &*p.kind {
             PropertyKind::CodecConfiguration { kind, data } => Some((kind, data.as_slice())),
             _ => None,
         })
@@ -531,7 +531,7 @@ impl<'a> HeifItem<'a> {
         self.inner
             .properties
             .iter()
-            .filter_map(|p| match p.kind {
+            .filter_map(|p| match *p.kind {
                 PropertyKind::CleanAperture(clap) => {
                     Some(TransformativeProperty::CleanAperture(clap))
                 }
@@ -574,7 +574,7 @@ impl<'a> HeifItem<'a> {
         self.inner
             .properties
             .iter()
-            .any(|p| p.essential && matches!(p.kind, PropertyKind::Other { .. }))
+            .any(|p| p.essential && matches!(*p.kind, PropertyKind::Other { .. }))
     }
 
     /// The target ids of the item's `dimg` reference (its derivation sources), in order; empty
@@ -587,7 +587,7 @@ impl<'a> HeifItem<'a> {
     /// The `auxC` auxiliary-type URN, if the item carries one.
     #[must_use]
     pub fn auxiliary_type(&self) -> Option<&'a str> {
-        self.inner.properties.iter().find_map(|p| match &p.kind {
+        self.inner.properties.iter().find_map(|p| match &*p.kind {
             PropertyKind::AuxiliaryType { aux_type, .. } => Some(aux_type.as_str()),
             _ => None,
         })
