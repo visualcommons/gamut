@@ -66,7 +66,7 @@ pub struct Bt2390 {
     /// `maxLum`.
     max_lum: f64,
     /// `KS`, present only when `maxLum < 1`: a target at least as bright as the source has no
-    /// knee, and the spline's `T = (E1 − KS) / (1 − KS)` would divide by zero at `KS = 1`.
+    /// knee, and the spline's `T = (E1 − KS) / (1 − KS)` would be `0 / 0` at `KS = 1`.
     knee: Option<f64>,
 }
 
@@ -232,14 +232,18 @@ impl Bt2390 {
             .with_mode(mode))
     }
 
-    /// Step 4's Hermite spline `P[E]` from `(KS, KS)` with slope 1 to `(1, maxLum)` with slope 0.
-    fn hermite(&self, e: f64, ks: f64) -> f64 {
-        let t = (e - ks) / (1.0 - ks);
-        let t2 = t * t;
-        let t3 = t2 * t;
-        (2.0 * t3 - 3.0 * t2 + 1.0) * ks
-            + (t3 - 2.0 * t2 + t) * (1.0 - ks)
-            + (-2.0 * t3 + 3.0 * t2) * self.max_lum
+    /// Step 3's `E2`: `E` below the knee, then Step 4's Hermite spline `P[E]` from `(KS, KS)`
+    /// with slope 1 to `(1, maxLum)` with slope 0.
+    ///
+    /// With `KS = 1.5·maxLum − 0.5` fixed by Step 2, the printed polynomial collapses to
+    /// `P[E] = E + ½·(1 − maxLum)·T²·(T − 3)`: the identity plus a correction that vanishes with
+    /// slope 0 at `T = 0`. So `T` floored at `0` gives `E` below the knee and `P[E]` from it on —
+    /// Step 3's two branches as one expression, with no comparison at their continuous join.
+    /// `references/tonemap/README.md` has the expansion; `bt2390_tracks_f64_oracle` holds it to
+    /// the printed polynomial.
+    fn spline(&self, e: f64, ks: f64) -> f64 {
+        let t = (e - ks).max(0.0) / (1.0 - ks);
+        e + 0.5 * (1.0 - self.max_lum) * t * t * (t - 3.0)
     }
 }
 
@@ -247,12 +251,9 @@ impl ToneCurve for Bt2390 {
     fn map(&self, x: f32) -> f32 {
         // Step 1, with `E1` held to the domain the Report defines it on.
         let e1 = ((pq_oetf(f64::from(x)) - self.pq_black) / self.range).clamp(0.0, 1.0);
-        // Step 3's knee. `P[E] − E = (1 − maxLum)·T²·(T − 3)/2 ≤ 0` on the spline's interval, and
-        // `P[KS] = KS`, so taking the smaller of `E1` and `P[max(E1, KS)]` is `E1` below the knee
-        // and `P[E1]` from it on — one expression with no branch at the continuous join. The
-        // clamp at 0 is the domain choice the type docs record.
+        // Step 3's knee; the clamp at 0 is the domain choice the type docs record.
         let e2 = match self.knee {
-            Some(ks) => e1.min(self.hermite(e1.max(ks), ks)).max(0.0),
+            Some(ks) => self.spline(e1, ks).max(0.0),
             None => e1,
         };
         // Step 3's black lift, then Step 5's denormalization and the EOTF back to cd/m².

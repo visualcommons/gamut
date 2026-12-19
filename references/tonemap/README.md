@@ -359,10 +359,14 @@ literal Steps, each where the Annex states no value:
 - `E2` is clamped at `0` from below. For `maxLum < 1/3`, `KS < 0` and the spline dips below zero
   at `E1 = 0` (`P[0] ≈ −0.0024` for `LW = 10 000`, `Lmax = 10`); Step 3 states the lift only over
   `0 ≤ E2 ≤ 1`, and the EOTF of the resulting negative PQ value is undefined (NaN in `powf`).
-- The Step-3 branch is evaluated as `min(E1, P[max(E1, KS)])`. Expanding Step 4 with
-  `KS = 1.5·maxLum − 0.5` gives `P[E] − E = ½(1 − maxLum)·T²·(T − 3) ≤ 0` on `T ∈ [0, 1]`, and
-  `P[KS] = KS`, so this is the printed piecewise function exactly, without a comparison at the
-  join.
+- Steps 3–4 are evaluated as `E2 = E1 + ½(1 − maxLum)·T²·(T − 3)` with `T` floored at `0`.
+  Expanding Step 4 with `KS = 1.5·maxLum − 0.5` (so `1 − KS = 1.5(1 − maxLum)`), the `T³`
+  coefficient is `2KS + (1 − KS) − 2·maxLum = ½(1 − maxLum)`, the `T²` coefficient
+  `−3KS − 2(1 − KS) + 3·maxLum = −1.5(1 − maxLum)`, and the rest is `KS + T(1 − KS) = E`:
+  `P[E] = E + ½(1 − maxLum)·T²·(T − 3)`, which is `≤ E` on `T ∈ [0, 1]`. The correction and its
+  slope vanish at `T = 0`, so flooring `T` there gives `E1` below the knee and `P[E1]` from it on
+  — the printed piecewise function, without a comparison at the join (the crate's `f64` oracle
+  test evaluates the printed polynomial and the branch literally).
 
 **Monotonicity is conditional.** The knee is monotone for every `maxLum < 1`: in `E1` the
 segment runs from `(KS, KS)` to `(1, maxLum)`, a secant slope of `(maxLum − KS)/(1 − KS) = 1/3`,
