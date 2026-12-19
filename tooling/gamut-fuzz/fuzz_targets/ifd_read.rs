@@ -72,30 +72,44 @@
 #![no_main]
 
 use gamut_ifd::{
-    AuditedFile, Ifd, IfdReader, StandardAuditSpec, TiffFile, Variant, audit, c2pa_summary, read,
+    AuditedFile, IfdReader, RawIfd, StandardAuditSpec, Variant, audit, c2pa_summary, read,
     read_audited,
 };
 use libfuzzer_sys::fuzz_target;
 
-/// The bytes `file`'s directories and out-of-line values occupy, counting each directory's
-/// fields: what the reader charged to produce it, less the entries a later duplicate shadowed.
-fn copied(file: &TiffFile) -> u64 {
-    file.ifds
-        .iter()
-        .map(|ifd| ifd_copied(file.variant, ifd))
-        .sum()
+/// The bytes a successful `read(data)` copied: the [`raw_copied`] of every directory of its main
+/// chain, which a fresh reader walks again without error because `read` already did. Measured off
+/// the records rather than the returned `TiffFile`, whose `ASCII` values can each count one byte
+/// more than they occupy on disk.
+fn copied(data: &[u8]) -> u64 {
+    IfdReader::open(data).map_or(0, |mut reader| {
+        let variant = reader.variant();
+        reader
+            .ifds()
+            .map_while(Result::ok)
+            .map(|raw| raw_copied(variant, &raw))
+            .sum()
+    })
 }
 
-/// The bytes one decoded directory's body and out-of-line values occupy, as [`copied`] counts
-/// them.
-fn ifd_copied(v: Variant, ifd: &Ifd) -> u64 {
+/// The bytes a strict decode of `raw` charges, read off its records rather than the decoded
+/// values: its body, and every out-of-line value at its on-disk length (`count × type size`). A
+/// decoded value's `byte_len` is not that length — an `ASCII` value without its terminating NUL
+/// gains one — and the decode copies shadowed entries too.
+fn raw_copied(v: Variant, raw: &RawIfd) -> u64 {
     let inline = v.inline_threshold() as u64;
     let body = (v.count_size() + v.offset_size()) as u64
-        + ifd.fields().len() as u64 * v.entry_size() as u64;
-    let values: u64 = ifd
-        .fields()
+        + raw.entries.len() as u64 * v.entry_size() as u64;
+    let values: u64 = raw
+        .entries
         .iter()
-        .filter_map(|field| field.value.byte_len())
+        .filter_map(|entry| {
+            Some(
+                entry
+                    .count
+                    .saturating_mul(entry.field_type()?.size() as u64),
+            )
+        })
         .filter(|&len| len > inline)
         .sum();
     body + values
@@ -127,9 +141,9 @@ fuzz_target!(|data: &[u8]| {
     // offsets the flat chain never visits, so it is a separate reach rather than a stronger
     // version of the flat one; neither result is compared against anything, because the only
     // available comparand is the same function under another name (see the module docs).
-    if let Ok(file) = read(data) {
+    if read(data).is_ok() {
         assert!(
-            copied(&file) <= data.len() as u64,
+            copied(data) <= data.len() as u64,
             "the read copied more than the input holds"
         );
     }
@@ -146,8 +160,8 @@ fuzz_target!(|data: &[u8]| {
         let mut redecoded = 0u64;
         for raw in &raws {
             let _ = reader.decode_ifd_lenient(raw);
-            if let Ok(ifd) = reader.decode_ifd(raw) {
-                redecoded += ifd_copied(variant, &ifd);
+            if reader.decode_ifd(raw).is_ok() {
+                redecoded += raw_copied(variant, raw);
             }
         }
         assert!(
