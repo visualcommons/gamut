@@ -185,7 +185,9 @@ the catalogue and vendor enums are `#[non_exhaustive]`):
   #982; all three Olympus dialects and the `Equipment`/`CameraSettings`/… subdirectories, staked
   in `references/exif/olympus/`), and Panasonic's into a `PanasonicMakerNote` view
   (`MakerNote::panasonic`, issue #983; Leica's Panasonic-format D-Lux 7 note included, staked in
-  `references/exif/panasonic/`);
+  `references/exif/panasonic/`),
+  and Samsung's into a `SamsungMakerNote` view (`MakerNote::samsung`, issue #985; genuine Samsung
+  bodies' notes and their preview IFD, staked in `references/exif/samsung/`);
   every other
   vendor's are not yet — that is the rest of the per-vendor
   work of issue #418. Since issue #263 a parsed model records the
