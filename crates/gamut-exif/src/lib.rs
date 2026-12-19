@@ -121,7 +121,9 @@ pub use maker_note::pentax::PentaxMakerNote;
 pub use maker_note::samsung::{SamsungMakerNote, SamsungPictureWizard};
 pub use maker_note::sigma::SigmaMakerNote;
 pub use maker_note::sony::SonyMakerNote;
-pub use maker_note::{MakerNote, MakerNoteDialect, MakerNoteLayout, MakerNoteVendor, OffsetBase};
+pub use maker_note::{
+    AdobeMakerNote, MakerNote, MakerNoteDialect, MakerNoteLayout, MakerNoteVendor, OffsetBase,
+};
 pub use reader::{ExifReader, ReadOutcome};
 pub use report::{DropReason, Dropped, DroppedEntry, DroppedRegion, EntryDropReason, ReadReport};
 pub use tag::{ExifTag, IfdKind, TagCount};

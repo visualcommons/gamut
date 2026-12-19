@@ -117,8 +117,14 @@ Samsung's own note is staked in [`samsung/`](samsung/README.md) (issue #985).
 [`minolta/`](minolta/README.md) (issue #988) stakes Minolta's and Konica Minolta's.
 
 Other vendors that exiv2 does not cover (Kodak and the rest) have no dialect yet. Each one is
-staked here by its vendor's sub-issue of #418 before it is implemented. A Canon note that Adobe DNG Converter moved into `DNGPrivateData` (`Adobe\0MakN`)
-is outside the `0x927C` tag. That is its own sub-issue, #989.
+staked here by its vendor's sub-issue of #418 before it is implemented.
+
+A note that Adobe DNG Converter moved out of `0x927C` into the DNG's `DNGPrivateData`
+(`Adobe\0MakN`) is staked in [`dng-makn/`](dng-makn/README.md) (issue #989), after Adobe's DNG
+SDK and ExifTool, since exiv2 has no reader for it. The record keeps the raw file's byte order
+and the note's original offset. These stand in for the outer order and the note's position, so
+the dialects above apply to it unchanged. The note a Pentax, Samsung or Ricoh body puts straight
+into `DNGPrivateData`, with no `MakN` wrapper, is issue #1306.
 
 ## Conformance
 

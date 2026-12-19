@@ -1,4 +1,5 @@
-//! The vendor-specific `MakerNote` block (Exif tag `0x927C`).
+//! The vendor-specific `MakerNote` block (Exif tag `0x927C`), and the copy of it Adobe DNG
+//! Converter moves into a DNG's `DNGPrivateData` (an `Adobe\0MakN` record).
 
 pub mod apple;
 pub mod canon;
@@ -73,6 +74,11 @@ const ONE_ENTRY_IFD: usize = 14;
 /// Every other vendor's tags stay undecoded; their views are the remainder of issue #418 and can
 /// be added without breaking this API (every MakerNote enum and the layout struct are
 /// `#[non_exhaustive]`). A view only reads: the block's bytes are never rewritten from it.
+///
+/// A DNG that Adobe DNG Converter wrote has no `0x927C` tag: the converter moves the raw file's
+/// note into `DNGPrivateData` as an `Adobe\0MakN` record (issue #989).
+/// [`MakerNote::from_adobe_makn`] reads it back, with the original file's byte order and the
+/// note's original offset, which every view above then takes as `outer` and `note_at`.
 ///
 /// # Dispatch
 ///
@@ -400,6 +406,86 @@ impl MakerNote {
             at: note_at,
         };
         minolta::MinoltaMakerNote::read(placed, note_at, layout)
+    }
+
+    /// The note an `Adobe\0MakN` record carries: the record Adobe DNG Converter writes into the
+    /// DNG `DNGPrivateData` tag (`50740`, `0xC634`) when it moves a raw file's MakerNote out of
+    /// Exif tag `0x927C`. `private_data` is that tag's whole value; `vendor` is the note's vendor,
+    /// detected from the DNG's own `Make` ([`MakerNoteVendor::detect`]), which the converter
+    /// copies from the raw file.
+    ///
+    /// The record keeps the note's bytes verbatim beside the byte order and the offset it had in
+    /// its *original* raw file, which its file-absolute value offsets were computed against. The
+    /// returned [`AdobeMakerNote`] carries both, so every vendor view reads the note unchanged:
+    /// pass [`byte_order`](AdobeMakerNote::byte_order) as `outer` and
+    /// [`original_offset`](AdobeMakerNote::original_offset) as `note_at`. The layout is staked in
+    /// `references/exif/dng-makn/README.md`, after the DNG SDK's own reader and ExifTool's.
+    ///
+    /// `None` when `private_data` does not open `Adobe\0`, holds no `MakN` section with a note
+    /// in it before a section runs past its end, or names a byte order that is neither `II` nor
+    /// `MM`. Reads only `private_data` and changes none of it.
+    #[must_use]
+    pub fn from_adobe_makn(private_data: &[u8], vendor: MakerNoteVendor) -> Option<AdobeMakerNote> {
+        let (header, note) = adobe_makn_section(private_data)?.split_first_chunk::<6>()?;
+        let [order @ .., o0, o1, o2, o3] = *header;
+        Some(AdobeMakerNote {
+            note: MakerNote {
+                vendor,
+                bytes: note.to_vec(),
+            },
+            byte_order: mark(&order, 0)?,
+            original_offset: u64::from(u32::from_be_bytes([o0, o1, o2, o3])),
+        })
+    }
+}
+
+/// A MakerNote read out of an `Adobe\0MakN` record ([`MakerNote::from_adobe_makn`]), with the two
+/// facts the record keeps about where the note came from.
+///
+/// Reading a vendor view needs nothing else: `note.canon(byte_order, original_offset)` (or any
+/// other view) places the note where its offsets expect it. The record's own bytes stay in
+/// `DNGPrivateData`, which a rewrite carries verbatim: its offsets name positions in the original
+/// raw file, not in the DNG, so moving the record within the DNG invalidates none of them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct AdobeMakerNote {
+    /// The note itself: its vendor and its verbatim bytes, without the record's header.
+    pub note: MakerNote,
+    /// The byte order of the raw file the note came from, which the note's dialect inherits in
+    /// place of the DNG's own.
+    pub byte_order: ByteOrder,
+    /// Where the note stood in its original raw file, counted from that file's TIFF header: the
+    /// base its file-absolute ([`OffsetBase::TiffHeader`]) value offsets count from.
+    pub original_offset: u64,
+}
+
+impl AdobeMakerNote {
+    /// The note's dispatch layout, resolved against the original file's
+    /// [`byte_order`](Self::byte_order). See [`MakerNote::layout`].
+    #[must_use]
+    pub fn layout(&self) -> Option<MakerNoteLayout> {
+        self.note.layout(self.byte_order)
+    }
+}
+
+/// The data of the first `MakN` section of an Adobe `DNGPrivateData` block that holds more than
+/// its 6-byte header, or `None` when the block does not open `Adobe\0` or no such section comes
+/// before one that runs past the block's end.
+///
+/// After `Adobe\0` the block is a run of sections, each a 4-byte key, a big-endian u32 data length
+/// and the data, padded to an even length (the DNG SDK's `dng_info::ParseDNGPrivateData`). Each
+/// step consumes at least the 8-byte section header, so the walk is bounded by the block itself.
+fn adobe_makn_section(private_data: &[u8]) -> Option<&[u8]> {
+    let mut rest = private_data.strip_prefix(b"Adobe\0")?;
+    loop {
+        let (key, after_key) = rest.split_first_chunk::<4>()?;
+        let (size, after_size) = after_key.split_first_chunk::<4>()?;
+        let size = usize::try_from(u32::from_be_bytes(*size)).ok()?;
+        let data = after_size.get(..size)?;
+        if key == b"MakN" && size > 6 {
+            return Some(data);
+        }
+        rest = after_size.get(size + size % 2..)?;
     }
 }
 
@@ -1451,6 +1537,90 @@ mod tests {
         assert_eq!(single::<u8>(&[]), None);
         assert_eq!(single(&[7]), Some(7));
         assert_eq!(single(&[7, 8]), None);
+    }
+
+    /// One `DNGPrivateData` section: `key`, its big-endian length, `data`, and the pad byte an
+    /// odd length takes.
+    fn section(key: &[u8; 4], data: &[u8]) -> Vec<u8> {
+        let mut bytes = key.to_vec();
+        bytes.extend_from_slice(&u32::try_from(data.len()).expect("small").to_be_bytes());
+        bytes.extend_from_slice(data);
+        if data.len() % 2 == 1 {
+            bytes.push(0);
+        }
+        bytes
+    }
+
+    /// `Adobe\0` followed by `sections`.
+    fn adobe(sections: &[Vec<u8>]) -> Vec<u8> {
+        let mut bytes = b"Adobe\0".to_vec();
+        sections.iter().for_each(|s| bytes.extend_from_slice(s));
+        bytes
+    }
+
+    /// A `MakN` section's data: byte-order `mark`, big-endian original offset, then `note`.
+    fn makn(mark: &[u8; 2], original: u32, note: &[u8]) -> Vec<u8> {
+        let mut data = mark.to_vec();
+        data.extend_from_slice(&original.to_be_bytes());
+        data.extend_from_slice(note);
+        data
+    }
+
+    #[test]
+    fn an_adobe_makn_record_yields_its_note_order_and_original_offset() {
+        let note = vec![0xA5; 20];
+        for (mark, order) in [(b"II", LE), (b"MM", BE)] {
+            let record = adobe(&[section(b"MakN", &makn(mark, 0x0102_0304, &note))]);
+            let got = MakerNote::from_adobe_makn(&record, V::Canon).expect("a record");
+            assert_eq!(got.note.vendor, V::Canon);
+            assert_eq!(got.note.bytes, note);
+            assert_eq!(got.byte_order, order);
+            assert_eq!(got.original_offset, 0x0102_0304);
+            let want = MakerNoteLayout::new(D::Canon, order, 0, ABSOLUTE);
+            assert_eq!(got.layout(), Some(want));
+        }
+    }
+
+    #[test]
+    fn adobe_makn_skips_other_sections_and_their_padding() {
+        let note = [7; 3];
+        let makn = section(b"MakN", &makn(b"II", 9, &note));
+        // An odd-length section (5 bytes + 1 pad) and an even one (4 bytes) come first.
+        let record = adobe(&[section(b"SR2 ", &[1; 5]), section(b"RAF ", &[2; 4]), makn]);
+        let got = MakerNote::from_adobe_makn(&record, V::Sony).expect("a record");
+        assert_eq!(
+            (got.note.bytes.as_slice(), got.original_offset),
+            (&note[..], 9)
+        );
+    }
+
+    #[test]
+    fn adobe_makn_needs_a_note_after_its_header() {
+        // A `MakN` section that is only its 6-byte header holds no note and is passed over.
+        let empty = section(b"MakN", &makn(b"II", 1, &[]));
+        let full = section(b"MakN", &makn(b"MM", 2, &[3]));
+        assert_eq!(
+            MakerNote::from_adobe_makn(&adobe(std::slice::from_ref(&empty)), V::Canon),
+            None
+        );
+        let got = MakerNote::from_adobe_makn(&adobe(&[empty, full]), V::Canon).expect("a record");
+        assert_eq!((got.note.bytes, got.original_offset), (vec![3], 2));
+    }
+
+    #[test]
+    fn adobe_makn_refuses_what_is_not_a_whole_record() {
+        let good = section(b"MakN", &makn(b"II", 1, &[3; 4]));
+        let refuse = |bytes: &[u8]| assert_eq!(MakerNote::from_adobe_makn(bytes, V::Canon), None);
+        // Another manufacturer's private data, and the right signature with no section.
+        refuse(&[b"PENTAX \0".as_slice(), &good].concat());
+        refuse(b"Adobe\0");
+        // A section header cut short, and a section running past the block's end.
+        refuse(&adobe(&[good[..6].to_vec()]));
+        refuse(&adobe(&[good[..good.len() - 1].to_vec()]));
+        // A byte-order mark that is neither `II` nor `MM`.
+        refuse(&adobe(&[section(b"MakN", &makn(b"XX", 1, &[3; 4]))]));
+        // A section that is not `MakN`, however much it holds.
+        refuse(&adobe(&[section(b"MakX", &makn(b"II", 1, &[3; 4]))]));
     }
 
     #[test]

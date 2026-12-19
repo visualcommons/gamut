@@ -112,5 +112,5 @@ Not decoded, and not promised: the interpretation of any value (exiv2's `exif_pr
 (`0x0003`/`0x0004`, which exiv2 reads as a thumbnail's size and data rather than as plain
 values), the binary records exiv2 leaves undecoded (`ShotInfo`, `AEInfo`, `LensInfo`, `FlashInfo`,
 `CameraInfo`, `AFInfo`, … `0x0205`–`0x0222`), the Pentax note a DNG carries in `DNGPrivateData`
-(issue #989), and Ricoh's own pre-Pentax notes (`Ricoh\0\0\0`, `RICOH\0II`, …), which exiv2 has no
+(issue #1306), and Ricoh's own pre-Pentax notes (`Ricoh\0\0\0`, `RICOH\0II`, …), which exiv2 has no
 reader for and which have no layout here, so they stay opaque.
