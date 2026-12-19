@@ -39,8 +39,8 @@ const ONE_ENTRY_IFD: usize = 14;
 /// - **Leica** — [`LeicaMakerNote`](leica::LeicaMakerNote), through [`MakerNote::leica`]
 ///   (issue #978).
 /// - **Sony** — [`SonyMakerNote`](sony::SonyMakerNote), through [`MakerNote::sony`] (issue #980),
-///   for the [`Sony2`](MakerNoteDialect::Sony2) dialect; a [`Sony1`](MakerNoteDialect::Sony1) note
-///   has no view yet (issue #1033).
+///   for the [`Sony2`](MakerNoteDialect::Sony2) and [`Sony1`](MakerNoteDialect::Sony1) dialects
+///   (issue #1033).
 /// - **Fujifilm** — [`FujifilmMakerNote`](fujifilm::FujifilmMakerNote), through
 ///   [`MakerNote::fujifilm`] (issue #981), for the [`Fujifilm`](MakerNoteDialect::Fujifilm)
 ///   dialect, Leica's Fujifilm-built bodies included.
@@ -184,13 +184,13 @@ impl MakerNote {
     /// and named by [`SonyMakerNote::unreadable_tags`](sony::SonyMakerNote::unreadable_tags);
     /// [`SonyMakerNote::read`](sony::SonyMakerNote::read) reads through the whole stream instead.
     ///
-    /// `Ok(None)` when the block has no [`MakerNoteDialect::Sony2`] layout — a
-    /// [`Sony1`](MakerNoteDialect::Sony1) note included, which has no view yet (issue #1033).
+    /// `Ok(None)` when the block has neither a [`MakerNoteDialect::Sony2`] nor a
+    /// [`MakerNoteDialect::Sony1`] layout.
     ///
     /// # Errors
     ///
     /// [`ExifError::Core`](crate::ExifError::Core) when the note's IFD itself — its entry count,
-    /// entries and next-IFD pointer — does not fit in the note.
+    /// entries and, for a `Sony2` note, next-IFD pointer — does not fit in the note.
     pub fn sony(&self, outer: ByteOrder, note_at: u64) -> Result<Option<sony::SonyMakerNote>> {
         let Some(layout) = self.layout(outer) else {
             return Ok(None);

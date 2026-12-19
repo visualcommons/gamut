@@ -42,17 +42,15 @@ const FULL_IMAGE_SIZE: u16 = 0xb02b;
 /// The decoded IFD of a Sony `MakerNote`: every entry, plus typed accessors for the tags staked
 /// in `references/exif/sony/README.md` (issue #980).
 ///
-/// A Sony note without the `SONY DSC \0\0\0` header is a bare IFD at byte 0 of the block, in the
-/// outer stream's byte order, ending in a next-IFD pointer, whose value offsets count from the
-/// outer TIFF header ([`MakerNoteDialect::Sony2`]). The view decodes that IFD through [`gamut_ifd`]
-/// at the layout [`MakerNoteLayout::detect`] resolves, keeps every entry as a [`Value`]
-/// ([`SonyMakerNote::ifd`]), and adds typed accessors for those tags, after exiv2's
-/// `SonyMakerNote::tagInfo_[]` (`third_party/exiv2/src/sonymn_int.cpp`), which is also the
-/// differential oracle.
-///
-/// A note *with* that header ([`MakerNoteDialect::Sony1`]) has the same tags, but its IFD ends
-/// without a next-IFD pointer; it gets its layout and no view yet (issue #1033), although the
-/// shared note reader handles such an IFD since the Panasonic view (issue #983).
+/// Sony writes two dialects, both in the outer stream's byte order and with value offsets counted
+/// from the outer TIFF header. A note without the `SONY DSC \0\0\0` header is a bare IFD at
+/// byte 0 of the block, ending in a next-IFD pointer ([`MakerNoteDialect::Sony2`]); a note with it
+/// has its IFD at byte 12, ending at its last entry with **no** next-IFD pointer
+/// ([`MakerNoteDialect::Sony1`], issue #1033). exiv2 reads both through the one tag table. The view
+/// decodes either IFD through [`gamut_ifd`] at the layout [`MakerNoteLayout::detect`] resolves,
+/// keeps every entry as a [`Value`] ([`SonyMakerNote::ifd`]), and adds typed accessors for those
+/// tags, after exiv2's `SonyMakerNote::tagInfo_[]` (`third_party/exiv2/src/sonymn_int.cpp`),
+/// which is also the differential oracle.
 ///
 /// Values are returned raw: `model_id` is the number exiv2 prints as a camera name, and the arrays
 /// (`file_format`, `lens_spec`, `full_image_size`) come back whole.
@@ -74,15 +72,15 @@ impl SonyMakerNote {
     /// stream the note sits in (the bytes after any `Exif\0\0` marker), or any [`ReadAt`] in that
     /// stream's offset space.
     ///
-    /// `Ok(None)` when `layout` is not [`MakerNoteDialect::Sony2`] — including a
-    /// [`Sony1`](MakerNoteDialect::Sony1) note, which this view does not read yet (issue #1033).
+    /// `Ok(None)` when `layout` is neither [`MakerNoteDialect::Sony1`] nor
+    /// [`MakerNoteDialect::Sony2`].
     /// An entry whose value cannot be read is left out of [`ifd`](Self::ifd) and named by
     /// [`unreadable_tags`](Self::unreadable_tags), as exiv2 skips it too.
     ///
     /// # Errors
     ///
-    /// [`ExifError::Core`](crate::ExifError::Core) when the note's IFD — entry count, entries and
-    /// next-IFD pointer — does not fit in `stream`, or `stream` fails;
+    /// [`ExifError::Core`](crate::ExifError::Core) when the note's IFD — entry count, entries and,
+    /// for a `Sony2` note, next-IFD pointer — does not fit in `stream`, or `stream` fails;
     /// [`ExifError::BadOffset`](crate::ExifError::BadOffset) when `note_at` plus the IFD's offset
     /// overflows.
     pub fn read<S: ReadAt>(
@@ -90,7 +88,10 @@ impl SonyMakerNote {
         note_at: u64,
         layout: MakerNoteLayout,
     ) -> Result<Option<Self>> {
-        if layout.dialect != MakerNoteDialect::Sony2 {
+        if !matches!(
+            layout.dialect,
+            MakerNoteDialect::Sony1 | MakerNoteDialect::Sony2
+        ) {
             return Ok(None);
         }
         let (ifd, unreadable) = read_note_ifd(stream, note_at, layout)?;
@@ -286,12 +287,36 @@ mod tests {
         entry(tag, FieldType::Ascii, text.len(), text.to_vec())
     }
 
+    /// The header of a Sony type-1 note.
+    const SONY_DSC: &[u8] = b"SONY DSC \0\0\0";
+
     /// A Sony type-2 note: the IFD at byte 0, a zero next-IFD pointer, then each out-of-line
     /// value, addressed as if the note stood at `note_at` in its TIFF stream.
     fn sony_note(entries: &[Entry], order: ByteOrder, note_at: u32) -> Vec<u8> {
+        laid_out(b"", entries, order, note_at, true)
+    }
+
+    /// A Sony type-1 note: the `SONY DSC` header, an IFD that ends at its last entry (no next-IFD
+    /// pointer), then each out-of-line value, addressed as for [`sony_note`].
+    fn sony1_note(entries: &[Entry], order: ByteOrder, note_at: u32) -> Vec<u8> {
+        laid_out(SONY_DSC, entries, order, note_at, false)
+    }
+
+    /// `header`, then an IFD of `entries` with a zero next-IFD pointer when `next`, then each
+    /// out-of-line value.
+    fn laid_out(
+        header: &[u8],
+        entries: &[Entry],
+        order: ByteOrder,
+        note_at: u32,
+        next: bool,
+    ) -> Vec<u8> {
         let count = entries.len() as u32;
-        let mut data_at = 2 + 12 * count + 4;
-        let (mut ifd, mut data) = (order.pack_u16(count as u16).to_vec(), Vec::new());
+        let pointer = if next { 4 } else { 0 };
+        let mut data_at = header.len() as u32 + 2 + 12 * count + pointer;
+        let mut ifd = header.to_vec();
+        ifd.extend_from_slice(&order.pack_u16(count as u16));
+        let mut data = Vec::new();
         for entry in entries {
             ifd.extend_from_slice(&order.pack_u16(entry.tag));
             ifd.extend_from_slice(&order.pack_u16(entry.ty.code()));
@@ -306,7 +331,7 @@ mod tests {
                 data_at += entry.bytes.len() as u32;
             }
         }
-        ifd.extend_from_slice(&[0; 4]);
+        ifd.resize(ifd.len() + pointer as usize, 0);
         ifd.extend_from_slice(&data);
         ifd
     }
@@ -341,10 +366,15 @@ mod tests {
         ]
     }
 
+    /// Both dialects carry the one tag table, so each accessor reads its tag from either.
     #[test]
     fn every_accessor_reads_its_own_tag() {
-        for order in [LE, BE] {
-            let note = maker(sony_note(&every_tag(order), order, 200));
+        for (order, header) in [(LE, false), (LE, true), (BE, false), (BE, true)] {
+            let note = maker(if header {
+                sony1_note(&every_tag(order), order, 200)
+            } else {
+                sony_note(&every_tag(order), order, 200)
+            });
             let view = note.sony(order, 200).expect("reads").expect("is Sony");
             assert_eq!(view.quality(), Some(2));
             assert_eq!(view.flash_exposure_comp(), Some(SRational::from((-2, 3))));
@@ -474,20 +504,40 @@ mod tests {
         assert!(maker(bytes).sony(order, 0).is_err());
     }
 
-    /// `Sony1` resolves a layout, but its pointer-less IFD is not read yet (issue #1033).
+    /// A `Sony1` IFD ends at its last entry (issue #1033): a note with nothing after it reads,
+    /// which a reader that expected a next-IFD pointer would refuse as truncated.
     #[test]
-    fn a_sony_type_1_note_has_no_view_yet() {
-        let order = LE;
-        let mut bytes = b"SONY DSC \0\0\0".to_vec();
-        bytes.extend_from_slice(&sony_note(&[longs(QUALITY, &[1], order)], order, 0));
-        let note = maker(bytes);
+    fn a_sony_type_1_ifd_has_no_next_ifd_pointer() {
+        let order = BE;
+        let bytes = sony1_note(&[longs(QUALITY, &[7], order)], order, 0);
+        assert_eq!(bytes.len(), SONY_DSC.len() + 14);
+        let note = maker(bytes.clone());
         let layout = note.layout(order).expect("a layout");
         assert_eq!(layout.dialect, MakerNoteDialect::Sony1);
-        assert_eq!(note.sony(order, 0).expect("not an error"), None);
+        let view = note.sony(order, 0).expect("reads").expect("a view");
+        assert_eq!(view.quality(), Some(7));
+        assert_eq!(view.ifd().fields().len(), 1);
+        // One byte short of the entry is an error, not an empty view.
+        assert!(SonyMakerNote::read(&bytes[..bytes.len() - 1], 0, layout).is_err());
+    }
+
+    /// A `Sony1` IFD sits after the 12-byte header, and its values count from the TIFF header.
+    #[test]
+    fn a_sony_type_1_note_reads_through_the_stream() {
+        let order = LE;
+        let bytes = sony1_note(&every_tag(order), order, 200);
+        let mut stream = vec![0; 200];
+        stream.extend_from_slice(&bytes);
+        let layout = maker(bytes.clone()).layout(order).expect("Sony1 layout");
+        let read = SonyMakerNote::read(&stream[..], 200, layout)
+            .expect("reads")
+            .expect("a view");
+        assert_eq!(read.creative_style(), Some("Standard"));
+        assert_eq!(Some(read), maker(bytes).sony(order, 200).expect("reads"));
     }
 
     #[test]
-    fn only_a_sony_type_2_layout_is_read() {
+    fn only_a_sony_layout_is_read() {
         let order = LE;
         let bytes = sony_note(&[longs(QUALITY, &[1], order)], order, 0);
         let canon = MakerNote {
