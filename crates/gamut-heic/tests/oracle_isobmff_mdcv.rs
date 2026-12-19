@@ -53,7 +53,7 @@ fn read_types_libheif_written_mdcv_with_the_values_libheif_was_given() {
     let typed: Vec<&PropertyKind> = primary
         .properties
         .iter()
-        .map(|p| &p.kind)
+        .map(|p| &*p.kind)
         .filter(|k| matches!(k, PropertyKind::MasteringDisplayColourVolume { .. }))
         .collect();
 
