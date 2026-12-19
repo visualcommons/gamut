@@ -99,6 +99,21 @@ fn within_size_limit(bytes: usize, max_bytes: usize, message: &'static str) -> R
     Ok(())
 }
 
+/// An empty buffer with room for `count` bytes, for an expansion the limits bound only through
+/// a smaller buffer (#1272).
+///
+/// The 1-bit expansion is eight times the packed page and the palette expansion three times the
+/// indices. A caller-raised `max_pixels` can take either past a 32-bit `usize` (`count` is then
+/// `None`, its checked product having overflowed) or past the `isize::MAX` bytes one allocation
+/// may take. Both are refused here as "image too large" rather than aborting in the allocator.
+fn reserve_expansion(count: Option<usize>) -> Result<Vec<u8>> {
+    let mut buf = Vec::new();
+    count
+        .and_then(|count| buf.try_reserve_exact(count).ok())
+        .ok_or_else(|| Error::invalid_input(env!("CARGO_PKG_NAME"), "TIFF: image too large"))?;
+    Ok(buf)
+}
+
 /// Decoded samples at the width the file stores them in.
 ///
 /// Sub-byte and 8-bit sources land in [`Samples::U8`] — bilevel expanded to 0/255 — and 16-bit
@@ -411,13 +426,7 @@ impl TiffDecoder {
                 // Three times the indices the limits held, so counted with a checked product and
                 // reserved fallibly: a caller-raised `max_pixels` can take it past a 32-bit
                 // `usize`, or past the `isize::MAX` bytes one allocation may take.
-                let mut rgb = Vec::new();
-                img.dims
-                    .sample_count(3)
-                    .and_then(|samples| rgb.try_reserve_exact(samples).ok())
-                    .ok_or_else(|| {
-                        Error::invalid_input(env!("CARGO_PKG_NAME"), "TIFF: image too large")
-                    })?;
+                let mut rgb = reserve_expansion(img.dims.sample_count(3))?;
                 rgb.extend(indices.iter().flat_map(|&i| palette.entry(i)));
                 convert_from_raw(
                     RawImage::new(&rgb, PixelFormat::Rgb8, img.dims)?,
@@ -886,13 +895,7 @@ fn decode_page_samples(data: &[u8], page: usize, limits: DecodeLimits) -> Result
             // `max_pixels` past 2³², and `isize::MAX` bytes before that.
             // The row slice ends at `height × stored_row_bytes = packed.len()`, and `x / 8 <
             // width.div_ceil(8) = stored_row_bytes` (a grey page has `spp = 1`).
-            let mut px = Vec::new();
-            width
-                .checked_mul(height)
-                .and_then(|pixels| px.try_reserve_exact(pixels).ok())
-                .ok_or_else(|| {
-                    Error::invalid_input(env!("CARGO_PKG_NAME"), "TIFF: image too large")
-                })?;
+            let mut px = reserve_expansion(width.checked_mul(height))?;
             for y in 0..height {
                 let row = &packed[y * stored_row_bytes..(y + 1) * stored_row_bytes];
                 for x in 0..width {
@@ -1251,6 +1254,28 @@ mod tests {
             decode(DecodeLimits::new().with_max_pixels(256)).unwrap(),
             Dimensions::new(16, 1).unwrap()
         );
+    }
+
+    /// The 1-bit and palette expansions refuse a size no allocation can hold, or whose checked
+    /// count overflowed, as "image too large" instead of aborting. No page the tests can build
+    /// reaches either refusal on a 64-bit target, so the seam both sites call takes the size.
+    #[test]
+    fn reserve_expansion_refuses_an_impossible_size_instead_of_aborting() {
+        for count in [None, Some(usize::MAX), Some(isize::MAX.unsigned_abs() + 1)] {
+            let error = reserve_expansion(count).expect_err("no allocation holds it");
+            assert_eq!(
+                error.kind(),
+                gamut_core::ErrorKind::InvalidInput,
+                "{count:?}"
+            );
+            assert_eq!(
+                error.static_message(),
+                Some("TIFF: image too large"),
+                "{count:?}"
+            );
+        }
+        let buf = reserve_expansion(Some(24)).expect("a small size is reserved");
+        assert!(buf.is_empty() && buf.capacity() >= 24);
     }
 
     /// A page past `isize::MAX` stored bytes is refused as over the size limit even with every
