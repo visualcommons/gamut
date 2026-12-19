@@ -569,6 +569,20 @@ fn abi_adapter_refuses_an_sps_past_the_default_limits_before_allocating() {
 }
 
 #[test]
+fn abi_adapter_holds_the_sps_to_the_limits_before_it_copies_the_payload() {
+    // #1270: the payload was converted to Annex-B — a copy up to 2.5× its size — before the SPS
+    // was checked. A past-the-limits SPS beside a payload that does not split now reports the
+    // limit, which it can only do if the check runs before the copy is attempted.
+    let mut adapter = AbiHevcDecoder::new(AbiProbe::new(true, AbiOutcome::Fill(1)))
+        .with_limits(DecodeLimits::new(1, 1));
+    let err = adapter
+        .decode_still(&config_sized(2, 2), &[0x00, 0x00, 0x00, 0x09, 0x26, 0x01])
+        .expect_err("past the limits");
+    assert_eq!(err.static_message(), Some(gamut_heif::DIMENSION_LIMIT));
+    assert_eq!(adapter.get_ref().decode_calls, 0);
+}
+
+#[test]
 fn abi_adapter_holds_the_sps_to_the_limits_it_is_given() {
     let decode = |limits| {
         AbiHevcDecoder::new(AbiProbe::new(true, AbiOutcome::Fill(1)))

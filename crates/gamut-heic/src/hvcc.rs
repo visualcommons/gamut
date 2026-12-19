@@ -181,6 +181,7 @@ impl HevcConfig {
     /// The luma bit depth (`bit_depth_luma_minus8 + 8`).
     #[must_use]
     pub fn bit_depth_luma(&self) -> u8 {
+        // At most 15: `parse` keeps the field's 3 bits, here and in `bit_depth_chroma`.
         self.bit_depth_luma_minus8 + 8
     }
 
@@ -410,11 +411,14 @@ impl<'a> Reader<'a> {
                 Error::invalid_input(env!("CARGO_PKG_NAME"), "HEIC: hvcC truncated")
                     .with_byte_offset(offset)
             })?;
+        // In range: `pos ≤ end ≤ data.len()`, checked above.
         let out = &self.data[self.pos..end];
         self.pos = end;
         Ok(out)
     }
 
+    // In range: `take(n)` returns exactly `n` bytes or an error, so the fixed-width readers below
+    // index only what it returned.
     fn u8(&mut self) -> Result<u8> {
         Ok(self.take(1)?[0])
     }

@@ -79,7 +79,8 @@ fn parse(nal: &[u8]) -> Result<Dimensions> {
     let (mut crop_x, mut crop_y) = (0, 0);
     if r.flag()? {
         // conf_win_left_offset, conf_win_right_offset, conf_win_top_offset,
-        // conf_win_bottom_offset, each ue(v), in chroma units (§7.4.3.2.1).
+        // conf_win_bottom_offset, each ue(v), in chroma units (§7.4.3.2.1). Cannot overflow: two
+        // `u32` offsets summed in `u64`, times at most 2, stay under 2^35.
         crop_x = sub_width * (u64::from(r.uvlc()?) + u64::from(r.uvlc()?));
         crop_y = sub_height * (u64::from(r.uvlc()?) + u64::from(r.uvlc()?));
     }
@@ -100,7 +101,8 @@ fn skip_profile_tier_level(r: &mut BitReader<'_>, sub_layers: usize) -> Result<(
         *flags = (r.flag()?, r.flag()?);
     }
     if sub_layers > 0 {
-        // reserved_zero_2bits for each of the 8 - sub_layers absent sub-layers.
+        // reserved_zero_2bits for each of the 8 - sub_layers absent sub-layers; `sub_layers` is a
+        // 3-bit field, so this is at least 1.
         r.skip_bits(2 * (8 - sub_layers))?;
     }
     for &(profile, level) in present.iter().take(sub_layers) {
@@ -117,6 +119,7 @@ fn skip_profile_tier_level(r: &mut BitReader<'_>, sub_layers: usize) -> Result<(
 /// The RBSP of a NAL unit body: every `emulation_prevention_three_byte` — a `0x03` after two
 /// zero bytes (§7.3.1.1, §7.4.2) — removed.
 fn rbsp(body: &[u8]) -> Vec<u8> {
+    // Bounded by the input: the RBSP is never longer than the NAL unit it is unescaped from.
     let mut out = Vec::with_capacity(body.len());
     let mut zeros = 0;
     for &byte in body {
