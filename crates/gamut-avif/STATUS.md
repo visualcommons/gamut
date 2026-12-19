@@ -365,7 +365,7 @@ copy, which is what a decoder does for an independently decodable tile.
 | AVIF container decode + codestream handoff (`AvifContainer`/`AvifDecoder`/`Av1` over `gamut-heif`, `Av1CodestreamDecoder`) | gamut-avif §L | ✅ | D |
 | AV1 **encode** backend seam (`Av1CodestreamEncoder`/`Av1EncodeRequest`/`with_backend`/`AbiAv1Encoder`) | gamut-avif §M | ✅ | D |
 | AV1 **decode** backend registry (`AvifDecoder::with_backend` over `Av1CodestreamDecoder`) | gamut-avif §M | ✅ (#1085; the `gamut-codec-abi` adapter is ☐) | D |
-| `gamut_core::Decoder` (AVIF → pixels with **no** external decoder; needs the pure-Rust AV1 decoder — `libaom`'s reference encoder is staged as its oracle) | gamut-avif | ☐ | D |
+| `gamut_core::Decoder` (AVIF → pixels with **no** external decoder; needs `gamut-av1`'s pure-Rust `Av1Decoder` wired in as the tail, #1298 — `libaom`'s reference encoder is staged as its oracle) | gamut-avif | ☐ | D |
 | CLI / wasm / ffi wiring for AVIF | gamut-{cli,wasm,ffi} | ☐ | D |
 
 ## L. AVIF decode surface (issue #250)
@@ -494,8 +494,8 @@ surface:
 pub struct AbiAv1Decoder<D: gamut_codec_abi::Decoder>;  // StreamConfig(av01) + ImageDesc
 ```
 
-It lands semver-minor. The pure-Rust AV1 decoder, when it arrives, becomes the implicit tail
-exactly as `gamut-av1` is on the encode side.
+It lands semver-minor. `gamut-av1`'s pure-Rust `Av1Decoder` (section N), once wired in (#1298),
+becomes the implicit tail exactly as `gamut-av1` is on the encode side.
 
 ## N. Pure-Rust AV1 codestream decoder (issue #259)
 
@@ -552,7 +552,7 @@ exercise tools `gamut-av1` never emits, which its own round-trip suite cannot re
 | 10/12-bit, 4:2:2, monochrome, profile 2 | §5.5.2, Annex A | ☐ | D6 |
 | Intra block copy (`allow_intrabc`) | §7.11.x | ☐ | D6 |
 | Film grain synthesis | §7.18.3 | ☐ | D6 |
-| `SoftwareAv1Decoder` as the implicit tail of `AvifDecoder` (which ships since #1085 with `DecodeImage` for Rgba8/Rgba16 over pushed backends), plus `DecodeImage` for Rgb8/Rgb16 | gamut-avif | ☐ | D7 |
+| `gamut-av1`'s `Av1Decoder` as the implicit tail (#1298) of `AvifDecoder` (which ships since #1085 with `DecodeImage` for Rgba8/Rgba16 over pushed backends), plus `DecodeImage` for Rgb8/Rgb16 | gamut-avif | ☐ | D7 |
 | libaom differential suite over the size / quantizer / content / tools matrix | (oracle) | ✅ (headers; planes vs dav1d for the reconstructed tool set, `gamut-av1/tests/decode_profile0.rs`) | D3 |
 
 **Refused, by design.** Inter frames, `show_existing_frame`, `OBU_TILE_LIST`, a partial tile

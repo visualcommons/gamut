@@ -7,8 +7,10 @@ This is the high-level crate most users want: give it pixels, get a complete `.a
 give it a `.avif` file and a codestream decoder, get pixels. It is orchestration only —
 [`gamut-av1`](../gamut-av1) does the AV1 coding and [`gamut-isobmff`](../gamut-isobmff)
 reads/writes the container; on the decode side the AV1 codestream itself is supplied through the
-pluggable `Av1CodestreamDecoder` seam (a platform hardware decoder, dav1d, …) until the workspace's
-pure-Rust AV1 decoder lands.
+pluggable `Av1CodestreamDecoder` seam (a platform hardware decoder, dav1d, …). `gamut-av1`'s
+pure-Rust `Av1Decoder` already reconstructs 8-bit 4:2:0 and 4:4:4 intra stills with the in-loop
+filters off, but it is not yet wired in as the decoder's built-in tail (#1298), so today a caller
+supplies a backend.
 
 ## Goals
 
