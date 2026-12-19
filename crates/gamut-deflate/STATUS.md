@@ -148,6 +148,13 @@ never the problem: the nearest candidate already reaches the maximal match and e
 
 ## Notes / deferred
 
+- **Decoder security audit (#1275, against #311's checklist):** every item passes;
+  `docs/security-audit.md`'s row carries the evidence. The one defect was in `inflate_zlib`'s
+  allocation: miniz_oxide's `decompress_to_vec_zlib_with_limit` bounded the output by the cap but
+  grew its buffer with `Vec::resize`, whose amortized reservation reached nearly twice the cap.
+  `inflate_zlib` now drives miniz_oxide's core `decompress` with the same flags and growth,
+  reserving each step exactly, and `tests/robustness.rs` meters it. No refusal changed and nothing
+  is deferred.
 - **LSB `BitWriter`** is vendored here (ported from `gamut-webp`'s VP8L writer). An LSB writer now
   exists in two crates, so graduating a shared writer into `gamut-bitstream` (de-duplicating both) is
   a tracked follow-up; kept local for v1 to preserve the crate's self-contained, zero-internal-dep
