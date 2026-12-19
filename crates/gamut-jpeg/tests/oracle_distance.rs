@@ -1,14 +1,15 @@
-//! jpegli's distance quality control (issue #1243), against its two oracles: the DQT tables
-//! `JpegEncoder::with_distance` writes equal the tables `jpegli_set_distance` builds at the same
-//! distance (`tooling/jpegli-oracle`), and libjpeg-turbo decodes every such stream exactly as
-//! gamut's own decoder does (`tooling/libjpeg-oracle`).
+//! jpegli's distance quality control (issues #1243 and #1252), against its two oracles: the DQT
+//! tables `JpegEncoder::with_distance` writes equal the tables `jpegli_set_distance` builds at the
+//! same distance — under jpegli's standard-table mode and each input transfer function too
+//! (`tooling/jpegli-oracle`) — and libjpeg-turbo decodes every such stream exactly as gamut's own
+//! decoder does (`tooling/libjpeg-oracle`).
 
 use gamut_core::{DecodeImage, Dimensions, EncodeImage, Gray8, ImageBuf, ImageRef, Rgb8};
 use gamut_jpeg::{
     ChromaSubsampling, JpegColorMode, JpegDecoder, JpegEncoder, Process, ProgressiveScript,
-    jpegli_quality_to_distance,
+    TransferCharacteristics, jpegli_quality_to_distance,
 };
-use jpegli_oracle::TableSpace;
+use jpegli_oracle::{TableOptions, TableSpace};
 
 /// A smooth RGB gradient with a little texture (so every table entry is exercised by real AC).
 fn rgb_source(w: u32, h: u32) -> Vec<u8> {
@@ -55,10 +56,15 @@ fn factors(s: ChromaSubsampling) -> (u8, u8) {
 
 /// gamut's encode of a `w × h` source as `frame` at `distance` under `process`.
 fn encode(frame: Frame, distance: f32, process: Process, w: u32, h: u32) -> Vec<u8> {
-    let dims = Dimensions::new(w, h).unwrap();
     let enc = JpegEncoder::new()
         .with_distance(distance)
         .with_process(process);
+    encode_with(enc, frame, w, h)
+}
+
+/// `enc`'s encode of a `w × h` source as `frame`.
+fn encode_with(enc: JpegEncoder, frame: Frame, w: u32, h: u32) -> Vec<u8> {
+    let dims = Dimensions::new(w, h).unwrap();
     let mut out = Vec::new();
     match frame {
         Frame::Gray => {
@@ -130,12 +136,17 @@ fn component_tables(jpeg: &[u8]) -> Vec<(u8, [u16; 64])> {
 
 /// jpegli's `(Tq, table)` per component for `frame` at `distance`.
 fn jpegli_tables(frame: Frame, distance: f32) -> Vec<(u8, [u16; 64])> {
+    jpegli_tables_with(frame, distance, TableOptions::default())
+}
+
+/// jpegli's `(Tq, table)` per component for `frame` at `distance` under `options`.
+fn jpegli_tables_with(frame: Frame, distance: f32, options: TableOptions) -> Vec<(u8, [u16; 64])> {
     let (space, sampling) = match frame {
         Frame::Gray => (TableSpace::Gray, (1, 1)),
         Frame::Ycbcr(s) => (TableSpace::Ycbcr, factors(s)),
         Frame::Xyb(s) => (TableSpace::Xyb, factors(s)),
     };
-    jpegli_oracle::distance_tables(space, sampling, distance)
+    jpegli_oracle::distance_tables_with(space, sampling, distance, options)
         .expect("jpegli table query")
         .into_iter()
         .map(|c| (c.tq, c.table))
@@ -175,6 +186,48 @@ fn distance_dqt_tables_equal_jpeglis() {
     }
 }
 
+/// The distances the option sweeps cover: both sides of the knee and of each piecewise
+/// breakpoint of the standard-table scaling, plus a coarse distance that saturates entries.
+const OPTION_DISTANCES: [f32; 14] = [
+    0.0, 0.1, 0.11, 0.5, 1.0, 1.49, 1.5, 2.0, 4.6, 4.61, 6.4, 6.41, 10.0, 25.0,
+];
+
+/// The input transfer functions the option sweeps cover: the two jpegli scales, its default and
+/// one other code point it leaves alone.
+const TRANSFERS: [TransferCharacteristics; 4] = [
+    TransferCharacteristics::Unspecified,
+    TransferCharacteristics::Srgb,
+    TransferCharacteristics::Pq,
+    TransferCharacteristics::Hlg,
+];
+
+#[test]
+fn standard_table_and_transfer_dqt_tables_equal_jpeglis() {
+    // jpegli_use_standard_quant_tables × jpegli_set_cicp_transfer_function, for every frame
+    // layout: YCbCr is where both act, and grayscale and XYB must stay on their own tables.
+    for frame in FRAMES {
+        for standard_tables in [false, true] {
+            for transfer in TRANSFERS {
+                let options = TableOptions {
+                    standard_tables,
+                    cicp_transfer: transfer.code_point() as u8,
+                };
+                for d in OPTION_DISTANCES {
+                    let enc = JpegEncoder::new()
+                        .with_distance(d)
+                        .with_standard_tables(standard_tables)
+                        .with_input_transfer(transfer);
+                    assert_eq!(
+                        component_tables(&encode_with(enc, frame, 16, 16)),
+                        jpegli_tables_with(frame, d, options),
+                        "{frame:?} at distance {d}, std {standard_tables}, {transfer:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn libjpeg_turbo_decodes_every_distance_encode_as_gamut_does() {
     let (w, h) = (37u32, 29u32);
@@ -204,6 +257,46 @@ fn libjpeg_turbo_decodes_every_distance_encode_as_gamut_does() {
                     theirs.pixels, ours,
                     "{frame:?} d={d} {process:?}: libjpeg-turbo and gamut decode differently"
                 );
+            }
+        }
+    }
+}
+
+#[test]
+fn libjpeg_turbo_decodes_every_standard_table_and_hdr_encode_as_gamut_does() {
+    // The options only reach YCbCr tables, so the YCbCr layouts carry the decode check: the
+    // two-table standard pair under every process, and PQ's finest tables.
+    let (w, h) = (37u32, 29u32);
+    let processes = [
+        Process::Baseline,
+        Process::Optimized,
+        Process::Progressive(ProgressiveScript::Libjpeg),
+    ];
+    let decoder = JpegDecoder::new();
+    for frame in &FRAMES[1..5] {
+        for (standard_tables, transfer) in [
+            (true, TransferCharacteristics::Unspecified),
+            (false, TransferCharacteristics::Pq),
+            (false, TransferCharacteristics::Hlg),
+        ] {
+            for d in [0.5, 3.0, 25.0] {
+                for process in processes {
+                    let enc = JpegEncoder::new()
+                        .with_distance(d)
+                        .with_standard_tables(standard_tables)
+                        .with_input_transfer(transfer)
+                        .with_process(process);
+                    let jpeg = encode_with(enc, *frame, w, h);
+                    let theirs = libjpeg_oracle::decode(&jpeg).unwrap_or_else(|e| {
+                        panic!("libjpeg-turbo rejected {frame:?} d={d} {process:?}: {e}")
+                    });
+                    let ours: ImageBuf<Rgb8> = decoder.decode_image(&jpeg).unwrap();
+                    assert_eq!(
+                        theirs.pixels,
+                        ours.as_samples(),
+                        "{frame:?} d={d} std {standard_tables} {transfer:?} {process:?}"
+                    );
+                }
             }
         }
     }

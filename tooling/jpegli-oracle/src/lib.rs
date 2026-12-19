@@ -39,6 +39,8 @@ unsafe extern "C" {
         h0: c_int,
         v0: c_int,
         distance: f32,
+        std_tables: c_int,
+        cicp_transfer: c_int,
         num_components: *mut c_int,
         tq: *mut c_int,
         tables: *mut u16,
@@ -162,17 +164,54 @@ pub struct ComponentTable {
     pub table: [u16; 64],
 }
 
+/// The options a [`distance_tables_with`] query sets before `jpegli_set_defaults`, as
+/// `EncodeJpeg` (`cjpegli`) sets them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TableOptions {
+    /// Calls `jpegli_use_standard_quant_tables` (`cjpegli --std_quant`).
+    pub standard_tables: bool,
+    /// The CICP transfer characteristics code point handed to
+    /// `jpegli_set_cicp_transfer_function`; 2 ("unspecified") is jpegli's default, 16 (PQ) and
+    /// 18 (HLG) scale the YCbCr tables.
+    pub cicp_transfer: u8,
+}
+
+impl Default for TableOptions {
+    /// jpegli's defaults: its own YCbCr tables, transfer function unspecified.
+    fn default() -> Self {
+        Self {
+            standard_tables: false,
+            cicp_transfer: 2,
+        }
+    }
+}
+
 /// The per-component quantization tables `jpegli_set_distance(distance, TRUE)` — what `cjpegli
 /// --distance` calls — stores for a `space` frame whose component 0 (and, in XYB mode, component 1)
-/// is sampled `h0 × v0` and every other component 1×1, in frame component order.
+/// is sampled `h0 × v0` and every other component 1×1, in frame component order, under jpegli's
+/// default [`TableOptions`].
 ///
 /// # Errors
 ///
 /// A message when jpegli rejects the configuration.
 pub fn distance_tables(
     space: TableSpace,
+    sampling: (u8, u8),
+    distance: f32,
+) -> Result<Vec<ComponentTable>, String> {
+    distance_tables_with(space, sampling, distance, TableOptions::default())
+}
+
+/// [`distance_tables`] with `options` set first.
+///
+/// # Errors
+///
+/// A message when jpegli rejects the configuration.
+pub fn distance_tables_with(
+    space: TableSpace,
     (h0, v0): (u8, u8),
     distance: f32,
+    options: TableOptions,
 ) -> Result<Vec<ComponentTable>, String> {
     let code = match space {
         TableSpace::Gray => 0,
@@ -189,6 +228,8 @@ pub fn distance_tables(
             c_int::from(h0),
             c_int::from(v0),
             distance,
+            c_int::from(options.standard_tables),
+            c_int::from(options.cicp_transfer),
             &mut n,
             tq.as_mut_ptr(),
             tables.as_mut_ptr(),
@@ -320,6 +361,34 @@ mod tests {
         assert!(zero.iter().all(|c| c.table == [1; 64]));
         assert_eq!(quality_to_distance(100), 0.01);
         assert_eq!(quality_to_distance(90), 0.1 + 10.0 * 0.09);
+    }
+
+    #[test]
+    fn table_options_reach_jpeglis_table_construction() {
+        let query = |standard_tables, cicp_transfer| {
+            let options = TableOptions {
+                standard_tables,
+                cicp_transfer,
+            };
+            distance_tables_with(TableSpace::Ycbcr, (1, 1), 1.0, options).unwrap()
+        };
+        let default = query(false, 2);
+        assert_eq!(
+            default,
+            distance_tables(TableSpace::Ycbcr, (1, 1), 1.0).unwrap()
+        );
+        // Standard tables share one chroma table (Cb and Cr on destination 1), and its luma
+        // table is Annex K's scaled by 0.01 · DistanceToLinearQuality(1) = 0.2: 16 → 3.
+        let std = query(true, 2);
+        assert_eq!(std.iter().map(|c| c.tq).collect::<Vec<_>>(), [0, 1, 1]);
+        assert_eq!(std[0].table[0], 3);
+        // PQ (16) and HLG (18) shrink the YCbCr tables; another code point does not.
+        let sum = |tables: &[ComponentTable]| -> u32 {
+            tables.iter().flat_map(|c| c.table).map(u32::from).sum()
+        };
+        assert!(sum(&query(false, 16)) < sum(&query(false, 18)));
+        assert!(sum(&query(false, 18)) < sum(&default));
+        assert_eq!(query(false, 13), default);
     }
 
     #[test]
