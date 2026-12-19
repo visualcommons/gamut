@@ -47,9 +47,10 @@ use crate::{ByteOrder, Field, FieldType, Ifd, ReadAt, TiffFile, Value, Variant};
 /// length, and the read that would pass it fails with
 /// [`ErrorKind::InvalidInput`](gamut_core::ErrorKind::InvalidInput) before it allocates. A
 /// directory is charged once per offset, its body when first read and its values when first
-/// decoded whole, so reading or decoding it again is free. A decode that fails, or a
-/// [lenient](Self::decode_ifd_lenient) one that skipped an entry, paid for only part of its
-/// values, so the next decode of that offset — in any mode — is charged in full again.
+/// decoded whole, so reading or decoding it again is free. A value whose read fails copied
+/// nothing and is not charged, so it never spends budget a readable value needs. A decode that
+/// fails, or a [lenient](Self::decode_ifd_lenient) one that skipped an entry, paid for only part
+/// of its values, so the next decode of that offset — in any mode — is charged in full again.
 /// [`value`](Self::value) is not charged: each call is the caller's own on-demand fetch, bounded
 /// by the source's length.
 ///
@@ -806,7 +807,8 @@ impl<S: ReadAt> IfdReader<S> {
     /// Fetches and decodes one entry's value: inline straight from the raw word, out of line
     /// via a bounds-checked positioned read. With a map, the out-of-line on-disk span
     /// (`count * type size`, padding included) is claimed after a successful decode. With
-    /// `charge`, an out-of-line value is charged to the copy budget before it is allocated.
+    /// `charge`, an out-of-line value is charged to the copy budget before it is allocated, and
+    /// the charge is refunded when the read then fails.
     fn fetch_value(
         &mut self,
         entry: &RawEntry,
@@ -847,11 +849,17 @@ impl<S: ReadAt> IfdReader<S> {
                 "TIFF: field value out of bounds",
             ));
         }
-        if charge {
-            self.charge(byte_len as u64)?;
-        }
+        // Charged before it is allocated, and refunded if the read then fails: a failed read
+        // copied nothing, so it must not spend budget a later, readable value needs — a placed
+        // source's bounds check passes a value it cannot read (#1277). The refund buys no free
+        // copy, since the failed read returns its error and no value.
+        let cost = if charge { byte_len as u64 } else { 0 };
+        self.charge(cost)?;
         let mut bytes = vec![0u8; byte_len];
-        self.source.read_exact_at(voff, &mut bytes)?;
+        if let Err(e) = self.source.read_exact_at(voff, &mut bytes) {
+            self.budget.spent -= cost;
+            return Err(e);
+        }
         let value = Value::decode(ty, count, &bytes, self.order)?;
         if let Some(m) = map {
             m.claim(
@@ -1727,6 +1735,48 @@ mod tests {
         assert_eq!(error.kind(), ErrorKind::InvalidInput);
         assert_eq!(error.static_message(), Some(OVER_BUDGET));
         assert_eq!(capped.spent(), held, "it copied exactly the cap");
+    }
+
+    /// A value whose read fails leaves the budget as it found it (#1277): here the source's
+    /// bounds admit a 64-byte value placed below the bytes it holds, so the read fails after the
+    /// bounds check and its charge, which fits the cap of exactly the bytes held. Unrefunded, it
+    /// would leave no room for the readable 64-byte value after it.
+    #[test]
+    fn a_failed_value_read_leaves_the_budget_unchanged() {
+        const AT: u32 = 1000;
+        let blob_at = AT + 2 + 2 * 12 + 4;
+        let mut note = 2u16.to_le_bytes().to_vec();
+        note.extend_from_slice(&le_entry(0x8000, 7, 64, (AT - 100).to_le_bytes()));
+        note.extend_from_slice(&le_entry(0x8001, 7, 64, blob_at.to_le_bytes()));
+        note.extend_from_slice(&[0, 0, 0, 0]);
+        note.extend([0xA5; 64]);
+        let held = note.len() as u64;
+        let mut r = IfdReader::with_layout(
+            Placed {
+                at: u64::from(AT),
+                bytes: &note,
+            },
+            ByteOrder::LittleEndian,
+            Variant::Classic,
+        )
+        .with_copy_limit(held);
+        let raw = r.read_ifd(u64::from(AT)).expect("read");
+        let body = r.spent();
+
+        let error = r
+            .decode_ifd(&raw)
+            .expect_err("the first value is unreadable");
+        assert_eq!(error.kind(), ErrorKind::InvalidInput);
+        assert_ne!(error.static_message(), Some(OVER_BUDGET));
+        assert_eq!(r.spent(), body, "the failed read was refunded");
+
+        let decoded = r.decode_ifd_lenient(&raw).expect("lenient");
+        assert!(matches!(
+            decoded.findings.as_slice(),
+            [AuditFinding::UnreadableEntry { tag: 0x8000, .. }]
+        ));
+        assert_eq!(decoded.ifd.fields().len(), 1, "the in-note value reads");
+        assert_eq!(r.spent(), held, "only the readable value was charged");
     }
 
     /// The cap lowers the budget and never raises it: a cap past the source's length leaves the

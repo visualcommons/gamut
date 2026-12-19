@@ -298,7 +298,8 @@ The #311 checklist's verdicts and their evidence are gamut-ifd's row of
 - **The copy budget (#1316). A reader bound narrowed.** An `IfdReader` copies at most its
   source's length in directory bodies (charged once per offset) and out-of-line values (charged
   once per directory, by the first decode that keeps every entry: a failed decode, or a lenient
-  one that skipped an entry, leaves the next decode of that offset charged in full);
+  one that skipped an entry, leaves the next decode of that offset charged in full; a value
+  whose read fails after its bounds check is refunded, since it copied nothing, #1277);
   [`IfdReader::value`](src/stream.rs) stays per call. Before, entries
   naming one blob copied it once each, and directories at distinct but overlapping offsets
   re-parsed one run of records, so the copies were bounded by the entry count times the input.
