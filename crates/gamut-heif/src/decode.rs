@@ -526,6 +526,9 @@ fn assemble_grid(
     (ow, oh): (u32, u32),
     origin: &'static str,
 ) -> Result<DecodedFrame> {
+    // In range: `grid` pushes one tile per `dimg` target, `grid_for` held that count to
+    // `rows · columns`, and `ImageGrid::parse` reads each as an 8-bit `minus_one` plus one, so
+    // there are 1..=65536 tiles.
     let first = &tiles[0];
     let (chroma, bit_depth, tile) = (first.chroma(), first.bit_depth(), first.dimensions());
     let plane = |pick: fn(&DecodedFrame) -> &[u16], (tw, th): (u32, u32), (pw, ph): (u32, u32)| {
@@ -570,7 +573,11 @@ fn assemble_plane(
     (out_pw, out_ph): (usize, usize),
     origin: &'static str,
 ) -> Result<Vec<u16>> {
-    let mut out = try_filled(out_pw * out_ph, 0u16, origin)?;
+    // The output is within the caller's `max_pixels`, a `u64` that can exceed a 32-bit `usize`.
+    let len = out_pw
+        .checked_mul(out_ph)
+        .ok_or_else(|| Error::unsupported(origin, "HEIF: grid output overflows usize"))?;
+    let mut out = try_filled(len, 0u16, origin)?;
     for (i, sample) in out.iter_mut().enumerate() {
         let (ox, oy) = (i % out_pw, i / out_pw);
         let tile = &tiles[(oy / tile_ph) * cols + ox / tile_pw];
