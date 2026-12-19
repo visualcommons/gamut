@@ -583,6 +583,49 @@ fn sixteen_pointers_naming_one_subdirectory_read_it_once() {
     assert!(note.unreadable_tags().is_empty());
 }
 
+/// A note whose `Equipment` and `CameraSettings` pointers share one offset, read from bytes.
+fn shared_pointers() -> OlympusMakerNote {
+    let o = LE;
+    let sub_at = 12 + 2 + 12 * 2 + 4;
+    let pointers: Vec<Entry> = [EQUIPMENT, CAMERA_SETTINGS]
+        .iter()
+        .map(|&tag| entry(tag, FieldType::Ifd, 1, o.pack_u32(sub_at).into()))
+        .collect();
+    let mut bytes = header(o).to_vec();
+    bytes.extend_from_slice(&ifd(&pointers, o, 12));
+    bytes.extend_from_slice(&ifd(&equipment_tags(o), o, sub_at));
+    view(bytes, o, 0)
+}
+
+/// #1274 review D5: which slots share a stored directory is how the read deduplicated offsets,
+/// so equality compares what each tag resolves to, not the slot indices.
+#[test]
+fn shared_pointers_equal_distinct_offsets_of_equal_contents() {
+    let shared = shared_pointers();
+    assert_eq!(shared.directories.len(), 1);
+    let mut distinct = shared.clone();
+    distinct.directories.push(distinct.directories[0].clone());
+    distinct.subdirectories[1] = Some(1);
+    assert_eq!(shared, distinct);
+}
+
+/// Each part the equality reads, changed alone, tells two notes apart.
+#[test]
+fn each_compared_part_alone_tells_notes_apart() {
+    let shared = shared_pointers();
+    let mut dialect = shared.clone();
+    dialect.dialect = MakerNoteDialect::OmSystem;
+    let mut ifd = shared.clone();
+    ifd.ifd = Ifd::new();
+    let mut unreadable = shared.clone();
+    unreadable.unreadable.push(EQUIPMENT);
+    let mut subdirectory = shared.clone();
+    subdirectory.subdirectories[1] = None;
+    for changed in [dialect, ifd, unreadable, subdirectory] {
+        assert_ne!(shared, changed);
+    }
+}
+
 #[test]
 fn only_an_olympus_layout_is_read() {
     let bytes = olympus2(LE, main_tags(LE), vec![]);

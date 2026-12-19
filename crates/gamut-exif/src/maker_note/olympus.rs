@@ -83,7 +83,11 @@ impl MakerNote {
 ///
 /// Built by [`MakerNote::olympus`] from the note's own bytes, or by [`read`](Self::read) from the
 /// whole TIFF stream.
-#[derive(Debug, Clone, PartialEq)]
+///
+/// Two views are equal when they read the same dialect, note IFD and unreadable tags, and every
+/// subdirectory tag resolves to equal IFDs ([`subdirectory`](Self::subdirectory)) — whether the
+/// note's pointers share one offset or name distinct offsets of equal contents.
+#[derive(Debug, Clone)]
 pub struct OlympusMakerNote {
     dialect: MakerNoteDialect,
     ifd: Ifd,
@@ -93,6 +97,20 @@ pub struct OlympusMakerNote {
     /// Each distinct subdirectory the note's pointers name, once, in the order first read.
     directories: Vec<Ifd>,
     unreadable: Vec<u16>,
+}
+
+/// Compares the resolved per-tag views rather than the storage: which slots share a stored
+/// directory is how [`OlympusMakerNote::read`] deduplicated offsets, not part of the value
+/// (#1274 review D5).
+impl PartialEq for OlympusMakerNote {
+    fn eq(&self, other: &Self) -> bool {
+        self.dialect == other.dialect
+            && self.ifd == other.ifd
+            && self.unreadable == other.unreadable
+            && SUBDIRECTORIES
+                .iter()
+                .all(|&tag| self.subdirectory(tag) == other.subdirectory(tag))
+    }
 }
 
 impl OlympusMakerNote {
