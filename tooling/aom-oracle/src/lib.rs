@@ -181,18 +181,107 @@ pub fn encode_still_intra(
     if width == 0 || height == 0 {
         return Err("width and height must be non-zero".to_string());
     }
+    let rate = if qindex == 0 {
+        Rate::Lossless
+    } else {
+        // Map base_q_idx sense (0..255, coarser as it grows) onto CQ level (0..63).
+        Rate::CqLevel((i32::from(qindex) * 63 / 255).clamp(0, 63))
+    };
     // SAFETY: every libaom resource acquired below (image, encoder context) is freed before
     // each return path.
-    unsafe { encode_inner(width, height, y, u, v, qindex) }
+    unsafe { encode_inner(width, height, [y, u, v], Layout::Yuv444, rate, &[]) }
+}
+
+/// A libaom encoder control ID (`aome_enc_control_id`, e.g. [`ctrl::AV1E_SET_ENABLE_CDEF`]).
+pub type ControlId = sys::aome_enc_control_id;
+
+/// The libaom encoder controls the fixture generators set, re-exported under their C names. Each
+/// takes one `int`.
+pub mod ctrl {
+    pub use crate::sys::{
+        AOME_SET_CPUUSED, AV1E_SET_DELTAQ_MODE, AV1E_SET_ENABLE_CDEF, AV1E_SET_ENABLE_FILTER_INTRA,
+        AV1E_SET_ENABLE_INTRA_EDGE_FILTER, AV1E_SET_ENABLE_INTRABC, AV1E_SET_ENABLE_PALETTE,
+        AV1E_SET_ENABLE_RESTORATION, AV1E_SET_ENABLE_SUPERRES, AV1E_SET_ENABLE_TX64,
+        AV1E_SET_LOOPFILTER_CONTROL, AV1E_SET_REDUCED_TX_TYPE_SET, AV1E_SET_SUPERBLOCK_SIZE,
+        AV1E_SET_TILE_COLUMNS,
+    };
+}
+
+/// Reference-encodes an 8-bit still in chroma layout `layout` with libaom's all-intra encoder at
+/// constant-quality level `cq_level` (`0..=63`), applying each `(control, value)` of `controls`
+/// after libaom's defaults, and returns the AV1 temporal unit.
+///
+/// `y` is `width * height` bytes; `u` and `v` are each the layout's chroma plane size
+/// ([`Layout::chroma_dimensions`]).
+///
+/// # Errors
+///
+/// Returns a message if the plane lengths do not match those dimensions, or if libaom fails to
+/// configure, initialize, or encode.
+pub fn encode_still_with(
+    width: u32,
+    height: u32,
+    layout: Layout,
+    [y, u, v]: [&[u8]; 3],
+    cq_level: u8,
+    controls: &[(ControlId, i32)],
+) -> Result<Vec<u8>, String> {
+    if width == 0 || height == 0 {
+        return Err("width and height must be non-zero".to_string());
+    }
+    let luma = width as usize * height as usize;
+    let (cw, ch) = layout.chroma_dimensions(width, height);
+    let chroma = cw as usize * ch as usize;
+    if y.len() != luma || u.len() != chroma || v.len() != chroma {
+        return Err(format!(
+            "planes must be {luma}, {chroma}, {chroma} bytes (got {}, {}, {})",
+            y.len(),
+            u.len(),
+            v.len()
+        ));
+    }
+    let rate = Rate::CqLevel(i32::from(cq_level.min(63)));
+    // SAFETY: every libaom resource acquired below (image, encoder context) is freed before
+    // each return path.
+    unsafe { encode_inner(width, height, [y, u, v], layout, rate, controls) }
+}
+
+/// The chroma layout an 8-bit encode takes its planes in, which fixes its `seq_profile`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Layout {
+    /// 4:4:4, `seq_profile = 1` (High).
+    Yuv444,
+    /// 4:2:0, `seq_profile = 0` (Main).
+    Yuv420,
+}
+
+impl Layout {
+    /// The chroma plane size of a `width × height` frame in this layout.
+    #[must_use]
+    pub fn chroma_dimensions(self, width: u32, height: u32) -> (u32, u32) {
+        match self {
+            Self::Yuv444 => (width, height),
+            Self::Yuv420 => (width.div_ceil(2), height.div_ceil(2)),
+        }
+    }
+}
+
+/// The rate control an encode runs under.
+#[derive(Clone, Copy)]
+enum Rate {
+    /// `AV1E_SET_LOSSLESS`.
+    Lossless,
+    /// `AOME_SET_CQ_LEVEL` at this level.
+    CqLevel(i32),
 }
 
 unsafe fn encode_inner(
     width: u32,
     height: u32,
-    y: &[u8],
-    u: &[u8],
-    v: &[u8],
-    qindex: u8,
+    [y, u, v]: [&[u8]; 3],
+    layout: Layout,
+    rate: Rate,
+    controls: &[(ControlId, i32)],
 ) -> Result<Vec<u8>, String> {
     // SAFETY (whole body): FFI into libaom; the image and context are freed before every return.
     unsafe {
@@ -209,7 +298,7 @@ unsafe fn encode_inner(
         cfg.g_w = width;
         cfg.g_h = height;
         // 4:4:4 8-bit requires seq_profile 1 (High); profile 0 rejects 4:4:4.
-        cfg.g_profile = 1;
+        cfg.g_profile = if layout == Layout::Yuv444 { 1 } else { 0 };
         cfg.g_bit_depth = sys::AOM_BITS_8;
         cfg.g_input_bit_depth = 8;
         cfg.g_threads = 1;
@@ -223,22 +312,27 @@ unsafe fn encode_inner(
 
         // Fastest encode: this is an oracle, not a quality benchmark.
         control(&mut ctx, sys::AOME_SET_CPUUSED, 6);
-        if qindex == 0 {
-            control(&mut ctx, sys::AV1E_SET_LOSSLESS, 1);
-        } else {
-            // Map base_q_idx sense (0..255, coarser as it grows) onto CQ level (0..63).
-            let cq = (i32::from(qindex) * 63 / 255).clamp(0, 63);
-            control(&mut ctx, sys::AOME_SET_CQ_LEVEL, cq);
+        match rate {
+            Rate::Lossless => control(&mut ctx, sys::AV1E_SET_LOSSLESS, 1),
+            Rate::CqLevel(cq) => control(&mut ctx, sys::AOME_SET_CQ_LEVEL, cq),
+        }
+        for &(id, value) in controls {
+            control(&mut ctx, id, value);
         }
 
+        let fmt = match layout {
+            Layout::Yuv444 => sys::AOM_IMG_FMT_I444,
+            Layout::Yuv420 => sys::AOM_IMG_FMT_I420,
+        };
+        let (cw, ch) = layout.chroma_dimensions(width, height);
         let mut img: sys::aom_image_t = std::mem::zeroed();
-        if sys::aom_img_alloc(&mut img, sys::AOM_IMG_FMT_I444, width, height, 1).is_null() {
+        if sys::aom_img_alloc(&mut img, fmt, width, height, 1).is_null() {
             sys::aom_codec_destroy(&mut ctx);
             return Err("aom_img_alloc failed".to_string());
         }
         copy_into_plane(img.planes[0], img.stride[0], y, width, height);
-        copy_into_plane(img.planes[1], img.stride[1], u, width, height);
-        copy_into_plane(img.planes[2], img.stride[2], v, width, height);
+        copy_into_plane(img.planes[1], img.stride[1], u, cw, ch);
+        copy_into_plane(img.planes[2], img.stride[2], v, cw, ch);
 
         // Encode the frame, then flush by passing a null image; drain packets after each call.
         let mut out = Vec::new();
