@@ -86,8 +86,14 @@ pub struct TiffDecoder {
 /// its own message. The cap is on *stored* bytes, so a 16-bit image gets half the pixel budget of
 /// an 8-bit one at the same channel count — which is the intent: the guard bounds the buffer
 /// actually allocated.
+///
+/// No allocation can exceed `isize::MAX` bytes, so that bound applies whatever the budget: the
+/// default limits admit a 16384² RGBA16 page (or tile) of 2³¹ bytes, one past a 32-bit target's
+/// `isize::MAX`, where growing it as its blocks decompressed panicked with a capacity overflow
+/// instead of returning an error (#1272). What this stops accepting is nothing that decoded: such
+/// a buffer could never be held.
 fn within_size_limit(bytes: usize, max_bytes: usize, message: &'static str) -> Result<()> {
-    if bytes > max_bytes {
+    if bytes > max_bytes.min(isize::MAX.unsigned_abs()) {
         return Err(Error::unsupported(env!("CARGO_PKG_NAME"), message));
     }
     Ok(())
@@ -402,7 +408,17 @@ impl TiffDecoder {
                 )
             }
             Samples::Indexed(ref indices, ref palette) => {
-                let rgb: Vec<u8> = indices.iter().flat_map(|&i| palette.entry(i)).collect();
+                // Three times the indices the limits held, so counted with a checked product and
+                // reserved fallibly: a caller-raised `max_pixels` can take it past a 32-bit
+                // `usize`, or past the `isize::MAX` bytes one allocation may take.
+                let mut rgb = Vec::new();
+                img.dims
+                    .sample_count(3)
+                    .and_then(|samples| rgb.try_reserve_exact(samples).ok())
+                    .ok_or_else(|| {
+                        Error::invalid_input(env!("CARGO_PKG_NAME"), "TIFF: image too large")
+                    })?;
+                rgb.extend(indices.iter().flat_map(|&i| palette.entry(i)));
                 convert_from_raw(
                     RawImage::new(&rgb, PixelFormat::Rgb8, img.dims)?,
                     self.policy,
@@ -864,8 +880,19 @@ fn decode_page_samples(data: &[u8], page: usize, limits: DecodeLimits) -> Result
             (PixelFormat::Gray8, Samples::U8(px))
         }
         Mode::Gray { white_is_zero } => {
-            // bps == 1: expand each MSB-first bit to a 0/255 sample.
-            let mut px = Vec::with_capacity(width * height);
+            // bps == 1: expand each MSB-first bit to a 0/255 sample. The output is eight times
+            // the packed page, which `stored_total` bounds, so its count is checked and reserved
+            // fallibly on its own: on a 32-bit target it passes `usize::MAX` once a caller raises
+            // `max_pixels` past 2³², and `isize::MAX` bytes before that.
+            // The row slice ends at `height × stored_row_bytes = packed.len()`, and `x / 8 <
+            // width.div_ceil(8) = stored_row_bytes` (a grey page has `spp = 1`).
+            let mut px = Vec::new();
+            width
+                .checked_mul(height)
+                .and_then(|pixels| px.try_reserve_exact(pixels).ok())
+                .ok_or_else(|| {
+                    Error::invalid_input(env!("CARGO_PKG_NAME"), "TIFF: image too large")
+                })?;
             for y in 0..height {
                 let row = &packed[y * stored_row_bytes..(y + 1) * stored_row_bytes];
                 for x in 0..width {
@@ -1038,14 +1065,27 @@ fn decode_tiles(ifd: &Ifd, data: &[u8], l: &Layout, use_predictor: bool) -> Resu
     let raws = extent_slices(&offsets, &counts, data, env!("CARGO_PKG_NAME"))?;
     // The page grows one band of tiles at a time, and a band's rows are added only once all its
     // tiles have decompressed, so — as in `decode_strips` — a header alone never reserves the page.
+    //
+    // Each tile is cropped to the part of the page it covers as soon as it decompresses, so a band
+    // in flight holds the page's own bytes for that band plus the one tile being decoded. Before
+    // #1272 the band kept its tiles whole until the last one decompressed: every tile passes the
+    // limits on its own, but `across` of them did not have to, and a 32768 × 1 RGBA16 page in
+    // 1 × 32768 tiles held 8 GiB at once for a 256 KiB page.
+    //
+    // `raws` holds `across × down` tiles (checked above), so `chunks` yields `down` bands and
+    // `ty < down`: `ty * th < height`. Likewise `tx < across` gives `tx * tw < width`.
+    // `across × down` itself cannot overflow: tiles need 8- or 16-bit samples, so it is at most
+    // `width × height ≤ stored_total`, a product already taken with `checked_mul`.
     let mut packed = Vec::new();
     for (ty, band) in raws.chunks(across).enumerate() {
-        let tiles = band
+        let band_rows = th.min(l.height - ty * th);
+        let crops = band
             .iter()
-            .map(|raw| {
+            .enumerate()
+            .map(|(tx, raw)| {
                 let mut tile = decompress_simple(raw, tile_size, l.compression)?;
                 // Each tile is predicted independently, so the predictor is reversed here —
-                // before the crop-and-blit, while the tile's own rows are still intact.
+                // before the crop, while the tile's own rows are still intact.
                 if use_predictor {
                     if l.bps == 16 {
                         predictor::reverse16(&mut tile, tile_row_bytes, l.spp, l.order);
@@ -1053,18 +1093,28 @@ fn decode_tiles(ifd: &Ifd, data: &[u8], l: &Layout, use_predictor: bool) -> Resu
                         predictor::reverse(&mut tile, tile_row_bytes, l.spp);
                     }
                 }
-                Ok(tile)
+                // `decompress_simple` returns exactly `tile_size = th × tile_row_bytes` bytes, so
+                // the tile has `th ≥ band_rows` whole rows of `tile_row_bytes ≥ copy_bytes ≥ 1`
+                // (`tile_row_bytes ≥ 1` too: `tw ≥ 1`, and `pixel_bytes ≥ 1` since `spp ≥ 1`).
+                let copy_bytes = tw.min(l.width - tx * tw) * pixel_bytes;
+                let crop: Vec<u8> = tile
+                    .chunks_exact(tile_row_bytes)
+                    .take(band_rows)
+                    .flat_map(|row| row.iter().take(copy_bytes))
+                    .copied()
+                    .collect();
+                Ok((crop, copy_bytes))
             })
             .collect::<Result<Vec<_>>>()?;
-        let band_start = packed.len();
-        let band_rows = th.min(l.height - ty * th);
-        packed.resize(band_start + band_rows * l.stored_row_bytes, 0);
-        for (tx, tile) in tiles.iter().enumerate() {
-            let copy_bytes = tw.min(l.width - tx * tw) * pixel_bytes;
-            for r in 0..band_rows {
-                let src = r * tile_row_bytes;
-                let dst = band_start + r * l.stored_row_bytes + tx * tw * pixel_bytes;
-                packed[dst..dst + copy_bytes].copy_from_slice(&tile[src..src + copy_bytes]);
+        // The crops' widths sum to `width × pixel_bytes = stored_row_bytes`, so each pass over
+        // them appends exactly one page row.
+        let mut rows: Vec<_> = crops
+            .iter()
+            .map(|(crop, copy_bytes)| crop.chunks_exact(*copy_bytes))
+            .collect();
+        for _ in 0..band_rows {
+            for row in rows.iter_mut().filter_map(Iterator::next) {
+                packed.extend_from_slice(row);
             }
         }
     }
@@ -1201,6 +1251,39 @@ mod tests {
             decode(DecodeLimits::new().with_max_pixels(256)).unwrap(),
             Dimensions::new(16, 1).unwrap()
         );
+    }
+
+    /// A page past `isize::MAX` stored bytes is refused as over the size limit even with every
+    /// limit opened, since no allocation can hold it. A `u32::MAX`-square 8-bit grey page stores
+    /// `(2³² − 1)²` bytes: inside a 64-bit `usize`, past `isize::MAX`. Without the bound it was
+    /// refused only later, as a short strip; on a 32-bit target a 16384² RGBA16 page, which the
+    /// default limits admit, crosses the same bound and panicked growing its buffer.
+    #[test]
+    fn within_size_limit_refuses_a_page_past_isize_max_whatever_the_budget() {
+        let mut ifd = Ifd::new();
+        ifd.set(tags::IMAGE_WIDTH, Value::Long(vec![u32::MAX]));
+        ifd.set(tags::IMAGE_LENGTH, Value::Long(vec![u32::MAX]));
+        ifd.set(tags::BITS_PER_SAMPLE, Value::Short(vec![8]));
+        ifd.set(tags::PHOTOMETRIC_INTERPRETATION, Value::Short(vec![1]));
+        let blocks = [vec![0u8; 8]];
+        let tiff = gamut_ifd::write_with_blocks(
+            ByteOrder::LittleEndian,
+            gamut_ifd::Variant::Classic,
+            &[gamut_ifd::BlockRun::strips(&blocks)],
+            |placed| {
+                let mut ifd = ifd.clone();
+                placed[0].install(&mut ifd);
+                vec![ifd]
+            },
+        )
+        .unwrap();
+        let open = DecodeLimits::new()
+            .with_max_width(u32::MAX)
+            .with_max_height(u32::MAX)
+            .with_max_pixels(u64::MAX);
+        let got: Result<ImageBuf<Gray8>> = TiffDecoder::new().with_limits(open).decode_image(&tiff);
+        assert_unsupported(got, "TIFF: image exceeds the size limit");
+        assert!(within_size_limit(isize::MAX.unsigned_abs(), usize::MAX, "at").is_ok());
     }
 
     /// The default limits are the workspace's `DecodeLimits::default()`.

@@ -12,8 +12,11 @@
 //! `gamut-dng`'s `tests/robustness.rs`.
 
 use std::alloc::{GlobalAlloc, Layout, System};
+use std::cell::Cell;
 
-use gamut_core::{Dimensions, EncodeImage, ErrorKind, ImageRef, Rgb8, Rgb16};
+use gamut_core::{
+    DecodeImage, Dimensions, EncodeImage, ErrorKind, Gray8, ImageBuf, ImageRef, Rgb8, Rgb16,
+};
 use gamut_tiff::{
     Compression, DecodeLimits, Ifd, Predictor, TiffDecoder, TiffEncoder, TiffMetadata, Value,
 };
@@ -36,18 +39,57 @@ fn budgeted() -> TiffDecoder {
     TiffDecoder::new().with_limits(DecodeLimits::new().with_max_image_bytes(BUDGET))
 }
 
-/// Forwards to [`System`], refusing (null, so the caller aborts) any request past [`CAP`].
+/// Forwards to [`System`], refusing (null, so the caller aborts) any request past [`CAP`], and
+/// counting the bytes each thread holds so [`peak_live_during`] can bound their sum, which a
+/// per-request cap cannot see: many small allocations held at once.
 struct CappedAllocator;
 
+thread_local! {
+    /// The bytes this thread holds from the allocator. A block freed on another thread than the
+    /// one that allocated it moves neither count right, so tests measure single-threaded work.
+    static LIVE: Cell<usize> = const { Cell::new(0) };
+    /// The most [`LIVE`] has reached since [`peak_live_during`] last reset it.
+    static PEAK: Cell<usize> = const { Cell::new(0) };
+}
+
+/// Counts `bytes` more held by this thread. `try_with`, because the allocator also serves a
+/// thread whose locals are being torn down; the `const` cells need no allocation of their own.
+fn held(bytes: usize) {
+    let _ = LIVE.try_with(|live| {
+        let now = live.get().saturating_add(bytes);
+        live.set(now);
+        let _ = PEAK.try_with(|peak| peak.set(peak.get().max(now)));
+    });
+}
+
+/// Counts `bytes` released by this thread.
+fn released(bytes: usize) {
+    let _ = LIVE.try_with(|live| live.set(live.get().saturating_sub(bytes)));
+}
+
+/// Runs `run` and returns its result with the most bytes this thread held at once while it ran,
+/// above what it held before.
+fn peak_live_during<T>(run: impl FnOnce() -> T) -> (T, usize) {
+    let base = LIVE.with(Cell::get);
+    PEAK.with(|peak| peak.set(base));
+    let out = run();
+    (out, PEAK.with(Cell::get) - base)
+}
+
 // SAFETY: every method forwards to `System` with the caller's own arguments, or returns null,
-// which `GlobalAlloc` permits as the allocation-failure signal.
+// which `GlobalAlloc` permits as the allocation-failure signal. The counting touches only
+// `const`-initialised thread-local cells, which neither allocate nor unwind.
 unsafe impl GlobalAlloc for CappedAllocator {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         if layout.size() > CAP {
             return std::ptr::null_mut();
         }
         // SAFETY: the caller's `alloc` contract is passed through unchanged.
-        unsafe { System.alloc(layout) }
+        let ptr = unsafe { System.alloc(layout) };
+        if !ptr.is_null() {
+            held(layout.size());
+        }
+        ptr
     }
 
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
@@ -55,10 +97,15 @@ unsafe impl GlobalAlloc for CappedAllocator {
             return std::ptr::null_mut();
         }
         // SAFETY: the caller's `alloc_zeroed` contract is passed through unchanged.
-        unsafe { System.alloc_zeroed(layout) }
+        let ptr = unsafe { System.alloc_zeroed(layout) };
+        if !ptr.is_null() {
+            held(layout.size());
+        }
+        ptr
     }
 
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        released(layout.size());
         // SAFETY: `ptr` came from this allocator, i.e. from `System`, with this `layout`.
         unsafe { System.dealloc(ptr, layout) }
     }
@@ -68,7 +115,13 @@ unsafe impl GlobalAlloc for CappedAllocator {
             return std::ptr::null_mut();
         }
         // SAFETY: `ptr`/`layout` came from `System` via this allocator; the contract is unchanged.
-        unsafe { System.realloc(ptr, layout, new_size) }
+        let moved = unsafe { System.realloc(ptr, layout, new_size) };
+        if !moved.is_null() {
+            // Counted as both blocks held at once, which a moving `realloc` briefly does.
+            held(new_size);
+            released(layout.size());
+        }
+        moved
     }
 }
 
@@ -219,6 +272,27 @@ fn a_page_is_not_reserved_from_its_header_alone() {
             "tiled {tiled}: {err:?}"
         );
     }
+}
+
+/// The tile reader crops each tile to the page as soon as it decompresses, so a decode holds the
+/// page and one tile rather than a band of whole tiles. A 4096 × 1 page (4 KiB) in 16 × 4096 tiles
+/// is one band of 256 tiles of 64 KiB, each a Deflate stream of about a hundred bytes: before
+/// #1272 the band's tiles were all decompressed before any was cropped, 16 MiB held at once for
+/// the 4 KiB page. Every tile passes the limits on its own, so only their sum showed it, and at the
+/// format's limits (a 32768 × 1 RGBA16 page in 1 × 32768 tiles) the sum was 8 GiB.
+#[test]
+fn a_band_of_tiles_is_cropped_to_the_page_as_each_tile_decodes() {
+    let pixels: Vec<u8> = (0..4096u32).map(|i| (i % 251) as u8).collect();
+    let file = TiffEncoder::new()
+        .with_compression(Compression::Deflate)
+        .with_tiling(16, 4096)
+        .encode_to_vec(ImageRef::<Gray8>::new(&pixels, Dimensions::new(4096, 1).unwrap()).unwrap())
+        .expect("encode");
+    assert!(file.len() < 64 << 10, "{} bytes", file.len());
+    let (image, peak) = peak_live_during(|| budgeted().decode_image(&file));
+    let image: ImageBuf<Gray8> = image.expect("decode");
+    assert_eq!(image.as_samples(), pixels.as_slice());
+    assert!(peak < 1 << 20, "{peak} bytes held at once for a 4 KiB page");
 }
 
 #[test]
