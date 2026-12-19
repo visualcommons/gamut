@@ -25,7 +25,7 @@ use crate::audit::AuditFinding;
 use crate::reader::{ChainGuard, offset_at, read_header, resolve_pointers_with, u16_at};
 use crate::segment::{Claim, SegmentMap, SpanKind};
 use crate::value::UnknownValue;
-use crate::{ByteOrder, FieldType, Ifd, ReadAt, TiffFile, Value, Variant};
+use crate::{ByteOrder, Field, FieldType, Ifd, ReadAt, TiffFile, Value, Variant};
 
 /// A lazy, streaming IFD reader: walks TIFF structure through positioned reads on a [`ReadAt`]
 /// source instead of requiring the whole file as a slice.
@@ -725,14 +725,23 @@ impl<S: ReadAt> IfdReader<S> {
         // A directory's values are charged the first time it is decoded (see `IfdReader`); one
         // that fails to decode is charged again next time, so a retry cannot run free.
         let charge = !self.budget.decoded.contains(&raw.offset);
-        let mut ifd = Ifd::new();
+        // Collected in file order and sorted once (`Ifd::from_fields`), which keeps `Ifd::set`'s
+        // last-wins without its per-entry insert into a sorted list.
+        let mut fields = Vec::with_capacity(raw.entries.len());
         for entry in &raw.entries {
             let Some(ty) = entry.field_type() else {
-                ifd.set(entry.tag, Value::Unknown(self.unknown_value(entry)?));
+                let value = Value::Unknown(self.unknown_value(entry)?);
+                fields.push(Field {
+                    tag: entry.tag,
+                    value,
+                });
                 continue;
             };
             match self.fetch_value(entry, ty, raw.offset, map.as_deref_mut(), charge) {
-                Ok(value) => ifd.set(entry.tag, value),
+                Ok(value) => fields.push(Field {
+                    tag: entry.tag,
+                    value,
+                }),
                 Err(e) => match skipped.as_deref_mut() {
                     Some(sink) if e.kind() == ErrorKind::InvalidInput => sink.push(entry),
                     _ => return Err(e),
@@ -740,7 +749,7 @@ impl<S: ReadAt> IfdReader<S> {
             }
         }
         self.budget.decoded.insert(raw.offset);
-        Ok(ifd)
+        Ok(Ifd::from_fields(fields))
     }
 
     /// Fetches and decodes one entry's value: inline straight from the raw word, out of line

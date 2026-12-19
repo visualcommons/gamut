@@ -144,6 +144,30 @@ impl Ifd {
         Self::default()
     }
 
+    /// The directory [`set`](Self::set) builds from `fields` one by one in order — sorted by tag,
+    /// the last of each tag kept — built by one stable sort instead.
+    ///
+    /// The reader's constructor. `set` inserts into a sorted `Vec`, so a hostile directory of
+    /// 65 535 entries in descending tag order made the decode shift the whole list on every
+    /// entry: about 2.1 × 10⁹ field moves for a 786 KB directory, 0.84 s in a release build
+    /// against 6 ms for the sort, so a 100 MB file of such directories took about two minutes.
+    /// TIFF 6.0 §2 requires ascending tags, but the reader decodes what the file holds.
+    pub(crate) fn from_fields(mut fields: Vec<Field>) -> Self {
+        // Stable, so duplicates of a tag stay in file order and the last one is kept below.
+        fields.sort_by_key(|field| field.tag);
+        let mut kept: Vec<Field> = Vec::with_capacity(fields.len());
+        for field in fields {
+            match kept.last_mut() {
+                Some(last) if last.tag == field.tag => *last = field,
+                _ => kept.push(field),
+            }
+        }
+        Self {
+            fields: kept,
+            sub_ifds: Vec::new(),
+        }
+    }
+
     /// Returns the directory's fields, sorted by ascending tag.
     #[must_use]
     pub fn fields(&self) -> &[Field] {
@@ -268,6 +292,30 @@ impl Ifd {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `from_fields` is `set` applied in order: sorted by tag, the last of each tag kept, whatever
+    /// order the fields come in — descending, and with a duplicate on either side of another tag.
+    #[test]
+    fn from_fields_is_set_in_order() {
+        let order = [(9, 1), (5, 2), (9, 3), (1, 4), (5, 5), (7, 6)];
+        let fields = order
+            .iter()
+            .map(|&(tag, v)| Field {
+                tag,
+                value: Value::Short(vec![v]),
+            })
+            .collect();
+        let mut want = Ifd::new();
+        for (tag, v) in order {
+            want.set(tag, Value::Short(vec![v]));
+        }
+        let got = Ifd::from_fields(fields);
+        assert_eq!(got, want);
+        let tags: Vec<u16> = got.fields().iter().map(|f| f.tag).collect();
+        assert_eq!(tags, [1, 5, 7, 9]);
+        assert_eq!(got.get(9), Some(&Value::Short(vec![3])));
+        assert_eq!(got.get(5), Some(&Value::Short(vec![5])));
+    }
 
     #[test]
     fn variant_layout_constants() {
