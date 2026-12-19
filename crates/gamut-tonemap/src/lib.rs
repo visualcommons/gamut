@@ -13,8 +13,10 @@
 //! - [`ToneCurve`] — the trait every operator implements, with an in-place slice helper and a
 //!   blanket impl so a plain `Fn(f32) -> f32` closure is itself a curve.
 //! - The built-in curves: [`Reinhard`] / [`ReinhardExtended`], the filmic [`Aces`] and [`Hable`],
-//!   [`Drago`] logarithmic mapping, [`Exposure`] pre-scaling, the [`Linear`] passthrough, and
-//!   [`Clamp`].
+//!   [`Drago`] logarithmic mapping, [`Exposure`] pre-scaling, the [`Linear`] passthrough,
+//!   [`Clamp`], and the BT.2390 EETF, [`Bt2390`] — the reference PQ display mapping, over
+//!   absolute luminance in cd/m², with [`Bt2390::mapper`] applying it to whole pixels as the
+//!   Report's R′G′B′, YRGB or maxRGB option.
 //! - [`ToneMapper`] — the RGB-aware counterpart: a map from a whole linear-light pixel, and
 //!   [`CurveToneMapper`], which applies any [`ToneCurve`] to a pixel per channel, from its
 //!   luminance, or from its brightest channel ([`ApplyMode`]), between explicit source and target
@@ -99,5 +101,7 @@ pub use constants::{
 };
 pub use curve::ToneCurve;
 pub use mapper::{ApplyMode, CurveToneMapper, DEFAULT_DESAT, ToneMapper};
-pub use operators::{Aces, Clamp, Drago, Exposure, Hable, Linear, Reinhard, ReinhardExtended};
+pub use operators::{
+    Aces, Bt2390, Clamp, Drago, Exposure, Hable, Linear, Reinhard, ReinhardExtended,
+};
 pub use selector::{BuiltinCurve, ToneOperator, ToneParams};

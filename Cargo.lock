@@ -1031,6 +1031,7 @@ name = "gamut-tonemap"
 version = "1.1.0"
 dependencies = [
  "divan",
+ "gamut-color",
  "gamut-core",
  "proptest",
 ]

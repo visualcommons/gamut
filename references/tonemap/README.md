@@ -307,6 +307,89 @@ that makes the sum exact), the one intended departure from the source.
 
 ---
 
+## BT.2390 EETF — PQ display mapping
+
+Source: **Report ITU-R BT.2408-8, Annex 5, "Displaying PQ – calculating the EETF"** (pp. 66–67;
+§3.1.1 introduces it), vendored at `references/color/itu-r-bt2408-8.pdf` (verified 2026-12). Code:
+`gamut_tonemap::Bt2390`; issue #1254.
+
+The curve is known as the BT.2390 EETF because Report ITU-R BT.2390 carried it, in §5.4 "Display
+mapping", through revision 8 (2020). The current revision, **BT.2390-11 (03/2023)**, reduces §5.4
+to a paragraph that sends the reader to Recommendation ITU-R BT.814 and Reports ITU-R BT.2408 and
+BT.2446, and the Steps below are now printed in BT.2408. BT.2390 is therefore not vendored: the
+text that defines the curve is BT.2408-8's, already in `references/color/`, and the formulas are
+transcribed here with its step numbers. The curve is unchanged from BT.2390-8 §5.4.
+
+`EOTF⁻¹` is the SMPTE ST 2084 / BT.2100 PQ inverse EOTF (luminance in cd/m² → PQ signal), whose
+constants are in `references/color/README.md`. `LB`, `LW` are the mastering display's black and
+white; `Lmin`, `Lmax` the target display's, "including ambient". Where the mastering display is
+unknown, the Annex says to use `LB = 0`, `LW = 10 000`.
+
+```
+Step 1:  E1     = (E′ − EOTF⁻¹[LB]) / (EOTF⁻¹[LW] − EOTF⁻¹[LB])
+         minLum = (EOTF⁻¹[Lmin] − EOTF⁻¹[LB]) / (EOTF⁻¹[LW] − EOTF⁻¹[LB])
+         maxLum = (EOTF⁻¹[Lmax] − EOTF⁻¹[LB]) / (EOTF⁻¹[LW] − EOTF⁻¹[LB])
+Step 2:  KS = 1.5·maxLum − 0.5
+         b  = minLum
+Step 3:  E2 = E1                  for E1 < KS
+         E2 = P[E1]               for KS ≤ E1 ≤ 1
+         E3 = E2 + b·(1 − E2)⁴    for 0 ≤ E2 ≤ 1
+Step 4:  P[B] = (2T³ − 3T² + 1)·KS + (T³ − 2T² + T)·(1 − KS) + (−2T³ + 3T²)·maxLum
+         T[A] = (A − KS) / (1 − KS)
+Step 5:  E4 = E3·(EOTF⁻¹[LW] − EOTF⁻¹[LB]) + EOTF⁻¹[LB]
+```
+
+The Annex then lists where the EETF may be applied: ICtCp (`I`), Y′C′bC′r (`Y′`), **YRGB**
+(`Y = 0.2627R + 0.6780G + 0.0593B`, `Y2 = EOTF(EETF(EOTF⁻¹(Y1)))`, RGB scaled by `Y2/Y1`),
+**R′G′B′** (per PQ component) and **maxRGB** (`M = max(R, G, B)`, RGB scaled by `M2/M1`). Table A5.1:
+only R′G′B′ and maxRGB stay inside the target colour volume. `Bt2390` is the scalar
+`EOTF ∘ EETF ∘ EOTF⁻¹` over linear cd/m², and `Bt2390::mapper` drives it through
+`CurveToneMapper` as the R′G′B′ (`PerChannel`), YRGB (`Luminance`, BT.2020 weights) and maxRGB
+(`MaxRgb`) options, with desaturation off and peaks that make its normalization exactly 1. The
+ICtCp and Y′C′bC′r options need a colour-space conversion and are not provided here.
+
+**Domain choices the Annex leaves open.** These are the transcription's only departures from the
+literal Steps, each where the Annex states no value:
+
+- `E1` is clamped to `[0, 1]`, the interval Step 3 defines `E2` on: input above `LW` maps as `LW`
+  does, input below `LB` as `LB` does.
+- No knee when `maxLum ≥ 1` (a target at least as bright as the source). At `maxLum = 1` exactly,
+  `KS = 1` and Step 4's `T = (1 − KS)/(1 − KS)` is `0/0` at `E1 = 1`; the spline's limit there is
+  the identity, which is what Step 3's first branch already gives on `E1 < 1`.
+- `E2` is clamped at `0` from below. For `maxLum < 1/3`, `KS < 0` and the spline dips below zero
+  at `E1 = 0` (`P[0] ≈ −0.0024` for `LW = 10 000`, `Lmax = 10`); Step 3 states the lift only over
+  `0 ≤ E2 ≤ 1`, and the EOTF of the resulting negative PQ value is undefined (NaN in `powf`).
+- The Step-3 branch is evaluated as `min(E1, P[max(E1, KS)])`. Expanding Step 4 with
+  `KS = 1.5·maxLum − 0.5` gives `P[E] − E = ½(1 − maxLum)·T²·(T − 3) ≤ 0` on `T ∈ [0, 1]`, and
+  `P[KS] = KS`, so this is the printed piecewise function exactly, without a comparison at the
+  join.
+
+**Monotonicity is conditional.** The knee is monotone for every `maxLum < 1`: in `E1` the
+segment runs from `(KS, KS)` to `(1, maxLum)`, a secant slope of `(maxLum − KS)/(1 − KS) = 1/3`,
+with end slopes `1` and `0` — Fritsch–Carlson `α = 3, β = 0`, the boundary of the monotone region
+(and `P[E] − E` above has no interior zero). The lift has slope
+`dE3/dE2 = 1 − 4b·(1 − E2)³`, smallest at `E2 = 0`, which every curve reaches; so the EETF is
+monotonic exactly when `b = minLum ≤ 1/4` (`Bt2390::is_monotonic`). For `LB = 0`, `LW = 1000`
+that is `Lmin ≲ 1.99 cd/m²`; over the full PQ range, `Lmin ≲ 5.15 cd/m²`. A negative `b`
+(`Lmin < LB`, a black lowered rather than lifted) keeps the slope above 1.
+
+**Precision.** The PQ pair is `gamut_color::transfer::{pq_oetf, pq_eotf}` (`f64`), and Steps 1–5
+run in `f64` between them; the output is narrowed to `f32` once.
+
+Golden values, computed from the Steps above in `f64` by a script independent of the crate (not
+by its code), in cd/m²:
+
+| `LB`, `LW` → `Lmin`, `Lmax` | `KS` | `b` | `map(x)` |
+|---|---|---|---|
+| 0, 1000 → 0, 100 | 0.513687 | 0 | `map(10) = 10`, `map(100) ≈ 69.4544030357`, `map(203) ≈ 88.2436405386`, `map(500) ≈ 98.9468713182`, `map(1000) = 100` |
+| 0.005, 4000 → 0.1, 600 | 0.651359 | 0.0532515 | `map(0.005) = 0.1`, `map(0.1) ≈ 0.327189832804`, `map(1) ≈ 1.5759090991`, `map(10) ≈ 11.3482697424`, `map(203) ≈ 204.594175036`, `map(1000) ≈ 538.228891502`, `map(4000) ≈ 600.764591285` |
+| 0, 10 000 → 0, 10 | −0.0504521 | 0 | `map(0) = 0`, `map(0.001) ≈ 3.20123324279e-4`, `map(1) ≈ 0.462406674474`, `map(100) ≈ 6.23460426449`, `map(10 000) = 10` |
+
+The second row shows the lift reaching the white end: `map(LW)` exceeds `Lmax` by the
+`b·(1 − maxLum)⁴` term.
+
+---
+
 ## Cross-reference
 
 - Luminance reference levels: `gamut_core::luminance`; provenance in `references/color/README.md`

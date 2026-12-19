@@ -9,13 +9,13 @@ use proptest::test_runner::{Config, RngSeed};
 
 use super::{
     MAX_INPUT, ToneCurve, Violation, common_gain_preserves_channel_ratios,
-    map_rgb_slice_is_pixelwise_map_rgb, map_slice_is_elementwise_map,
-    map_slice_is_order_independent, monotonic_non_decreasing, normalise_input,
-    output_is_non_negative_and_never_nan, rgb_output_is_non_negative_and_never_nan,
-    source_peak_grey_maps_to_target_peak,
+    eetf_source_white_maps_to_target_white, map_rgb_slice_is_pixelwise_map_rgb,
+    map_slice_is_elementwise_map, map_slice_is_order_independent, monotonic_non_decreasing,
+    normalise_input, output_is_non_negative_and_never_nan,
+    rgb_output_is_non_negative_and_never_nan, source_peak_grey_maps_to_target_peak,
 };
 use crate::{
-    Aces, ApplyMode, Clamp, CurveToneMapper, Drago, Exposure, Hable, Linear, Reinhard,
+    Aces, ApplyMode, Bt2390, Clamp, CurveToneMapper, Drago, Exposure, Hable, Linear, Reinhard,
     ReinhardExtended, ToneMapper,
 };
 
@@ -255,6 +255,117 @@ proptest! {
             "is_monotonic() == false but no decrease was found on [0.5·world_max, world_max]"
         );
     }
+}
+
+// ---- `Bt2390` ----------------------------------------------------------------------------
+
+/// A `Bt2390`'s four luminances, drawn as data for the same reason `Operator` is.
+///
+/// Each white is drawn as a fraction of the room between its black plus one cd/m² and the PQ
+/// peak, so every draw is constructible; blacks are `0` half the time, the Report's own fallback
+/// for an unknown mastering black. Target blacks reach 200 cd/m², far past the `b = 1/4` point
+/// where the lift stops being monotonic, so both answers of `is_monotonic` are drawn.
+#[derive(Debug, Clone, Copy)]
+struct EetfConfig {
+    source_black: f32,
+    source_white: f32,
+    target_black: f32,
+    target_white: f32,
+}
+
+impl EetfConfig {
+    fn build(self) -> Bt2390 {
+        Bt2390::new(self.source_white, self.target_white)
+            .and_then(|c| c.with_source_black(self.source_black))
+            .and_then(|c| c.with_target_black(self.target_black))
+            .expect("every drawn configuration is constructible")
+    }
+}
+
+fn eetf_config() -> impl Strategy<Value = EetfConfig> {
+    /// `black + 1` plus `fraction` of the rest of PQ's range.
+    fn white_above(black: f32, fraction: f32) -> f32 {
+        (black + 1.0 + fraction * (9_999.0 - black)).min(10_000.0)
+    }
+    (
+        prop_oneof![Just(0.0_f32), 0.0_f32..50.0],
+        0.0_f32..=1.0,
+        prop_oneof![Just(0.0_f32), 0.0_f32..200.0],
+        0.0_f32..=1.0,
+    )
+        .prop_map(|(source_black, sw, target_black, tw)| EetfConfig {
+            source_black,
+            source_white: white_above(source_black, sw),
+            target_black,
+            target_white: white_above(target_black, tw),
+        })
+}
+
+proptest! {
+    #![proptest_config(config())]
+
+    /// The EETF never produces NaN or a negative luminance, lifted or not, knee below zero or
+    /// none at all.
+    #[test]
+    fn bt2390_output_is_non_negative_and_never_nan(
+        config in eetf_config(),
+        xs in inputs(),
+    ) {
+        let result = output_is_non_negative_and_never_nan(&config.build(), &xs);
+        prop_assert!(result.is_ok(), "{}", describe(&result));
+    }
+
+    /// The EETF is monotonic wherever `Bt2390::is_monotonic` says it is — the soundness half
+    /// of the predicate; its converse is pinned by `bt2390_monotonicity_turns_on_the_lift`.
+    #[test]
+    fn bt2390_is_monotonic_wherever_it_claims_to_be(
+        config in eetf_config(),
+        xs in ascending_inputs(),
+    ) {
+        let curve = config.build();
+        if curve.is_monotonic() {
+            let result = monotonic_non_decreasing(&curve, &xs);
+            prop_assert!(result.is_ok(), "{}", describe(&result));
+        }
+    }
+
+    /// Without a lift, the source white lands on the target white and everything above it
+    /// lands there too.
+    #[test]
+    fn bt2390_source_white_maps_to_target_white(
+        config in eetf_config(),
+        xs in inputs(),
+    ) {
+        let curve = EetfConfig { target_black: config.source_black, ..config }.build();
+        let result = eetf_source_white_maps_to_target_white(&curve, &xs);
+        prop_assert!(result.is_ok(), "{}", describe(&result));
+    }
+
+    /// `Bt2390::mapper` keeps the mapper laws in every mode: never NaN or negative, and a grey
+    /// source white onto the mapper's target peak.
+    #[test]
+    fn bt2390_mapper_keeps_the_tone_mapper_laws(
+        config in eetf_config(),
+        mode in mode(),
+        pixels in pixels(),
+    ) {
+        let mapper = config.build().mapper(mode).expect("every drawn configuration maps");
+        let result = rgb_output_is_non_negative_and_never_nan(&mapper, &pixels)
+            .and_then(|()| source_peak_grey_maps_to_target_peak(&mapper));
+        prop_assert!(result.is_ok(), "{}", describe(&result));
+    }
+}
+
+#[test]
+fn a_lifted_eetf_violates_the_source_white_law() {
+    // The law must be able to fail, and the lift is what it excludes by design: a lifted
+    // white end sits above the target white.
+    let lifted = Bt2390::new(1000.0, 100.0)
+        .and_then(|c| c.with_target_black(1.0))
+        .expect("valid luminances");
+    let violation = eetf_source_white_maps_to_target_white(&lifted, &[])
+        .expect_err("the lift raises the white end");
+    assert_eq!(violation.law(), "eetf_source_white_maps_to_target_white");
 }
 
 // ---- `ToneMapper` ------------------------------------------------------------------------
