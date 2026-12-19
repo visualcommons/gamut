@@ -40,8 +40,8 @@ const RHO_GAIN: f64 = 32.0;
 /// output    L_SDR · max(R′TMO, 0)^2.4,  likewise G, B            (BT.1886, zero black)
 /// ```
 ///
-/// The Report states the method for `L_HDR = 1000` and `L_SDR = 100` cd/m² (the [`Default`]);
-/// its `ρ` formula takes any peak, and this type admits any in `(0, 10 000]`. The formulas and
+/// The Report states the method for `L_HDR = 1000` and `L_SDR = 100` cd/m²; its `ρ` formula
+/// takes any peak, and this type admits any in `(0, 10 000]`. The formulas and
 /// the clauses they come from are transcribed in `references/tonemap/README.md`.
 ///
 /// # Domain choices the Report leaves open
@@ -97,16 +97,13 @@ fn knee(yp: f64) -> f64 {
     }
 }
 
-impl Default for Bt2446a {
-    /// The Report's assumed peaks: a 1000 cd/m² mastering display onto a 100 cd/m² SDR display.
-    fn default() -> Self {
-        Self::build(1000.0, 100.0)
-    }
-}
-
 impl Bt2446a {
     /// Create Method A from a source mastered up to `source_peak` (`L_HDR`) onto a display that
-    /// reaches `target_peak` (`L_SDR`), both in cd/m².
+    /// reaches `target_peak` (`L_SDR`), both in cd/m². The Report's assumed peaks are
+    /// `new(1000.0, 100.0)`.
+    ///
+    /// `log(ρ)` is derived as `ln_1p(ρ − 1)`, which stays positive for every positive `f32` peak,
+    /// where `ln(ρ)` would round to `0` for a subnormal one.
     ///
     /// # Errors
     ///
@@ -122,22 +119,16 @@ impl Bt2446a {
                 ));
             }
         }
-        Ok(Self::build(source_peak, target_peak))
-    }
-
-    /// Derives `ρ` for both peaks; `log(ρ)` as `ln_1p(ρ − 1)`, which stays positive for every
-    /// positive `f32` peak where `ln(ρ)` would round to `0` for a subnormal one.
-    fn build(source_peak: f32, target_peak: f32) -> Self {
         let hdr_rho_m1 = rho_minus_one(source_peak);
         let sdr_rho_m1 = rho_minus_one(target_peak);
-        Self {
+        Ok(Self {
             source_peak,
             target_peak,
             hdr_rho_m1,
             hdr_log_rho: hdr_rho_m1.ln_1p(),
             sdr_rho_m1,
             sdr_log_rho: sdr_rho_m1.ln_1p(),
-        }
+        })
     }
 
     /// The mastering display's peak, `L_HDR`, in cd/m².
@@ -226,7 +217,7 @@ mod tests {
         // Computed from the Report's Tables 2 and 3 in f64 by a script independent of the crate
         // (references/tonemap/README.md). A grey's colour differences vanish, so these are
         // Table 2's luma curve alone, through BT.1886.
-        let m = Bt2446a::default();
+        let m = Bt2446a::new(1000.0, 100.0).expect("valid peaks");
         for (x, golden) in [
             (1000.0, 100.0),
             (203.0, 40.595_343_493_3),
@@ -242,7 +233,7 @@ mod tests {
 
     #[test]
     fn bt2446a_colour_matches_golden_values() {
-        let m = Bt2446a::default();
+        let m = Bt2446a::new(1000.0, 100.0).expect("valid peaks");
         for (rgb, golden) in [
             // Saturated primaries: red and blue overshoot the target peak, and the other
             // channels' signals go below zero, where BT.1886 clamps them.
@@ -336,10 +327,9 @@ mod tests {
     }
 
     #[test]
-    fn bt2446a_default_is_the_reports_peaks() {
-        let m = Bt2446a::default();
-        assert_eq!((m.source_peak(), m.target_peak()), (1000.0, 100.0));
-        assert_eq!(m, Bt2446a::new(1000.0, 100.0).expect("valid peaks"));
+    fn bt2446a_keeps_its_peaks() {
+        let m = Bt2446a::new(4000.0, 200.0).expect("valid peaks");
+        assert_eq!((m.source_peak(), m.target_peak()), (4000.0, 200.0));
     }
 
     #[test]

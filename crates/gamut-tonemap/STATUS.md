@@ -24,7 +24,7 @@ constructible operator across the full f32 input range.
 | `Linear`, `Reinhard`, `Aces` | parameterless operators (zero-sized) | literal-constructible by design — never `#[non_exhaustive]` |
 | `Clamp`, `Exposure`, `ReinhardExtended`, `Hable`, `Drago` | validated constructors returning `gamut_core::Result`; by-value accessors | private fields — adding fields is non-breaking |
 | `Bt2390` (#1254) | `new(source_white, target_white)` + `with_source_black` / `with_target_black` (validated, `gamut_core::Result`), all in cd/m²; by-value accessors; `is_monotonic()`; `mapper(mode)` builds a `CurveToneMapper<Bt2390>` (`gamut_core::Result`) | private fields; `Debug + Clone + Copy + PartialEq` |
-| `Bt2446a` (#1255) | `new(source_peak, target_peak)` (validated, `gamut_core::Result`), in cd/m²; `Default` = the Report's `(1000, 100)`; by-value accessors; `ToneMapper` | private fields; `Debug + Clone + Copy + PartialEq` |
+| `Bt2446a` (#1255) | `new(source_peak, target_peak)` (validated, `gamut_core::Result`), in cd/m²; by-value accessors; `ToneMapper` | private fields; `Debug + Clone + Copy + PartialEq`; no `Default` |
 | `SDR_WHITE_NORMALIZED`, `DEFAULT_REINHARD_WHITE`, `DEFAULT_HABLE_WHITE`, `DEFAULT_DRAGO_BIAS` | `f32` constants | documented literals backing the `Default` impls |
 | `ToneMapper` (#1236) | `map_rgb(&self, [f32; 3]) -> [f32; 3]` + provided `map_rgb_slice(&mut [[f32; 3]])`; dyn-compatible | open trait; no blanket impl, so forwarding impls stay possible |
 | `CurveToneMapper<C: ToneCurve>` (#1236) | `new(curve, source_peak)` + `with_target_peak` / `with_desat` / `with_luma_weights` (validated, `gamut_core::Result`) and `with_mode`; accessors (`curve()` by reference, `mode` / `desat` / `source_peak` / `target_peak` / `luma_weights` by value) | private fields; `Debug + Clone + Copy + PartialEq` where `C` is |
@@ -115,9 +115,11 @@ any of the above would not.
     within `2⁻¹⁶`, not equal, so either would move the result off the Report's formula. The
     `Y′C′bC′r → R′G′B′` step is evaluated as its exact inverse, `X′TMO = Y′TMO + f·(X′ − Y′)`,
     so no BT.2020 inverse matrix is needed at all (derivation in `references/tonemap/README.md`).
-  - **Peaks in `(0, 10 000]` cd/m²**, both. The Report states the method at 1000 and 100
-    (`Default`), but its `ρ` formula takes any peak normalized by the PQ peak; a zero peak gives
-    `log ρ = 0` to divide by.
+  - **Peaks in `(0, 10 000]` cd/m²**, both. The Report states the method at 1000 and 100, but
+    its `ρ` formula takes any peak normalized by the PQ peak; a zero peak gives `log ρ = 0` to
+    divide by. There is no `Default`: the constructor is the one place the derived `ρ` values are
+    computed, and a `Default` built from it would need a panic path for an error it cannot reach
+    (or a second derivation the mutation gate sees as an infinitely recursive twin).
 - **One precision: `f32`, with no f64 twin of `ToneCurve` (#1102, settled).** The documented
   HDR-to-SDR pipeline runs through `gamut-color`'s `f64` transfer functions, and the caller narrows
   to `f32` at the `ToneCurve` boundary — documented on the trait and in the crate docs. Narrowing

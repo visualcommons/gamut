@@ -101,7 +101,6 @@ use gamut_tonemap::{Bt2446a, ToneMapper};
 
 // The Report's own case: a 1000 cd/m² master onto a 100 cd/m² SDR display.
 let method_a = Bt2446a::new(1000.0, 100.0)?;
-assert_eq!(method_a, Bt2446a::default());
 let grey = method_a.map_rgb([1000.0; 3]);
 assert!(grey.iter().all(|c| (c - 100.0).abs() < 1e-3));
 let sdr = method_a.map_rgb([500.0, 200.0, 50.0]);
