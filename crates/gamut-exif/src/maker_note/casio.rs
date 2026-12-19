@@ -3,8 +3,8 @@
 use gamut_ifd::{Ifd, ReadAt};
 
 use super::{
-    MakerNoteDialect, MakerNoteLayout, byte, bytes, longs, octets, rational, read_note_ifd, short,
-    shorts, single, text,
+    MakerNoteDialect, MakerNoteLayout, byte, bytes, long, octets, rational, read_note_ifd, short,
+    shorts, text,
 };
 use crate::error::Result;
 use crate::value::Rational;
@@ -151,11 +151,6 @@ mod tag2 {
     pub(super) const CAPTURE_FRAME_RATE: u16 = 0x4001;
     /// `VideoQuality`: `SHORT`.
     pub(super) const VIDEO_QUALITY: u16 = 0x4003;
-}
-
-/// `tag` of `ifd` as a single `LONG`, or `None` if absent, of another type, or not one value.
-fn long(ifd: &Ifd, tag: u16) -> Option<u32> {
-    single(longs(ifd, tag)?)
 }
 
 /// The decoded IFD of a Casio `MakerNote`: every entry, plus typed accessors for the tags staked

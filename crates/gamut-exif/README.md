@@ -191,9 +191,11 @@ the catalogue and vendor enums are `#[non_exhaustive]`):
   Samsung's into a `SamsungMakerNote` view (`MakerNote::samsung`, issue #985; genuine Samsung
   bodies' notes and their preview IFD, staked in `references/exif/samsung/`),
   Sigma's into a `SigmaMakerNote` view (`MakerNote::sigma`, issue #986; Foveon's signature
-  included, staked in `references/exif/sigma/`), and
+  included, staked in `references/exif/sigma/`),
   Casio's into a `CasioMakerNote` view (`MakerNote::casio`, issue #987; both Casio dialects,
-  staked in `references/exif/casio/`);
+  staked in `references/exif/casio/`), and
+  Minolta's into a `MinoltaMakerNote` view (`MakerNote::minolta`, issue #988; Konica Minolta's
+  included, the camera-settings arrays as raw octets, staked in `references/exif/minolta/`);
   every other
   vendor's are not yet — that is the rest of the per-vendor
   work of issue #418. Since issue #263 a parsed model records the
