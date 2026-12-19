@@ -8,6 +8,7 @@ pub mod nikon;
 pub mod olympus;
 pub mod panasonic;
 pub mod pentax;
+pub mod samsung;
 pub mod sigma;
 pub mod sony;
 
@@ -55,6 +56,9 @@ const ONE_ENTRY_IFD: usize = 14;
 ///   [`MakerNote::pentax`] (issue #984), for the [`Pentax`](MakerNoteDialect::Pentax) and
 ///   [`PentaxDng`](MakerNoteDialect::PentaxDng) dialects, which Ricoh and Pentax-built Samsung
 ///   bodies write too.
+/// - **Samsung** — [`SamsungMakerNote`](samsung::SamsungMakerNote), through
+///   [`MakerNote::samsung`] (issue #985), for the [`Samsung`](MakerNoteDialect::Samsung) dialect
+///   of genuine Samsung bodies.
 /// - **Sigma** — [`SigmaMakerNote`](sigma::SigmaMakerNote), through [`MakerNote::sigma`]
 ///   (issue #986), for the [`Sigma`](MakerNoteDialect::Sigma) dialect, Foveon's signature
 ///   included.
@@ -277,6 +281,36 @@ impl MakerNote {
             at: note_at,
         };
         pentax::PentaxMakerNote::read(placed, note_at, layout)
+    }
+
+    /// The block decoded as a genuine Samsung body's note, given `outer` and `note_at` as for
+    /// [`canon`](Self::canon). Samsung's value offsets count from the note's own start, so a
+    /// well-formed note reads completely from these bytes alone; `note_at` only places them in the
+    /// stream's offset space.
+    ///
+    /// A value whose offset points outside the note is unreadable and named by
+    /// [`SamsungMakerNote::unreadable_tags`](samsung::SamsungMakerNote::unreadable_tags).
+    ///
+    /// `Ok(None)` when the block has no [`MakerNoteDialect::Samsung`] layout — a Samsung note
+    /// under a Pentax header included, which is a Pentax-format note for [`pentax`](Self::pentax).
+    ///
+    /// # Errors
+    ///
+    /// [`ExifError::Core`](crate::ExifError::Core) when the note's IFD itself — its entry count,
+    /// entries and next-IFD pointer — does not fit in the note.
+    pub fn samsung(
+        &self,
+        outer: ByteOrder,
+        note_at: u64,
+    ) -> Result<Option<samsung::SamsungMakerNote>> {
+        let Some(layout) = self.layout(outer) else {
+            return Ok(None);
+        };
+        let placed = Placed {
+            bytes: &self.bytes,
+            at: note_at,
+        };
+        samsung::SamsungMakerNote::read(placed, note_at, layout)
     }
 
     /// The block decoded as a Sigma note, given `outer` and `note_at` as for
@@ -524,8 +558,13 @@ pub(crate) fn single<T: Copy>(values: &[T]) -> Option<T> {
 
 /// `tag` of `ifd` as a single `SLONG`, or `None` if absent, of another type, or not one value.
 pub(crate) fn slong(ifd: &Ifd, tag: u16) -> Option<i32> {
+    single(slongs(ifd, tag)?)
+}
+
+/// `tag` of `ifd` as a whole `SLONG` array, or `None` if absent or of another type.
+pub(crate) fn slongs(ifd: &Ifd, tag: u16) -> Option<&[i32]> {
     match ifd.get(tag)? {
-        Value::SLong(values) => single(values),
+        Value::SLong(values) => Some(values),
         _ => None,
     }
 }

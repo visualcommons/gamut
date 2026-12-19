@@ -111,6 +111,7 @@ has no Apple module), [`nikon/`](nikon/README.md) (issue #979), [`olympus/`](oly
 (issue #982, Olympus and OM System), [`panasonic/`](panasonic/README.md) (issue #983, Leica's
 Panasonic-format `Leica10` included) and [`pentax/`](pentax/README.md) (issue #984, Ricoh and
 the Pentax-built Samsung bodies included).
+Samsung's own note is staked in [`samsung/`](samsung/README.md) (issue #985).
 [`sigma/`](sigma/README.md) (issue #986) stakes Sigma's, Foveon's signature included.
 
 Other vendors that exiv2 does not cover (Kodak and the rest) have no dialect yet. Each one is

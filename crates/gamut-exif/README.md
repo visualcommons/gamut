@@ -185,9 +185,11 @@ the catalogue and vendor enums are `#[non_exhaustive]`):
   #982; all three Olympus dialects and the `Equipment`/`CameraSettings`/… subdirectories, staked
   in `references/exif/olympus/`), and Panasonic's into a `PanasonicMakerNote` view
   (`MakerNote::panasonic`, issue #983; Leica's Panasonic-format D-Lux 7 note included, staked in
-  `references/exif/panasonic/`), and Pentax's into a `PentaxMakerNote` view (`MakerNote::pentax`,
+  `references/exif/panasonic/`), Pentax's into a `PentaxMakerNote` view (`MakerNote::pentax`,
   issue #984; both Pentax dialects, Ricoh's and Pentax-built Samsung bodies' notes included,
-  staked in `references/exif/pentax/`);
+  staked in `references/exif/pentax/`),
+  Samsung's into a `SamsungMakerNote` view (`MakerNote::samsung`, issue #985; genuine Samsung
+  bodies' notes and their preview IFD, staked in `references/exif/samsung/`), and
   Sigma's into a `SigmaMakerNote` view (`MakerNote::sigma`, issue #986; Foveon's signature
   included, staked in `references/exif/sigma/`);
   every other
