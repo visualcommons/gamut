@@ -110,6 +110,7 @@ implemented: [`canon/`](canon/README.md) (issue #977), [`leica/`](leica/README.m
 has no Apple module), [`nikon/`](nikon/README.md) (issue #979), [`olympus/`](olympus/README.md)
 (issue #982, Olympus and OM System) and [`panasonic/`](panasonic/README.md) (issue #983, Leica's
 Panasonic-format `Leica10` included).
+Samsung's own note is staked in [`samsung/`](samsung/README.md) (issue #985).
 
 Other vendors that exiv2 does not cover (Kodak and the rest) have no dialect yet. Each one is
 staked here by its vendor's sub-issue of #418 before it is implemented. A Canon note that Adobe DNG Converter moved into `DNGPrivateData` (`Adobe\0MakN`)
