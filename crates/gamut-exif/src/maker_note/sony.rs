@@ -51,8 +51,8 @@ const FULL_IMAGE_SIZE: u16 = 0xb02b;
 /// differential oracle.
 ///
 /// A note *with* that header ([`MakerNoteDialect::Sony1`]) has the same tags, but its IFD ends
-/// without a next-IFD pointer, which `gamut-ifd` cannot read yet (issue #1032); it gets its
-/// layout and no view (issue #1033).
+/// without a next-IFD pointer; it gets its layout and no view yet (issue #1033), although the
+/// shared note reader handles such an IFD since the Panasonic view (issue #983).
 ///
 /// Values are returned raw: `model_id` is the number exiv2 prints as a camera name, and the arrays
 /// (`file_format`, `lens_spec`, `full_image_size`) come back whole.

@@ -6,6 +6,7 @@ pub mod fujifilm;
 pub mod leica;
 pub mod nikon;
 pub mod olympus;
+pub mod panasonic;
 pub mod sony;
 
 use gamut_core::ErrorKind;
@@ -45,6 +46,9 @@ const ONE_ENTRY_IFD: usize = 14;
 ///   [`MakerNote::olympus`] (issue #982), for all three Olympus dialects, the subdirectories of
 ///   an [`Olympus2`](MakerNoteDialect::Olympus2) or [`OmSystem`](MakerNoteDialect::OmSystem) note
 ///   included.
+/// - **Panasonic** — [`PanasonicMakerNote`](panasonic::PanasonicMakerNote), through
+///   [`MakerNote::panasonic`] (issue #983), for the [`Panasonic`](MakerNoteDialect::Panasonic)
+///   dialect and Leica's Panasonic-format [`Leica10`](MakerNoteDialect::Leica10).
 ///
 /// Every other vendor's tags stay undecoded; their views are the remainder of issue #418 and can
 /// be added without breaking this API (every MakerNote enum and the layout struct are
@@ -201,6 +205,38 @@ impl MakerNote {
         };
         fujifilm::FujifilmMakerNote::read(placed, note_at, layout)
     }
+
+    /// The block decoded as a Panasonic note, given `outer` and `note_at` as for
+    /// [`canon`](Self::canon): Panasonic's value offsets count from the TIFF header.
+    ///
+    /// Reads only these bytes, so a value whose offset points outside the note is unreadable here
+    /// and named by
+    /// [`PanasonicMakerNote::unreadable_tags`](panasonic::PanasonicMakerNote::unreadable_tags);
+    /// [`PanasonicMakerNote::read`](panasonic::PanasonicMakerNote::read) reads through the whole
+    /// stream instead.
+    ///
+    /// `Ok(None)` when the block has neither a [`MakerNoteDialect::Panasonic`] layout nor a
+    /// [`Leica10`](MakerNoteDialect::Leica10) one (Leica's Panasonic-format note, which reads
+    /// too).
+    ///
+    /// # Errors
+    ///
+    /// [`ExifError::Core`](crate::ExifError::Core) when the note's IFD itself — its entry count
+    /// and entries; it has no next-IFD pointer — does not fit in the note.
+    pub fn panasonic(
+        &self,
+        outer: ByteOrder,
+        note_at: u64,
+    ) -> Result<Option<panasonic::PanasonicMakerNote>> {
+        let Some(layout) = self.layout(outer) else {
+            return Ok(None);
+        };
+        let placed = Placed {
+            bytes: &self.bytes,
+            at: note_at,
+        };
+        panasonic::PanasonicMakerNote::read(placed, note_at, layout)
+    }
 }
 
 /// A note's bytes standing at `at` in the TIFF stream's offset space: offset `o` reads byte
@@ -242,8 +278,9 @@ impl ReadAt for Placed<'_> {
 /// be read is left out, and its tag returned beside the directory, in on-disk order. A tag the
 /// note repeats keeps its last readable occurrence.
 ///
-/// The directory is read with its 4-byte next-IFD pointer, so this serves only the dialects whose
-/// [`has_next_ifd`](MakerNoteDialect::has_next_ifd) holds; the pointer itself is not followed.
+/// The directory is read with its 4-byte next-IFD pointer where the dialect's
+/// [`has_next_ifd`](MakerNoteDialect::has_next_ifd) holds, and as ending at its last entry where
+/// it does not (Panasonic's); the pointer itself is never followed.
 ///
 /// # Errors
 ///
@@ -283,7 +320,11 @@ pub(crate) fn open_note_ifd<S: ReadAt>(
         .ok_or(crate::ExifError::BadOffset(ifd_at))?;
     let mut reader =
         IfdReader::with_layout(stream.rebased(origin), layout.byte_order, Variant::Classic);
-    let raw = reader.read_ifd(within)?;
+    let raw = if layout.dialect.has_next_ifd() {
+        reader.read_ifd(within)?
+    } else {
+        reader.read_ifd_unterminated(within)?
+    };
     Ok((reader, raw))
 }
 
