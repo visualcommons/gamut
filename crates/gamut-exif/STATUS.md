@@ -228,6 +228,14 @@ transcription from DC-008 and the structural checks in `src/describe.rs`.
   list that fails once it stops being live. A *corrected-but-different* value in either copy is
   therefore a test failure. What remains is that the fixture is itself a hand transcription:
   nothing re-reads the vendored PDF, so an error made identically in both copies would still pass.
+- **A copy bound for a note view at a far `note_at`.** This is blocked by #1319 rather than
+  deferred. `MakerNote::<vendor>` reads the note's bytes placed at `note_at`. For a dialect whose
+  offsets count from the TIFF header, the view's copy budget is therefore `note_at + note.len()`,
+  not the note's length. At the offset `Exif::maker_note_offset` gives, the stream held those
+  bytes. `from_adobe_makn`'s file-chosen `original_offset` is not so held, so there the view's
+  value copies can reach about 4 GiB. Bounding them needs gamut-ifd to cap a reader's budget below
+  its source's length (#1319). The security audit (#1277, `docs/security-audit.md`) records the
+  reproduction.
 - **An async entry point.** Declined rather than deferred: `parse_from` is synchronous over
   `gamut_ifd::ReadAt`, and an async caller drives that source itself. A `tokio` feature would put a
   runtime dependency in a crate that has none and constrain the public shape against the
