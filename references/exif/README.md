@@ -113,6 +113,7 @@ Panasonic-format `Leica10` included) and [`pentax/`](pentax/README.md) (issue #9
 the Pentax-built Samsung bodies included).
 Samsung's own note is staked in [`samsung/`](samsung/README.md) (issue #985).
 [`sigma/`](sigma/README.md) (issue #986) stakes Sigma's, Foveon's signature included.
+[`casio/`](casio/README.md) (issue #987) stakes Casio's, both of its dialects included.
 
 Other vendors that exiv2 does not cover (Kodak and the rest) have no dialect yet. Each one is
 staked here by its vendor's sub-issue of #418 before it is implemented. A Canon note that Adobe DNG Converter moved into `DNGPrivateData` (`Adobe\0MakN`)

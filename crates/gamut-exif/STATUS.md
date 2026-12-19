@@ -41,6 +41,7 @@ fixtures** (`tests/fixtures/`, regenerate with `GAMUT_REGEN_GOLDEN=1`).
 | P23 | — | Pentax / Ricoh MakerNote view (issue #984, a vendor phase of #418): `MakerNote::pentax` / `PentaxMakerNote::read` decode a `Pentax` (`AOC\0`, IFD at byte 6, file-absolute offsets) or `PentaxDng` (`PENTAX \0`, IFD at byte 10, note-relative offsets) note's IFD through `gamut-ifd`, each in the order of its header's mark, keep every entry, and type the twenty-nine tags staked in `references/exif/pentax/README.md`; Ricoh's and Pentax-built Samsung bodies' notes read through the same view; integer codes accept any single unsigned integer type, because Pentax bodies store some in another width than exiv2's table names; `tests/oracle_pentax.rs` holds each to exiv2's `exif_get`, by staked name and by tag number, for both dialects in outer streams of both byte orders; values are raw | ✅ |
 | P24 | — | Samsung MakerNote view (issue #985, a vendor phase of #418): `MakerNote::samsung` / `SamsungMakerNote::read` decode a genuine Samsung body's `Samsung` note through `gamut-ifd` (a bare IFD at byte 0 in the outer order, note-relative offsets), keep every entry, follow the `Preview` (`0x0035`) pointer to its IFD, and type the thirty tags staked in `references/exif/samsung/README.md`, `PictureWizard` as a five-field `SamsungPictureWizard`; `tests/oracle_samsung.rs` holds each to exiv2's `exif_get`, by staked name and by tag number, the preview IFD's entries included, in outer streams of both byte orders; values are raw. A Samsung note under a Pentax header is the Pentax view's | ✅ |
 | P25 | — | Sigma MakerNote view (issue #986, a vendor phase of #418): `MakerNote::sigma` / `SigmaMakerNote::read` decode a `Sigma` note's IFD (`SIGMA\0\0\0` or `FOVEON\0\0` + two version bytes, the IFD at byte 10 in the outer order, file-absolute offsets) through `gamut-ifd`, keep every entry, and type the twenty-three text tags staked in `references/exif/sigma/README.md`; `tests/oracle_sigma.rs` holds each to exiv2's `exif_get`, by staked name and by tag number, under both signatures in outer streams of both byte orders; values are raw text, labels included | ✅ |
+| P26 | — | Casio MakerNote view (issue #987, a vendor phase of #418): `MakerNote::casio` / `CasioMakerNote::read` decode a `Casio1` (a bare IFD at byte 0 in the outer order) or `Casio2` (`QVC\0\0\0`, the IFD at byte 6, always big-endian) note's IFD through `gamut-ifd`, both with file-absolute offsets, keep every entry, and type the nineteen type 1 and forty-nine type 2 tags staked in `references/exif/casio/README.md` on per-dialect views (`casio1()` / `Casio1Tags`, `casio2()` / `Casio2Tags`), since the two tables reuse tag numbers; the octet tags read from an `UNDEFINED` or a `BYTE` entry; `tests/oracle_casio.rs` holds each to exiv2's `exif_get`, by staked name and by tag number, for both dialects in outer streams of both byte orders; values are raw | ✅ |
 
 ## P10 — what the catalogue now covers
 
@@ -152,13 +153,13 @@ transcription from DC-008 and the structural checks in `src/describe.rs`.
 
 ## Intentionally deferred (additive under the `#[non_exhaustive]` surface)
 
-- **Per-vendor MakerNote tag decoding** beyond Canon, Leica, Sony type 2, Fujifilm, Apple, Nikon, Olympus, Panasonic, Pentax, Samsung and Sigma (the per-vendor
-  sub-issues of #418, #987 and #988, plus #1033 (Sony type 1), plus #1283 (Nikon's enciphered records), plus #989 for the note Adobe DNG Converter moves into
+- **Per-vendor MakerNote tag decoding** beyond Canon, Leica, Sony type 2, Fujifilm, Apple, Nikon, Olympus, Panasonic, Pentax, Samsung, Sigma and Casio (the per-vendor
+  sub-issue of #418 still open, #988, plus #1033 (Sony type 1), plus #1283 (Nikon's enciphered records), plus #989 for the note Adobe DNG Converter moves into
   `DNGPrivateData`, which is also what Canon's DNG corpus coverage waits on).
   The crate preserves the block verbatim — and, since issue #263, pins its byte range at the
   source offset on rewrites so vendor-absolute internal offsets stay valid — detects the vendor
   from `Make`, and since P14 resolves the block's dispatch layout; since P15 it decodes Canon's
-  tags, since P16 Leica's, since P17 Sony's, since P18 Fujifilm's, since P19 Apple's, since P20 Nikon's, since P21 Olympus's, since P22 Panasonic's, since P23 Pentax's (Ricoh's included), since P24 Samsung's and since P25 Sigma's, and no other vendor's (documented on `MakerNote`).
+  tags, since P16 Leica's, since P17 Sony's, since P18 Fujifilm's, since P19 Apple's, since P20 Nikon's, since P21 Olympus's, since P22 Panasonic's, since P23 Pentax's (Ricoh's included), since P24 Samsung's, since P25 Sigma's and since P26 Casio's, and no other vendor's (documented on `MakerNote`).
   Within Sony, a `Sony1` (`SONY DSC \0\0\0`) note gets its layout but no view (#1033; its
   pointer-less IFD is read by the shared note reader since P22); value
   interpretation, the binary arrays exiv2 splits (`0x0114`, `0x2010`, `0x3000`, the enciphered
@@ -191,6 +192,9 @@ transcription from DC-008 and the structural checks in `src/describe.rs`.
   Within Sigma, value interpretation, the numeric (`SRATIONAL`) forms later
   bodies write for the adjustment tags (reachable through `ifd()`, their accessors `None`) and
   the tags beyond exiv2's table (`0x001a` on) are not promised (`references/exif/sigma/README.md`).
+  Within Casio, value interpretation, the preview image `PreviewImageStart`/`PreviewImageLength`
+  locate, the face records inside `FaceInfo` and the tags ExifTool adds beyond exiv2's tables
+  (reachable through `ifd()`) are not promised (`references/exif/casio/README.md`).
   Within Canon, the
   interpretation of values and the binary arrays beyond `CameraSettings`/`ShotInfo` are not
   promised (`references/exif/canon/README.md`). Within Leica, the `LEICA\0\0\0` and

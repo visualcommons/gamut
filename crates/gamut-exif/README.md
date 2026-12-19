@@ -189,9 +189,11 @@ the catalogue and vendor enums are `#[non_exhaustive]`):
   issue #984; both Pentax dialects, Ricoh's and Pentax-built Samsung bodies' notes included,
   staked in `references/exif/pentax/`),
   Samsung's into a `SamsungMakerNote` view (`MakerNote::samsung`, issue #985; genuine Samsung
-  bodies' notes and their preview IFD, staked in `references/exif/samsung/`), and
+  bodies' notes and their preview IFD, staked in `references/exif/samsung/`),
   Sigma's into a `SigmaMakerNote` view (`MakerNote::sigma`, issue #986; Foveon's signature
-  included, staked in `references/exif/sigma/`);
+  included, staked in `references/exif/sigma/`), and
+  Casio's into a `CasioMakerNote` view (`MakerNote::casio`, issue #987; both Casio dialects,
+  staked in `references/exif/casio/`);
   every other
   vendor's are not yet — that is the rest of the per-vendor
   work of issue #418. Since issue #263 a parsed model records the
