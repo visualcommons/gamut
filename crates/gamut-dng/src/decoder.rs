@@ -25,8 +25,8 @@ use std::slice;
 use gamut_core::{DecodeLimits, Dimensions, Error, Result};
 use gamut_ifd::tags::STANDARD_POINTER_TAGS;
 use gamut_ifd::{
-    ByteOrder, C2PA_MANIFEST_STORE, C2paExclusions, Ifd, SubtreeScope, Value, Variant,
-    c2pa_exclusions, read, read_ifd_at, resolve_subtree,
+    ByteOrder, C2PA_MANIFEST_STORE, C2paExclusions, Ifd, IfdReader, SubtreeScope, Value, Variant,
+    c2pa_exclusions, read, resolve_subtree,
 };
 
 use self::image_data::{chunk_grid, compression_code, decode_image_data, grid_chunks};
@@ -724,13 +724,18 @@ fn decode_metadata(
     order: ByteOrder,
     variant: Variant,
 ) -> DngMetadata {
+    // One reader for the Exif directory and every pointer below it, so the walk shares one copy
+    // budget, the input's length (gamut-ifd #1316), where a reader per directory bounds each alone.
+    let mut reader = IfdReader::with_layout(data, order, variant);
+    let mut fetch = |offset: u64| {
+        let raw = reader.read_ifd(offset)?;
+        reader.decode_ifd(&raw)
+    };
     let exif = ifd0
         .get_u32(tags::EXIF_IFD)
-        .and_then(|offset| read_ifd_at(data, u64::from(offset), order, variant).ok())
+        .and_then(|offset| fetch(u64::from(offset)).ok())
         .map(|mut exif_ifd| {
-            resolve_exif_pointers(&mut exif_ifd, |offset| {
-                read_ifd_at(data, offset, order, variant)
-            });
+            resolve_exif_pointers(&mut exif_ifd, &mut fetch);
             crate::metadata::exif_model(exif_ifd, order)
         });
     DngMetadata {

@@ -1,6 +1,8 @@
 //! A read-only view of an Olympus or OM System `MakerNote` (issue #982).
 
-use gamut_ifd::{ByteOrder, Ifd, IfdReader, ReadAt, Value};
+use std::collections::{BTreeMap, btree_map};
+
+use gamut_ifd::{ByteOrder, Ifd, ReadAt, Value};
 
 use super::{
     MakerNote, MakerNoteDialect, MakerNoteLayout, Placed, bytes, decode_lenient, longs,
@@ -81,13 +83,34 @@ impl MakerNote {
 ///
 /// Built by [`MakerNote::olympus`] from the note's own bytes, or by [`read`](Self::read) from the
 /// whole TIFF stream.
-#[derive(Debug, Clone, PartialEq)]
+///
+/// Two views are equal when they read the same dialect, note IFD and unreadable tags, and every
+/// subdirectory tag resolves to equal IFDs ([`subdirectory`](Self::subdirectory)) — whether the
+/// note's pointers share one offset or name distinct offsets of equal contents.
+#[derive(Debug, Clone)]
 pub struct OlympusMakerNote {
     dialect: MakerNoteDialect,
     ifd: Ifd,
-    /// One slot per [`SUBDIRECTORIES`] tag, filled only for an `Olympus2` or `OmSystem` note.
-    subdirectories: [Option<Ifd>; 16],
+    /// One slot per [`SUBDIRECTORIES`] tag, filled only for an `Olympus2` or `OmSystem` note: the
+    /// index in `directories` of the IFD its pointer names.
+    subdirectories: [Option<usize>; 16],
+    /// Each distinct subdirectory the note's pointers name, once, in the order first read.
+    directories: Vec<Ifd>,
     unreadable: Vec<u16>,
+}
+
+/// Compares the resolved per-tag views rather than the storage: which slots share a stored
+/// directory is how [`OlympusMakerNote::read`] deduplicated offsets, not part of the value
+/// (#1274 review D5).
+impl PartialEq for OlympusMakerNote {
+    fn eq(&self, other: &Self) -> bool {
+        self.dialect == other.dialect
+            && self.ifd == other.ifd
+            && self.unreadable == other.unreadable
+            && SUBDIRECTORIES
+                .iter()
+                .all(|&tag| self.subdirectory(tag) == other.subdirectory(tag))
+    }
 }
 
 impl OlympusMakerNote {
@@ -118,18 +141,36 @@ impl OlympusMakerNote {
         }
         let (mut reader, raw) = open_note_ifd(stream, note_at, layout)?;
         let (ifd, mut unreadable) = decode_lenient(&mut reader, &raw)?;
-        let mut subdirectories = [const { None }; 16];
+        let mut subdirectories = [None; 16];
+        let mut directories = Vec::new();
         if dialect != D::Olympus1 {
+            // The reader charges a directory's body once per offset and decodes it again free,
+            // so sixteen pointers naming one offset would re-read it fifteen times uncharged and
+            // hold sixteen copies. Each distinct offset is read and stored once; a pointer
+            // repeating one shares that read (gamut-ifd #1316, #1274 review D4).
+            let mut read_at: BTreeMap<u64, Option<usize>> = BTreeMap::new();
             for (slot, &tag) in subdirectories.iter_mut().zip(&SUBDIRECTORIES) {
                 let Some(value) = ifd.get(tag) else {
                     continue;
                 };
-                match read_subdirectory(&mut reader, value)? {
-                    Some((sub, inner)) => {
-                        *slot = Some(sub);
-                        unreadable.extend(inner);
+                let Some(at) = subdirectory_offset(value) else {
+                    unreadable.push(tag);
+                    continue;
+                };
+                let index = match read_at.entry(at) {
+                    btree_map::Entry::Occupied(seen) => *seen.get(),
+                    btree_map::Entry::Vacant(first) => {
+                        let read = read_subdirectory_at(&mut reader, at)?.map(|(sub, inner)| {
+                            unreadable.extend(inner);
+                            directories.push(sub);
+                            directories.len() - 1
+                        });
+                        *first.insert(read)
                     }
-                    None => unreadable.push(tag),
+                };
+                *slot = index;
+                if index.is_none() {
+                    unreadable.push(tag);
                 }
             }
         }
@@ -137,6 +178,7 @@ impl OlympusMakerNote {
             dialect,
             ifd,
             subdirectories,
+            directories,
             unreadable,
         }))
     }
@@ -164,13 +206,15 @@ impl OlympusMakerNote {
     #[must_use]
     pub fn subdirectory(&self, tag: u16) -> Option<&Ifd> {
         let slot = SUBDIRECTORIES.iter().position(|&known| known == tag)?;
-        self.subdirectories[slot].as_ref()
+        self.directories.get(self.subdirectories[slot]?)
     }
 
     /// The tags whose values could not be read (an offset past the source, or a malformed value):
     /// the note's own entries first, in on-disk order; then, for each subdirectory the note
     /// carries, in ascending tag order, either its IFD's unreadable entries or, when it names no
-    /// IFD the source holds, the subdirectory's own tag. Empty for a well-formed note.
+    /// IFD the source holds, the subdirectory's own tag. A pointer naming the same offset as an
+    /// earlier one reuses that read: it adds its own tag again if the IFD could not be read, and
+    /// nothing if it could. Empty for a well-formed note.
     #[must_use]
     pub fn unreadable_tags(&self) -> &[u16] {
         &self.unreadable
@@ -200,27 +244,16 @@ impl OlympusMakerNote {
     }
 }
 
-/// Reads the subdirectory a pointer entry's `value` names, in `reader`'s offset space (the note's
-/// base), with the tags of its unreadable entries. As exiv2's `visitSubIfd`, only a `LONG`,
-/// `SLONG` or `IFD` value names one, at its first element. `Ok(None)` when the value names none,
-/// or the directory it names is not in the source.
-///
-/// # Errors
-///
-/// [`ExifError::Core`](crate::ExifError::Core) only when the source fails (an I/O-kind error).
-fn read_subdirectory<S: ReadAt>(
-    reader: &mut IfdReader<S>,
-    value: &Value,
-) -> Result<Option<(Ifd, Vec<u16>)>> {
+/// The offset, in the note's offset space, of the subdirectory a pointer entry's `value` names.
+/// As exiv2's `visitSubIfd`, only a `LONG`, `SLONG` or `IFD` value names one, at its first
+/// element; `None` for any other value or an empty one.
+fn subdirectory_offset(value: &Value) -> Option<u64> {
     let at = match value {
         Value::Long(offsets) | Value::Ifd(offsets) => offsets.first().copied(),
         Value::SLong(offsets) => offsets.first().map(|&offset| offset.cast_unsigned()),
         _ => None,
-    };
-    let Some(at) = at else {
-        return Ok(None);
-    };
-    read_subdirectory_at(reader, u64::from(at))
+    }?;
+    Some(u64::from(at))
 }
 
 /// The tags of exiv2's main Olympus table (`OlympusMakerNote::tagInfo_[]`) that an

@@ -25,7 +25,7 @@ use crate::audit::AuditFinding;
 use crate::reader::{ChainGuard, offset_at, read_header, resolve_pointers_with, u16_at};
 use crate::segment::{Claim, SegmentMap, SpanKind};
 use crate::value::UnknownValue;
-use crate::{ByteOrder, FieldType, Ifd, ReadAt, TiffFile, Value, Variant};
+use crate::{ByteOrder, Field, FieldType, Ifd, ReadAt, TiffFile, Value, Variant};
 
 /// A lazy, streaming IFD reader: walks TIFF structure through positioned reads on a [`ReadAt`]
 /// source instead of requiring the whole file as a slice.
@@ -37,13 +37,66 @@ use crate::{ByteOrder, FieldType, Ifd, ReadAt, TiffFile, Value, Variant};
 /// The laziness contract: [`read_ifd`](Self::read_ifd) touches only the directory body,
 /// [`value`](Self::value) only that value's span — over a multi-hundred-MB camera file the
 /// whole parse reads kilobytes.
+///
+/// # What one reader copies
+///
+/// Over its lifetime a reader copies at most its source's length in directory bodies and
+/// out-of-line values: every directory [`read_ifd`](Self::read_ifd) reads, and every out-of-line
+/// value a decode ([`decode_ifd`](Self::decode_ifd) and its siblings,
+/// [`read_file`](Self::read_file), [`read_tree`](Self::read_tree)) copies, is charged against that
+/// length, and the read that would pass it fails with
+/// [`ErrorKind::InvalidInput`](gamut_core::ErrorKind::InvalidInput) before it allocates. A
+/// directory is charged once per offset, its body when first read and its values when first
+/// decoded whole, so reading or decoding it again is free. A decode that fails, or a
+/// [lenient](Self::decode_ifd_lenient) one that skipped an entry, paid for only part of its
+/// values, so the next decode of that offset — in any mode — is charged in full again.
+/// [`value`](Self::value) is not charged: each call is the caller's own on-demand fetch, bounded
+/// by the source's length.
+///
+/// TIFF 6.0 §7 ("No Duplicate Pointers", p. 26) says no data *should* be referenced from more than
+/// one place, for field value offsets and offset fields alike, and that readers are under no
+/// obligation to detect it. That "should" is what permits a reader to refuse shared values, not a
+/// promise that no file shares them. The refusal comes only when the bytes counted more than once
+/// exceed the bytes the reader never charges — the 8-byte header, and the pixel and thumbnail data
+/// its directories point at but it does not copy — so a file sharing a few small values between
+/// its pages stays far inside the bound. Without it, entries naming one blob copied it once each —
+/// 65 535 tags and a 10 MB value copied about 650 GB — and directories at distinct but overlapping
+/// offsets parsed one run of records again and again (#1316). What it stops accepting is a file
+/// whose directories and values, counting each time one is named, need more bytes than the file
+/// holds. Overlapping storage short of the bound still parses, report-not-reject (#262).
+///
+/// To keep that bound across a walk that reads many directories by hand — a sub-IFD walk, a
+/// pointer resolved through [`resolve_subtree`](crate::resolve_subtree) — drive the whole walk
+/// through one reader. [`read_ifd_at`](crate::read_ifd_at) opens a reader per call, so each call is
+/// bounded alone.
 #[derive(Debug)]
 pub struct IfdReader<S> {
     source: S,
     order: ByteOrder,
     variant: Variant,
     first: u64,
+    budget: CopyBudget,
 }
+
+/// The bytes an [`IfdReader`] has copied out of its source, held to a limit: the directory bodies
+/// and out-of-line values its type docs say are charged.
+#[derive(Debug, Default)]
+struct CopyBudget {
+    /// Bytes charged so far.
+    spent: u64,
+    /// The bytes that may be charged; `None` is the source's length. Only the
+    /// [`audit`](crate::audit) walk sets it, so that a chain it reads through a
+    /// [`Rebased`](crate::Rebased) view shares the whole file's budget.
+    limit: Option<u64>,
+    /// The directory offsets whose bodies are charged.
+    bodies: BTreeSet<u64>,
+    /// The directory offsets whose values are charged.
+    decoded: BTreeSet<u64>,
+}
+
+/// The refusal a reader gives past its copy budget (see [`IfdReader`]).
+pub(crate) const OVER_BUDGET: &str =
+    "TIFF: directories and values need more bytes than the input holds";
 
 /// A decoded directory and what decoding it discarded: what
 /// [`IfdReader::decode_ifd_reporting`] and [`IfdReader::decode_ifd_lenient`] return.
@@ -140,6 +193,8 @@ impl<S: ReadAt> IfdReader<S> {
         // "read" 8 bytes of a classic file's first directory that no structure claims.
         let len = source.len()?;
         let mut head = [0u8; 16];
+        // Both casts take a value `min` has held to at most 16, and `big` implies `len >= 8`, so
+        // `rest` is 0..=8 and every slice below stays inside the 16-byte `head`.
         let first8 = len.min(8) as usize;
         source.read_exact_at(0, &mut head[..first8])?;
         let big = first8 == 8 && (head[2..4] == [0x2b, 0x00] || head[2..4] == [0x00, 0x2b]);
@@ -156,6 +211,7 @@ impl<S: ReadAt> IfdReader<S> {
             order: header.order,
             variant: header.variant,
             first: header.first_ifd,
+            budget: CopyBudget::default(),
         })
     }
 
@@ -171,6 +227,36 @@ impl<S: ReadAt> IfdReader<S> {
             order,
             variant,
             first: 0,
+            budget: CopyBudget::default(),
+        }
+    }
+
+    /// Starts this reader's copy budget at `spent` bytes of `limit`, rather than at none of the
+    /// source's length: how the [`audit`](crate::audit) walk carries one budget across the
+    /// readers it opens.
+    pub(crate) fn with_budget(mut self, spent: u64, limit: u64) -> Self {
+        self.budget.spent = spent;
+        self.budget.limit = Some(limit);
+        self
+    }
+
+    /// The bytes this reader's copy budget has charged, including any it started with.
+    pub(crate) fn spent(&self) -> u64 {
+        self.budget.spent
+    }
+
+    /// Charges `bytes` to the copy budget, or refuses them if the total would pass its limit.
+    fn charge(&mut self, bytes: u64) -> Result<()> {
+        let limit = match self.budget.limit {
+            Some(limit) => limit,
+            None => self.source.len()?,
+        };
+        match self.budget.spent.checked_add(bytes) {
+            Some(spent) if spent <= limit => {
+                self.budget.spent = spent;
+                Ok(())
+            }
+            _ => Err(Error::invalid_input(env!("CARGO_PKG_NAME"), OVER_BUDGET)),
         }
     }
 
@@ -274,30 +360,42 @@ impl<S: ReadAt> IfdReader<S> {
         let body_len = usize::try_from(body_size).map_err(|_| {
             Error::invalid_input(env!("CARGO_PKG_NAME"), "TIFF: IFD entry count overflow")
         })?;
+        // Charged once per offset (see `IfdReader`), and recorded only once the charge holds, so
+        // a refused directory is refused again rather than read free the second time. The sum
+        // cannot overflow: `body_end` already holds it.
+        if !self.budget.bodies.contains(&offset) {
+            self.charge(count_size + body_size)?;
+            self.budget.bodies.insert(offset);
+        }
         let mut body = vec![0u8; body_len];
         self.source.read_exact_at(entries_start, &mut body)?;
 
-        let entry_size = self.variant.entry_size();
-        let offset_size = self.variant.offset_size();
-        let mut entries = Vec::with_capacity(count as usize);
-        for i in 0..count as usize {
-            let pos = i * entry_size;
-            let tag = u16_at(&body, pos, self.order)?;
-            let type_code = u16_at(&body, pos + 2, self.order)?;
-            let value_count = offset_at(&body, pos + 4, self.order, self.variant)?;
+        // `body` is exactly `count` records and then the pointer, which is shorter than a record
+        // (4 < 12, 8 < 20): the records are its whole chunks and the pointer the remainder, so
+        // the walk is bounded by the bytes read rather than by the declared count.
+        let records = body.chunks_exact(self.variant.entry_size());
+        let pointer = records.remainder();
+        // A record is tag (2), type (2), count and value word (one offset width each).
+        let word_at = 4 + self.variant.offset_size();
+        let mut entries = Vec::with_capacity(records.len());
+        let mut record_at = entries_start;
+        for record in records {
             let mut word = [0u8; 8];
-            let value_pos = pos + 4 + offset_size;
-            word[..offset_size].copy_from_slice(&body[value_pos..value_pos + offset_size]);
+            for (to, from) in word.iter_mut().zip(record.iter().skip(word_at)) {
+                *to = *from;
+            }
             entries.push(RawEntry {
-                tag,
-                type_code,
-                count: value_count,
-                offset: entries_start + (i as u64) * (entry_size as u64),
+                tag: u16_at(record, 0, self.order)?,
+                type_code: u16_at(record, 2, self.order)?,
+                count: offset_at(record, 4, self.order, self.variant)?,
+                offset: record_at,
                 word,
             });
+            // Cannot overflow: every record ends by `body_end`, which the checks above hold.
+            record_at += entry_size;
         }
         let next = if has_next {
-            offset_at(&body, count as usize * entry_size, self.order, self.variant)?
+            offset_at(pointer, 0, self.order, self.variant)?
         } else {
             0
         };
@@ -313,6 +411,9 @@ impl<S: ReadAt> IfdReader<S> {
     /// An entry whose field-type code is unrecognised yields a verbatim [`Value::Unknown`]
     /// (nothing is fetched — its payload cannot be sized), matching the eager readers.
     ///
+    /// The value is not charged to the reader's copy budget (see [`IfdReader`]): each call copies
+    /// at most the source's length, and how often to make it is the caller's choice.
+    ///
     /// # Errors
     ///
     /// Returns an [`ErrorKind::InvalidInput`](gamut_core::ErrorKind::InvalidInput) error for a
@@ -322,7 +423,7 @@ impl<S: ReadAt> IfdReader<S> {
         let Some(ty) = entry.field_type() else {
             return Ok(Value::Unknown(self.unknown_value(entry)?));
         };
-        self.fetch_value(entry, ty, 0, None)
+        self.fetch_value(entry, ty, 0, None, false)
     }
 
     /// Captures an unknown-type entry's record verbatim (see [`Value::Unknown`]).
@@ -632,32 +733,54 @@ impl<S: ReadAt> IfdReader<S> {
                 Claim::Parsed,
             );
         }
-        let mut ifd = Ifd::new();
+        // A directory's values are charged the first time it is decoded whole (see `IfdReader`);
+        // one that fails to decode, or whose lenient decode skipped an entry, is charged again
+        // next time, so a retry cannot copy uncharged what the first decode never paid for.
+        let charge = !self.budget.decoded.contains(&raw.offset);
+        let mut whole = true;
+        // Collected in file order and sorted once (`Ifd::from_fields`), which keeps `Ifd::set`'s
+        // last-wins without its per-entry insert into a sorted list.
+        let mut fields = Vec::with_capacity(raw.entries.len());
         for entry in &raw.entries {
             let Some(ty) = entry.field_type() else {
-                ifd.set(entry.tag, Value::Unknown(self.unknown_value(entry)?));
+                let value = Value::Unknown(self.unknown_value(entry)?);
+                fields.push(Field {
+                    tag: entry.tag,
+                    value,
+                });
                 continue;
             };
-            match self.fetch_value(entry, ty, raw.offset, map.as_deref_mut()) {
-                Ok(value) => ifd.set(entry.tag, value),
+            match self.fetch_value(entry, ty, raw.offset, map.as_deref_mut(), charge) {
+                Ok(value) => fields.push(Field {
+                    tag: entry.tag,
+                    value,
+                }),
                 Err(e) => match skipped.as_deref_mut() {
-                    Some(sink) if e.kind() == ErrorKind::InvalidInput => sink.push(entry),
+                    Some(sink) if e.kind() == ErrorKind::InvalidInput => {
+                        sink.push(entry);
+                        whole = false;
+                    }
                     _ => return Err(e),
                 },
             }
         }
-        Ok(ifd)
+        if whole {
+            self.budget.decoded.insert(raw.offset);
+        }
+        Ok(Ifd::from_fields(fields))
     }
 
     /// Fetches and decodes one entry's value: inline straight from the raw word, out of line
     /// via a bounds-checked positioned read. With a map, the out-of-line on-disk span
-    /// (`count * type size`, padding included) is claimed after a successful decode.
+    /// (`count * type size`, padding included) is claimed after a successful decode. With
+    /// `charge`, an out-of-line value is charged to the copy budget before it is allocated.
     fn fetch_value(
         &mut self,
         entry: &RawEntry,
         ty: FieldType,
         ifd_offset: u64,
         map: Option<&mut SegmentMap>,
+        charge: bool,
     ) -> Result<Value> {
         let count = usize::try_from(entry.count).map_err(|_| {
             Error::invalid_input(env!("CARGO_PKG_NAME"), "TIFF: field length overflow")
@@ -690,6 +813,9 @@ impl<S: ReadAt> IfdReader<S> {
                 env!("CARGO_PKG_NAME"),
                 "TIFF: field value out of bounds",
             ));
+        }
+        if charge {
+            self.charge(byte_len as u64)?;
         }
         let mut bytes = vec![0u8; byte_len];
         self.source.read_exact_at(voff, &mut bytes)?;
@@ -1361,5 +1487,142 @@ mod tests {
             .expect("source read");
         assert_eq!(&head, b"II");
         assert_eq!(r.into_inner(), &bytes[..]);
+    }
+
+    /// A file of one directory whose `k` `UNDEFINED` entries all name one `len`-byte blob placed
+    /// after it: `8 + 2 + 12k + 4 + len` bytes, of which the reader charges the body
+    /// (`2 + 12k + 4`) and `k` copies of the blob.
+    fn entries_sharing_a_blob(k: u16, len: u32) -> Vec<u8> {
+        let blob_at = 8 + 2 + 12 * u32::from(k) + 4;
+        let records: Vec<[u8; 12]> = (0..k)
+            .map(|i| le_entry(0x8000 + i, 7, len, blob_at.to_le_bytes()))
+            .collect();
+        let mut data = le_directory(&records);
+        data.extend((0..len).map(|b| b as u8));
+        data
+    }
+
+    /// #1316: entries naming the same value bytes are charged once each, so the copies cannot
+    /// pass the input's length. Two entries naming an 8-byte blob charge the body and the blob
+    /// twice, the second copy standing in for the uncharged 8-byte header: exactly the file's
+    /// length, so the pair parses. A 9-byte blob is one byte past it.
+    #[test]
+    fn entries_naming_one_value_are_held_to_the_input_length() {
+        let at_limit = entries_sharing_a_blob(2, 8);
+        let file = read(&at_limit).expect("the copies fit the input");
+        assert_eq!(file.ifds[0].fields().len(), 2);
+
+        let past = entries_sharing_a_blob(2, 9);
+        let error = read(&past).expect_err("the copies pass the input");
+        assert_eq!(error.kind(), ErrorKind::InvalidInput);
+        assert_eq!(error.static_message(), Some(OVER_BUDGET));
+    }
+
+    /// The bound scales with the attack rather than with a constant: 4 096 entries naming one
+    /// 4 KiB blob would copy 16 MiB out of a 53 KiB file, and are refused.
+    #[test]
+    fn many_entries_naming_one_blob_are_refused() {
+        let data = entries_sharing_a_blob(4096, 4096);
+        let error = IfdReader::open(&data[..])
+            .and_then(|mut r| r.read_tree(&[]))
+            .expect_err("refused");
+        assert_eq!(error.static_message(), Some(OVER_BUDGET));
+    }
+
+    /// Directories at distinct offsets are charged each, however they overlap: zero bytes read as
+    /// empty six-byte directories at every even offset, so a twelve-byte source holds two of them
+    /// and refuses the third. Reading one again is free.
+    #[test]
+    fn overlapping_directories_are_charged_once_per_offset() {
+        let zeros = [0u8; 12];
+        let mut r = IfdReader::with_layout(&zeros[..], ByteOrder::LittleEndian, Variant::Classic);
+        r.read_ifd(0).expect("first");
+        r.read_ifd(2).expect("second");
+        r.read_ifd(0).expect("a directory read again costs nothing");
+        let error = r.read_ifd(4).expect_err("third");
+        assert_eq!(error.static_message(), Some(OVER_BUDGET));
+        // The refused offset was not recorded as charged, so it stays refused.
+        assert_eq!(
+            r.read_ifd(4).expect_err("still refused").static_message(),
+            Some(OVER_BUDGET)
+        );
+    }
+
+    /// Decoding a directory again charges nothing, and [`IfdReader::value`] is never charged: at a
+    /// budget the first decode fills exactly, both still read.
+    #[test]
+    fn redecoding_and_on_demand_values_are_not_charged() {
+        let data = entries_sharing_a_blob(2, 8);
+        let mut r = IfdReader::open(&data[..]).expect("open");
+        let raw = r.read_ifd(8).expect("read");
+        let first = r.decode_ifd(&raw).expect("decode");
+        assert_eq!(r.spent(), data.len() as u64);
+        assert_eq!(r.decode_ifd(&raw).expect("decode again"), first);
+        assert_eq!(
+            r.decode_ifd_lenient(&raw).expect("lenient").ifd,
+            first,
+            "the lenient decode skips nothing"
+        );
+        let value = r.value(&raw.entries[0]).expect("on demand");
+        assert_eq!(value.count(), 8);
+        assert_eq!(r.spent(), data.len() as u64);
+    }
+
+    /// A strict decode that fails is charged again when retried: only a decode that completes
+    /// marks its directory's values as paid for.
+    #[test]
+    fn a_failed_decode_is_charged_again() {
+        // The directory ends at 38; the 8-byte value the first entry names follows it.
+        let mut padded = le_directory(&[
+            le_entry(0x8000, 7, 8, 38u32.to_le_bytes()),
+            dangling_short(2),
+        ]);
+        padded.extend([0u8; 8]);
+        let mut r = IfdReader::open(&padded[..]).expect("open");
+        let raw = r.read_ifd(8).expect("read");
+        let after_read = r.spent();
+        assert!(r.decode_ifd(&raw).is_err(), "the dangling entry fails it");
+        assert_eq!(r.spent(), after_read + 8);
+        assert!(r.decode_ifd(&raw).is_err());
+        assert_eq!(r.spent(), after_read + 16, "charged again");
+    }
+
+    /// Under the lenient decode a value past the budget is one more unreadable entry, not a
+    /// failed directory.
+    #[test]
+    fn the_lenient_decode_skips_a_value_past_the_budget() {
+        let data = entries_sharing_a_blob(2, 9);
+        let mut r = IfdReader::open(&data[..]).expect("open");
+        let raw = r.read_ifd(8).expect("read");
+        let decoded = r.decode_ifd_lenient(&raw).expect("recovers");
+        assert_eq!(decoded.ifd.fields().len(), 1);
+        assert!(matches!(
+            decoded.findings.as_slice(),
+            [AuditFinding::UnreadableEntry { tag: 0x8001, .. }]
+        ));
+    }
+
+    /// A lenient decode that skipped an entry did not pay for the directory's values, so a later
+    /// decode of the same offset is charged in full rather than copying them free: here the strict
+    /// re-decode is refused at the budget, and a lenient one skips again.
+    #[test]
+    fn a_lenient_decode_that_skipped_does_not_pay_for_a_redecode() {
+        let data = entries_sharing_a_blob(2, 9);
+        let mut r = IfdReader::open(&data[..]).expect("open");
+        let raw = r.read_ifd(8).expect("read");
+        assert_eq!(
+            r.decode_ifd_lenient(&raw).expect("lenient").findings.len(),
+            1
+        );
+        let spent = r.spent();
+        let error = r.decode_ifd(&raw).expect_err("the re-decode is charged");
+        assert_eq!(error.static_message(), Some(OVER_BUDGET));
+        assert_eq!(r.spent(), spent, "the refused copy was not charged");
+        let again = r.decode_ifd_lenient(&raw).expect("lenient again");
+        assert!(
+            again.ifd.fields().is_empty(),
+            "both copies are past the budget"
+        );
+        assert_eq!(again.findings.len(), 2);
     }
 }
