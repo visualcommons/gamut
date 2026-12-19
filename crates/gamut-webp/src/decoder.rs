@@ -617,6 +617,107 @@ mod tests {
         ));
     }
 
+    /// A pushed VP8 backend that counts the jobs it is offered and decodes each with the built-in
+    /// frame decoder, loop filter always on, as a backend that knows nothing of scaling would.
+    struct FilteringVp8Backend(Arc<std::sync::atomic::AtomicUsize>);
+
+    impl WebpCodestreamDecoder for FilteringVp8Backend {
+        fn supports(&mut self, info: &WebpStreamInfo) -> bool {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            info.codestream() == WebpCodestream::Vp8
+        }
+
+        fn decode(&mut self, _info: &WebpStreamInfo, payload: &[u8]) -> Result<DecodedWebp> {
+            let frame = crate::vp8::frame::decode_frame_with_loop_filter(payload, true)?;
+            Ok(DecodedWebp::Yuv420(frame.to_yuv420()?))
+        }
+    }
+
+    /// A 64×48 lossy file with fine detail at a low quality, so its loop filter moves pixels.
+    fn textured_lossy_webp() -> Vec<u8> {
+        use gamut_core::{EncodeImage, ImageRef};
+        let (w, h) = (64u32, 48u32);
+        let rgb: Vec<u8> = (0..w * h)
+            .flat_map(|i| {
+                let (x, y) = (i % w, i / w);
+                [
+                    ((x * 37) ^ (y * 11)) as u8,
+                    (x * y) as u8,
+                    (x * 5 + y * 23) as u8,
+                ]
+            })
+            .collect();
+        let mut file = Vec::new();
+        crate::WebpEncoder::lossy(20)
+            .encode_image(
+                ImageRef::<Rgb8>::new(&rgb, Dimensions::new(w, h).unwrap()).unwrap(),
+                &mut file,
+            )
+            .unwrap();
+        file
+    }
+
+    /// With a scaled size the limits are checked against the output before any pushed backend is
+    /// offered the job: a scaled size over them reaches no backend, one inside them does.
+    #[test]
+    fn a_scaled_size_over_the_limits_reaches_no_backend() {
+        let file = textured_lossy_webp();
+        let offered = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let decoder = WebpDecoder::new()
+            .with_limits(DecodeLimits::new().with_max_width(16).with_max_height(12))
+            .with_backend(FilteringVp8Backend(Arc::clone(&offered)));
+        let over: Result<ImageBuf<Rgb8>> = decoder
+            .clone()
+            .with_scaled_size(ScaledSize::exact(Dimensions::new(17, 12).unwrap()))
+            .decode_image(&file);
+        assert!(matches!(
+            over,
+            Err(error) if error.kind() == gamut_core::ErrorKind::Unsupported
+        ));
+        assert_eq!(offered.load(std::sync::atomic::Ordering::Relaxed), 0);
+        let thumb: ImageBuf<Rgb8> = decoder
+            .with_scaled_size(ScaledSize::exact(Dimensions::new(16, 12).unwrap()))
+            .decode_image(&file)
+            .unwrap();
+        assert_eq!(thumb.dimensions(), Dimensions::new(16, 12).unwrap());
+        assert_eq!(offered.load(std::sync::atomic::Ordering::Relaxed), 1);
+    }
+
+    /// A pushed backend's VP8 planes are rescaled as it returns them: its loop filter stays on
+    /// even where a shrink below three quarters makes the built-in decoder skip it, which is the
+    /// divergence `STATUS.md` records.
+    #[test]
+    fn a_backend_s_planes_are_rescaled_with_its_loop_filter() {
+        let file = textured_lossy_webp();
+        let (_, _, payload) = WebpDecoder::layout(&file).unwrap();
+        let filtered = crate::vp8::frame::decode_frame_with_loop_filter(payload, true)
+            .unwrap()
+            .to_yuv420()
+            .unwrap();
+        let (source, output) = (filtered.dimensions(), Dimensions::new(16, 12).unwrap());
+        assert!(
+            bypasses_loop_filter(source, output),
+            "the fixture shrinks below 3/4"
+        );
+        let want = rescale::rescale_yuv420_to_rgb8(filtered.planes(), source, output);
+        let scaled = ScaledSize::exact(output);
+        let got: ImageBuf<Rgb8> = WebpDecoder::new()
+            .with_backend(FilteringVp8Backend(Arc::default()))
+            .with_scaled_size(scaled)
+            .decode_image(&file)
+            .unwrap();
+        assert_eq!(got.as_samples(), want.as_slice());
+        let built_in: ImageBuf<Rgb8> = WebpDecoder::new()
+            .with_scaled_size(scaled)
+            .decode_image(&file)
+            .unwrap();
+        assert_ne!(
+            built_in.as_samples(),
+            want.as_slice(),
+            "the built-in decoder skips the filter the backend applied"
+        );
+    }
+
     /// The thread budget is accepted and, for now, changes nothing: every other setting survives
     /// it.
     #[test]
