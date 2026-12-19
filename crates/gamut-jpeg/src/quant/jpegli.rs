@@ -33,7 +33,8 @@ const JPEGLI_GLOBAL_SCALE_YCBCR: f32 = 1.739_660_10;
 const JPEGLI_420_GLOBAL_SCALE: f64 = 1.22;
 
 /// The `global_scale = 0.01f` of `SetQuantMatrices`' standard-table branch (grayscale, and YCbCr
-/// under `use_std_tables`): it turns the percentage `DistanceToLinearQuality` returns into a fraction.
+/// under `use_std_tables`): it turns the percentage `DistanceToLinearQuality` returns into a
+/// fraction.
 const JPEGLI_STD_GLOBAL_SCALE: f32 = 0.01;
 
 /// `kDist0`: the distance below which a table scales linearly with distance.

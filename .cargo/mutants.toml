@@ -504,7 +504,7 @@ exclude_re = [
     # mutant's tables equal jpegli's there too. So no input can distinguish it: equivalent. The
     # branch cannot be removed: below the knee the power law exceeds the distance. Rewriting the
     # comparison would change jpegli's float arithmetic, which the oracle pins bit for bit.
-    '^crates/gamut-jpeg/src/quant/jpegli\.rs:503:17: replace < with <= in jpegli_distance_to_scale$',
+    '^crates/gamut-jpeg/src/quant/jpegli\.rs:504:17: replace < with <= in jpegli_distance_to_scale$',
     # gamut-dng predictor `undo`: `if channels == 0 || group_cols < 2 { return; }`, relaxed to
     # `&&`, is equivalent. `factor` reaches this line only through
     # `x_factor(predictor).filter(|&f| f > 0)`, so `channels = spp * factor` is zero only when
