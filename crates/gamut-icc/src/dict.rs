@@ -10,6 +10,7 @@
 //! not for display" (a nonzero offset with a zero size, §10.9) is decoded as absent — the one dict
 //! nuance gamut-icc does not round-trip distinctly.
 
+use crate::budget::{Allowance, DecodeBudget};
 use crate::bytes::{ByteReader, pad_to_4};
 use crate::error::{IccError, Result};
 use crate::mluc::{Mluc, decode_mluc, encode_mluc};
@@ -34,8 +35,9 @@ pub struct Dict {
     pub entries: Vec<DictEntry>,
 }
 
-/// Decodes a `dictType` element.
-pub(crate) fn decode_dict(element: &[u8]) -> Result<Dict> {
+/// Decodes a `dictType` element, charging items its records name past the element's own length to
+/// `budget`.
+pub(crate) fn decode_dict(element: &[u8], budget: &mut DecodeBudget) -> Result<Dict> {
     let mut r = ByteReader::at(element, 8)?;
     let count = r.u32()? as usize;
     let record_size = r.u32()? as usize;
@@ -55,19 +57,24 @@ pub(crate) fn decode_dict(element: &[u8]) -> Result<Dict> {
         ));
     }
     let mut entries = Vec::with_capacity(count);
+    let mut items = Items {
+        element,
+        allowance: Allowance::of(element),
+        budget,
+    };
     for i in 0..count {
         let mut rr = ByteReader::at(element, 16 + i * record_size)?;
-        let name = decode_string(element, rr.u32()? as usize, rr.u32()? as usize)?.ok_or(
+        let name = decode_string(&mut items, rr.u32()? as usize, rr.u32()? as usize)?.ok_or(
             IccError::Malformed("icc: dict record without a name string"),
         )?;
-        let value = decode_string(element, rr.u32()? as usize, rr.u32()? as usize)?;
+        let value = decode_string(&mut items, rr.u32()? as usize, rr.u32()? as usize)?;
         let display_name = if record_size >= 24 {
-            decode_display(element, rr.u32()? as usize, rr.u32()? as usize)?
+            decode_display(&mut items, rr.u32()? as usize, rr.u32()? as usize)?
         } else {
             None
         };
         let display_value = if record_size == 32 {
-            decode_display(element, rr.u32()? as usize, rr.u32()? as usize)?
+            decode_display(&mut items, rr.u32()? as usize, rr.u32()? as usize)?
         } else {
             None
         };
@@ -81,33 +88,44 @@ pub(crate) fn decode_dict(element: &[u8]) -> Result<Dict> {
     Ok(Dict { entries })
 }
 
+/// The item storage a `dict`'s records name, and what naming it costs: records naming more bytes
+/// than the element holds — one item named by many records — charge the excess to the budget.
+struct Items<'e, 'b> {
+    element: &'e [u8],
+    allowance: Allowance,
+    budget: &'b mut DecodeBudget,
+}
+
 /// Decodes a UTF-16BE string item; a zero offset means the item is absent.
-fn decode_string(element: &[u8], offset: usize, size: usize) -> Result<Option<String>> {
+fn decode_string(items: &mut Items, offset: usize, size: usize) -> Result<Option<String>> {
     if offset == 0 {
         return Ok(None);
     }
     let end = offset
         .checked_add(size)
         .ok_or(IccError::Malformed("icc: dict string overflow"))?;
-    let bytes = element
+    let bytes = items
+        .element
         .get(offset..end)
         .ok_or(IccError::Malformed("icc: dict string out of bounds"))?;
+    items.allowance.take(size, items.budget)?;
     Ok(Some(decode_utf16be(bytes)?))
 }
 
 /// Decodes an optional `multiLocalizedUnicodeType` display item; a zero offset or size means absent
 /// (the latter folds the rare "present but not for display" marker into absence).
-fn decode_display(element: &[u8], offset: usize, size: usize) -> Result<Option<Mluc>> {
+fn decode_display(items: &mut Items, offset: usize, size: usize) -> Result<Option<Mluc>> {
     if offset == 0 || size == 0 {
         return Ok(None);
     }
     let end = offset
         .checked_add(size)
         .ok_or(IccError::Malformed("icc: dict display element overflow"))?;
-    let bytes = element.get(offset..end).ok_or(IccError::Malformed(
+    let bytes = items.element.get(offset..end).ok_or(IccError::Malformed(
         "icc: dict display element out of bounds",
     ))?;
-    Ok(Some(decode_mluc(bytes)?))
+    items.allowance.take(size, items.budget)?;
+    Ok(Some(decode_mluc(bytes, items.budget)?))
 }
 
 /// Decodes UTF-16BE bytes into a `String` (dict strings are not NUL-terminated, so nothing is
@@ -207,7 +225,68 @@ fn push_range(out: &mut Vec<u8>, (offset, size): (u32, u32)) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::budget::OVER_BUDGET;
     use crate::mluc::MlucRecord;
+
+    /// [`super::decode_dict`] under an unbounded budget, for the tests about the element itself.
+    fn decode_dict(element: &[u8]) -> Result<Dict> {
+        super::decode_dict(element, &mut DecodeBudget::new(u64::MAX))
+    }
+
+    /// A `dict` of `count` records of `record_size` bytes, each naming the one `name` string and,
+    /// for a 24-byte record, the one `display` element stored after it.
+    fn dict_naming_one_item(
+        count: usize,
+        record_size: usize,
+        name: &[u8],
+        display: &[u8],
+    ) -> Vec<u8> {
+        let mut e = b"dict\x00\x00\x00\x00".to_vec();
+        e.extend_from_slice(&(count as u32).to_be_bytes());
+        e.extend_from_slice(&(record_size as u32).to_be_bytes());
+        let name_at = 16 + count * record_size;
+        let display_at = name_at + name.len();
+        for _ in 0..count {
+            e.extend_from_slice(&(name_at as u32).to_be_bytes());
+            e.extend_from_slice(&(name.len() as u32).to_be_bytes());
+            e.extend_from_slice(&[0; 8]); // value: absent
+            if record_size == 24 {
+                e.extend_from_slice(&(display_at as u32).to_be_bytes());
+                e.extend_from_slice(&(display.len() as u32).to_be_bytes());
+            }
+        }
+        e.extend_from_slice(name);
+        e.extend_from_slice(display);
+        e
+    }
+
+    /// Records naming one name string past the element's own length charge the excess: 3 records
+    /// of a 40-byte name in a 104-byte element name 120 bytes, 16 past it.
+    #[test]
+    fn dict_records_naming_one_string_are_charged_past_the_element() {
+        let e = dict_naming_one_item(3, 16, &[0, b'a'].repeat(20), &[]);
+        assert_eq!(e.len(), 104);
+        let dict = super::decode_dict(&e, &mut DecodeBudget::new(16)).expect("exactly fits");
+        assert_eq!(dict.entries.len(), 3);
+        let err = super::decode_dict(&e, &mut DecodeBudget::new(15)).expect_err("one byte over");
+        assert_eq!(err.message(), OVER_BUDGET);
+    }
+
+    /// Records naming one display element charge it too, and the last charge is that element's:
+    /// 3 records of a 24-byte layout naming one 2-byte name and one 128-byte display `mluc` in a
+    /// 218-byte element name 390 bytes, 172 past it.
+    #[test]
+    fn dict_records_naming_one_display_element_are_charged_past_the_element() {
+        let mut display = Vec::new();
+        encode_mluc(&en_us(&"a".repeat(50)), &mut display);
+        assert_eq!(display.len(), 128);
+        let e = dict_naming_one_item(3, 24, &[0, b'a'], &display);
+        assert_eq!(e.len(), 218);
+        let dict = super::decode_dict(&e, &mut DecodeBudget::new(172)).expect("exactly fits");
+        assert_eq!(dict.entries[2].display_name, Some(en_us(&"a".repeat(50))));
+        let err = super::decode_dict(&e, &mut DecodeBudget::new(171)).expect_err("one byte over");
+        assert_eq!(err.message(), OVER_BUDGET);
+    }
 
     #[test]
     fn dict_with_exactly_sized_record_table_decodes() {

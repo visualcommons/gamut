@@ -2,6 +2,7 @@
 
 use gamut_core::Cicp;
 
+use crate::budget::DecodeBudget;
 use crate::bytes::{ByteReader, push_date_time, push_s15fixed16, push_u16fixed16, push_xyz_number};
 use crate::cicp::{decode_cicp, encode_cicp};
 use crate::colorant::{
@@ -120,8 +121,9 @@ pub enum TagData {
 ///
 /// Modelled element types are decoded semantically; any other type (or an element too short to carry
 /// a type signature) is preserved as [`TagData::Raw`], which round-trips verbatim. A *modelled* type
-/// whose payload is malformed is a parse error rather than a silent fallback.
-pub(crate) fn decode_tag(element: &[u8]) -> Result<TagData> {
+/// whose payload is malformed is a parse error rather than a silent fallback. The element types
+/// whose records may name one item more than once charge the repeats to `budget`.
+pub(crate) fn decode_tag(element: &[u8], budget: &mut DecodeBudget) -> Result<TagData> {
     let type_sig = element_type_signature(element);
     match &type_sig.0 {
         b"XYZ " => decode_xyz(element),
@@ -131,7 +133,9 @@ pub(crate) fn decode_tag(element: &[u8]) -> Result<TagData> {
         b"dtim" => Ok(TagData::DateTime(decode_date_time(element)?)),
         b"sig " => Ok(TagData::Signature(decode_signature(element)?)),
         b"sf32" => decode_s15fixed16_array(element),
-        b"mluc" => Ok(TagData::MultiLocalizedUnicode(decode_mluc(element)?)),
+        b"mluc" => Ok(TagData::MultiLocalizedUnicode(decode_mluc(
+            element, budget,
+        )?)),
         b"desc" => Ok(TagData::TextDescription(decode_text_description(element)?)),
         b"mft1" => Ok(TagData::Lut8(decode_lut8(element)?)),
         b"mft2" => Ok(TagData::Lut16(decode_lut16(element)?)),
@@ -153,15 +157,15 @@ pub(crate) fn decode_tag(element: &[u8]) -> Result<TagData> {
         b"ui32" => decode_uint32_array(element),
         b"ui64" => decode_uint64_array(element),
         b"pseq" => Ok(TagData::ProfileSequenceDesc(decode_profile_sequence_desc(
-            element,
+            element, budget,
         )?)),
         b"psid" => Ok(TagData::ProfileSequenceIdentifier(
-            decode_profile_sequence_identifier(element)?,
+            decode_profile_sequence_identifier(element, budget)?,
         )),
         b"rcs2" => Ok(TagData::ResponseCurveSet16(decode_response_curve_set16(
-            element,
+            element, budget,
         )?)),
-        b"dict" => Ok(TagData::Dict(decode_dict(element)?)),
+        b"dict" => Ok(TagData::Dict(decode_dict(element, budget)?)),
         _ => Ok(TagData::Raw {
             type_sig,
             bytes: element.to_vec(),
@@ -393,6 +397,12 @@ mod tests {
     use crate::curve::CurveOrParametric;
     use crate::lut::Matrix3x3;
     use crate::primitives::U8Fixed8;
+
+    /// [`super::decode_tag`] under an unbounded budget: these tests are about the element types,
+    /// not the budget.
+    fn decode_tag(element: &[u8]) -> Result<TagData> {
+        super::decode_tag(element, &mut DecodeBudget::new(u64::MAX))
+    }
 
     /// Builds an element: a four-byte type signature, four reserved bytes, then the payload.
     fn element(type_sig: &[u8; 4], payload: &[u8]) -> Vec<u8> {

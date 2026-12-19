@@ -1,5 +1,6 @@
 //! The parsed ICC profile: its header and decoded tags.
 
+use crate::budget::{Allowance, DecodeBudget};
 use crate::error::{IccError, Result};
 use crate::header::ProfileHeader;
 use crate::primitives::Signature;
@@ -53,8 +54,12 @@ impl IccProfile {
     /// malformed or points outside the profile. The error's [`offset`](IccError::offset) is the
     /// failing header field, the tag count (128), the duplicated tag-table row, or the start its
     /// row declares for the failing tag's element data; [`tag`](IccError::tag) names that tag.
+    /// It is also returned for a profile that names shared element data past the default decode
+    /// budget, 32 times the profile's length (see
+    /// [`IccReader`'s shared element data](crate::IccReader#shared-element-data)); a profile in
+    /// which nothing is named twice is never refused for it.
     pub fn parse(bytes: &[u8]) -> Result<Self> {
-        Self::parse_with(bytes, false)
+        crate::IccReader::new().parse(bytes)
     }
 
     /// Serializes the profile to a fresh, spec-valid byte vector, preserving the header's stored
@@ -73,8 +78,9 @@ impl IccProfile {
     }
 
     /// The parse implementation shared by [`IccProfile::parse`] and [`crate::IccReader`]; `strict`
-    /// adds conformance checks the lenient default skips.
-    pub(crate) fn parse_with(bytes: &[u8], strict: bool) -> Result<Self> {
+    /// adds conformance checks the lenient default skips, and `budget` bounds the element data the
+    /// parse decodes more than once.
+    pub(crate) fn parse_with(bytes: &[u8], strict: bool, mut budget: DecodeBudget) -> Result<Self> {
         let header = ProfileHeader::parse(bytes)?;
         if strict && header.reserved.iter().any(|&b| b != 0) {
             // The reserved field is the header's last 28 bytes (§7.2 Table 18).
@@ -86,6 +92,8 @@ impl IccProfile {
         let entries = parse_tag_table(bytes)?;
         let data_start = tag_table_end(entries.len());
         let mut tags = Vec::with_capacity(entries.len());
+        // The tag table may name the profile's own length for free; rows naming more are charged.
+        let mut allowance = Allowance::of(bytes);
         for entry in entries {
             let start = entry.offset as usize;
             // Every failure from here on is this tag's: locate it at the element's declared start.
@@ -101,9 +109,10 @@ impl IccProfile {
             let element = bytes
                 .get(start..end)
                 .ok_or_else(|| at_tag(IccError::Malformed("icc: tag data out of bounds")))?;
+            allowance.take(element.len(), &mut budget).map_err(at_tag)?;
             tags.push(Tag {
                 signature: entry.signature,
-                data: decode_tag(element).map_err(at_tag)?,
+                data: decode_tag(element, &mut budget).map_err(at_tag)?,
             });
         }
         Ok(Self { header, tags })
@@ -201,6 +210,51 @@ mod tests {
         assert_eq!(err.tag(), Some(Signature(*b"targ")));
     }
 
+    /// A profile whose `rows` tag-table rows all name one unmodelled `element_len`-byte element.
+    fn profile_naming_one_element(rows: u16, element_len: usize) -> Vec<u8> {
+        let mut b = header();
+        b.extend_from_slice(&u32::from(rows).to_be_bytes());
+        let offset = 128 + 4 + 12 * usize::from(rows);
+        for row in 0..rows {
+            let [hi, lo] = row.to_be_bytes();
+            b.extend_from_slice(&[b'p', b'r', hi, lo]); // a private tag per row
+            b.extend_from_slice(&(offset as u32).to_be_bytes());
+            b.extend_from_slice(&(element_len as u32).to_be_bytes());
+        }
+        b.extend_from_slice(b"zzzz");
+        b.resize(offset + element_len, 0);
+        b
+    }
+
+    /// Rows naming one element past the profile's own length charge the excess, located at the
+    /// row that passes the budget: 3 rows of a 100-byte element in a 268-byte profile name 300
+    /// bytes, 32 past it.
+    #[test]
+    fn tag_rows_naming_one_element_are_charged_past_the_profile() {
+        let b = profile_naming_one_element(3, 100);
+        assert_eq!(b.len(), 268);
+        let reader = |budget| crate::IccReader::new().with_max_shared_bytes(budget);
+        let profile = reader(32).parse(&b).expect("exactly fits");
+        assert_eq!(profile.tags.len(), 3);
+        let err = reader(31).parse(&b).expect_err("one byte over");
+        assert_eq!(err.message(), crate::budget::OVER_BUDGET);
+        assert_eq!(err.offset(), Some(168));
+        assert_eq!(err.tag(), Some(Signature([b'p', b'r', 0, 2])));
+    }
+
+    /// `IccProfile::parse` holds the default budget, 32 times the profile's length: 100 rows of a
+    /// 1000-byte element in a 2332-byte profile name 97 668 bytes past it, over the 74 624 it
+    /// allows, and lifting the budget admits them.
+    #[test]
+    fn parse_holds_the_default_budget() {
+        let b = profile_naming_one_element(100, 1000);
+        assert_eq!(b.len(), 2332);
+        let err = IccProfile::parse(&b).expect_err("past the default budget");
+        assert_eq!(err.message(), crate::budget::OVER_BUDGET);
+        let lifted = crate::IccReader::new().with_max_shared_bytes(u64::MAX);
+        assert_eq!(lifted.parse(&b).expect("unbounded").tags.len(), 100);
+    }
+
     #[test]
     fn empty_tag_table_is_valid() {
         let mut b = header();
@@ -215,7 +269,10 @@ mod tests {
         b.extend_from_slice(&0u32.to_be_bytes()); // empty tag table
         b[100] = 1; // a reserved header byte (100..128)
         assert!(IccProfile::parse(&b).is_ok()); // lenient tolerates it
-        let err = IccProfile::parse_with(&b, true).unwrap_err(); // strict rejects it
+        let err = crate::IccReader::new()
+            .with_strict(true)
+            .parse(&b)
+            .unwrap_err(); // strict rejects it
         assert_eq!((err.offset(), err.tag()), (Some(100), None));
     }
 
@@ -228,7 +285,10 @@ mod tests {
         b.extend_from_slice(&12u32.to_be_bytes());
         assert!(IccProfile::parse(&b).is_ok()); // lenient allows odd offsets
         // Strict requires offsets past the table.
-        let err = IccProfile::parse_with(&b, true).unwrap_err();
+        let err = crate::IccReader::new()
+            .with_strict(true)
+            .parse(&b)
+            .unwrap_err();
         assert_eq!(
             err.message(),
             "icc: tag data overlaps the header or tag table (strict)"
