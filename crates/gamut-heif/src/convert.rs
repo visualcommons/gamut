@@ -34,10 +34,11 @@ pub(crate) trait RgbaSample: sample_sealed::Sealed + Copy + Default + Eq {
     /// The all-ones sample: `255` for `u8`, `65535` for `u16`.
     const MAX: u32;
 
-    /// The deepest coded frame this surface will present. The `u8` surface stops at 8 so that
-    /// narrowing a 10/12-bit frame is an explicit
+    /// The deepest coded frame this surface will present unasked. The `u8` surface stops at 8 so
+    /// that narrowing a 10/12-bit frame is an explicit
     /// [`ErrorKind::Unsupported`](gamut_core::ErrorKind::Unsupported) error rather than silent
-    /// quality loss; the `u16` surface accepts everything [`DecodedFrame`] can carry.
+    /// quality loss, unless the caller opts in with `DecodeOptions::narrow_to_8bit`; the `u16`
+    /// surface accepts everything [`DecodedFrame`] can carry.
     const MAX_CODED_DEPTH: u8;
 
     /// The refusal message for a frame deeper than [`Self::MAX_CODED_DEPTH`].
@@ -57,8 +58,8 @@ pub(crate) trait RgbaSample: sample_sealed::Sealed + Copy + Default + Eq {
 impl RgbaSample for u8 {
     const MAX: u32 = 255;
     const MAX_CODED_DEPTH: u8 = 8;
-    const TOO_DEEP: &'static str =
-        "HEIF: >8-bit RGBA presentation needs the 16-bit surface (or the planar surface)";
+    const TOO_DEEP: &'static str = "HEIF: >8-bit RGBA presentation needs the 16-bit surface, the planar surface, or \
+         DecodeOptions::narrow_to_8bit";
 
     fn narrow(v: u32) -> Self {
         v as Self
@@ -177,15 +178,17 @@ fn generic_matrix(
 
 /// Converts a planar [`DecodedFrame`] to an interleaved RGBA buffer (opaque alpha) at the
 /// presentation sample width `T`, de-matrixing with `matrix` at `range` and reconstructing
-/// subsampled chroma with `upsampling`.
+/// subsampled chroma with `upsampling`. A frame deeper than [`RgbaSample::MAX_CODED_DEPTH`] is
+/// refused unless `narrow` is set, when it is rescaled round-to-nearest like any other.
 pub(crate) fn frame_to_rgba<T: RgbaSample>(
     frame: &DecodedFrame,
     (matrix, range): (u16, ColorRange),
     upsampling: ChromaUpsampling,
+    narrow: bool,
     origin: &'static str,
 ) -> Result<Vec<T>> {
     let depth = frame.bit_depth();
-    if depth > T::MAX_CODED_DEPTH {
+    if depth > T::MAX_CODED_DEPTH && !narrow {
         return Err(Error::unsupported(origin, T::TOO_DEEP));
     }
     let (w, h) = (frame.width() as usize, frame.height() as usize);
@@ -340,6 +343,28 @@ pub(crate) fn apply_alpha<T: RgbaSample>(
         px[3] = rescale::<T>(a, max);
     }
     Ok(())
+}
+
+/// Divides premultiplied colour back out by its alpha, in place — libavif's
+/// `avifRGBImageUnpremultiplyAlpha`: a fully transparent pixel becomes black, and otherwise each
+/// channel becomes `min(round(c·MAX/a), MAX)`, rounded half up. libavif evaluates that quotient
+/// in `f32`; this evaluates it exactly in integers, so the two agree except where `f32` rounding
+/// moves an exact half.
+///
+/// libavif skips an opaque pixel; no guard does that here, because at `a = MAX` the quotient is
+/// exactly `c` already (`(2·c·MAX + MAX) / (2·MAX)` floors to `c`) — a skip would be a branch no
+/// input can tell from its absence.
+pub(crate) fn unpremultiply<T: RgbaSample>(rgba: &mut [T]) {
+    let max = u64::from(T::MAX);
+    for px in rgba.as_chunks_mut::<4>().0 {
+        let a = u64::from(px[3].widen());
+        for c in &mut px[..3] {
+            // `a = 0` divides by nothing, and libavif blacks the pixel out; `checked_div` makes
+            // that the `None` arm rather than a separate test.
+            let quotient = (2 * u64::from(c.widen()) * max + a).checked_div(2 * a);
+            *c = T::narrow(quotient.map_or(0, |q| q.min(max)) as u32);
+        }
+    }
 }
 
 // ---- transformative properties ---------------------------------------------------------------
@@ -576,7 +601,7 @@ mod tests {
         colour: (u16, ColorRange),
         up: ChromaUpsampling,
     ) -> Result<Vec<u8>> {
-        frame_to_rgba::<u8>(f, colour, up, ORIGIN)
+        frame_to_rgba::<u8>(f, colour, up, false, ORIGIN)
     }
 
     #[test]
@@ -655,6 +680,7 @@ mod tests {
                 &f,
                 (matrix, ColorRange::Full),
                 ChromaUpsampling::Nearest,
+                false,
                 ORIGIN,
             )
             .unwrap()
@@ -705,9 +731,51 @@ mod tests {
             &f(9),
             (1, ColorRange::Full),
             ChromaUpsampling::Nearest,
+            false,
             ORIGIN,
         );
         assert_eq!(refusal(nine).0, ErrorKind::Unsupported);
+    }
+
+    #[test]
+    fn narrowing_rescales_a_deeper_frame_onto_the_8_bit_surface() {
+        // Monochrome full range, so the samples are rescaled and nothing else.
+        let f = frame(
+            (3, 1),
+            10,
+            ChromaSubsampling::Cs400,
+            [vec![1023, 512, 2], vec![], vec![]],
+        );
+        let narrowed = frame_to_rgba::<u8>(
+            &f,
+            (1, ColorRange::Full),
+            ChromaUpsampling::Nearest,
+            true,
+            ORIGIN,
+        )
+        .unwrap();
+        // (512·255 + 511) / 1023 = 128.1…, (2·255 + 511) / 1023 = 0.99…
+        let gray = |g: u8| [g, g, g, 255];
+        assert_eq!(narrowed, [gray(255), gray(128), gray(0)].concat());
+    }
+
+    #[test]
+    fn unpremultiply_divides_colour_by_alpha_rounding_half_up() {
+        let mut px: Vec<u8> = vec![
+            100, 0, 1, 255, // opaque: unchanged
+            9, 9, 9, 0, // transparent: black
+            50, 25, 1, 100, // 50·255/100 = 127.5 → 128; 63.75 → 64; 2.55 → 3
+            200, 7, 0, 100, // colour past its alpha saturates
+        ];
+        unpremultiply::<u8>(&mut px);
+        assert_eq!(
+            px,
+            [100, 0, 1, 255, 0, 0, 0, 0, 128, 64, 3, 100, 255, 18, 0, 100]
+        );
+        let mut deep: Vec<u16> = vec![1000, 1, 0, 2000, 7, 7, 7, 65535];
+        unpremultiply::<u16>(&mut deep);
+        // 1000·65535/2000 = 32767.5 → 32768; 32.7675 → 33.
+        assert_eq!(deep, [32768, 33, 0, 2000, 7, 7, 7, 65535]);
     }
 
     #[test]

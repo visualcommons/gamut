@@ -639,7 +639,12 @@ pub enum ItemKind {
 }
 
 /// One transformative item property, in `ipma` association (application) order.
+///
+/// `#[non_exhaustive]`: ISO/IEC 23008-12 defines a further transformative property, `iscl`
+/// (image scaling), which this reader does not model yet; a match outside this crate needs a
+/// wildcard arm so that adding it is not a breaking change.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum TransformativeProperty {
     /// `clap` clean aperture (crop).
     CleanAperture(CleanAperture),
