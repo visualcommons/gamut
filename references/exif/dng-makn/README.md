@@ -85,6 +85,15 @@ DNG, so moving the record within the DNG invalidates none of them. The writer's 
   wrote either mark is read the same by all three.
 - **A section running past the block ends the walk with no note.** The SDK throws, and ExifTool
   stops (`last`) and warns. The answer is the same in each: no note.
+- **Only the first `MakN` section with a note in it is read.** The SDK does not stop there: it
+  parses every `MakN` section longer than 6 bytes (lines 2125–2170 sit inside the section loop),
+  and each `ParseMakerNote` call overwrites whatever fields an earlier one set, so for a block
+  with two such sections the SDK's result is the later note's wherever the two notes set the same
+  field. This reader returns one `AdobeMakerNote`, so it must pick one, and it takes the first
+  because the converter writes one `MakN` section per DNG. The corpus below holds exactly one, and
+  no source above describes a block with two. Stopping at the first also means a section after
+  it that runs past the block does not cost the note, where the SDK throws. A block that does
+  carry two notes reads here as its first.
 - **A `MakN` section that is only its 6-byte header is passed over.** This is the SDK's
   `section_count > 6`. ExifTool accepts 6 bytes and then finds no IFD to read.
 - **The 18-byte header of a JPEG that Camera Raw converted is not adopted.** ExifTool skips 12

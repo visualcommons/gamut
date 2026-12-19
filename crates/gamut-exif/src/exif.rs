@@ -16,9 +16,8 @@ pub(crate) const EXIF_IFD_POINTER: u16 = gamut_ifd::tags::EXIF_IFD;
 pub(crate) const GPS_IFD_POINTER: u16 = gamut_ifd::tags::GPS_INFO;
 /// `Interoperability` pointer (Exif sub-IFD → Interop sub-IFD).
 pub(crate) const INTEROP_IFD_POINTER: u16 = gamut_ifd::tags::INTEROPERABILITY_IFD;
-/// `DNGPrivateData` (DNG 1.7.1 Chapter 4), a 0th-IFD tag `gamut-ifd`'s DNG tag block lists but
-/// names no constant for.
-const DNG_PRIVATE_DATA: u16 = 50740;
+/// `DNGPrivateData` (DNG 1.7.1 Chapter 4), the 0th-IFD tag an Adobe `MakN` record lives in.
+const DNG_PRIVATE_DATA: u16 = gamut_ifd::tags::DNG_PRIVATE_DATA;
 
 /// A parsed EXIF blob — the directories of the TIFF stream that follows the optional `Exif\0\0`
 /// marker.

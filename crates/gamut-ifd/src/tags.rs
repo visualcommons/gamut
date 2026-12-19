@@ -69,6 +69,15 @@ pub const MAKER_NOTE: u16 = 37500;
 /// (reached from the Exif sub-IFD, not the 0th IFD).
 pub const INTEROPERABILITY_IFD: u16 = 40965;
 
+/// `DNGPrivateData` (50740, 0xC634) — a 0th-IFD `BYTE` block of manufacturer-private data
+/// (DNG 1.7.1 Chapter 4), where Adobe DNG Converter moves a raw file's MakerNote as an
+/// `Adobe\0MakN` record.
+///
+/// Like [`MAKER_NOTE`], **not** a pointer tag: its value is opaque bytes, kept verbatim. It is
+/// named here, beside its [`DNG`] registry row, because both `gamut-dng` (which writes it) and
+/// `gamut-exif` (which reads the MakerNote out of it) need the number.
+pub const DNG_PRIVATE_DATA: u16 = 50740;
+
 /// The standard pointer tags a TIFF/EP-, DNG-, or EXIF-shaped consumer follows with
 /// [`read_tree`](crate::IfdReader::read_tree): [`SUB_IFDS`], [`EXIF_IFD`], [`GPS_INFO`], and
 /// [`INTEROPERABILITY_IFD`]. ([`MAKER_NOTE`] is deliberately absent — see its docs.)
@@ -389,7 +398,7 @@ pub const DNG: TagBlock = TagBlock {
         row(50737, "ChromaBlurRadius", &[Rational], Exact(1)),
         row(50738, "AntiAliasStrength", &[Rational], Exact(1)),
         row(50739, "ShadowScale", &[Rational], Exact(1)),
-        row(50740, "DNGPrivateData", &[Byte], Any),
+        row(DNG_PRIVATE_DATA, "DNGPrivateData", &[Byte], Any),
         row(50741, "MakerNoteSafety", &[Short], Exact(1)),
         row(50778, "CalibrationIlluminant1", &[Short], Exact(1)),
         row(50779, "CalibrationIlluminant2", &[Short], Exact(1)),
@@ -509,6 +518,7 @@ mod tests {
         assert_eq!(GPS_INFO, 0x8825);
         assert_eq!(MAKER_NOTE, 0x927C);
         assert_eq!(INTEROPERABILITY_IFD, 0xA005);
+        assert_eq!(DNG_PRIVATE_DATA, 0xC634);
         assert_eq!(
             STANDARD_POINTER_TAGS,
             &[SUB_IFDS, EXIF_IFD, GPS_INFO, INTEROPERABILITY_IFD]

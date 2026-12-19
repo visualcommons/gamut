@@ -182,7 +182,7 @@ pub const ANTI_ALIAS_STRENGTH: u16 = 50738;
 /// `ShadowScale` (50739, 0xC633) — a legacy Camera Raw shadow-slider scale factor.
 pub const SHADOW_SCALE: u16 = 50739;
 /// `DNGPrivateData` (50740, 0xC634) — opaque manufacturer-private data.
-pub const DNG_PRIVATE_DATA: u16 = 50740;
+pub const DNG_PRIVATE_DATA: u16 = gamut_ifd::tags::DNG_PRIVATE_DATA;
 /// `MakerNoteSafety` (50741, 0xC635) — whether the EXIF MakerNote is safe to copy (0 = unsafe).
 pub const MAKER_NOTE_SAFETY: u16 = 50741;
 /// `CalibrationIlluminant1` (50778, 0xC65A) — the EXIF LightSource for `ColorMatrix1`.
