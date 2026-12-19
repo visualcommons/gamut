@@ -126,8 +126,8 @@ pub trait HevcCodestreamDecoder {
 /// [`ErrorKind::Unsupported`](gamut_core::ErrorKind::Unsupported) error, and an allocation the
 /// system refuses is an [`ErrorKind::Unsupported`](gamut_core::ErrorKind::Unsupported) error too,
 /// never an abort; the backend is not called in either case. A [`HeifDecoder`](crate::HeifDecoder)
-/// cannot reach into its backends, so a caller who raises its limits raises the adapter's to
-/// match.
+/// cannot reach into its backends (#1312), so a caller who raises or lowers its limits sets the
+/// adapter's to match.
 ///
 /// # Status mapping
 ///

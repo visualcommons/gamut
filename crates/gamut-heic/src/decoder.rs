@@ -153,9 +153,15 @@ impl Codestream for Hevc {
 /// # Resource limits
 ///
 /// Every surface decodes under [`DecodeLimits`] ([`with_limits`](Self::with_limits)), checked
-/// against each `grid`/`iovl` canvas, `ispe` and decoded frame before the buffer it sizes is
-/// allocated, plus per-call caps on backend decodes and derived-item evaluations — so a hostile
-/// file is refused with a typed error rather than exhausting memory or time.
+/// against each `grid`/`iovl` canvas and `ispe` before the buffer it sizes is allocated, and
+/// against each frame a backend returns before anything is derived from it, plus per-call caps
+/// on backend decodes and derived-item evaluations — so a hostile file is refused with a typed
+/// error rather than exhausting memory or time.
+///
+/// A backend allocates its frame itself, before these limits see it, and is not passed them
+/// (#1312): an [`AbiHevcDecoder`](crate::AbiHevcDecoder) holds the codestream's picture size to
+/// limits of its own ([`DecodeLimits::default`] unless set), so a caller who lowers these must
+/// lower the adapter's too, and a backend of your own must bound its frame itself.
 ///
 /// # Cloning shares backends
 ///
@@ -217,7 +223,10 @@ impl HeifDecoder {
 
     /// Replaces the size and work caps every decode runs under. An [`AbiHevcDecoder`] backend
     /// checks the codestream's own picture size against limits of its own before it allocates
-    /// (see its [Resource limits](crate::AbiHevcDecoder#resource-limits)); raise those to match.
+    /// (see its [Resource limits](crate::AbiHevcDecoder#resource-limits)), which these do not
+    /// reach (#1312): set both to the same limits, whether raising or lowering them. An adapter
+    /// left at [`DecodeLimits::default`] allocates a frame up to those defaults before these
+    /// limits refuse it.
     ///
     /// [`AbiHevcDecoder`]: crate::AbiHevcDecoder
     #[must_use]
