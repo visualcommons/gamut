@@ -48,8 +48,8 @@ fn sweeping_alpha_rgba(w: u32, h: u32) -> Vec<u8> {
 
 /// The target sizes asked of a `w`×`h` source, each with the `(width, height)` libwebp is given
 /// (`0` derives that side): a large reduction (libwebp skips the loop filter), a mild one on a
-/// single side (it does not), an enlargement, a mixed shrink and stretch, a single column, and the
-/// two aspect-derived forms.
+/// single side (it does not), an enlargement, a mixed shrink and stretch, a single column, two
+/// columns, and the two aspect-derived forms.
 fn targets(w: u32, h: u32) -> Vec<(ScaledSize, (u32, u32))> {
     let nz = |v: u32| NonZeroU32::new(v).unwrap();
     let exact = |tw: u32, th: u32| {
@@ -64,6 +64,8 @@ fn targets(w: u32, h: u32) -> Vec<(ScaledSize, (u32, u32))> {
         exact(w * 2 + 3, h * 3 / 2 + 1),
         exact(w / 2 + 1, h * 2),
         exact(1, h * 2),
+        // Two columns tall: from one column it is libwebp's `x_add == 1` vertical enlargement.
+        exact(2, h * 2),
         (ScaledSize::from_width(nz(w / 3 + 1)), (w / 3 + 1, 0)),
         (ScaledSize::from_height(nz(h / 2 + 1)), (0, h / 2 + 1)),
     ]

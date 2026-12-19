@@ -575,10 +575,13 @@ mod tests {
             rescale_plane(&[0, 0, 200, 200], (2, 2), (2, 3), 1),
             [0, 0, 100, 100, 200, 200]
         );
-        // libwebp's quirk, kept for byte identity: enlarging a one-column source vertically
+        // libwebp's quirk, kept for byte identity: a vertical enlargement whose `x_add` is 1
         // exports zeros, because its `fy_scale = WEBP_RESCALER_FRAC(1, x_add)` truncates
-        // `2³² / 1` to `0` (`tests/scaled.rs` checks libwebp agrees).
+        // `2³² / 1` to `0`. `x_add` is 1 for a one-column source kept at one column, and for one
+        // widened to two (`x_add = dst_w − 1`); `tests/scaled.rs` checks libwebp agrees on both,
+        // and on the one-column chroma plane of a lossy image one or two pixels wide.
         assert_eq!(rescale_plane(&[0, 200], (1, 2), (1, 3), 1), [0, 0, 0]);
+        assert_eq!(rescale_plane(&[0, 200], (1, 2), (2, 3), 1), [0; 6]);
         // 1 → 4 rows: a single source row is repeated.
         assert_eq!(
             rescale_plane(&[7, 9], (2, 1), (2, 4), 1),
