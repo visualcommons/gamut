@@ -28,9 +28,9 @@ asks of every vendor.
 
 ## What the view decodes
 
-The view reads the `Sony2` dialect only. A `Sony1` note gets its layout but no view yet:
-`gamut-ifd` cannot read a directory that has no next-IFD pointer (#1032), and the `Sony1` view is
-issue #1033.
+The view reads the `Sony2` dialect only. A `Sony1` note gets its layout but no view yet: its IFD
+has no next-IFD pointer, which `gamut-ifd` reads since #1032 and the shared note reader since the
+Panasonic view (#983), and the `Sony1` view is issue #1033.
 
 The view keeps every entry of the note's IFD as a `gamut_ifd::Value` (`SonyMakerNote::ifd`), so
 any tag is reachable by number. These sixteen have typed accessors; each is checked against exiv2

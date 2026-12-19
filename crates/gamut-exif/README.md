@@ -183,7 +183,9 @@ the catalogue and vendor enums are `#[non_exhaustive]`):
   `ShotInfo`/`ColorBalance`/`LensData` records kept opaque, staked in `references/exif/nikon/`),
   and Olympus's and OM System's into an `OlympusMakerNote` view (`MakerNote::olympus`, issue
   #982; all three Olympus dialects and the `Equipment`/`CameraSettings`/… subdirectories, staked
-  in `references/exif/olympus/`);
+  in `references/exif/olympus/`), and Panasonic's into a `PanasonicMakerNote` view
+  (`MakerNote::panasonic`, issue #983; Leica's Panasonic-format D-Lux 7 note included, staked in
+  `references/exif/panasonic/`);
   every other
   vendor's are not yet — that is the rest of the per-vendor
   work of issue #418. Since issue #263 a parsed model records the
