@@ -26,13 +26,20 @@
 //! choose a cap would have the seeds' own payload bytes refuse them before their size caps are
 //! reached.
 //!
+//! Beyond the law, the same bytes run through every other untrusted-input entry point gamut-avif
+//! owns (#1268): the byte-accounting container's accessors, the C2PA locator, the `av1C` record's
+//! sequence-header read, still-payload validation and `full_stream` re-framing for each `av01`
+//! item, and `AvifDecoder::metadata`. Those have no law of their own here — their results are
+//! discarded — so only the engine's oracles apply to them: a panic, a hang or an allocation past
+//! libFuzzer's limit.
+//!
 //! A crash found here is **minimised and promoted into a named deterministic test** in
 //! `gamut-avif`'s own suite. The corpus is a search aid, not the regression record.
 
 #![no_main]
 
-use gamut_avif::DecodeLimits;
 use gamut_avif::invariants::decoding_stays_within_limits;
+use gamut_avif::{AvifContainer, AvifDecoder, DecodeLimits};
 use libfuzzer_sys::fuzz_target;
 
 /// The looser run's limits, and so the largest image any run here allocates: 256 pixels a side and
@@ -53,4 +60,30 @@ fuzz_target!(|data: &[u8]| {
     if let Err(violation) = decoding_stays_within_limits(data, limits, CEILING) {
         panic!("{violation}");
     }
+    drive_entry_points(data);
 });
+
+/// Runs `data` through gamut-avif's entry points the law does not reach, discarding every result.
+fn drive_entry_points(data: &[u8]) {
+    let _ = AvifDecoder::new().metadata(data);
+    let Ok(container) = AvifContainer::parse(data) else {
+        return;
+    };
+    let _ = (container.is_av1_still(), container.has_image_sequence());
+    let _ = (container.appended_stream(), container.trailer());
+    let _ = container.c2pa_summary();
+    for slot in container.c2pa_slots() {
+        let _ = slot.store();
+    }
+    let mut stream = Vec::new();
+    for item in container.image().items() {
+        let Ok(config) = container.av1_config(item.id()) else {
+            continue;
+        };
+        let payload = &item.as_isobmff_item().payload;
+        let _ = config.sequence_header(payload);
+        let _ = config.validate_still_payload(payload);
+        stream.clear();
+        let _ = config.full_stream(payload, &mut stream);
+    }
+}
