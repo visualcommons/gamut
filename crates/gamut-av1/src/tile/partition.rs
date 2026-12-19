@@ -75,7 +75,7 @@ struct BlockState {
 
 /// Derives the 2-symbol `split_or_horz` CDF from the partition CDF (§8.2.6): the vertical-ish
 /// partition probabilities are folded into the "split" outcome.
-fn split_or_horz_cdf(p: &[u16]) -> [u16; 2] {
+pub(crate) fn split_or_horz_cdf(p: &[u16]) -> [u16; 2] {
     let psum = (p[2] - p[1])
         + (p[3] - p[2])
         + (p[4] - p[3])
@@ -86,7 +86,7 @@ fn split_or_horz_cdf(p: &[u16]) -> [u16; 2] {
 }
 
 /// Derives the 2-symbol `split_or_vert` CDF from the partition CDF (§8.3.2).
-fn split_or_vert_cdf(p: &[u16]) -> [u16; 2] {
+pub(crate) fn split_or_vert_cdf(p: &[u16]) -> [u16; 2] {
     let psum = (p[1] - p[0])
         + (p[3] - p[2])
         + (p[4] - p[3])

@@ -12,21 +12,31 @@
 //! - [`obu`] — OBU framing (§5.3) and the sequence header (§5.5).
 //! - [`header`] — the uncompressed frame header (§5.9).
 //! - [`tilegroup`] — the frame OBU and tile group framing (§5.10, §5.11.1).
+//! - [`tile`] — the tile body: partition, mode info, transform size, coefficients (§5.11.2–§5.11.39)
+//!   and the per-transform-block reconstruction (§7.12.3), over the `block` size tables.
+//! - [`predict`] — intra prediction with the intra edge filter (§7.11.2) and chroma-from-luma
+//!   (§7.11.5).
 //!
 //! Reconstruction reuses the normative machinery the encoder already carries: `transform`'s
 //! [`inverse_transform_2d`](crate::transform::inverse_transform_2d), `quant`'s
-//! [`dequant`](crate::quant::dequant), the `cdf` tables, and `filter`'s in-loop filters.
+//! [`dequant`](crate::quant::dequant), the `cdf` tables and the encoder's coefficient-context
+//! derivations.
 //!
-//! **Implemented scope.** `seq_profile = 1` (8-bit 4:4:4) intra key frames. The pixel-format
-//! matrix (10/12-bit, 4:2:0/4:2:2, monochrome), intra block copy, and film grain are refused;
-//! each is a ☐ row in `gamut-avif/STATUS.md`.
+//! **Implemented scope.** 8-bit 4:2:0 (`seq_profile = 0`) and 4:4:4 (`seq_profile = 1`) intra key
+//! frames: [`Av1Decoder::inspect`] reads their headers, and [`Av1Decoder::decode`] reconstructs
+//! their samples when the frame stays inside the tool set [`Av1Decoder::decode`] documents. The
+//! rest of the pixel-format matrix (10/12-bit, 4:2:2, monochrome), intra block copy, and film grain
+//! are refused by both; each is a ☐ row in `gamut-avif/STATUS.md`.
 
 use gamut_bitstream::BitReader;
-use gamut_color::BitDepth;
-use gamut_core::{DecodeLimits, Error, Result};
+use gamut_color::{BitDepth, Planar8};
+use gamut_core::{DecodeLimits, Dimensions, Error, Result};
 
+mod block;
 pub(crate) mod header;
 pub(crate) mod obu;
+mod predict;
+mod tile;
 pub(crate) mod tilegroup;
 
 /// Origin tag on every error the decoder raises.
@@ -114,23 +124,22 @@ pub struct StreamInfo {
 
 /// The pure-Rust AV1 still-image decoder.
 ///
-/// Reads one AV1 temporal unit — a sequence header plus an intra key frame. This is the software
-/// tail behind `gamut_avif`'s decoder seam, and is usable standalone for a bare AV1 still
+/// Reads one AV1 temporal unit — a sequence header plus an intra key frame. It is to become the
+/// software tail behind `gamut_avif`'s decoder seam, and is usable standalone for a bare AV1 still
 /// bitstream.
 ///
 /// # Implemented scope
 ///
-/// Today this decodes the **framing and header layer**: OBU walk (§5.3), the full sequence header
-/// (§5.5), the full uncompressed frame header (§5.9), and tile-group framing (§5.11.1), surfaced
-/// by [`Av1Decoder::inspect`]. Sample decoding — the tile body, reconstruction and the in-loop
-/// filters — is not here yet and no entry point pretends otherwise; it arrives in the next slices
-/// of issue #259.
+/// [`Av1Decoder::inspect`] reads the framing and header layer: OBU walk (§5.3), the full sequence
+/// header (§5.5), the full uncompressed frame header (§5.9), and tile-group framing (§5.11.1).
+/// [`Av1Decoder::decode`] goes on to reconstruct the samples of an 8-bit 4:2:0 or 4:4:4 intra key
+/// frame (§5.11 tile syntax, §7.11.2 intra prediction, §7.12.3 reconstruction) whose in-loop
+/// filters are all off; the tools it does not reconstruct yet are listed on it.
 ///
-/// Streams are accepted only at `seq_profile = 1` (8-bit 4:4:4) with intra key frames. Anything
-/// else is refused with a typed [`ErrorKind::Unsupported`](gamut_core::ErrorKind::Unsupported)
-/// error naming the
-/// tool — never approximated. The remaining surface is tracked row by row in
-/// `gamut-avif/STATUS.md`.
+/// Streams are accepted only at 8 bits, 4:2:0 (`seq_profile = 0`) or 4:4:4 (`seq_profile = 1`),
+/// with intra key frames. Anything else is refused with a typed
+/// [`ErrorKind::Unsupported`](gamut_core::ErrorKind::Unsupported) error naming the tool — never
+/// approximated. The remaining surface is tracked row by row in `gamut-avif/STATUS.md`.
 ///
 /// # Resource limits
 ///
@@ -229,10 +238,61 @@ impl Av1Decoder {
         })
     }
 
+    /// Decodes an 8-bit still into its `Y/Cb/Cr` planes, at the frame's size and chroma layout.
+    ///
+    /// The output is the decoder's reconstruction before any in-loop filter, which is the
+    /// normative output for the frames accepted here: this slice of the decoder reconstructs a
+    /// frame only when none of the in-loop filters would change it. Accepted:
+    ///
+    /// - 8-bit 4:2:0 or 4:4:4, 64×64 superblocks, any uniform or explicit tile layout;
+    /// - every partition, every intra mode with `angle_delta`, the intra edge filter and
+    ///   upsampling, chroma-from-luma, `TX_MODE_SELECT` and every intra transform size;
+    /// - the transform types of `TX_SET_INTRA_2` and `TX_SET_DCTONLY` (`reduced_tx_set = 1`, or a
+    ///   frame that never signals a type from the larger `TX_SET_INTRA_1`);
+    /// - per-superblock `delta_q`, and `disable_cdf_update` either way.
+    ///
+    /// Refused with [`ErrorKind::Unsupported`](gamut_core::ErrorKind::Unsupported), naming the
+    /// tool: deblocking, CDEF with a non-zero strength, loop restoration, superres, segmentation,
+    /// `delta_lf`, quantizer matrices, lossless, 128×128 superblocks, filter-intra (the sequence
+    /// enabling it), palette and `TX_SET_INTRA_1` (when a block signals them), plus everything
+    /// [`Av1Decoder::inspect`] refuses.
+    ///
+    /// # Errors
+    ///
+    /// Returns an [`ErrorKind::InvalidInput`](gamut_core::ErrorKind::InvalidInput) error if the
+    /// bitstream is malformed or truncated, and an
+    /// [`ErrorKind::Unsupported`](gamut_core::ErrorKind::Unsupported) error if it exceeds this
+    /// decoder's limits or uses a coding tool that is not implemented.
+    pub fn decode(&self, temporal_unit: &[u8]) -> Result<Planar8> {
+        let (seq, frame, tiles) = self.parse_frame(temporal_unit)?;
+        reject_unreconstructed_tools(&seq, &frame)?;
+        let info = &frame.tile_info;
+        let mut decoder = tile::FrameDecoder::new(&seq, &frame);
+        for (n, data) in tiles.iter().enumerate() {
+            let (row, col) = (n / info.tile_cols, n % info.tile_cols);
+            let span = |starts: &[u32], i: usize| (starts[i] as usize, starts[i + 1] as usize);
+            decoder.decode_tile(
+                data,
+                span(&info.mi_row_starts, row),
+                span(&info.mi_col_starts, col),
+            )?;
+        }
+        let (width, height) = (frame.frame_width, frame.frame_height);
+        let planes = decoder.into_planes(width as usize, height as usize, seq.color.subsampling);
+        // Every sample is an 8-bit value: the reconstruction clamps to `(1 << BitDepth) - 1`.
+        let narrow = |p: Vec<u16>| p.into_iter().map(|s| s as u8).collect::<Vec<u8>>();
+        let [y, u, v] = planes;
+        Planar8::from_planes_subsampled(
+            Dimensions::new(width, height)?,
+            seq.color.subsampling,
+            [narrow(y), narrow(u), narrow(v)],
+        )
+    }
+
     /// Walks the temporal unit and parses everything up to (but not including) the tile bodies.
     ///
-    /// Backs [`Av1Decoder::inspect`], and is where sample decoding will attach once the tile
-    /// body lands: it already produces the per-tile byte slices that step consumes.
+    /// Backs [`Av1Decoder::inspect`] and [`Av1Decoder::decode`], which consumes the per-tile byte
+    /// slices it produces.
     fn parse_frame<'a>(
         &self,
         temporal_unit: &'a [u8],
@@ -379,6 +439,45 @@ impl Av1Decoder {
         )?;
         frame.reject_unsupported_tools(seq)
     }
+}
+
+/// Refuses, by name, each tool a frame signals that [`Av1Decoder::decode`] cannot yet reconstruct.
+///
+/// Checked once the headers are parsed, before a sample is allocated, so the error names the tool
+/// rather than surfacing as a desync in the tile data. The block-level refusals (palette,
+/// `TX_SET_INTRA_1`) are raised by the tile decoder where they are read.
+fn reject_unreconstructed_tools(seq: &SequenceHeader, frame: &FrameHeader) -> Result<()> {
+    let cdef_strength = |p: &CdefParams| {
+        let n = 1usize << p.bits;
+        [&p.y_pri, &p.y_sec, &p.uv_pri, &p.uv_sec]
+            .iter()
+            .any(|s| s[..n].iter().any(|&v| v != 0))
+    };
+    let lf = &frame.loop_filter;
+    let refusal = if seq.use_128x128_superblock {
+        Some("AV1 decode: 128x128 superblocks are not implemented")
+    } else if seq.enable_filter_intra {
+        Some("AV1 decode: filter intra (enable_filter_intra) is not implemented")
+    } else if frame.use_superres {
+        Some("AV1 decode: superres is not implemented")
+    } else if frame.coded_lossless {
+        Some("AV1 decode: lossless frames are not implemented")
+    } else if frame.segmentation.enabled {
+        Some("AV1 decode: segmentation is not implemented")
+    } else if frame.delta_lf_present {
+        Some("AV1 decode: delta_lf is not implemented")
+    } else if frame.quant.using_qmatrix {
+        Some("AV1 decode: quantizer matrices are not implemented")
+    } else if lf.level[0] != 0 || lf.level[1] != 0 {
+        Some("AV1 decode: the deblocking filter is not implemented")
+    } else if seq.enable_cdef && cdef_strength(&frame.cdef) {
+        Some("AV1 decode: CDEF is not implemented")
+    } else if frame.lr.uses_lr {
+        Some("AV1 decode: loop restoration is not implemented")
+    } else {
+        None
+    };
+    refusal.map_or(Ok(()), |message| Err(Error::unsupported(ORIGIN, message)))
 }
 
 /// Shared fixtures for the decode-side unit tests.
@@ -1541,5 +1640,81 @@ mod tests {
             err.static_message(),
             Some("AV1 decode: decoded frame size exceeds the configured limit")
         );
+    }
+
+    /// A libaom 8-bit 4:2:0 still inside the reconstructed tool set (see
+    /// `tests/decode_profile0.rs`, which checks its planes against dav1d).
+    const PROFILE0_STILL: &[u8] = include_bytes!("../../tests/data/av1-decode/q2-16x16.obu");
+
+    #[test]
+    fn decode_refuses_each_tool_it_cannot_reconstruct_by_name() {
+        let (seq, frame, _) = Av1Decoder::new().parse_frame(PROFILE0_STILL).unwrap();
+        assert!(reject_unreconstructed_tools(&seq, &frame).is_ok());
+        let refused = |seq: &SequenceHeader, frame: &FrameHeader| {
+            reject_unreconstructed_tools(seq, frame)
+                .unwrap_err()
+                .static_message()
+                .unwrap_or_default()
+        };
+        let seq_with = |edit: fn(&mut SequenceHeader)| {
+            let mut s = seq;
+            edit(&mut s);
+            refused(&s, &frame)
+        };
+        let frame_with = |edit: fn(&mut FrameHeader)| {
+            let mut f = frame.clone();
+            edit(&mut f);
+            refused(&seq, &f)
+        };
+        assert!(seq_with(|s| s.use_128x128_superblock = true).contains("128x128"));
+        assert!(seq_with(|s| s.enable_filter_intra = true).contains("filter intra"));
+        assert!(frame_with(|f| f.use_superres = true).contains("superres"));
+        assert!(frame_with(|f| f.coded_lossless = true).contains("lossless"));
+        assert!(frame_with(|f| f.segmentation.enabled = true).contains("segmentation"));
+        assert!(frame_with(|f| f.delta_lf_present = true).contains("delta_lf"));
+        assert!(frame_with(|f| f.quant.using_qmatrix = true).contains("quantizer matrices"));
+        assert!(frame_with(|f| f.loop_filter.level[0] = 1).contains("deblocking"));
+        assert!(frame_with(|f| f.loop_filter.level[1] = 1).contains("deblocking"));
+        assert!(frame_with(|f| f.lr.uses_lr = true).contains("loop restoration"));
+        // CDEF is refused only when a strength the frame can select is non-zero, and only when
+        // the sequence enables it at all.
+        let mut cdef = seq;
+        cdef.enable_cdef = true;
+        for strength in 0..4 {
+            let mut f = frame.clone();
+            f.cdef.bits = 1;
+            [
+                &mut f.cdef.y_pri,
+                &mut f.cdef.y_sec,
+                &mut f.cdef.uv_pri,
+                &mut f.cdef.uv_sec,
+            ][strength][1] = 2;
+            assert!(refused(&cdef, &f).contains("CDEF"), "strength {strength}");
+            f.cdef.bits = 0;
+            assert!(reject_unreconstructed_tools(&cdef, &f).is_ok());
+            cdef.enable_cdef = false;
+            f.cdef.bits = 1;
+            assert!(reject_unreconstructed_tools(&cdef, &f).is_ok());
+            cdef.enable_cdef = true;
+        }
+    }
+
+    #[test]
+    fn decode_returns_the_frame_size_in_the_stream_layout() {
+        let planes = Av1Decoder::new().decode(PROFILE0_STILL).unwrap();
+        assert_eq!((planes.width(), planes.height()), (16, 16));
+        assert_eq!(planes.subsampling(), gamut_color::ChromaSubsampling::Cs420);
+        assert_eq!(planes.plane_dimensions(1), Some((8, 8)));
+    }
+
+    #[test]
+    fn decode_refuses_corrupt_tile_data() {
+        // Flipping the last byte of the tile breaks either the syntax or the §8.2.4 trailing
+        // bits; either way the frame is refused rather than returned.
+        let mut unit = PROFILE0_STILL.to_vec();
+        let last = unit.len() - 1;
+        unit[last] ^= 0xFF;
+        let err = Av1Decoder::new().decode(&unit).unwrap_err();
+        assert_eq!(err.kind(), gamut_core::ErrorKind::InvalidInput);
     }
 }

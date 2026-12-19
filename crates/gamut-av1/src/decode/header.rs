@@ -420,10 +420,10 @@ impl FrameHeader {
                 "AV1 decode: monochrome streams are not implemented",
             ));
         }
-        if seq.color.subsampling != ChromaSubsampling::Cs444 {
+        if seq.color.subsampling == ChromaSubsampling::Cs422 {
             return Err(Error::unsupported(
                 ORIGIN,
-                "AV1 decode: only 4:4:4 chroma is implemented",
+                "AV1 decode: 4:2:2 chroma is not implemented",
             ));
         }
         Ok(())
@@ -888,13 +888,16 @@ mod tests {
             Some("AV1 decode: only 8-bit streams are implemented")
         );
 
+        // 4:2:0 (profile 0) is decoded; 4:2:2 (profile 2) is still refused.
         let mut sub = seq;
         sub.color.subsampling = ChromaSubsampling::Cs420;
+        assert!(fh.reject_unsupported_tools(&sub).is_ok());
+        sub.color.subsampling = ChromaSubsampling::Cs422;
         assert_eq!(
             fh.reject_unsupported_tools(&sub)
                 .unwrap_err()
                 .static_message(),
-            Some("AV1 decode: only 4:4:4 chroma is implemented")
+            Some("AV1 decode: 4:2:2 chroma is not implemented")
         );
 
         // Monochrome is its own deferred row, and its own diagnostic: this crate encodes

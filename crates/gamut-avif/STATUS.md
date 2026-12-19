@@ -519,7 +519,7 @@ A decoder cannot pick a subset the way the encoder does — it must accept whate
 encoder produced — so a ☐ row here is **refused with a typed `ErrorKind::Unsupported` error naming the
 tool**, never approximated and never silently mis-decoded.
 
-Oracle: libaom's reference **encoder** (`aom_oracle::encode_still_intra`), staged for this purpose
+Oracle: libaom's reference **encoder** (`aom_oracle::encode_still_intra`, and `encode_still_with` for 4:2:0 and tool-controlled stills), staged for this purpose
 in [`references/av1`](../../references/av1/README.md), with `aom_oracle::decode_av1` and
 `dav1d_oracle::decode_obu` as the authorities on what each stream means. Streams from libaom
 exercise tools `gamut-av1` never emits, which its own round-trip suite cannot reach.
@@ -538,17 +538,21 @@ exercise tools `gamut-av1` never emits, which its own round-trip suite cannot re
 | Frame OBU + tile group framing, tile-size prefixes | §5.10, §5.11.1 | ✅ | D3 |
 | `DecodeLimits`: dimension / sample-count / tile-count caps applied before allocation | (hardening) | ✅ | D3 |
 | `Av1Decoder::inspect` → `StreamInfo` (headers without decoding samples) | (crate API) | ✅ | D3 |
-| Shared intra predictors (lifted from `tile.rs`), edge filter + upsample | §7.11.2 | ☐ | D2 |
-| `decode_tile` / `decode_partition` / `decode_block`, full partition set, 128×128 SB | §5.11.2-.4 | ☐ | D4 |
-| Mode info: intra Y/UV modes, `angle_delta`, filter-intra, CfL, palette | §5.11.5-.24, §5.11.42-.50 | ☐ | D4 |
-| `coeffs()`: all tx sizes and classes, `transform_type`, `read_tx_size` | §5.11.15-.17, §5.11.39/.47/.48 | ☐ | D4 |
-| Reconstruction: dequant → inverse transform → predict → add | §7.11-§7.13 | ☐ | D5 |
+| Intra predictors, edge filter + upsample, CfL (`decode/predict.rs`, the general rectangular forms; the encoder still runs its own square-only copies) | §7.11.2, §7.11.5 | ✅ (#1013; folding the encoder onto them ☐) | D2 |
+| `decode_tile` / `decode_partition` / `decode_block`, full partition set (64×64 SB) | §5.11.2-.4 | ✅ (#1013) | D4 |
+| 128×128 superblocks | §5.11.2-.4 | ☐ | D4 |
+| Mode info: intra Y/UV modes, `angle_delta`, CfL, `skip`, `cdef_idx`, `delta_qindex` | §5.11.5-.24, §5.11.42-.50 | ✅ (#1013) | D4 |
+| Mode info: filter-intra, palette, segment IDs, `delta_lf` | §5.11.5-.24, §5.11.46/.49 | ☐ | D4 |
+| `coeffs()`: all tx sizes and classes, `transform_type` (DCT-only and `TX_SET_INTRA_2`), `read_tx_size` | §5.11.15-.17, §5.11.39/.47/.48 | ✅ (#1013) | D4 |
+| `transform_type` under `TX_SET_INTRA_1` (`reduced_tx_set = 0`, blocks whose shorter side is under 16) | §5.11.47 | ☐ | D4 |
+| Reconstruction: dequant → inverse transform → predict → add (`Av1Decoder::decode` → `Planar8`; lossless/WHT and quantizer matrices ☐) | §7.11-§7.13 | ✅ (#1013; planes equal dav1d's on libaom 4:2:0 and 4:4:4 stills) | D5 |
 | In-loop filters driven by the parsed header (deblock, CDEF, LR incl. self-guided + chroma, superres) | §7.14-§7.17 | ☐ | D5 |
-| 10/12-bit, 4:2:0/4:2:2, monochrome, profiles 0 and 2 | §5.5.2, Annex A | ☐ | D6 |
+| 8-bit 4:2:0 (profile 0) | §5.5.2, Annex A | ✅ (#1013) | D6 |
+| 10/12-bit, 4:2:2, monochrome, profile 2 | §5.5.2, Annex A | ☐ | D6 |
 | Intra block copy (`allow_intrabc`) | §7.11.x | ☐ | D6 |
 | Film grain synthesis | §7.18.3 | ☐ | D6 |
 | `SoftwareAv1Decoder` as the implicit tail of `AvifDecoder` (which ships since #1085 with `DecodeImage` for Rgba8/Rgba16 over pushed backends), plus `DecodeImage` for Rgb8/Rgb16 | gamut-avif | ☐ | D7 |
-| libaom differential suite over the size / quantizer / content / tools matrix | (oracle) | ✅ (headers) | D3 |
+| libaom differential suite over the size / quantizer / content / tools matrix | (oracle) | ✅ (headers; planes vs dav1d for the reconstructed tool set, `gamut-av1/tests/decode_profile0.rs`) | D3 |
 
 **Refused, by design.** Inter frames, `show_existing_frame`, `OBU_TILE_LIST`, a partial tile
 group, and decoder-model info are refused where they are read: each would need reference-frame or
