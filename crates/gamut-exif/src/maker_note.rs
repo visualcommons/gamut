@@ -8,6 +8,7 @@ pub mod nikon;
 pub mod olympus;
 pub mod panasonic;
 pub mod pentax;
+pub mod sigma;
 pub mod sony;
 
 use gamut_core::ErrorKind;
@@ -54,6 +55,9 @@ const ONE_ENTRY_IFD: usize = 14;
 ///   [`MakerNote::pentax`] (issue #984), for the [`Pentax`](MakerNoteDialect::Pentax) and
 ///   [`PentaxDng`](MakerNoteDialect::PentaxDng) dialects, which Ricoh and Pentax-built Samsung
 ///   bodies write too.
+/// - **Sigma** — [`SigmaMakerNote`](sigma::SigmaMakerNote), through [`MakerNote::sigma`]
+///   (issue #986), for the [`Sigma`](MakerNoteDialect::Sigma) dialect, Foveon's signature
+///   included.
 ///
 /// Every other vendor's tags stay undecoded; their views are the remainder of issue #418 and can
 /// be added without breaking this API (every MakerNote enum and the layout struct are
@@ -273,6 +277,31 @@ impl MakerNote {
             at: note_at,
         };
         pentax::PentaxMakerNote::read(placed, note_at, layout)
+    }
+
+    /// The block decoded as a Sigma note, given `outer` and `note_at` as for
+    /// [`canon`](Self::canon). The note's value offsets count from the TIFF header.
+    ///
+    /// Reads only these bytes, so a value whose offset points outside the note is unreadable here
+    /// and named by [`SigmaMakerNote::unreadable_tags`](sigma::SigmaMakerNote::unreadable_tags);
+    /// [`SigmaMakerNote::read`](sigma::SigmaMakerNote::read) reads through the whole stream
+    /// instead.
+    ///
+    /// `Ok(None)` when the block has no [`MakerNoteDialect::Sigma`] layout.
+    ///
+    /// # Errors
+    ///
+    /// [`ExifError::Core`](crate::ExifError::Core) when the note's IFD itself — its entry count,
+    /// entries and next-IFD pointer — does not fit in the note.
+    pub fn sigma(&self, outer: ByteOrder, note_at: u64) -> Result<Option<sigma::SigmaMakerNote>> {
+        let Some(layout) = self.layout(outer) else {
+            return Ok(None);
+        };
+        let placed = Placed {
+            bytes: &self.bytes,
+            at: note_at,
+        };
+        sigma::SigmaMakerNote::read(placed, note_at, layout)
     }
 }
 

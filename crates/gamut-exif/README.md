@@ -188,6 +188,8 @@ the catalogue and vendor enums are `#[non_exhaustive]`):
   `references/exif/panasonic/`), and Pentax's into a `PentaxMakerNote` view (`MakerNote::pentax`,
   issue #984; both Pentax dialects, Ricoh's and Pentax-built Samsung bodies' notes included,
   staked in `references/exif/pentax/`);
+  Sigma's into a `SigmaMakerNote` view (`MakerNote::sigma`, issue #986; Foveon's signature
+  included, staked in `references/exif/sigma/`);
   every other
   vendor's are not yet — that is the rest of the per-vendor
   work of issue #418. Since issue #263 a parsed model records the
