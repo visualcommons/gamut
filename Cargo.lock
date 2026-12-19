@@ -701,6 +701,7 @@ dependencies = [
  "gamut-color",
  "gamut-core",
  "gamut-dsp",
+ "rd-harness",
 ]
 
 [[package]]

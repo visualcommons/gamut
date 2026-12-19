@@ -36,6 +36,10 @@ gamut-bitstream.workspace = true
 aom-oracle = { path = "../../tooling/aom-oracle" }
 dav1d-oracle = { path = "../../tooling/dav1d-oracle" }
 divan.workspace = true
+# Rate–distortion toolkit (issue #1215) for `tests/preset_rd.rs`: the shared BD-rate definition
+# and PSNR over planes. Dev-only, `publish = false` and excluded from the workspace; it depends on
+# no gamut crate, so it cannot pull a second `gamut-av1` into this crate's test build.
+rd-harness = { path = "../../tooling/rd-harness" }
 
 [[bench]]
 name = "encode"
