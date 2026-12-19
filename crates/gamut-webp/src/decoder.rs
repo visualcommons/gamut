@@ -21,7 +21,7 @@
 //! which the crate's oracle tests pin. [`WebpDecoder::with_chroma_upsampling`] selects
 //! [`ChromaUpsampling::Nearest`] (`dwebp -nofancy`).
 //!
-//! [`WebpDecoder::with_target_size`] decodes to a smaller (or larger) size through
+//! [`WebpDecoder::with_scaled_size`] decodes to a smaller (or larger) size through
 //! the `rescale` module's port of libwebp's rescaler, byte-identical to libwebp's scaled decode.
 //!
 //! Alpha is presented straight (unassociated), as WebP stores it, unless
@@ -45,7 +45,7 @@ use crate::backend::{
     DecodedWebp, DecoderRegistry, Vp8Planes, WebpCodestream, WebpCodestreamDecoder, WebpStreamInfo,
     decode_with_backends, peek_dimensions,
 };
-use crate::rescale::{self, TargetSize, bypasses_loop_filter};
+use crate::rescale::{self, ScaledSize, bypasses_loop_filter};
 use crate::vp8l::decoder::{argb_to_rgb8, argb_to_rgba8, decode as decode_vp8l};
 
 /// Bytes the budget charges per pixel: the 8-bit RGBA frame, the widest layout a WebP decodes to and
@@ -72,7 +72,7 @@ const BUDGET_BYTES_PER_PIXEL: u64 = 4;
 /// `VP8 ` key-frame or `VP8L` header before any frame-sized allocation, and before any
 /// [backend](Self::with_backend) is offered the job; a file over any limit is refused with an
 /// [`ErrorKind::Unsupported`](gamut_core::ErrorKind::Unsupported) error. With a
-/// [target size](Self::with_target_size) the limits bound the scaled output instead.
+/// [scaled size](Self::with_scaled_size) the limits bound the scaled output instead.
 #[derive(Clone)]
 pub struct WebpDecoder {
     /// Pluggable codestream decoders, tried in push order ahead of the built-in tails.
@@ -86,7 +86,7 @@ pub struct WebpDecoder {
     /// Whether an alpha-carrying layout is presented with premultiplied (associated) alpha.
     premultiplied: bool,
     /// The output size of a scaled decode, or `None` to decode at the file's own size.
-    target: Option<TargetSize>,
+    scaled: Option<ScaledSize>,
 }
 
 impl Default for WebpDecoder {
@@ -103,7 +103,7 @@ impl fmt::Debug for WebpDecoder {
             .field("limits", &self.limits)
             .field("upsampling", &self.upsampling)
             .field("premultiplied", &self.premultiplied)
-            .field("target", &self.target)
+            .field("scaled", &self.scaled)
             .finish_non_exhaustive()
     }
 }
@@ -120,13 +120,14 @@ impl WebpDecoder {
             limits: DecodeLimits::new(),
             upsampling: ChromaUpsampling::default(),
             premultiplied: false,
-            target: None,
+            scaled: None,
         }
     }
 
     /// Decodes to `size` instead of the file's own dimensions — libwebp's `use_scaling` with
     /// `scaled_width` / `scaled_height`, libvips' `webpload` `scale`, `dwebp -scale`. Off by
-    /// default.
+    /// default. (Not to be confused with the encoder's
+    /// [`with_target_size`](crate::WebpEncoder::with_target_size), a file-size budget in bytes.)
     ///
     /// The picture is resampled by a port of libwebp's `WebPRescaler` (box-averaging to shrink,
     /// bilinear to enlarge), and the result is **byte-identical to libwebp's scaled decode** at the
@@ -154,7 +155,7 @@ impl WebpDecoder {
     /// ```
     /// use core::num::NonZeroU32;
     /// use gamut_core::{DecodeImage, Dimensions, EncodeImage, ImageBuf, ImageRef, Rgb8};
-    /// use gamut_webp::{TargetSize, WebpDecoder, WebpEncoder};
+    /// use gamut_webp::{ScaledSize, WebpDecoder, WebpEncoder};
     ///
     /// let pixels = vec![200u8; 64 * 48 * 3];
     /// let image = ImageRef::<Rgb8>::new(&pixels, Dimensions::new(64, 48)?)?;
@@ -163,21 +164,21 @@ impl WebpDecoder {
     ///
     /// let width = NonZeroU32::new(16).expect("non-zero");
     /// let thumb: ImageBuf<Rgb8> = WebpDecoder::new()
-    ///     .with_target_size(TargetSize::from_width(width))
+    ///     .with_scaled_size(ScaledSize::from_width(width))
     ///     .decode_image(&file)?;
     /// assert_eq!(thumb.dimensions(), Dimensions::new(16, 12)?);
     /// # Ok::<(), gamut_core::Error>(())
     /// ```
     #[must_use]
-    pub fn with_target_size(mut self, size: TargetSize) -> Self {
-        self.target = Some(size);
+    pub fn with_scaled_size(mut self, size: ScaledSize) -> Self {
+        self.scaled = Some(size);
         self
     }
 
     /// The dimensions a decode of a `source`-sized frame produces: `source` itself, or the
-    /// [target size](Self::with_target_size) resolved against it.
+    /// [scaled size](Self::with_scaled_size) resolved against it.
     fn output_dimensions(&self, source: Dimensions) -> Result<Dimensions> {
-        self.target
+        self.scaled
             .map_or(Ok(source), |target| target.resolve(source))
     }
 
@@ -435,7 +436,7 @@ impl WebpDecoder {
                 let (source, mut argb) =
                     Self::expect_argb(self.decode_codestream(WebpCodestream::Vp8l, payload)?)?;
                 let dims = self.output_dimensions(source)?;
-                if self.target.is_some() {
+                if self.scaled.is_some() {
                     argb = rescale::rescale_argb(&argb, source, dims);
                 }
                 let mut out = Vec::new();
@@ -455,7 +456,7 @@ impl WebpDecoder {
                 let source = yuv.dimensions();
                 let dims = self.output_dimensions(source)?;
                 // WebP/VP8 is limited-range BT.601; decode with the matching inverse.
-                let rgb = if self.target.is_some() {
+                let rgb = if self.scaled.is_some() {
                     rescale::rescale_yuv420_to_rgb8(yuv.planes(), source, dims)
                 } else {
                     yuv.as_planar()
@@ -469,7 +470,7 @@ impl WebpDecoder {
                 let (src_w, src_h) = (source.width() as usize, source.height() as usize);
                 let mut alpha = alpha::read_alph(payload, src_w, src_h)?;
                 let (w, h) = (dims.width() as usize, dims.height() as usize);
-                if self.target.is_some() {
+                if self.scaled.is_some() {
                     alpha = rescale::rescale_plane(&alpha, (src_w, src_h), (w, h), 1);
                 }
                 let mut out = Vec::with_capacity(w * h * 4);
@@ -550,25 +551,25 @@ mod tests {
             )
             .with_chroma_upsampling(ChromaUpsampling::Nearest)
             .with_premultiplied_output(true)
-            .with_target_size(TargetSize::exact(Dimensions::new(2, 1).unwrap()));
+            .with_scaled_size(ScaledSize::exact(Dimensions::new(2, 1).unwrap()));
         assert_eq!(
             format!("{decoder:?}"),
             "WebpDecoder { backends: 0, limits: DecodeLimits { max_width: 3, max_height: 5, \
              max_pixels: 6, max_image_bytes: 7 }, upsampling: Nearest, premultiplied: true, \
-             target: Some(TargetSize { width: 2, height: 1 }), .. }"
+             scaled: Some(ScaledSize { width: 2, height: 1 }), .. }"
         );
         assert!(
             !WebpDecoder::new().premultiplied,
             "straight alpha by default"
         );
-        assert_eq!(WebpDecoder::new().target, None, "no scaling by default");
+        assert_eq!(WebpDecoder::new().scaled, None, "no scaling by default");
     }
 
-    /// With a target size the limits bound the output: a frame whose full size every limit
-    /// refuses decodes to a thumbnail inside them, and a target over them is refused before any
-    /// decoder runs.
+    /// With a scaled size the limits bound the output: a frame whose full size every limit
+    /// refuses decodes to a thumbnail inside them, and a scaled size over them is refused before
+    /// any decoder runs.
     #[test]
-    fn a_target_size_moves_the_limits_to_the_output() {
+    fn a_scaled_size_moves_the_limits_to_the_output() {
         let file = solid_lossless_webp(40, 30, 0x12, 0x34, 0x56);
         let thumb_limits = DecodeLimits::new()
             .with_max_width(4)
@@ -581,14 +582,14 @@ mod tests {
         assert!(full.is_err(), "the full 40x30 frame is over every limit");
         let thumb: ImageBuf<Rgb8> = WebpDecoder::new()
             .with_limits(thumb_limits)
-            .with_target_size(TargetSize::exact(Dimensions::new(4, 3).unwrap()))
+            .with_scaled_size(ScaledSize::exact(Dimensions::new(4, 3).unwrap()))
             .decode_image(&file)
             .unwrap();
         assert_eq!(thumb.dimensions(), Dimensions::new(4, 3).unwrap());
         assert_eq!(thumb.as_samples(), [0x12, 0x34, 0x56].repeat(12).as_slice());
         let over: Result<ImageBuf<Rgb8>> = WebpDecoder::new()
             .with_limits(thumb_limits)
-            .with_target_size(TargetSize::exact(Dimensions::new(4, 4).unwrap()))
+            .with_scaled_size(ScaledSize::exact(Dimensions::new(4, 4).unwrap()))
             .decode_image(&file);
         assert!(matches!(
             over,
@@ -596,10 +597,10 @@ mod tests {
         ));
     }
 
-    /// A target beyond the rescaler's range is refused on the decode path too, not only by
-    /// `TargetSize::resolve`.
+    /// A scaled size beyond the rescaler's range is refused on the decode path too, not only by
+    /// `ScaledSize::resolve`.
     #[test]
-    fn an_out_of_range_target_size_is_refused() {
+    fn an_out_of_range_scaled_size_is_refused() {
         let file = solid_lossless_webp(2, 2, 1, 2, 3);
         let huge = NonZeroU32::new(u32::MAX).unwrap();
         let got: Result<ImageBuf<Rgb8>> = WebpDecoder::new()
@@ -608,7 +609,7 @@ mod tests {
                     .with_max_width(u32::MAX)
                     .with_max_height(u32::MAX),
             )
-            .with_target_size(TargetSize::from_width(huge))
+            .with_scaled_size(ScaledSize::from_width(huge))
             .decode_image(&file);
         assert!(matches!(
             got,

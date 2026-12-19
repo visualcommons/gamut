@@ -1,6 +1,6 @@
-//! Differential oracle (libwebp) for the scaled decode, `WebpDecoder::with_target_size`
+//! Differential oracle (libwebp) for the scaled decode, `WebpDecoder::with_scaled_size`
 //! (issue #1212): gamut's RGBA must be byte-identical to libwebp's `use_scaling` decode
-//! (`tooling/libwebp-oracle`'s `libwebp_decode_rgba_scaled`) at the same target size.
+//! (`tooling/libwebp-oracle`'s `libwebp_decode_rgba_scaled`) at the same scaled size.
 //!
 //! It sits beside `tests/oracle.rs` rather than in it only because that file is at the workspace's
 //! file-length cap (`mise run check-file-length`).
@@ -8,7 +8,7 @@
 use core::num::NonZeroU32;
 
 use gamut_core::{DecodeImage, Dimensions, ImageBuf, Rgb8, Rgba8};
-use gamut_webp::{TargetSize, WebpDecoder};
+use gamut_webp::{ScaledSize, WebpDecoder};
 use libwebp_oracle::fixtures::photo_like_rgba;
 use libwebp_oracle::{
     libwebp_decode_rgba_scaled, libwebp_encode_lossless_rgba, libwebp_encode_lossy_rgba,
@@ -50,11 +50,11 @@ fn sweeping_alpha_rgba(w: u32, h: u32) -> Vec<u8> {
 /// (`0` derives that side): a large reduction (libwebp skips the loop filter), a mild one on a
 /// single side (it does not), an enlargement, a mixed shrink and stretch, a single column, and the
 /// two aspect-derived forms.
-fn targets(w: u32, h: u32) -> Vec<(TargetSize, (u32, u32))> {
+fn targets(w: u32, h: u32) -> Vec<(ScaledSize, (u32, u32))> {
     let nz = |v: u32| NonZeroU32::new(v).unwrap();
     let exact = |tw: u32, th: u32| {
         (
-            TargetSize::exact(Dimensions::new(tw, th).unwrap()),
+            ScaledSize::exact(Dimensions::new(tw, th).unwrap()),
             (tw, th),
         )
     };
@@ -64,8 +64,8 @@ fn targets(w: u32, h: u32) -> Vec<(TargetSize, (u32, u32))> {
         exact(w * 2 + 3, h * 3 / 2 + 1),
         exact(w / 2 + 1, h * 2),
         exact(1, h * 2),
-        (TargetSize::from_width(nz(w / 3 + 1)), (w / 3 + 1, 0)),
-        (TargetSize::from_height(nz(h / 2 + 1)), (0, h / 2 + 1)),
+        (ScaledSize::from_width(nz(w / 3 + 1)), (w / 3 + 1, 0)),
+        (ScaledSize::from_height(nz(h / 2 + 1)), (0, h / 2 + 1)),
     ]
 }
 
@@ -75,7 +75,7 @@ fn assert_matches_libwebp(webp: &[u8], w: u32, h: u32, label: &str) {
     for (target, (tw, th)) in targets(w, h) {
         let lib = libwebp_decode_rgba_scaled(webp, tw, th);
         let got: ImageBuf<Rgba8> = WebpDecoder::new()
-            .with_target_size(target)
+            .with_scaled_size(target)
             .decode_image(webp)
             .expect("gamut scaled decode");
         let dims = got.dimensions();
@@ -121,7 +121,7 @@ fn scaled_rgb_decode_is_libwebps_scaled_colour() {
     let webp = libwebp_encode_lossy_rgba(&photo_like_rgba(w, h, 0x77), w, h, 80.0);
     let lib = libwebp_decode_rgba_scaled(&webp, 20, 15);
     let got: ImageBuf<Rgb8> = WebpDecoder::new()
-        .with_target_size(TargetSize::exact(Dimensions::new(20, 15).unwrap()))
+        .with_scaled_size(ScaledSize::exact(Dimensions::new(20, 15).unwrap()))
         .decode_image(&webp)
         .expect("gamut scaled decode");
     let rgb: Vec<u8> = lib

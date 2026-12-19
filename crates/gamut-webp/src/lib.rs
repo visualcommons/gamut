@@ -96,7 +96,7 @@
 //!
 //! # Scaled decode
 //!
-//! [`WebpDecoder::with_target_size`] decodes straight to a [`TargetSize`] — libwebp's
+//! [`WebpDecoder::with_scaled_size`] decodes straight to a [`ScaledSize`] — libwebp's
 //! `use_scaling`, the path libvips' `webpload` `scale` takes for thumbnails — through a port of
 //! libwebp's rescaler, byte-identical to libwebp's scaled decode. The decode limits then bound the
 //! output size rather than the file's.
@@ -212,4 +212,4 @@ pub use metadata::{
     C2PA_NOT_VALIDATED, C2paChunkPosition, C2paStoreSummary, C2paSummary, C2paUnreadChunk,
     c2pa_span, c2pa_summary,
 };
-pub use rescale::TargetSize;
+pub use rescale::ScaledSize;

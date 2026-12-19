@@ -1,4 +1,4 @@
-//! Scaled decode: a port of libwebp's in-decoder rescaler, so a [`TargetSize`] decode is
+//! Scaled decode: a port of libwebp's in-decoder rescaler, so a [`ScaledSize`] decode is
 //! byte-identical to libwebp's `use_scaling` decode at the same size (issue #1212).
 //!
 //! libwebp shrinks (or enlarges) a picture while it decodes it with one fixed-point area-averaging
@@ -39,7 +39,7 @@ const ROUNDER: u64 = ONE >> 1;
 /// The largest output side libwebp's `WebPRescalerGetScaledDimensions` accepts (`INT_MAX / 2`).
 const MAX_SCALED_SIDE: u64 = (i32::MAX / 2) as u64;
 
-/// The output size of a scaled decode ([`WebpDecoder::with_target_size`](crate::WebpDecoder::with_target_size)),
+/// The output size of a scaled decode ([`WebpDecoder::with_scaled_size`](crate::WebpDecoder::with_scaled_size)),
 /// libwebp's `scaled_width` / `scaled_height`.
 ///
 /// Either side may be left for the decoder to derive from the image's aspect ratio
@@ -47,14 +47,14 @@ const MAX_SCALED_SIDE: u64 = (i32::MAX / 2) as u64;
 /// ([`exact`](Self::exact)), which may distort the image. The derived side is rounded **up**, as
 /// libwebp's `WebPRescalerGetScaledDimensions` does, so it is never zero.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct TargetSize {
+pub struct ScaledSize {
     /// The requested width; `0` derives it from the height and the aspect ratio.
     width: u32,
     /// The requested height; `0` derives it from the width and the aspect ratio.
     height: u32,
 }
 
-impl TargetSize {
+impl ScaledSize {
     /// Decodes to exactly `dims`, whatever the image's aspect ratio.
     #[must_use]
     pub const fn exact(dims: Dimensions) -> Self {
@@ -96,7 +96,7 @@ impl TargetSize {
         NonZeroU32::new(self.height)
     }
 
-    /// The output dimensions this target gives an image of `source` dimensions — a port of
+    /// The output dimensions this scaled size gives an image of `source` dimensions — a port of
     /// libwebp's `WebPRescalerGetScaledDimensions`.
     ///
     /// # Errors
@@ -186,7 +186,7 @@ impl Rescaler {
     /// pixel. Every side is at least one.
     fn new(src: (usize, usize), dst: (usize, usize), channels: usize) -> Self {
         // Every side fits `u32`: the source is a WebP frame (14-bit sides) and the destination a
-        // resolved `TargetSize` (at most `i32::MAX / 2`).
+        // resolved `ScaledSize` (at most `i32::MAX / 2`).
         let [src_w, src_h, dst_w, dst_h] = [src.0, src.1, dst.0, dst.1].map(|v| v as u32);
         let x_expand = src_w < dst_w;
         let y_expand = src_h < dst_h;
@@ -460,23 +460,23 @@ mod tests {
     fn resolve_derives_the_missing_side_rounding_up() {
         // libwebp's `WebPRescalerGetScaledDimensions`: `ceil(other × asked / own)`.
         assert_eq!(
-            TargetSize::from_width(nz(2)).resolve(dims(3, 2)).unwrap(),
+            ScaledSize::from_width(nz(2)).resolve(dims(3, 2)).unwrap(),
             dims(2, 2),
             "ceil(2 × 2 / 3) = 2"
         );
         assert_eq!(
-            TargetSize::from_height(nz(2)).resolve(dims(2, 3)).unwrap(),
+            ScaledSize::from_height(nz(2)).resolve(dims(2, 3)).unwrap(),
             dims(2, 2),
             "ceil(2 × 2 / 3) = 2"
         );
         assert_eq!(
-            TargetSize::from_width(nz(16))
+            ScaledSize::from_width(nz(16))
                 .resolve(dims(64, 48))
                 .unwrap(),
             dims(16, 12)
         );
         assert_eq!(
-            TargetSize::exact(dims(5, 7)).resolve(dims(64, 48)).unwrap(),
+            ScaledSize::exact(dims(5, 7)).resolve(dims(64, 48)).unwrap(),
             dims(5, 7),
             "an exact size ignores the aspect ratio"
         );
@@ -486,38 +486,38 @@ mod tests {
     fn resolve_refuses_a_side_past_libwebps_bound() {
         let max = MAX_SCALED_SIDE as u32;
         assert_eq!(
-            TargetSize::exact(dims(max, 1)).resolve(dims(1, 1)).unwrap(),
+            ScaledSize::exact(dims(max, 1)).resolve(dims(1, 1)).unwrap(),
             dims(max, 1)
         );
         assert!(
-            TargetSize::exact(dims(max + 1, 1))
+            ScaledSize::exact(dims(max + 1, 1))
                 .resolve(dims(1, 1))
                 .is_err()
         );
         assert!(
-            TargetSize::exact(dims(1, max + 1))
+            ScaledSize::exact(dims(1, max + 1))
                 .resolve(dims(1, 1))
                 .is_err()
         );
         assert!(
-            TargetSize::from_width(nz(max)).resolve(dims(1, 2)).is_err(),
+            ScaledSize::from_width(nz(max)).resolve(dims(1, 2)).is_err(),
             "the derived side counts too"
         );
     }
 
     #[test]
     fn accessors_report_the_requested_sides() {
-        let from_width = TargetSize::from_width(nz(9));
+        let from_width = ScaledSize::from_width(nz(9));
         assert_eq!(
             (from_width.width(), from_width.height()),
             (Some(nz(9)), None)
         );
-        let from_height = TargetSize::from_height(nz(4));
+        let from_height = ScaledSize::from_height(nz(4));
         assert_eq!(
             (from_height.width(), from_height.height()),
             (None, Some(nz(4)))
         );
-        let exact = TargetSize::exact(dims(3, 5));
+        let exact = ScaledSize::exact(dims(3, 5));
         assert_eq!((exact.width(), exact.height()), (Some(nz(3)), Some(nz(5))));
     }
 
