@@ -44,6 +44,7 @@ fixtures** (`tests/fixtures/`, regenerate with `GAMUT_REGEN_GOLDEN=1`).
 | P26 | — | Casio MakerNote view (issue #987, a vendor phase of #418): `MakerNote::casio` / `CasioMakerNote::read` decode a `Casio1` (a bare IFD at byte 0 in the outer order) or `Casio2` (`QVC\0\0\0`, the IFD at byte 6, always big-endian) note's IFD through `gamut-ifd`, both with file-absolute offsets, keep every entry, and type the nineteen type 1 and forty-nine type 2 tags staked in `references/exif/casio/README.md` on per-dialect views (`casio1()` / `Casio1Tags`, `casio2()` / `Casio2Tags`), since the two tables reuse tag numbers; the octet tags read from an `UNDEFINED` or a `BYTE` entry; `tests/oracle_casio.rs` holds each to exiv2's `exif_get`, by staked name and by tag number, for both dialects in outer streams of both byte orders; values are raw | ✅ |
 | P27 | — | Minolta MakerNote view (issue #988, a vendor phase of #418): `MakerNote::minolta` / `MinoltaMakerNote::read` decode a `Minolta` note's IFD (a bare IFD at byte 0 in the outer order, file-absolute offsets) through `gamut-ifd`, keep every entry, and type the twenty-seven tags staked in `references/exif/minolta/README.md`; the four camera-settings arrays exiv2 splits into elements (`0x0001`, `0x0003`, `0x0004`, `0x0114`) come back as raw octets; `tests/oracle_minolta.rs` holds each tag to exiv2's `exif_get`, by staked name and by tag number, and each camera-settings array to every element exiv2 splits it into, under both `Make` prefixes exiv2 routes in outer streams of both byte orders; values are raw | ✅ |
 | P28 | — | The MakerNote inside DNG `DNGPrivateData` (issue #989, a phase of #418): `MakerNote::from_adobe_makn` / `Exif::dng_maker_note` read the `Adobe\0MakN` record Adobe DNG Converter writes into the 0th IFD's `0xC634` (big-endian sections after `Adobe\0`, odd lengths padded; a `MakN` section holding more than its 6-byte header) into an `AdobeMakerNote`: the verbatim note, the raw file's byte order (`II`/`MM`, anything else refused) and the note's original offset, which every vendor view takes unchanged as `outer` and `note_at`; the layout is staked after Adobe's DNG SDK 1.7.1 and ExifTool in `references/exif/dng-makn/README.md` (exiv2 has no reader for it); `tests/maker_note_dng_makn.rs` reads the Canon 5D Mark III record of the `adobe-dng-converter/canon-5d3` corpus files through the Canon view and holds it to the DNG's own `Model` and XMP `aux:Firmware` and to exiv2's `ModelID` name; the record round-trips byte for byte as an ordinary 0th-IFD tag; `Exif::maker_note` still reads only `0x927C` | ✅ |
+| P29 | — | Decoder security audit (issue #1277, of #311; the row in `docs/security-audit.md`): every MakerNote view over a note's own bytes (`MakerNote::<vendor>`, and so `AdobeMakerNote`) caps its reader's copy budget at the note's length with gamut-ifd's `IfdReader::with_copy_limit` (#1319), `Leica4`'s subdirectory reader included, so a file-chosen `note_at` — `from_adobe_makn`'s original offset above all — no longer scales the bytes a note can copy (`canon_note_at_0xf000_0000_copies_at_most_note_len`, `adobe_makn_hostile_original_offset_bounded`); the whole-stream `<Vendor>MakerNote::read` stays budgeted by the stream's length; entries that re-copy one shared value past the cap are named unreadable, and a note with disjoint values is never refused; `exif_parse` drives every view over both notes | ✅ |
 
 ## P10 — what the catalogue now covers
 
@@ -228,14 +229,9 @@ transcription from DC-008 and the structural checks in `src/describe.rs`.
   list that fails once it stops being live. A *corrected-but-different* value in either copy is
   therefore a test failure. What remains is that the fixture is itself a hand transcription:
   nothing re-reads the vendored PDF, so an error made identically in both copies would still pass.
-- **A copy bound for a note view at a far `note_at`.** This is blocked by #1319 rather than
-  deferred. `MakerNote::<vendor>` reads the note's bytes placed at `note_at`. For a dialect whose
-  offsets count from the TIFF header, the view's copy budget is therefore `note_at + note.len()`,
-  not the note's length. At the offset `Exif::maker_note_offset` gives, the stream held those
-  bytes. `from_adobe_makn`'s file-chosen `original_offset` is not so held, so there the view's
-  value copies can reach about 4 GiB. Bounding them needs gamut-ifd to cap a reader's budget below
-  its source's length (#1319). The security audit (#1277, `docs/security-audit.md`) records the
-  reproduction.
+- **Checked narrowing of the writer's offsets and lengths.** Filed as #1320: the writer narrows
+  thumbnail offsets and lengths with `as u32`, so a stream past the classic-TIFF 4 GiB limit is
+  written corrupt rather than refused with a typed error.
 - **An async entry point.** Declined rather than deferred: `parse_from` is synchronous over
   `gamut_ifd::ReadAt`, and an async caller drives that source itself. A `tokio` feature would put a
   runtime dependency in a crate that has none and constrain the public shape against the
