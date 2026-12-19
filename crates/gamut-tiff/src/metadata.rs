@@ -50,7 +50,7 @@
 use gamut_core::{Error, Result};
 use gamut_exif::Exif;
 use gamut_ifd::{
-    ByteOrder, Ifd, SubtreeScope, Value, read, read_header, read_ifd_at, resolve_subtree,
+    ByteOrder, Ifd, IfdReader, SubtreeScope, Value, read, read_header, resolve_subtree,
 };
 
 use crate::tags;
@@ -823,9 +823,12 @@ pub(crate) fn read_metadata(data: &[u8]) -> Result<TiffMetadata> {
         return Ok(TiffMetadata::new());
     };
     // IFD 0's subtree and no other page's, with a per-level tag list — see [`metadata_scope`].
-    // Following a pointer by hand is `read_ifd_at`'s documented purpose.
+    // Every directory is read through one reader, so the walk shares one copy budget, the input's
+    // length (gamut-ifd #1316), where a reader per directory would bound each one alone.
+    let mut reader = IfdReader::with_layout(data, order, variant);
     resolve_subtree(ifd0, metadata_scope(), |offset| {
-        read_ifd_at(data, offset, order, variant)
+        let raw = reader.read_ifd(offset)?;
+        reader.decode_ifd(&raw)
     })?;
     let exif = single_directory(ifd0, tags::EXIF_IFD, EXIF_ARRAY_REFUSAL)?;
     let gps = single_directory(ifd0, tags::GPS_INFO, GPS_ARRAY_REFUSAL)?;
@@ -867,7 +870,9 @@ pub(crate) fn read_metadata(data: &[u8]) -> Result<TiffMetadata> {
 
 #[cfg(test)]
 mod tests {
-    use gamut_ifd::{ByteOrder, TiffFile, Variant, c2pa_exclusions, c2pa_summary, write};
+    use gamut_ifd::{
+        ByteOrder, TiffFile, Variant, c2pa_exclusions, c2pa_summary, read_ifd_at, write,
+    };
 
     use super::*;
 

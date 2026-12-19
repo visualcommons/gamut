@@ -5,7 +5,7 @@
 use std::collections::BTreeSet;
 
 use gamut_core::{Error, Result};
-use gamut_ifd::{ByteOrder, Ifd, IfdReader, TiffFile, Variant, read_ifd_at};
+use gamut_ifd::{Ifd, IfdReader, TiffFile};
 
 use crate::tags;
 use crate::values::{PhotometricInterpretation, dng_photometric};
@@ -33,8 +33,10 @@ type TreePosition = (usize, Vec<usize>);
 /// directory collected so far, with its [`TreePosition`] at the same index.
 struct IfdWalk<'a> {
     data: &'a [u8],
-    order: ByteOrder,
-    variant: Variant,
+    /// The one reader every sub-IFD is read through, so the whole walk shares its copy budget:
+    /// the directories and values it copies are held to the input's length (gamut-ifd #1316),
+    /// where a reader per directory would bound each one alone.
+    reader: IfdReader<&'a [u8]>,
     /// Every directory offset walked or seeded, in a set: a hostile `SubIFDs` array can name a
     /// directory every few bytes, and a linear scan per entry made the walk quadratic in that.
     visited: BTreeSet<u64>,
@@ -66,22 +68,19 @@ pub(super) fn walk_ifds(file: &TiffFile, data: &[u8]) -> (Vec<Ifd>, Vec<TreePosi
     // `file` came from `read` over these same bytes, so the chain re-walk below meets the same
     // pages without error; its raw directories are only what carries each page's offset, which
     // `Ifd` does not keep.
-    let visited = IfdReader::open(data)
-        .map(|mut reader| {
-            reader
-                .ifds()
-                .map_while(Result::ok)
-                .map(|raw| raw.offset)
-                .collect()
-        })
-        .unwrap_or_default();
+    let mut reader = IfdReader::open(data)
+        .unwrap_or_else(|_| IfdReader::with_layout(data, file.order, file.variant));
+    let visited = reader
+        .ifds()
+        .map_while(Result::ok)
+        .map(|raw| raw.offset)
+        .collect();
     let occupied = file.ifds.iter().fold(0usize, |sum, page| {
         sum.saturating_add(directory_bytes(page))
     });
     let mut walk = IfdWalk {
         data,
-        order: file.order,
-        variant: file.variant,
+        reader,
         visited,
         occupied,
         ifds: Vec::new(),
@@ -113,7 +112,8 @@ fn collect_sub_ifds(ifd: &Ifd, position: TreePosition, walk: &mut IfdWalk) {
         if !walk.visited.insert(offset) {
             continue;
         }
-        let Ok(sub) = read_ifd_at(walk.data, offset, walk.order, walk.variant) else {
+        let read = walk.reader.read_ifd(offset);
+        let Ok(sub) = read.and_then(|raw| walk.reader.decode_ifd(&raw)) else {
             continue;
         };
         // Followed only while every directory walked could still lie in its own bytes of the
@@ -169,7 +169,7 @@ pub(super) fn select_raw_ifd(ifds: &[Ifd]) -> Result<usize> {
 
 #[cfg(test)]
 mod tests {
-    use gamut_ifd::{Value, read};
+    use gamut_ifd::{ByteOrder, Value, Variant, read};
 
     use super::*;
     use crate::decoder::tests::sub_ifds_naming_main_chain_pages;
