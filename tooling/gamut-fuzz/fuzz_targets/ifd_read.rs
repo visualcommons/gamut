@@ -62,36 +62,43 @@
 //! `read` succeeds, the directories it returns and the out-of-line values they hold therefore sum
 //! to at most `data.len()`, and that is asserted: before #1316, entries naming one blob copied it
 //! once each, and nothing here could see it because the copies were not a crash until they ran
-//! out of memory. The same entry points the sibling codecs walk with — the lenient decode of
+//! out of memory. The same holds for a strict re-decode after a lenient decode of each chain
+//! directory on one reader, which is asserted too: a lenient decode that skipped an entry once
+//! marked its directory paid, so the re-decode copied every value uncharged (#1274 review, D1).
+//! The same entry points the sibling codecs walk with — the lenient decode of
 //! every chain directory, the [`audit`] walk and the C2PA summary — are driven too, for the
 //! engine's own oracle.
 
 #![no_main]
 
 use gamut_ifd::{
-    AuditedFile, IfdReader, StandardAuditSpec, TiffFile, audit, c2pa_summary, read, read_audited,
+    AuditedFile, Ifd, IfdReader, StandardAuditSpec, TiffFile, Variant, audit, c2pa_summary, read,
+    read_audited,
 };
 use libfuzzer_sys::fuzz_target;
 
 /// The bytes `file`'s directories and out-of-line values occupy, counting each directory's
 /// fields: what the reader charged to produce it, less the entries a later duplicate shadowed.
 fn copied(file: &TiffFile) -> u64 {
-    let v = file.variant;
-    let inline = v.inline_threshold() as u64;
     file.ifds
         .iter()
-        .map(|ifd| {
-            let body = (v.count_size() + v.offset_size()) as u64
-                + ifd.fields().len() as u64 * v.entry_size() as u64;
-            let values: u64 = ifd
-                .fields()
-                .iter()
-                .filter_map(|field| field.value.byte_len())
-                .filter(|&len| len > inline)
-                .sum();
-            body + values
-        })
+        .map(|ifd| ifd_copied(file.variant, ifd))
         .sum()
+}
+
+/// The bytes one decoded directory's body and out-of-line values occupy, as [`copied`] counts
+/// them.
+fn ifd_copied(v: Variant, ifd: &Ifd) -> u64 {
+    let inline = v.inline_threshold() as u64;
+    let body = (v.count_size() + v.offset_size()) as u64
+        + ifd.fields().len() as u64 * v.entry_size() as u64;
+    let values: u64 = ifd
+        .fields()
+        .iter()
+        .filter_map(|field| field.value.byte_len())
+        .filter(|&len| len > inline)
+        .sum();
+    body + values
 }
 
 /// Sub-IFD pointer tags a DNG/EXIF-shaped consumer would follow.
@@ -128,12 +135,25 @@ fuzz_target!(|data: &[u8]| {
     }
     let _ = IfdReader::open(data).and_then(|mut reader| reader.read_tree(POINTER_TAGS));
 
-    // The lenient decode a codec recovers with, over every directory of the chain, on one reader.
+    // The lenient decode a codec recovers with, over every directory of the chain, on one reader,
+    // each followed by a strict re-decode of the same offset — the sequence a recovering walk makes
+    // when a pointer leads back to a directory it already decoded. Every re-decode that succeeds
+    // was charged, by it or by a lenient decode that skipped nothing, so together they still copy
+    // at most the input.
     if let Ok(mut reader) = IfdReader::open(data) {
+        let variant = reader.variant();
         let raws: Vec<_> = reader.ifds().map_while(Result::ok).collect();
+        let mut redecoded = 0u64;
         for raw in &raws {
             let _ = reader.decode_ifd_lenient(raw);
+            if let Ok(ifd) = reader.decode_ifd(raw) {
+                redecoded += ifd_copied(variant, &ifd);
+            }
         }
+        assert!(
+            redecoded <= data.len() as u64,
+            "a re-decode after a lenient decode copied uncharged values"
+        );
     }
     let _ = audit(data, &StandardAuditSpec);
     let _ = c2pa_summary(data);

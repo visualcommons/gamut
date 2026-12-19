@@ -47,19 +47,23 @@ use crate::{ByteOrder, Field, FieldType, Ifd, ReadAt, TiffFile, Value, Variant};
 /// length, and the read that would pass it fails with
 /// [`ErrorKind::InvalidInput`](gamut_core::ErrorKind::InvalidInput) before it allocates. A
 /// directory is charged once per offset, its body when first read and its values when first
-/// decoded, so reading or decoding it again is free. [`value`](Self::value) is not charged: each
-/// call is the caller's own on-demand fetch, bounded by the source's length.
+/// decoded whole, so reading or decoding it again is free. A decode that fails, or a
+/// [lenient](Self::decode_ifd_lenient) one that skipped an entry, paid for only part of its
+/// values, so the next decode of that offset — in any mode — is charged in full again.
+/// [`value`](Self::value) is not charged: each call is the caller's own on-demand fetch, bounded
+/// by the source's length.
 ///
-/// TIFF 6.0 §7 ("No Duplicate Pointers", p. 26) says no data should be referenced from more than
-/// one place, for field value offsets and offset fields alike, so the directories and values of a
-/// conforming file occupy disjoint bytes and sum to at most its length: no conforming file reaches
-/// the bound. Without it, entries naming one blob copied it once each — 65 535 tags and a 10 MB
-/// value copied about 650 GB — and directories at distinct but overlapping offsets parsed one run
-/// of records again and again (#1316). What it stops accepting is a file whose directories and
-/// values, counting each time one is named, need more bytes than the file holds: only data
-/// referenced from several places reaches that, and a file sharing a few small values between
-/// its pages stays far inside it, because its directories and image data are counted in the same
-/// length. Overlapping storage short of the bound still parses, report-not-reject (#262).
+/// TIFF 6.0 §7 ("No Duplicate Pointers", p. 26) says no data *should* be referenced from more than
+/// one place, for field value offsets and offset fields alike, and that readers are under no
+/// obligation to detect it. That "should" is what permits a reader to refuse shared values, not a
+/// promise that no file shares them. The refusal comes only when the bytes counted more than once
+/// exceed the bytes the reader never charges — the 8-byte header, and the pixel and thumbnail data
+/// its directories point at but it does not copy — so a file sharing a few small values between
+/// its pages stays far inside the bound. Without it, entries naming one blob copied it once each —
+/// 65 535 tags and a 10 MB value copied about 650 GB — and directories at distinct but overlapping
+/// offsets parsed one run of records again and again (#1316). What it stops accepting is a file
+/// whose directories and values, counting each time one is named, need more bytes than the file
+/// holds. Overlapping storage short of the bound still parses, report-not-reject (#262).
 ///
 /// To keep that bound across a walk that reads many directories by hand — a sub-IFD walk, a
 /// pointer resolved through [`resolve_subtree`](crate::resolve_subtree) — drive the whole walk
@@ -729,9 +733,11 @@ impl<S: ReadAt> IfdReader<S> {
                 Claim::Parsed,
             );
         }
-        // A directory's values are charged the first time it is decoded (see `IfdReader`); one
-        // that fails to decode is charged again next time, so a retry cannot run free.
+        // A directory's values are charged the first time it is decoded whole (see `IfdReader`);
+        // one that fails to decode, or whose lenient decode skipped an entry, is charged again
+        // next time, so a retry cannot copy uncharged what the first decode never paid for.
         let charge = !self.budget.decoded.contains(&raw.offset);
+        let mut whole = true;
         // Collected in file order and sorted once (`Ifd::from_fields`), which keeps `Ifd::set`'s
         // last-wins without its per-entry insert into a sorted list.
         let mut fields = Vec::with_capacity(raw.entries.len());
@@ -750,12 +756,17 @@ impl<S: ReadAt> IfdReader<S> {
                     value,
                 }),
                 Err(e) => match skipped.as_deref_mut() {
-                    Some(sink) if e.kind() == ErrorKind::InvalidInput => sink.push(entry),
+                    Some(sink) if e.kind() == ErrorKind::InvalidInput => {
+                        sink.push(entry);
+                        whole = false;
+                    }
                     _ => return Err(e),
                 },
             }
         }
-        self.budget.decoded.insert(raw.offset);
+        if whole {
+            self.budget.decoded.insert(raw.offset);
+        }
         Ok(Ifd::from_fields(fields))
     }
 
@@ -1589,5 +1600,29 @@ mod tests {
             decoded.findings.as_slice(),
             [AuditFinding::UnreadableEntry { tag: 0x8001, .. }]
         ));
+    }
+
+    /// A lenient decode that skipped an entry did not pay for the directory's values, so a later
+    /// decode of the same offset is charged in full rather than copying them free: here the strict
+    /// re-decode is refused at the budget, and a lenient one skips again.
+    #[test]
+    fn a_lenient_decode_that_skipped_does_not_pay_for_a_redecode() {
+        let data = entries_sharing_a_blob(2, 9);
+        let mut r = IfdReader::open(&data[..]).expect("open");
+        let raw = r.read_ifd(8).expect("read");
+        assert_eq!(
+            r.decode_ifd_lenient(&raw).expect("lenient").findings.len(),
+            1
+        );
+        let spent = r.spent();
+        let error = r.decode_ifd(&raw).expect_err("the re-decode is charged");
+        assert_eq!(error.static_message(), Some(OVER_BUDGET));
+        assert_eq!(r.spent(), spent, "the refused copy was not charged");
+        let again = r.decode_ifd_lenient(&raw).expect("lenient again");
+        assert!(
+            again.ifd.fields().is_empty(),
+            "both copies are past the budget"
+        );
+        assert_eq!(again.findings.len(), 2);
     }
 }
