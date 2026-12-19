@@ -20,7 +20,7 @@ const COEFF_BASE_PLUS_RANGE: i32 = 14;
 /// square tables (`cdf::DEFAULT_SCAN_*`) are what `default_scan` is tested against, and a square
 /// shortcut beside the generator was a choice between two equal answers — four match arms whose
 /// deletion no input could see.
-static SCANS: LazyLock<[[Vec<usize>; 4]; 4]> = LazyLock::new(|| {
+pub(crate) static SCANS: LazyLock<[[Vec<usize>; 4]; 4]> = LazyLock::new(|| {
     std::array::from_fn(|i| std::array::from_fn(|j| cdf::default_scan(4 << i, 4 << j)))
 });
 
@@ -28,7 +28,7 @@ static SCANS: LazyLock<[[Vec<usize>; 4]; 4]> = LazyLock::new(|| {
 /// [`cdf::CdfContext`]. Naming the CDF rather than borrowing it lets one walk of the syntax either
 /// code the symbols or only price them.
 #[derive(Clone, Copy)]
-enum CoeffCdf {
+pub(crate) enum CoeffCdf {
     /// `all_zero`: `[txSzCtx][ctx]`.
     TxbSkip(usize, usize),
     /// `intra_tx_type` under `TX_SET_INTRA_2`: `[Tx_Size_Sqr][intraDir]`.
@@ -49,7 +49,7 @@ enum CoeffCdf {
 
 impl CoeffCdf {
     /// The adapting CDF this names, for coding a symbol against it.
-    fn slot(self, cdfs: &mut cdf::CdfContext) -> cdf::CdfSlot<'_> {
+    pub(crate) fn slot(self, cdfs: &mut cdf::CdfContext) -> cdf::CdfSlot<'_> {
         match self {
             Self::TxbSkip(sz, ctx) => cdfs.txb_skip[sz][ctx].slot(),
             Self::TxType(sqr, dir) => cdfs.intra_tx_type_set2[sqr][dir].slot(),
@@ -100,7 +100,7 @@ impl CoeffCdf {
 /// Taking the [`TxSize`] rather than a coefficient count makes the function total: every one of
 /// the 19 transform sizes has a capped area in that set, so no count without a table of its own
 /// can reach the coder.
-fn eob_pt_class(tx: TxSize) -> usize {
+pub(crate) fn eob_pt_class(tx: TxSize) -> usize {
     (tx.log2_width().min(5) + tx.log2_height().min(5) - 4) as usize
 }
 
@@ -170,7 +170,7 @@ fn eobpt_from_eob(eob: usize) -> usize {
 /// `get_coeff_base_ctx` for the end-of-block coefficient (§8.3.2), `isEob == 1`, for a square
 /// `TX_CLASS_2D` block of `area` (`= width * height`) coefficients. Maps the scan index `c` to one
 /// of the 4 `coeff_base_eob` contexts.
-fn coeff_base_eob_ctx(c: usize, area: usize) -> usize {
+pub(crate) fn coeff_base_eob_ctx(c: usize, area: usize) -> usize {
     if c == 0 {
         0
     } else if c <= area / 8 {
@@ -186,7 +186,7 @@ fn coeff_base_eob_ctx(c: usize, area: usize) -> usize {
 /// `Tx_Width_Log2`, `n = 1 << bwl` is the (square) transform side, and `offset` is the
 /// `Coeff_Base_Ctx_Offset[txSz]` table. `levels` holds the magnitudes already decoded along the
 /// reverse scan, indexed by the linear coefficient position.
-fn coeff_base_ctx(
+pub(crate) fn coeff_base_ctx(
     pos: usize,
     levels: &[i32],
     bwl: usize,
@@ -211,7 +211,7 @@ fn coeff_base_ctx(
 
 /// `get_coeff_br_ctx` for a `TX_CLASS_2D` block (§8.3.2): `bwl = Tx_Width_Log2`; the coded region is
 /// `w × h` (`w == h` for a square transform, the top-left `32 × 32` for `TX_64X64`).
-fn coeff_br_ctx(pos: usize, levels: &[i32], bwl: usize, w: usize, h: usize) -> usize {
+pub(crate) fn coeff_br_ctx(pos: usize, levels: &[i32], bwl: usize, w: usize, h: usize) -> usize {
     let (row, col) = (pos >> bwl, pos & (w - 1));
     let mut mag = 0i32;
     for &(dr, dc) in &cdf::MAG_REF_OFFSET_2D {

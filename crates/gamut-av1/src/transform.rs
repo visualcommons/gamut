@@ -155,8 +155,8 @@ impl TxType {
     /// Whether reconstruction flips this block vertically (AV1 §7.12.3 `flipUD`).
     #[must_use]
     #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "read by the sample decoder (#259)")
+        not(any(test, feature = "decode")),
+        expect(dead_code, reason = "read only by the sample decoder")
     )]
     pub fn flip_ud(self) -> bool {
         use TxType::*;
@@ -169,8 +169,8 @@ impl TxType {
     /// Whether reconstruction flips this block horizontally (AV1 §7.12.3 `flipLR`).
     #[must_use]
     #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "read by the sample decoder (#259)")
+        not(any(test, feature = "decode")),
+        expect(dead_code, reason = "read only by the sample decoder")
     )]
     pub fn flip_lr(self) -> bool {
         use TxType::*;

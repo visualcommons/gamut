@@ -1,6 +1,8 @@
 //! The adapting CDF state (AV1 §8.2.6, `disable_cdf_update = 0`): [`CdfContext`] is a tile's copy
 //! of the [`super::defaults`] tables, nudged toward each symbol coded through [`encode`].
 
+#[cfg(feature = "decode")]
+use gamut_bitstream::SymbolDecoder;
 use gamut_bitstream::SymbolEncoder;
 
 use super::defaults::*;
@@ -69,6 +71,18 @@ impl CdfSlot<'_> {
 /// decoder performs the identical update after parsing the symbol, so the two stay in lockstep.
 pub fn encode(sym: &mut SymbolEncoder, symbol: usize, slot: CdfSlot<'_>) {
     sym.encode_symbol_adapt(symbol, slot.cdf, slot.count);
+}
+
+/// Decodes one symbol against `slot` — `read_symbol` (§8.2.6), the mirror of [`encode`]. The CDF
+/// adapts only when `adapt` is set: a frame with `disable_cdf_update = 1` decodes against the
+/// tile's initial CDFs throughout.
+#[cfg(feature = "decode")]
+pub fn decode(sym: &mut SymbolDecoder<'_>, slot: CdfSlot<'_>, adapt: bool) -> usize {
+    if adapt {
+        sym.decode_symbol_adapt(slot.cdf, slot.count)
+    } else {
+        sym.decode_symbol(slot.cdf)
+    }
 }
 
 /// `Tx_Size_Sqr[txSz]` as an index into [`CdfContext::intra_tx_type_set2`]: 0 for TX_4X4, 1 for

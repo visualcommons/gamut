@@ -69,7 +69,7 @@ compatibility tradeoff today:
 
 - **AVIF**, **WebP**, **JPEG** and **PNG** — clean-slate encoders and decoders. AVIF decode parses
   the container natively and hands the AV1 codestream to a pluggable backend, since `gamut-av1`
-  does not reconstruct samples yet.
+  reconstructs only part of the AV1 tool set so far and is not wired in as its software tail.
 - **JPEG XL** — uniquely, a wrapper over the format's reference implementations (libjxl for
   encode, the pure-Rust jxl-rs for decode) rather than clean-slate, a maintainer decision
   documented in `gamut-jxl`.
@@ -155,7 +155,7 @@ no version (`mise run versions` lists them). **Stable** means 1.0 or later: unde
 | `gamut-codec-abi` | Shared codestream-backend seam: `repr(C)` vtables, their object-safe Rust twins, and the one `Registry` (behind its `std` feature) every host crate that offers a seam keeps its backends in, implementing the fallback contract | implemented |
 | `gamut-isobmff`   | ISOBMFF container utilities (AVIF, HEIC)                               | stable; structure only, codestream carried opaquely |
 | `gamut-riff`      | RIFF container utilities (WebP)                                        | stable (#186)                      |
-| `gamut-av1`       | AV1 still-image (intra-frame) encoder + header-layer decoder — the codec layer beneath AVIF | encoder: lossless and lossy intra keyframes; decoder (default Cargo feature `decode`): OBU, header and tile-group framing of 8-bit 4:4:4 intra frames only, no sample reconstruction yet (#259) |
+| `gamut-av1`       | AV1 still-image (intra-frame) encoder + decoder — the codec layer beneath AVIF | encoder: lossless and lossy intra keyframes; decoder (default Cargo feature `decode`): 8-bit 4:2:0/4:4:4 intra frames, samples reconstructed only when the in-loop filters are off, other tools refused (#259) |
 | `gamut-av2`       | AV2 still-image (intra-frame) encoder/decoder — AV1's successor        | placeholder                            |
 | `gamut-avif`      | AVIF encoder + container decoder — AV1 still frames in ISOBMFF         | encoder (8/10/12-bit) + `AvifDecoder` over `gamut-heif`; AV1 codestream decode via the `Av1CodestreamDecoder` seam |
 | `gamut-jxl`       | JPEG XL encoder (libjxl wrap) + decoder (pure-Rust jxl-rs)             | encoder + decoder (#243)               |
