@@ -272,7 +272,7 @@ exclude_re = [
     '^crates/gamut-webp/src/vp8/transform\.rs:(187:28|188:28|189:28|190:28): replace < with <= in fwht4x4$',
     # gamut-webp `BoolDecoder::get_literal`: `v = (v << 1) | u32::from(get_flag())` ORs a flag bit (0
     # or 1) into a freshly-vacated low bit, so the operands are disjoint and `|` is identical to `^`.
-    '^crates/gamut-webp/src/vp8/bool_coder\.rs:293:26: replace \| with \^ in BoolDecoder<.a>::get_literal$',
+    '^crates/gamut-webp/src/vp8/bool_coder\.rs:298:26: replace \| with \^ in BoolDecoder<.a>::get_literal$',
     # gamut-webp `loop_filter::s2u`: `(c(v) + 128) as u8`. `+ 128` and `- 128` differ by 256, which the
     # `as u8` truncation discards, so the result is identical — the `+ -> -` mutation is unobservable.
     '^crates/gamut-webp/src/vp8/loop_filter\.rs:25:11: replace \+ with - in s2u$',
@@ -781,7 +781,7 @@ exclude_re = [
     # `self.value <<= 1` on the line above is the same operator applied to a different field, and
     # reversing *that* one is caught -- so a `<<=`-shaped exclusion would have hidden real
     # coverage.
-    '^crates/gamut-webp/src/vp8/bool_coder\.rs:273:24: replace \*= with /= in BoolDecoder<.a>::get_bool$',
+    '^crates/gamut-webp/src/vp8/bool_coder\.rs:278:24: replace \*= with /= in BoolDecoder<.a>::get_bool$',
     # gamut-webp hang-on-mutation timeouts: cursor advances and loop exits that stop making
     # progress. Each entry carries the paragraph directly above it.
     #
@@ -801,7 +801,7 @@ exclude_re = [
     # That test is the descent's only exit, so reversing it keeps the loop going at every leaf --
     # confirmed by applying it against a 120s cap, which the suite exceeds rather than failing. It
     # is the sole `<=` in the function.
-    '^crates/gamut-webp/src/vp8/bool_coder\.rs:319:18: replace <= with > in BoolDecoder<.a>::get_tree_start$',
+    '^crates/gamut-webp/src/vp8/bool_coder\.rs:324:18: replace <= with > in BoolDecoder<.a>::get_tree_start$',
     # `code_length_count` counts down with `count -= 1` under `while count > 4 && ...`. Mutated to
     # `/= 1` the count never changes and the loop spins. (`+=` grows it out of the array's range and
     # panics, so that one is caught and stays.)

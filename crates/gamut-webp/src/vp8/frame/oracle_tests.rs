@@ -21,7 +21,8 @@ use libwebp_oracle::{
 
 use super::fixtures::{detailed, photo_like, synthetic};
 use super::{
-    EncodeOptions, LoopFilterDeltas, Sns, decode_frame, encode_frame, encode_frame_filtered,
+    EncodeOptions, LoopFilterDeltas, Sns, decode_frame, decode_frame_with_loop_filter,
+    encode_frame, encode_frame_filtered,
 };
 use crate::Effort;
 
@@ -532,8 +533,12 @@ fn gamut_refuses_a_cut_short_frame_exactly_where_libwebp_does() {
         let mut accepted = 0;
         for len in 0..=payload.len() {
             let cut = &payload[..len];
+            // `write_simple_lossy` pads an odd cut, and libwebp reads that pad byte.
             let reference = try_libwebp_decode_yuv(&write_simple_lossy(cut).unwrap());
-            match (reference, decode_frame(cut)) {
+            match (
+                reference,
+                decode_frame_with_loop_filter(cut, len % 2 == 1, true),
+            ) {
                 (None, Err(_)) => {}
                 (Some(lib), Ok(frame)) => {
                     let ours = frame.to_yuv420().expect("crop");

@@ -46,6 +46,7 @@ use crate::backend::{
     decode_with_backends, peek_dimensions,
 };
 use crate::rescale::{self, ScaledSize, bypasses_loop_filter};
+use crate::vp8::frame::pad_byte_follows;
 use crate::vp8l::decoder::{argb_to_rgb8, argb_to_rgba8, decode as decode_vp8l};
 
 /// Bytes the budget charges per pixel: the 8-bit RGBA frame, the widest layout a WebP decodes to and
@@ -276,7 +277,13 @@ impl WebpDecoder {
     /// every decoder. A header that cannot be peeked is one both built-in decoders reject while
     /// reading it — [`peek_dimensions`] runs their own header readers — so it never reaches a
     /// frame-sized allocation unchecked.
-    fn decode_codestream(&self, codestream: WebpCodestream, payload: &[u8]) -> Result<DecodedWebp> {
+    /// `padded` is [`pad_byte_follows`] for a VP8 `payload`, `false` for VP8L.
+    fn decode_codestream(
+        &self,
+        codestream: WebpCodestream,
+        payload: &[u8],
+        padded: bool,
+    ) -> Result<DecodedWebp> {
         let peeked = peek_dimensions(codestream, payload);
         let mut loop_filter = true;
         if let Some(dims) = peeked {
@@ -293,7 +300,7 @@ impl WebpDecoder {
         }
         match codestream {
             WebpCodestream::Vp8 => Ok(DecodedWebp::Yuv420(
-                crate::vp8::frame::decode_frame_with_loop_filter(payload, loop_filter)?
+                crate::vp8::frame::decode_frame_with_loop_filter(payload, padded, loop_filter)?
                     .to_yuv420()?,
             )),
             WebpCodestream::Vp8l => {
@@ -433,8 +440,8 @@ impl WebpDecoder {
         let (layout, codestream, payload) = Self::layout(data)?;
         match codestream {
             WebpCodestream::Vp8l => {
-                let (source, mut argb) =
-                    Self::expect_argb(self.decode_codestream(WebpCodestream::Vp8l, payload)?)?;
+                let raster = self.decode_codestream(WebpCodestream::Vp8l, payload, false)?;
+                let (source, mut argb) = Self::expect_argb(raster)?;
                 let dims = self.output_dimensions(source)?;
                 if self.scaled.is_some() {
                     argb = rescale::rescale_argb(&argb, source, dims);
@@ -452,7 +459,9 @@ impl WebpDecoder {
                 Ok((dims, format, out))
             }
             WebpCodestream::Vp8 => {
-                let yuv = Self::expect_yuv(self.decode_codestream(WebpCodestream::Vp8, payload)?)?;
+                let padded = pad_byte_follows(data, layout.trailing_bytes, payload);
+                let raster = self.decode_codestream(WebpCodestream::Vp8, payload, padded)?;
+                let yuv = Self::expect_yuv(raster)?;
                 let source = yuv.dimensions();
                 let dims = self.output_dimensions(source)?;
                 // WebP/VP8 is limited-range BT.601; decode with the matching inverse.
@@ -628,7 +637,7 @@ mod tests {
         }
 
         fn decode(&mut self, _info: &WebpStreamInfo, payload: &[u8]) -> Result<DecodedWebp> {
-            let frame = crate::vp8::frame::decode_frame_with_loop_filter(payload, true)?;
+            let frame = crate::vp8::frame::decode_frame_with_loop_filter(payload, false, true)?;
             Ok(DecodedWebp::Yuv420(frame.to_yuv420()?))
         }
     }
@@ -690,7 +699,7 @@ mod tests {
     fn a_backend_s_planes_are_rescaled_with_its_loop_filter() {
         let file = textured_lossy_webp();
         let (_, _, payload) = WebpDecoder::layout(&file).unwrap();
-        let filtered = crate::vp8::frame::decode_frame_with_loop_filter(payload, true)
+        let filtered = crate::vp8::frame::decode_frame_with_loop_filter(payload, false, true)
             .unwrap()
             .to_yuv420()
             .unwrap();

@@ -212,6 +212,7 @@ Owner: `gamut-webp/src/vp8/header.rs`. Key-frame fields only.
 | segmentation: enable, map updates, per-segment quant/filter | §9.3, §10 | ✅ | M2 |
 | loop-filter header: type, level, sharpness, deltas | §9.4 | ✅ | M2 |
 | token-partition count + per-partition size offsets | §9.5 | ✅ | M2 |
+| truncation refusal: a frame whose control partition or a token partition needs bits past its end is refused after that macroblock row, where libwebp's `eof_` latches ("Premature end-of-file"), and an empty last token partition is refused, as libwebp's `ParsePartitions` does. The last partition may read the zero pad byte after an odd-sized `VP8 ` chunk when the file carries it, as libwebp does, and not when a final chunk omits it. libwebp-differential at every cut length, padded and unpadded (`tests/oracle_truncation.rs`, `vp8::frame::oracle_tests`). Divergence: libwebp decodes a `VP8 ` frame from the rest of the input, so a frame that runs on past its chunk (and pad byte) into a later chunk, or into bytes past the region the RIFF size declares, decodes from those bytes there; gamut refuses it, since those bytes are not the frame's (`tests/oracle_truncation.rs` pins the trailing-byte case) | issue #1264 | ✅ | M6 |
 | dequant indices: base + Y1/Y2/UV DC/AC deltas | §9.6 | ✅ | M2 |
 | refresh golden/altref/last (key-frame forced) | §9.7, §9.8 | ✅ (n/a still) | M2 |
 | DCT coefficient probability updates | §9.9, §13.4 | ✅ | M2 |

@@ -200,10 +200,12 @@ pub struct BoolDecoder<'a> {
     value: u32,
     /// Number of bits shifted into `value` since the last byte was pulled (`0..=7`).
     bit_count: i32,
-    /// The number of bits a decision may need before it is past the end: `input`'s, plus those of
-    /// any zero bytes [`with_zero_tail`](Self::with_zero_tail) counts as following it.
-    end_bits: usize,
-    /// Set once a decision has needed a bit beyond `end_bits` (libwebp's `eof_`).
+    /// The number of bytes a decision may read before it is past the end: `input`'s, plus the zero
+    /// pad byte [`with_zero_pad`](Self::with_zero_pad) counts as following it. Kept in bytes, not
+    /// bits, so no product of an attacker-chosen partition length is ever formed (it would
+    /// overflow a 32-bit `usize` past 512 MiB).
+    end: usize,
+    /// Set once a decision has needed a bit beyond `end` (libwebp's `eof_`).
     past_end: bool,
 }
 
@@ -212,24 +214,26 @@ impl<'a> BoolDecoder<'a> {
     /// `input` is shorter), per RFC 6386 §7.3 `init_bool_decoder`.
     #[must_use]
     pub fn new(input: &'a [u8]) -> Self {
-        Self::with_zero_tail(input, 0)
+        Self::with_zero_pad(input, false)
     }
 
-    /// [`new`](Self::new) over `input` followed by `tail` zero bytes, which a decision may read
-    /// without being [past the end](Self::is_past_end). The bits read are the same either way —
-    /// past `input` they are zero — so only where the end lies moves.
+    /// [`new`](Self::new) over `input`, followed, when `padded`, by one zero byte that a decision
+    /// may read without being [past the end](Self::is_past_end): the RIFF pad byte of an odd-sized
+    /// chunk. The bits read are the same either way — past `input` they are zero — so only where
+    /// the end lies moves.
     #[must_use]
-    pub fn with_zero_tail(input: &'a [u8], tail: usize) -> Self {
+    pub fn with_zero_pad(input: &'a [u8], padded: bool) -> Self {
         let b0 = input.first().copied().unwrap_or(0);
         let b1 = input.get(1).copied().unwrap_or(0);
-        let end = input.len() + tail;
+        // A `[u8]` holds at most `isize::MAX` bytes, so adding one cannot overflow.
+        let end = input.len() + usize::from(padded);
         Self {
             input,
             pos: 2,
             range: 255,
             value: (u32::from(b0) << 8) | u32::from(b1),
             bit_count: 0,
-            end_bits: 8 * end,
+            end,
             // libwebp's `VP8InitBitReader` loads its first byte at once, so an empty input is
             // past its end before any decision.
             past_end: end == 0,
@@ -247,11 +251,12 @@ impl<'a> BoolDecoder<'a> {
     pub fn get_bool(&mut self, prob: Prob) -> bool {
         // The decision reads the 8 bits that start `8 * (pos - 2) + bit_count` bits into the input
         // (`value` is primed with two bytes, then takes one per 8 shifts), so it needs a byte past
-        // the end once `8 * (pos - 1) + bit_count` exceeds `end_bits`. That is when libwebp's
+        // the end once `8 * (pos - 1) + bit_count` exceeds `8 * end`. That is when libwebp's
         // reader, which loads a byte only when a decision finds fewer than 8 bits left
         // (`VP8LoadFinalBytes`), latches `eof_`; this reader primes one byte further ahead, so it
-        // cannot use its own loads as the signal.
-        self.past_end |= 8 * (self.pos - 1) + self.bit_count as usize > self.end_bits;
+        // cannot use its own loads as the signal. With `bit_count` in `0..8` that bit comparison is
+        // the lexicographic one of (whole bytes, remaining bits), which forms no product.
+        self.past_end |= (self.pos - 1, self.bit_count) > (self.end, 0);
         let split = 1 + (((self.range - 1) * u32::from(prob)) >> 8);
         let big_split = split << 8;
         let retval = if self.value >= big_split {
