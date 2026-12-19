@@ -5,6 +5,7 @@ pub mod canon;
 pub mod casio;
 pub mod fujifilm;
 pub mod leica;
+pub mod minolta;
 pub mod nikon;
 pub mod olympus;
 pub mod panasonic;
@@ -66,6 +67,8 @@ const ONE_ENTRY_IFD: usize = 14;
 /// - **Casio** — [`CasioMakerNote`](casio::CasioMakerNote), through [`MakerNote::casio`]
 ///   (issue #987), for both Casio dialects, [`Casio1`](MakerNoteDialect::Casio1) and
 ///   [`Casio2`](MakerNoteDialect::Casio2).
+/// - **Minolta / Konica Minolta** — [`MinoltaMakerNote`](minolta::MinoltaMakerNote), through
+///   [`MakerNote::minolta`] (issue #988), for the [`Minolta`](MakerNoteDialect::Minolta) dialect.
 ///
 /// Every other vendor's tags stay undecoded; their views are the remainder of issue #418 and can
 /// be added without breaking this API (every MakerNote enum and the layout struct are
@@ -368,6 +371,36 @@ impl MakerNote {
         };
         casio::CasioMakerNote::read(placed, note_at, layout)
     }
+
+    /// The block decoded as a Minolta / Konica Minolta note, given `outer` and `note_at` as for
+    /// [`canon`](Self::canon). Value offsets count from the TIFF header.
+    ///
+    /// Reads only these bytes, so a value whose offset points outside the note is unreadable here
+    /// and named by
+    /// [`MinoltaMakerNote::unreadable_tags`](minolta::MinoltaMakerNote::unreadable_tags);
+    /// [`MinoltaMakerNote::read`](minolta::MinoltaMakerNote::read) reads through the whole stream
+    /// instead.
+    ///
+    /// `Ok(None)` when the block has no [`MakerNoteDialect::Minolta`] layout.
+    ///
+    /// # Errors
+    ///
+    /// [`ExifError::Core`](crate::ExifError::Core) when the note's IFD itself — its entry count,
+    /// entries and next-IFD pointer — does not fit in the note.
+    pub fn minolta(
+        &self,
+        outer: ByteOrder,
+        note_at: u64,
+    ) -> Result<Option<minolta::MinoltaMakerNote>> {
+        let Some(layout) = self.layout(outer) else {
+            return Ok(None);
+        };
+        let placed = Placed {
+            bytes: &self.bytes,
+            at: note_at,
+        };
+        minolta::MinoltaMakerNote::read(placed, note_at, layout)
+    }
 }
 
 /// A note's bytes standing at `at` in the TIFF stream's offset space: offset `o` reads byte
@@ -564,6 +597,11 @@ pub(crate) fn longs(ifd: &Ifd, tag: u16) -> Option<&[u32]> {
         Value::Long(values) => Some(values),
         _ => None,
     }
+}
+
+/// `tag` of `ifd` as a single `LONG`, or `None` if absent, of another type, or not one value.
+pub(crate) fn long(ifd: &Ifd, tag: u16) -> Option<u32> {
+    single(longs(ifd, tag)?)
 }
 
 /// `tag` of `ifd` as a whole `RATIONAL` array, or `None` if absent or of another type.
