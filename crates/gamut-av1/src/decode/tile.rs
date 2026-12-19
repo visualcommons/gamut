@@ -201,26 +201,32 @@ impl FrameDecoder {
         Ok(())
     }
 
-    /// The decoded frame cropped to `width × height`: one row-major plane per component, chroma at
-    /// its subsampled size.
-    pub(super) fn into_planes(
+    /// The decoded 8-bit frame cropped to `width × height`: one row-major plane per component,
+    /// chroma at its subsampled size.
+    ///
+    /// Crops and narrows in one pass, so a decode's peak holds `CurrFrame` and the 8-bit output
+    /// and never a second, 16-bit copy of the frame. The narrowing is lossless: the caller decodes
+    /// only 8-bit streams (`FrameHeader::reject_unsupported_tools`), and every sample written to
+    /// `CurrFrame` lies in `0..=(1 << BitDepth) - 1`: a prediction blends in-range samples (and
+    /// chroma-from-luma clips), and `TileDecoder::reconstruct` clamps.
+    pub(super) fn into_planes8(
         self,
         width: usize,
         height: usize,
         sub: ChromaSubsampling,
-    ) -> [Vec<u16>; 3] {
+    ) -> [Vec<u8>; 3] {
         let (cw, ch) = sub.chroma_dimensions(width as u32, height as u32);
         let dims = [
             (width, height),
             (cw as usize, ch as usize),
             (cw as usize, ch as usize),
         ];
-        let mut out: [Vec<u16>; 3] = Default::default();
+        let mut out: [Vec<u8>; 3] = Default::default();
         for p in 0..self.num_planes {
             let (w, h) = dims[p];
             out[p] = (0..h)
                 .flat_map(|y| &self.planes[p][y * self.strides[p]..y * self.strides[p] + w])
-                .copied()
+                .map(|&s| s as u8)
                 .collect();
         }
         out
