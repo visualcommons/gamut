@@ -74,8 +74,12 @@ pub fn inflate_zlib(data: &[u8], max_out: usize, origin: &'static str) -> Result
 /// The decoder flags `inflate_zlib` runs under: a zlib (RFC 1950) wrapper around the DEFLATE
 /// stream, with its Adler-32 checked, and one output buffer holding the whole inflated stream, so
 /// a back-reference reads straight from it.
+///
+/// The two flags are disjoint bits (1 and 4), so their sum is their union. It is written as a sum
+/// because `|` has an equivalent twin on disjoint bits, `^`, that no input can tell apart; `+`
+/// has none (`-` underflows at compile time, `*` drops the zlib header flag).
 const FLAGS: u32 = inflate_flags::TINFL_FLAG_PARSE_ZLIB_HEADER
-    | inflate_flags::TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF;
+    + inflate_flags::TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF;
 
 /// The error `inflate_zlib` returns for miniz's terminal `status`: the cap refusal for
 /// `HasMoreOutput`, the corrupt-stream refusal for every other status.
