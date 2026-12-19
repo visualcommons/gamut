@@ -123,6 +123,15 @@ impl MakerNote {
         MakerNoteLayout::detect(self.vendor, &self.bytes, outer)
     }
 
+    /// The copy cap of a view over these bytes ([`open_note_ifd`]): the note's own length. A view
+    /// can only read bytes the note holds, and a first decode of a directory whose values do not
+    /// overlap copies each of them at most once, so the cap refuses no such note; it stops a
+    /// file-chosen `note_at` from scaling the budget, and leaves unreadable the entries past it
+    /// that re-copy one shared value (the storage TIFF 6.0 §7 says a file should avoid).
+    pub(crate) fn copy_limit(&self) -> u64 {
+        self.bytes.len() as u64
+    }
+
     /// The block decoded as a Canon note, given `outer` (as for [`layout`](Self::layout)) and
     /// `note_at`, the note's position in its TIFF stream
     /// ([`Exif::maker_note_offset`](crate::Exif::maker_note_offset)) — Canon's value offsets
@@ -147,7 +156,7 @@ impl MakerNote {
             bytes: &self.bytes,
             at: note_at,
         };
-        canon::CanonMakerNote::read(placed, note_at, layout)
+        canon::CanonMakerNote::read_capped(placed, note_at, layout, self.copy_limit())
     }
 
     /// The block decoded as a Leica note, given `outer` and `note_at` as for
@@ -174,7 +183,7 @@ impl MakerNote {
             bytes: &self.bytes,
             at: note_at,
         };
-        leica::LeicaMakerNote::read(placed, note_at, layout)
+        leica::LeicaMakerNote::read_capped(placed, note_at, layout, self.copy_limit())
     }
 
     /// The block decoded as a Sony note, given `outer` and `note_at` as for
@@ -199,7 +208,7 @@ impl MakerNote {
             bytes: &self.bytes,
             at: note_at,
         };
-        sony::SonyMakerNote::read(placed, note_at, layout)
+        sony::SonyMakerNote::read_capped(placed, note_at, layout, self.copy_limit())
     }
 
     /// The block decoded as a Fujifilm note, given `outer` and `note_at` as for
@@ -229,7 +238,7 @@ impl MakerNote {
             bytes: &self.bytes,
             at: note_at,
         };
-        fujifilm::FujifilmMakerNote::read(placed, note_at, layout)
+        fujifilm::FujifilmMakerNote::read_capped(placed, note_at, layout, self.copy_limit())
     }
 
     /// The block decoded as a Panasonic note, given `outer` and `note_at` as for
@@ -261,7 +270,7 @@ impl MakerNote {
             bytes: &self.bytes,
             at: note_at,
         };
-        panasonic::PanasonicMakerNote::read(placed, note_at, layout)
+        panasonic::PanasonicMakerNote::read_capped(placed, note_at, layout, self.copy_limit())
     }
 
     /// The block decoded as a Pentax-format note (Pentax, Ricoh, or a Pentax-built Samsung body),
@@ -293,7 +302,7 @@ impl MakerNote {
             bytes: &self.bytes,
             at: note_at,
         };
-        pentax::PentaxMakerNote::read(placed, note_at, layout)
+        pentax::PentaxMakerNote::read_capped(placed, note_at, layout, self.copy_limit())
     }
 
     /// The block decoded as a genuine Samsung body's note, given `outer` and `note_at` as for
@@ -323,7 +332,7 @@ impl MakerNote {
             bytes: &self.bytes,
             at: note_at,
         };
-        samsung::SamsungMakerNote::read(placed, note_at, layout)
+        samsung::SamsungMakerNote::read_capped(placed, note_at, layout, self.copy_limit())
     }
 
     /// The block decoded as a Sigma note, given `outer` and `note_at` as for
@@ -348,7 +357,7 @@ impl MakerNote {
             bytes: &self.bytes,
             at: note_at,
         };
-        sigma::SigmaMakerNote::read(placed, note_at, layout)
+        sigma::SigmaMakerNote::read_capped(placed, note_at, layout, self.copy_limit())
     }
 
     /// The block decoded as a Casio note of either dialect, given `outer` and `note_at` as for
@@ -375,7 +384,7 @@ impl MakerNote {
             bytes: &self.bytes,
             at: note_at,
         };
-        casio::CasioMakerNote::read(placed, note_at, layout)
+        casio::CasioMakerNote::read_capped(placed, note_at, layout, self.copy_limit())
     }
 
     /// The block decoded as a Minolta / Konica Minolta note, given `outer` and `note_at` as for
@@ -405,7 +414,7 @@ impl MakerNote {
             bytes: &self.bytes,
             at: note_at,
         };
-        minolta::MinoltaMakerNote::read(placed, note_at, layout)
+        minolta::MinoltaMakerNote::read_capped(placed, note_at, layout, self.copy_limit())
     }
 
     /// The note an `Adobe\0MakN` record carries: the record Adobe DNG Converter writes into the
@@ -489,6 +498,10 @@ fn adobe_makn_section(private_data: &[u8]) -> Option<&[u8]> {
     }
 }
 
+/// The copy cap of a view read through a whole TIFF stream ([`open_note_ifd`]): none, since that
+/// stream's length counts only bytes it holds.
+pub(crate) const NO_COPY_CAP: u64 = u64::MAX;
+
 /// A note's bytes standing at `at` in the TIFF stream's offset space: offset `o` reads byte
 /// `o - at` of the note, and every offset before the note is out of bounds.
 ///
@@ -541,8 +554,9 @@ pub(crate) fn read_note_ifd<S: ReadAt>(
     stream: S,
     note_at: u64,
     layout: MakerNoteLayout,
+    copy_limit: u64,
 ) -> Result<(Ifd, Vec<u16>)> {
-    let (mut reader, raw) = open_note_ifd(stream, note_at, layout)?;
+    let (mut reader, raw) = open_note_ifd(stream, note_at, layout, copy_limit)?;
     decode_lenient(&mut reader, &raw)
 }
 
@@ -550,13 +564,20 @@ pub(crate) fn read_note_ifd<S: ReadAt>(
 /// with the reader it came from: a reader over `stream` rebased at the offset base's origin, so
 /// any further offset the note holds (a vendor subdirectory's) reads in the same space.
 ///
+/// The reader's copy budget is capped at `copy_limit` bytes
+/// ([`IfdReader::with_copy_limit`]): a view over the note's own bytes ([`Placed`]) passes the
+/// note's length, because that source's [`len`](ReadAt::len) counts the file-chosen `note_at`
+/// as well, and a budget scaled by it would let a small note copy without bound (#1277). A read
+/// over the whole stream passes [`NO_COPY_CAP`], leaving the budget at the stream's length.
+///
 /// # Errors
 ///
-/// As [`read_note_ifd`].
+/// As [`read_note_ifd`]; past the cap, a directory is refused as not fitting the source.
 pub(crate) fn open_note_ifd<S: ReadAt>(
     stream: S,
     note_at: u64,
     layout: MakerNoteLayout,
+    copy_limit: u64,
 ) -> Result<(IfdReader<Rebased<S>>, RawIfd)> {
     let ifd_at = note_at
         .checked_add(u64::from(layout.ifd_offset))
@@ -569,7 +590,8 @@ pub(crate) fn open_note_ifd<S: ReadAt>(
         .checked_sub(origin)
         .ok_or(crate::ExifError::BadOffset(ifd_at))?;
     let mut reader =
-        IfdReader::with_layout(stream.rebased(origin), layout.byte_order, Variant::Classic);
+        IfdReader::with_layout(stream.rebased(origin), layout.byte_order, Variant::Classic)
+            .with_copy_limit(copy_limit);
     let raw = if layout.dialect.has_next_ifd() {
         reader.read_ifd(within)?
     } else {
@@ -1188,6 +1210,7 @@ mod tests {
     use ByteOrder::{BigEndian as BE, LittleEndian as LE};
     use MakerNoteDialect as D;
     use MakerNoteVendor as V;
+    use gamut_ifd::FieldType;
 
     use super::*;
 
@@ -1621,6 +1644,35 @@ mod tests {
         refuse(&adobe(&[section(b"MakN", &makn(b"XX", 1, &[3; 4]))]));
         // A section that is not `MakN`, however much it holds.
         refuse(&adobe(&[section(b"MakX", &makn(b"II", 1, &[3; 4]))]));
+    }
+
+    /// #1277: an `Adobe\0MakN` record states the note's original offset itself, so a hostile
+    /// record stands a 2 206-byte Canon note at `0xF000_0000`, its 100 `UNDEFINED` entries all
+    /// naming one 1 000-byte value. Uncapped, the view's budget would scale with that offset and
+    /// every entry would copy the value (100 KB); capped at the note's length, the first entry
+    /// spends it and the other 99 are named unreadable.
+    #[test]
+    fn adobe_makn_hostile_original_offset_bounded() {
+        let (original, repeats, value_len) = (0xF000_0000_u32, 100_u16, 1000_u32);
+        let ifd_len = 2 + 12 * u32::from(repeats) + 4;
+        let mut note = repeats.to_le_bytes().to_vec();
+        for tag in 1..=repeats {
+            note.extend_from_slice(&tag.to_le_bytes());
+            note.extend_from_slice(&FieldType::Undefined.code().to_le_bytes());
+            note.extend_from_slice(&value_len.to_le_bytes());
+            note.extend_from_slice(&(original + ifd_len).to_le_bytes());
+        }
+        note.extend_from_slice(&[0; 4]);
+        note.resize((ifd_len + value_len) as usize, 0xA5);
+        let record = adobe(&[section(b"MakN", &makn(b"II", original, &note))]);
+        let adobe = MakerNote::from_adobe_makn(&record, V::Canon).expect("a record");
+        let view = adobe
+            .note
+            .canon(adobe.byte_order, adobe.original_offset)
+            .expect("reads")
+            .expect("Canon");
+        assert_eq!(view.ifd().fields().len(), 1);
+        assert_eq!(view.unreadable_tags(), (2..=repeats).collect::<Vec<_>>());
     }
 
     #[test]

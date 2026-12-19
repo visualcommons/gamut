@@ -3,7 +3,8 @@
 use gamut_ifd::{ByteOrder, Ifd, ReadAt, Value};
 
 use super::{
-    MakerNote, MakerNoteDialect, MakerNoteLayout, Placed, read_note_ifd, single, slong, text,
+    MakerNote, MakerNoteDialect, MakerNoteLayout, NO_COPY_CAP, Placed, read_note_ifd, single,
+    slong, text,
 };
 use crate::error::Result;
 use crate::value::SRational;
@@ -101,7 +102,7 @@ impl MakerNote {
             bytes: &self.bytes,
             at: note_at,
         };
-        AppleMakerNote::read(placed, note_at, layout)
+        AppleMakerNote::read_capped(placed, note_at, layout, self.copy_limit())
     }
 }
 
@@ -152,10 +153,21 @@ impl AppleMakerNote {
         note_at: u64,
         layout: MakerNoteLayout,
     ) -> Result<Option<Self>> {
+        Self::read_capped(stream, note_at, layout, NO_COPY_CAP)
+    }
+
+    /// [`read`](Self::read) with the reader's copy budget capped at `copy_limit` bytes, as the
+    /// view over the note's own bytes reads it (`open_note_ifd`).
+    pub(crate) fn read_capped<S: ReadAt>(
+        stream: S,
+        note_at: u64,
+        layout: MakerNoteLayout,
+        copy_limit: u64,
+    ) -> Result<Option<Self>> {
         if layout.dialect != MakerNoteDialect::Apple {
             return Ok(None);
         }
-        let (ifd, unreadable) = read_note_ifd(stream, note_at, layout)?;
+        let (ifd, unreadable) = read_note_ifd(stream, note_at, layout, copy_limit)?;
         Ok(Some(Self { ifd, unreadable }))
     }
 
