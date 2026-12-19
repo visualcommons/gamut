@@ -313,6 +313,13 @@ The #311 checklist's verdicts and their evidence are gamut-ifd's row of
   bound is the input's length rather
   than shared storage because sharing would change `Value`'s representation, which the whole
   workspace constructs and matches.
+- **A caller-set cap on the copy budget (#1319).** A source can address more bytes than it holds:
+  a maker note read in its enclosing file's offsets reports a length of its offset plus its
+  size, and that offset can be file-chosen (a DNG's `Adobe\0MakN` original offset), so the budget
+  above scaled with it — about 4 GiB from an 850 KB note. `IfdReader::with_copy_limit` caps the
+  budget at the bytes the source does hold. It only lowers it: the limit is the smaller of the cap
+  and the source's length, and a second call keeps the smaller cap. gamut-exif's note views adopt
+  it under #1277.
 - **One sort per directory.** The decode builds each `Ifd` with `Ifd::from_fields`, one stable
   sort, where it had inserted every entry into a sorted list: a directory of descending tags
   cost 0.84 s per 786 KB.
