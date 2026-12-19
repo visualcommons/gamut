@@ -47,6 +47,10 @@ exclude = [
     # experiment arms, over the external pure-Rust `ssimulacra2` crate. Excluded so a plain
     # `cargo build` of the shipped crates never compiles that metric tree.
     "tooling/perceptual-oracle",
+    # Dev-only rate–distortion toolkit (issue #1215): RD curves, the one BD-rate definition, the
+    # convex hull and the metric adapters every codec experiment measures with, over
+    # `perceptual-oracle`. Excluded for the same reason.
+    "tooling/rd-harness",
     # Dev-only helper that builds a vendored nasm from a committed source tarball so the
     # oracles above can assemble the aom/dav1d x86 SIMD without a system nasm. Excluded for
     # the same reason: a plain `cargo build` of the shipped crates must never compile it.
