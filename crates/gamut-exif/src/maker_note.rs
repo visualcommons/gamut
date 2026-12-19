@@ -7,7 +7,9 @@ pub mod leica;
 pub mod nikon;
 pub mod olympus;
 pub mod panasonic;
+pub mod pentax;
 pub mod samsung;
+pub mod sigma;
 pub mod sony;
 
 use gamut_core::ErrorKind;
@@ -50,9 +52,16 @@ const ONE_ENTRY_IFD: usize = 14;
 /// - **Panasonic** — [`PanasonicMakerNote`](panasonic::PanasonicMakerNote), through
 ///   [`MakerNote::panasonic`] (issue #983), for the [`Panasonic`](MakerNoteDialect::Panasonic)
 ///   dialect and Leica's Panasonic-format [`Leica10`](MakerNoteDialect::Leica10).
+/// - **Pentax / Ricoh** — [`PentaxMakerNote`](pentax::PentaxMakerNote), through
+///   [`MakerNote::pentax`] (issue #984), for the [`Pentax`](MakerNoteDialect::Pentax) and
+///   [`PentaxDng`](MakerNoteDialect::PentaxDng) dialects, which Ricoh and Pentax-built Samsung
+///   bodies write too.
 /// - **Samsung** — [`SamsungMakerNote`](samsung::SamsungMakerNote), through
 ///   [`MakerNote::samsung`] (issue #985), for the [`Samsung`](MakerNoteDialect::Samsung) dialect
 ///   of genuine Samsung bodies.
+/// - **Sigma** — [`SigmaMakerNote`](sigma::SigmaMakerNote), through [`MakerNote::sigma`]
+///   (issue #986), for the [`Sigma`](MakerNoteDialect::Sigma) dialect, Foveon's signature
+///   included.
 ///
 /// Every other vendor's tags stay undecoded; their views are the remainder of issue #418 and can
 /// be added without breaking this API (every MakerNote enum and the layout struct are
@@ -242,6 +251,38 @@ impl MakerNote {
         panasonic::PanasonicMakerNote::read(placed, note_at, layout)
     }
 
+    /// The block decoded as a Pentax-format note (Pentax, Ricoh, or a Pentax-built Samsung body),
+    /// given `outer` and `note_at` as for [`canon`](Self::canon). A
+    /// [`Pentax`](MakerNoteDialect::Pentax) note's value offsets count from the TIFF header, a
+    /// [`PentaxDng`](MakerNoteDialect::PentaxDng) note's from its own start.
+    ///
+    /// Reads only these bytes, so a value whose offset points outside the note is unreadable here
+    /// and named by [`PentaxMakerNote::unreadable_tags`](pentax::PentaxMakerNote::unreadable_tags);
+    /// [`PentaxMakerNote::read`](pentax::PentaxMakerNote::read) reads through the whole stream
+    /// instead. A well-formed `PentaxDng` note reads completely from these bytes alone.
+    ///
+    /// `Ok(None)` when the block has neither a [`MakerNoteDialect::Pentax`] layout nor a
+    /// [`PentaxDng`](MakerNoteDialect::PentaxDng) one.
+    ///
+    /// # Errors
+    ///
+    /// [`ExifError::Core`](crate::ExifError::Core) when the note's IFD itself — its entry count,
+    /// entries and next-IFD pointer — does not fit in the note.
+    pub fn pentax(
+        &self,
+        outer: ByteOrder,
+        note_at: u64,
+    ) -> Result<Option<pentax::PentaxMakerNote>> {
+        let Some(layout) = self.layout(outer) else {
+            return Ok(None);
+        };
+        let placed = Placed {
+            bytes: &self.bytes,
+            at: note_at,
+        };
+        pentax::PentaxMakerNote::read(placed, note_at, layout)
+    }
+
     /// The block decoded as a genuine Samsung body's note, given `outer` and `note_at` as for
     /// [`canon`](Self::canon). Samsung's value offsets count from the note's own start, so a
     /// well-formed note reads completely from these bytes alone; `note_at` only places them in the
@@ -251,7 +292,7 @@ impl MakerNote {
     /// [`SamsungMakerNote::unreadable_tags`](samsung::SamsungMakerNote::unreadable_tags).
     ///
     /// `Ok(None)` when the block has no [`MakerNoteDialect::Samsung`] layout — a Samsung note
-    /// under a Pentax header included, which is a Pentax-format note.
+    /// under a Pentax header included, which is a Pentax-format note for [`pentax`](Self::pentax).
     ///
     /// # Errors
     ///
@@ -270,6 +311,31 @@ impl MakerNote {
             at: note_at,
         };
         samsung::SamsungMakerNote::read(placed, note_at, layout)
+    }
+
+    /// The block decoded as a Sigma note, given `outer` and `note_at` as for
+    /// [`canon`](Self::canon). The note's value offsets count from the TIFF header.
+    ///
+    /// Reads only these bytes, so a value whose offset points outside the note is unreadable here
+    /// and named by [`SigmaMakerNote::unreadable_tags`](sigma::SigmaMakerNote::unreadable_tags);
+    /// [`SigmaMakerNote::read`](sigma::SigmaMakerNote::read) reads through the whole stream
+    /// instead.
+    ///
+    /// `Ok(None)` when the block has no [`MakerNoteDialect::Sigma`] layout.
+    ///
+    /// # Errors
+    ///
+    /// [`ExifError::Core`](crate::ExifError::Core) when the note's IFD itself — its entry count,
+    /// entries and next-IFD pointer — does not fit in the note.
+    pub fn sigma(&self, outer: ByteOrder, note_at: u64) -> Result<Option<sigma::SigmaMakerNote>> {
+        let Some(layout) = self.layout(outer) else {
+            return Ok(None);
+        };
+        let placed = Placed {
+            bytes: &self.bytes,
+            at: note_at,
+        };
+        sigma::SigmaMakerNote::read(placed, note_at, layout)
     }
 }
 
