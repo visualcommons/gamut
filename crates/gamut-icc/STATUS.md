@@ -307,6 +307,14 @@ YCbCr or XYZ data colour space, and every other tag-content rule of §10.
 - **Applying transforms** (a CMM): gamut-icc parses and serializes profiles; evaluating a profile's
   device↔PCS conversion is out of scope. Curve/`XYZ`/matrix values expose `to_f64`/`eval` accessors
   as the seam.
+- **Shared element data decodes once per name** (#1318): ICC lets several tag-table rows name one
+  element (§7.3.1), several `mluc` records one string (§10.15) and several `psid` positions one
+  structure (§10.20.1), and nothing stops `dict` or `rcs2` records naming one item. The parser
+  decodes each name into its own copy, so the decoded model can grow with the square of the
+  profile's length: a 980 140-byte profile decoded 20 GB.
+  Every other allocation is bounded by the element it decodes (the #1276 audit, the gamut-icc row
+  of [`docs/security-audit.md`](../../docs/security-audit.md)). Sharing the decoded data is a
+  breaking change to the public model, planned in #1318.
 - **`dictType` "present but not for display" marker** (§10.9): a display name/value with a nonzero
   offset and zero size decodes as absent, so that marker does not round-trip distinctly (the
   empty-vs-absent distinction for *value strings* **is** preserved). Documented in `src/dict.rs`.
