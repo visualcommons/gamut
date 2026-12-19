@@ -133,4 +133,4 @@ only *through* a decoder above, whose targets exercise them. A panic one of thos
 in a primitive is fixed in the primitive, as `AGENTS.md`'s "Work moves up the dependency graph"
 requires. `gamut-codec-abi` reads no file bytes, only the plain data a registered backend returns.
 `gamut-av2` and `gamut-vvc` are stubs. The binary and binding crates (`gamut`, `gamut-cli`,
-`gamut-wasm`, `gamut-ffi`, `gamut-jxl-sys`) add no parser of their own.
+`gamut-ffi`, `gamut-jxl-sys`) add no parser of their own.

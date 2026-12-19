@@ -156,7 +156,6 @@ The list is the one place edges are written; each crate's oracle is kept in the 
   PNG/JPEG/WebP/JXL input with gamut's own decoders (only PPM uses the third-party `image`
   crate) and encodes only with gamut crates, and exposes `primitives` re-exports as inspection
   subcommands. ← gamut, `clap`, `image`, `thiserror`, `tracing`, `tracing-subscriber`.
-- **gamut-wasm** (cdylib) — placeholder. ← nothing.
 - **gamut-ffi** (cdylib/staticlib). ← gamut, codec-abi, color.
 
 ## Code correctness
@@ -334,7 +333,7 @@ repo — nothing here sets file modes — so do not work around it by editing bu
   paths, and document each format's space/time tradeoff.
 - Stub crates stay region-free for the coverage gate: a placeholder `lib.rs` holds only
   module docs + declarations (traits/types without bodies), **no placeholder `fn` bodies**
-  (a `todo!()`-bodied fn adds an uncovered region). `gamut-(cli|wasm|ffi|jxl-sys)` are excluded
+  (a `todo!()`-bodied fn adds an uncovered region). `gamut-(cli|ffi|jxl-sys)` are excluded
   from coverage via `--ignore-filename-regex`.
 - C portability: keep the public API mechanically portable to C while staying idiomatic
   Rust. Codec entry points go through the object-safe `EncodeImage`/`DecodeImage` pair over

@@ -442,19 +442,19 @@ description = "Regenerate one experiment's raw data and provenance, e.g. `mise r
 usage = 'arg "<issue>" help="The issue number naming the experiments/ directory"'
 run = './experiments/${usage_issue?}/run.sh'
 
-# Bindings/binary crates (cli, wasm, ffi), the declarations-only `gamut-jxl-sys` FFI crate, and the
+# Bindings/binary crates (cli, ffi), the declarations-only `gamut-jxl-sys` FFI crate, and the
 # dev-only `tooling/` oracles are excluded — their entry points are not meaningfully unit-testable
 # (jxl-sys has no function bodies at all) and would otherwise skew the gate.
 [tasks.coverage]
 description = "Run tests with coverage (enforces 80% line coverage)"
-run = "cargo llvm-cov --workspace --all-features --ignore-filename-regex '(crates/gamut-(cli|wasm|ffi|jxl-sys)|tooling)/' --fail-under-lines 80"
+run = "cargo llvm-cov --workspace --all-features --ignore-filename-regex '(crates/gamut-(cli|ffi|jxl-sys)|tooling)/' --fail-under-lines 80"
 
 # What CI runs: `coverage` plus an lcov artifact. Kept as a task rather than inlined in ci.yml so
 # the exclusion regex and the 80% threshold live in exactly one place — when CI spelled its own
 # invocation, the two copies could drift silently. Keep the flags in sync with `coverage` above.
 [tasks.coverage-lcov]
 description = "Run the coverage gate and write lcov.info (what CI runs)"
-run = "cargo llvm-cov --workspace --all-features --ignore-filename-regex '(crates/gamut-(cli|wasm|ffi|jxl-sys)|tooling)/' --fail-under-lines 80 --lcov --output-path lcov.info"
+run = "cargo llvm-cov --workspace --all-features --ignore-filename-regex '(crates/gamut-(cli|ffi|jxl-sys)|tooling)/' --fail-under-lines 80 --lcov --output-path lcov.info"
 
 # Mutation testing. Every entry point — this task, the mutants CI workflow, and an agent's tight
 # debug loop — goes through `tooling/mutants/run.sh`, so the dials cannot drift between them.
