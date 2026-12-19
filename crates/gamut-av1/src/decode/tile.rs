@@ -50,8 +50,6 @@ const BR_CDF_SIZE: i32 = 4;
 /// The longest Golomb prefix accepted: a longer one codes a level no conformant stream reaches
 /// (the decoded level is masked to 20 bits), so it is refused rather than looped on.
 const MAX_GOLOMB_LENGTH: u32 = 32;
-/// `Intra_Mode_Context[INTRA_MODES]` (§8.3.2).
-const INTRA_MODE_CONTEXT: [usize; 13] = [0, 1, 2, 3, 4, 4, 4, 4, 3, 0, 1, 2, 0];
 /// `Mode_To_Txfm[UV_INTRA_MODES_CFL_ALLOWED]` (§5.11.40), for the chroma transform type.
 const MODE_TO_TXFM: [TxType; 14] = [
     TxType::DctDct,
@@ -616,8 +614,8 @@ impl<'f, 'd> TileDecoder<'f, 'd> {
             DC_PRED
         };
         let (actx, lctx) = (
-            INTRA_MODE_CONTEXT[usize::from(above)],
-            INTRA_MODE_CONTEXT[usize::from(left)],
+            cdf::INTRA_MODE_CONTEXT[usize::from(above)],
+            cdf::INTRA_MODE_CONTEXT[usize::from(left)],
         );
         b.y_mode = self.read(|c| c.intra_frame_y_mode[actx][lctx].slot()) as u8;
         b.angle_y = self.read_angle_delta(b.size, b.y_mode);
