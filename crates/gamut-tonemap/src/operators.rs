@@ -13,10 +13,15 @@
 //! bounds they share live in `test_support`, and only the cross-operator never-NaN sweep stays
 //! here.
 //!
-//! [`Bt2390`] is the one operator over absolute luminance (cd/m²) rather than a relative scale,
+//! [`Bt2390`] is the one curve over absolute luminance (cd/m²) rather than a relative scale,
 //! because the EETF it wraps is defined on PQ values.
+//!
+//! [`Bt2446a`], BT.2446 Method A, is not a curve: it tone maps the luma of the gamma-encoded pixel
+//! and corrects its colour differences, so it implements [`ToneMapper`](crate::ToneMapper)
+//! directly, over cd/m² like [`Bt2390`]. It lives here, in its own submodule, as an operator.
 
 mod bt2390;
+mod bt2446a;
 mod drago;
 mod hable;
 mod simple;
@@ -24,6 +29,7 @@ mod simple;
 mod test_support;
 
 pub use bt2390::Bt2390;
+pub use bt2446a::Bt2446a;
 pub use drago::Drago;
 pub use hable::Hable;
 pub use simple::{Aces, Clamp, Exposure, Linear, Reinhard, ReinhardExtended};

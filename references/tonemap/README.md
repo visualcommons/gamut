@@ -27,6 +27,7 @@ literals can be audited offline.
 | `drago-2003-adaptive-logarithmic-mapping.pdf` | Drago, Myszkowski, Annen, Chiba, "Adaptive Logarithmic Mapping For Displaying High Contrast Scenes", Eurographics 2003 / CGF 22(3) — © Eurographics; author copy via MPI Informatik (`resources.mpi-inf.mpg.de/tmo/logmap/`) |
 | `aces-filmic-narkowicz.html` | Krzysztof Narkowicz, "ACES Filmic Tone Mapping Curve", 2016-01-06 — <https://knarkowicz.wordpress.com/2016/01/06/aces-filmic-tone-mapping-curve/> (author releases the code as **CC0 / MIT**) |
 | `uncharted2-hable-filmicworlds.html` | John Hable, "Filmic Tonemapping Operators", filmicworlds.com, 2010-05-05 (GDC 2010 "Uncharted 2: HDR Lighting") — <http://filmicworlds.com/blog/filmic-tonemapping-operators/> |
+| `itu-r-bt2446-1.pdf` | Report ITU-R BT.2446-1 (03/2021), "Methods for conversion of high dynamic range content to standard dynamic range content and vice-versa" — freely published by the ITU, <https://www.itu.int/dms_pub/itu-r/opb/rep/R-REP-BT.2446-1-2021-PDF-E.pdf> (fetched 2026-12, SHA-256 `c1571348…c9efb285`) |
 
 Cross-referenced (not duplicated here): `references/color/itu-r-bt2408-8.pdf` (HDR Reference White
 203 cd/m²) and the SMPTE ST 2084 PQ constants transcribed in `references/color/README.md`.
@@ -391,6 +392,109 @@ by its code), in cd/m²:
 
 The second row shows the lift reaching the white end: `map(LW)` exceeds `Lmax` by the
 `b·(1 − maxLum)⁴` term.
+
+---
+
+## BT.2446 Method A — HDR to SDR in a perceptually linear luma domain
+
+Source: **Report ITU-R BT.2446-1 (03/2021), §4 "Conversion Method A", §4.1 "HDR to SDR
+conversion", Tables 2 and 3** (pp. 7–9), vendored here as `itu-r-bt2446-1.pdf` (verified 2026-12).
+Code: `gamut_tonemap::Bt2446a`; issue #1255. BT.2446 is a Report, not a Recommendation; libplacebo
+calls this operator `bt.2446a`.
+
+The input is "a normalized full-range linear display-light HDR signal RGB using colorimetry
+specified in Table 2 of Recommendation ITU-R BT.2100" (BT.2020 primaries), assumed produced at
+`L_HDR`; the output is an SDR `Y′C′bC′r` signal for a display of peak `L_SDR`, which "may be
+converted to RGB using the information contained in Table 4 of Recommendation ITU-R BT.2020".
+
+**Table 2 — HDR to SDR conversion reference functions:**
+
+```
+Non-linear transfer function   R′ = R^(1/2.4),  G′ = G^(1/2.4),  B′ = B^(1/2.4)
+Luma                           Y′ = 0.2627R′ + 0.6780G′ + 0.0593B′
+Tone mapping step 1            Y′p = log(1 + (ρHDR − 1)·Y′) / log(ρHDR)
+                               ρHDR = 1 + 32·(L_HDR / 10000)^(1/2.4)
+Tone mapping step 2            Y′c = 1.0770·Y′p                          0 ≤ Y′p ≤ 0.7399
+                                   = −1.1510·Y′p² + 2.7811·Y′p − 0.6302  0.7399 < Y′p < 0.9909
+                                   = 0.5000·Y′p + 0.5000                 0.9909 ≤ Y′p ≤ 1
+Tone mapping step 3            Y′SDR = (ρSDR^Y′c − 1) / (ρSDR − 1)
+                               ρSDR = 1 + 32·(L_SDR / 10000)^(1/2.4)
+Peak mastering display         L_HDR = 1000 cd/m² (assumed)
+Peak target display            L_SDR = 100 cd/m² (assumed)
+```
+
+Footnote 2: "the processing described in this table may be implemented using one 1D look-up table".
+
+**Table 3 — Colour correction reference functions:**
+
+```
+Colour difference signals      C′b,TMO = f(Y′SDR)·(B′ − Y′) / 1.8814
+                               C′r,TMO = f(Y′SDR)·(R′ − Y′) / 1.4746
+Colour scaling function        f(Y′SDR) = Y′SDR / (1.1·Y′)
+Adjusted luma component        Y′TMO = Y′SDR − max(0.1·C′r,TMO, 0)
+Colour space conversion        Y′TMO C′b,TMO C′r,TMO may be converted to R′TMO G′TMO B′TMO
+                               according to Recommendation ITU-R BT.2020.
+```
+
+The luma weights and the divisors `1.8814 = 2(1 − 0.0593)`, `1.4746 = 2(1 − 0.2627)` are BT.2020
+Table 4's non-constant-luminance `Y′C′BC′R` (`references/color/itu-r-bt2020-2.pdf`).
+
+**Inverting the colour space conversion.** BT.2020 Table 4 prints only the forward derivation.
+Solving it, `R′ = Y′ + 1.4746·C′r`, `B′ = Y′ + 1.8814·C′b` and
+`G′ = (Y′ − 0.2627R′ − 0.0593B′) / 0.6780`. Substituting Table 3, the divisors cancel:
+`R′TMO = Y′TMO + f·(R′ − Y′)`, `B′TMO = Y′TMO + f·(B′ − Y′)`, and, because
+`0.2627(R′ − Y′) + 0.6780(G′ − Y′) + 0.0593(B′ − Y′) = Y′ − Y′ = 0` (the weights sum to exactly 1),
+`G′TMO = Y′TMO + f·(G′ − Y′)`. `Bt2446a` evaluates that closed form; its oracle test solves the
+literal Table 4 equations instead.
+
+**Domain choices the Report leaves open.** Each is where the Report states no value:
+
+- **Units.** The input is linear light in cd/m², divided by `L_HDR` to give the Report's
+  normalized `R`, `G`, `B`; the output is linear light in cd/m², `L_SDR · max(V, 0)^2.4` per
+  channel — the BT.1886 EOTF with zero black (`gamut_color::transfer::bt1886_eotf`) of the SDR
+  signal `V = R′TMO` (etc.), the display the Report targets. Both ends are therefore linear like
+  every other `ToneMapper`, and the encoding `R′ = R^(1/2.4)` is that EOTF's inverse
+  (`gamut_color::transfer::BT1886_GAMMA`).
+- **Input above the peak.** Each normalized channel is clamped to `[0, 1]`, the normalized
+  signal's range (and the `0 ≤ Y′p ≤ 1` Table 2 states step 2 on).
+- **Output outside `[0, 1]`.** The colour correction moves a saturated colour's `R′G′B′TMO` out
+  of `[0, 1]` (for `L_HDR = 1000`, `L_SDR = 100`: pure BT.2020 blue at the peak gives
+  `B′TMO ≈ 1.596` and `R′TMO = G′TMO ≈ 0.0094`; pure red gives `G′TMO = B′TMO ≈ −0.032`). Below `0`
+  the EOTF's own `max(V, 0)` clamps; above `1` the value passes through, so the output may exceed
+  `L_SDR`. Gamut mapping is left to the caller, as the crate's scope says.
+- **`f` at black.** `f` divides by `Y′`, which is `0` only when every channel is `0`, so every
+  colour difference is `0` too; `f` is taken as `0` there.
+
+**Evaluation.** `log(ρ)` as `ln_1p(ρ − 1)` and `ρ^Y′c − 1` as `exp_m1(Y′c·log ρ)`: the same
+values, without `ln(ρ)` rounding to `0` for a subnormal peak. Everything runs in `f64` and each
+channel narrows to `f32` once.
+
+**libplacebo cross-reference.** libplacebo's `bt2446a` tone-mapping function (`src/tone_mapping.c`,
+LGPL-2.1+, not vendored) evaluates Table 2 as a 1D curve, as footnote 2 permits, with the same
+`ρ`, knee and `1/2.4` encoding, decoding through BT.1886 between its output black and peak, and
+without Table 3's colour correction. For a grey pixel the colour differences are `0`, so with a zero
+output black the grey goldens below are that curve too. It is a cross-reference for the luma path
+only, not an oracle: the goldens come from the Report.
+
+**Monotonicity.** The printed knee pieces do not quite meet: at `0.7399` the quadratic is
+`≈ 0.797419` against the linear piece's `≈ 0.796872`, and at `0.9909` `≈ 0.995445` against
+`0.99545`; both jumps are upward and every piece increases on its interval, so the luma curve is
+monotonic non-decreasing.
+
+Golden values, computed from Tables 2 and 3 literally in `f64` by a script independent of the crate
+(Table 4 solved per channel as above), linear cd/m² in and out:
+
+| `L_HDR → L_SDR` | input `[R, G, B]` | output `[R, G, B]` |
+|---|---|---|
+| 1000 → 100 | grey 1000 / 203 / 100 / 10 / 1 / 0.01 | grey 100 / 40.5953434933 / 22.6634155397 / 3.13119034888 / 0.383702296106 / 0.00447496149081 |
+| 1000 → 100 | `[1000, 0, 0]` | `[196.065904503, 0, 0]` |
+| 1000 → 100 | `[0, 1000, 0]` | `[0.202150905318, 151.042868553, 0.202150905318]` |
+| 1000 → 100 | `[0, 0, 1000]` | `[0.00136882379516, 0.00136882379516, 307.028652839]` |
+| 1000 → 100 | `[500, 200, 50]` | `[86.3225504255, 36.6700189996, 10.5669694811]` |
+| 1000 → 100 | `[20, 100, 300]` | `[5.54426870397, 23.0781401322, 64.2718518853]` |
+| 1000 → 100 | `[5, 0.5, 0.05]` | `[1.5959869864, 0.172778428685, 0.0210092270233]` |
+| 4000 → 200 | `[4000, 1000, 10]` | `[312.25083041, 83.948673135, 1.86717185348]` |
+| 4000 → 200 | grey 50 | grey 10.0175212837 |
 
 ---
 

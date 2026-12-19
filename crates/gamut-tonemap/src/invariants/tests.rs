@@ -9,14 +9,15 @@ use proptest::test_runner::{Config, RngSeed};
 
 use super::{
     MAX_INPUT, ToneCurve, Violation, common_gain_preserves_channel_ratios,
-    eetf_source_white_maps_to_target_white, map_rgb_slice_is_pixelwise_map_rgb,
-    map_slice_is_elementwise_map, map_slice_is_order_independent, monotonic_non_decreasing,
-    normalise_input, output_is_non_negative_and_never_nan,
-    rgb_output_is_non_negative_and_never_nan, source_peak_grey_maps_to_target_peak,
+    eetf_source_white_maps_to_target_white, grey_saturates_at_source_peak, grey_stays_grey,
+    map_rgb_slice_is_pixelwise_map_rgb, map_slice_is_elementwise_map,
+    map_slice_is_order_independent, monotonic_non_decreasing, normalise_input,
+    output_is_non_negative_and_never_nan, rgb_output_is_non_negative_and_never_nan,
+    source_peak_grey_maps_to_target_peak,
 };
 use crate::{
-    Aces, ApplyMode, Bt2390, Clamp, CurveToneMapper, Drago, Exposure, Hable, Linear, Reinhard,
-    ReinhardExtended, ToneMapper,
+    Aces, ApplyMode, Bt2390, Bt2446a, Clamp, CurveToneMapper, Drago, Exposure, Hable, Linear,
+    Reinhard, ReinhardExtended, ToneMapper,
 };
 
 /// The workspace property-test configuration (`docs/testing.md`).
@@ -366,6 +367,82 @@ fn a_lifted_eetf_violates_the_source_white_law() {
     let violation = eetf_source_white_maps_to_target_white(&lifted, &[])
         .expect_err("the lift raises the white end");
     assert_eq!(violation.law(), "eetf_source_white_maps_to_target_white");
+}
+
+// ---- `Bt2446a` ---------------------------------------------------------------------------
+
+/// A `Bt2446a`'s two peaks, each the Report's own value half the time and otherwise anywhere in
+/// the admitted `(0, 10 000]` cd/m², so a target brighter than the source is drawn too.
+fn method_a() -> impl Strategy<Value = Bt2446a> {
+    let peak = || prop_oneof![1e-3_f32..=1.0, 1.0_f32..=10_000.0];
+    (
+        prop_oneof![Just(1000.0_f32), peak()],
+        prop_oneof![Just(100.0_f32), peak()],
+    )
+        .prop_map(|(source, target)| {
+            Bt2446a::new(source, target).expect("every drawn peak is admitted")
+        })
+}
+
+proptest! {
+    #![proptest_config(config())]
+
+    /// Method A never produces a NaN or negative channel, however far the colour correction
+    /// pushes a saturated colour, and its slice form is pixelwise `map_rgb`.
+    #[test]
+    fn bt2446a_keeps_the_tone_mapper_laws(mapper in method_a(), pixels in pixels()) {
+        let result = rgb_output_is_non_negative_and_never_nan(&mapper, &pixels)
+            .and_then(|()| map_rgb_slice_is_pixelwise_map_rgb(&mapper, &pixels));
+        prop_assert!(result.is_ok(), "{}", describe(&result));
+    }
+
+    /// A grey stays grey at every level, the peak and beyond it included.
+    #[test]
+    fn bt2446a_keeps_grey_grey(mapper in method_a(), levels in inputs()) {
+        let result = grey_stays_grey(&mapper, &levels);
+        prop_assert!(result.is_ok(), "{}", describe(&result));
+    }
+
+    /// A grey at the source peak lands on the target peak, and every brighter grey with it.
+    #[test]
+    fn bt2446a_grey_saturates_at_the_source_peak(mapper in method_a(), levels in inputs()) {
+        let result = grey_saturates_at_source_peak(
+            &mapper,
+            mapper.source_peak(),
+            mapper.target_peak(),
+            &levels,
+        );
+        prop_assert!(result.is_ok(), "{}", describe(&result));
+    }
+}
+
+#[test]
+fn the_grey_laws_can_fail() {
+    // A mapper that tints a grey breaks the first law; one that keeps climbing past the peak,
+    // or lands short of the target, breaks the second.
+    struct Tints;
+    impl ToneMapper for Tints {
+        fn map_rgb(&self, rgb: [f32; 3]) -> [f32; 3] {
+            [rgb[0], rgb[1], rgb[2] * 0.5]
+        }
+    }
+    let violation = grey_stays_grey(&Tints, &[0.0, 1.0]).expect_err("blue is halved");
+    assert_eq!(violation.law(), "grey_stays_grey");
+    assert!(violation.detail().contains("1e0"), "{violation}");
+    // The identity reaches the target at the peak but not past it.
+    struct Identity;
+    impl ToneMapper for Identity {
+        fn map_rgb(&self, rgb: [f32; 3]) -> [f32; 3] {
+            rgb
+        }
+    }
+    assert!(grey_saturates_at_source_peak(&Identity, 1.0, 1.0, &[0.5, 1.0]).is_ok());
+    let violation = grey_saturates_at_source_peak(&Identity, 1.0, 1.0, &[2.0])
+        .expect_err("2 is above the peak and maps to 2");
+    assert!(violation.detail().contains("above the peak"), "{violation}");
+    let violation = grey_saturates_at_source_peak(&Identity, 1.0, 1.1, &[])
+        .expect_err("the identity misses a target of 1.1");
+    assert_eq!(violation.law(), "grey_saturates_at_source_peak");
 }
 
 // ---- `ToneMapper` ------------------------------------------------------------------------

@@ -49,9 +49,10 @@ The list is the one place edges are written; each crate's oracle is kept in the 
 - **gamut-tonemap** — tone-mapping math for HDR→SDR pipelines: the scalar `ToneCurve` trait over
   nine operators (Linear/Clamp/Exposure/Reinhard/ReinhardExtended/ACES/Hable/Drago and the
   BT.2390 EETF) and the RGB-aware `ToneMapper` trait, whose `CurveToneMapper` applies a curve per
-  channel, from luma or from max-RGB between explicit peaks with ffmpeg's desaturation; between
-  `gamut-color`'s transfer functions and the SDR re-encode. ← core, color (the ST 2084 PQ pair the
-  BT.2390 EETF round-trips through).
+  channel, from luma or from max-RGB between explicit peaks with ffmpeg's desaturation, and
+  `Bt2446a`, ITU-R BT.2446 Method A as a direct `ToneMapper`; between `gamut-color`'s transfer
+  functions and the SDR re-encode. ← core, color (the ST 2084 PQ pair the BT.2390 EETF
+  round-trips through, and the BT.1886 EOTF and exponent Method A linearizes with).
 - **gamut-codec-abi** — shared codestream-backend seam: `repr(C)` vtables
   (`DecoderVTable`/`EncoderVTable` + `StreamConfig`/`EncodeConfig`/`ImageDesc`) and their
   object-safe Rust twin traits, plus the one `Registry<T>` (behind its `std` feature) that
