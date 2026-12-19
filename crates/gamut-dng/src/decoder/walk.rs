@@ -335,6 +335,54 @@ mod tests {
         assert_eq!(ifds.len(), 54);
     }
 
+    /// IFD 0 with two `SubIFDs` children of one `UNDEFINED` entry each, both naming the same
+    /// `len`-byte blob after them: `70 + len` bytes. The walk's reader charges IFD 0's body and
+    /// the two children's (18 bytes each) and the blob twice.
+    fn sub_ifds_sharing_a_blob(len: u32) -> Vec<u8> {
+        let mut bytes = b"II*\0".to_vec();
+        bytes.extend_from_slice(&8u32.to_le_bytes());
+        // IFD 0 at 8: SubIFDs -> the array at 26.
+        bytes.extend_from_slice(&1u16.to_le_bytes());
+        bytes.extend_from_slice(&tags::SUB_IFDS.to_le_bytes());
+        bytes.extend_from_slice(&4u16.to_le_bytes()); // LONG
+        bytes.extend_from_slice(&2u32.to_le_bytes());
+        bytes.extend_from_slice(&26u32.to_le_bytes());
+        bytes.extend_from_slice(&0u32.to_le_bytes());
+        // The array: children at 34 and 52.
+        bytes.extend_from_slice(&34u32.to_le_bytes());
+        bytes.extend_from_slice(&52u32.to_le_bytes());
+        for tag in [0x8000u16, 0x8001] {
+            bytes.extend_from_slice(&1u16.to_le_bytes());
+            bytes.extend_from_slice(&tag.to_le_bytes());
+            bytes.extend_from_slice(&7u16.to_le_bytes()); // UNDEFINED
+            bytes.extend_from_slice(&len.to_le_bytes());
+            bytes.extend_from_slice(&70u32.to_le_bytes());
+            bytes.extend_from_slice(&0u32.to_le_bytes());
+        }
+        bytes.extend((0..len).map(|b| b as u8));
+        bytes
+    }
+
+    /// The `SubIFDs` walk reads every child through one reader, so the children share one copy
+    /// budget, the input's length (gamut-ifd #1316): two children naming one 16-byte blob fit it
+    /// exactly, and with a 17-byte blob the second is skipped as unreadable, though it reads
+    /// alone. The directory-size bound (`directory_bytes`) is far from the file's length here, so
+    /// the budget is what skips it.
+    #[test]
+    fn walk_ifds_skips_a_sub_ifd_past_the_shared_copy_budget() {
+        let fits = sub_ifds_sharing_a_blob(16);
+        let (ifds, _) = walk_ifds(&read(&fits).expect("read"), &fits);
+        assert_eq!(ifds.len(), 3, "both children fit the budget");
+
+        let past = sub_ifds_sharing_a_blob(17);
+        let alone = gamut_ifd::read_ifd_at(&past, 52, ByteOrder::LittleEndian, Variant::Classic)
+            .expect("the second child reads alone");
+        assert!(alone.get(0x8001).is_some());
+        let (ifds, positions) = walk_ifds(&read(&past).expect("read"), &past);
+        assert_eq!(positions, [(0, vec![]), (0, vec![0])]);
+        assert!(ifds[1].get(0x8000).is_some());
+    }
+
     /// A directory occupies at least its count, one 12-byte entry per field, and its next-IFD
     /// offset.
     #[test]
