@@ -13,7 +13,8 @@
 //! # Decoding
 //!
 //! [`HeifDecoder`] decodes a file's primary image through [`DecodeImage`](gamut_core::DecodeImage)
-//! — to [`Rgba8`](gamut_core::Rgba8) (8-bit coded frames) or [`Rgba16`](gamut_core::Rgba16) (any
+//! — to [`Rgba8`](gamut_core::Rgba8) (8-bit coded frames, or deeper ones narrowed under
+//! [`HeifDecoder::with_narrow_to_8bit`]) or [`Rgba16`](gamut_core::Rgba16) (any
 //! coded depth from 8 to 16 bits, 10-bit BT.2020 HDR included, normalised to the full 16-bit range)
 //! — or to its planar samples through [`HeifDecoder::decode_planar`], under [`DecodeLimits`]. Its
 //! backends are [`HevcCodestreamDecoder`]s added with [`HeifDecoder::with_backend`] and kept in

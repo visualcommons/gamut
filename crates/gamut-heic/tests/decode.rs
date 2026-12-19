@@ -2126,3 +2126,65 @@ fn composite_over_source_over_rounding_is_golden() {
     let got = container.image().rgba8(1, &mut Mock::default()).unwrap();
     assert_eq!(got.as_samples(), &[1, 84, 104, 255]);
 }
+
+// ---- presentation switches through HeifDecoder -----------------------------------------------
+
+#[test]
+fn a_prem_item_is_unpremultiplied_by_default_and_kept_when_asked() {
+    // Identity 4:4:4 colour declared premultiplied by a gradient alpha.
+    let master = coded_item(1, 3, 8, 33, 2, 2, vec![colr(0, true)])
+        .with_references(vec![ItemReference::new(*b"prem", vec![2])]);
+    let bytes = file(1, vec![master, alpha_aux(2, 1, 77, 2, 2)]);
+    let decoder = HeifDecoder::new().with_backend(Mock::default());
+    let kept: ImageBuf<gamut_core::Rgba8> = decoder
+        .clone()
+        .with_unpremultiply(false)
+        .decode_image(&bytes)
+        .unwrap();
+    let divided: ImageBuf<gamut_core::Rgba8> = decoder.decode_image(&bytes).unwrap();
+    // libavif's `avifRGBImageUnpremultiplyAlpha`: min(round(c·255/a), 255), alpha untouched.
+    let want: Vec<u8> = kept
+        .as_samples()
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .flat_map(|&[r, g, b, a]| {
+            let un = |c: u8| (u32::from(c) * 255 * 2 + u32::from(a)) / (2 * u32::from(a));
+            [r, g, b]
+                .map(|c| un(c).min(255) as u8)
+                .into_iter()
+                .chain([a])
+        })
+        .collect();
+    assert_ne!(kept.as_samples(), &want[..]);
+    assert_eq!(divided.as_samples(), &want[..]);
+}
+
+#[test]
+fn ignoring_transformations_presents_the_item_as_coded() {
+    let item = coded_item(1, 3, 8, 50, 4, 2, vec![colr(0, true), irot(1), imir(0)]);
+    let bytes = file(1, vec![item]);
+    let decoder = HeifDecoder::new()
+        .with_backend(Mock::default())
+        .with_ignore_transformations(true);
+    let rgba: ImageBuf<gamut_core::Rgba8> = decoder.decode_image(&bytes).unwrap();
+    assert_eq!((rgba.width(), rgba.height()), (4, 2));
+    assert_eq!(rgba.as_samples(), &identity_base_rgba(50, 4, 2)[..]);
+}
+
+#[test]
+fn a_ten_bit_item_reaches_rgba8_when_narrowing() {
+    let item = coded_item(1, 1, 10, 200, 4, 4, vec![colr(6, false)]);
+    let bytes = file(1, vec![item]);
+    let decoder = HeifDecoder::new().with_backend(Mock::default());
+    let wide: ImageBuf<Rgba16> = decoder.decode_image(&bytes).unwrap();
+    let narrow: ImageBuf<gamut_core::Rgba8> = decoder
+        .with_narrow_to_8bit(true)
+        .decode_image(&bytes)
+        .unwrap();
+    // Both surfaces rescale the same 10-bit result round-to-nearest, so the 8-bit sample is the
+    // 16-bit one brought to 8 bits, give or take the second rounding.
+    for (n, w) in narrow.as_samples().iter().zip(wide.as_samples()) {
+        assert!(i32::from(*n).abs_diff((i32::from(*w) * 255 + 32767) / 65535) <= 1);
+    }
+}
