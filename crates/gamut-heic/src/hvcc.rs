@@ -178,17 +178,21 @@ impl HevcConfig {
         })
     }
 
-    /// The luma bit depth (`bit_depth_luma_minus8 + 8`).
+    /// The luma bit depth (`bit_depth_luma_minus8 + 8`), saturating at 255 for a field set
+    /// past its 3 bits after [`parse`](Self::parse).
     #[must_use]
     pub fn bit_depth_luma(&self) -> u8 {
-        // At most 15: `parse` keeps the field's 3 bits, here and in `bit_depth_chroma`.
-        self.bit_depth_luma_minus8 + 8
+        // At most 15 for a parsed config, which keeps the field's 3 bits; the field is `pub`, so
+        // a caller can set it past 247, and saturating keeps that from overflowing `u8`. The same
+        // holds in `bit_depth_chroma`.
+        self.bit_depth_luma_minus8.saturating_add(8)
     }
 
-    /// The chroma bit depth (`bit_depth_chroma_minus8 + 8`).
+    /// The chroma bit depth (`bit_depth_chroma_minus8 + 8`), saturating at 255 for a field set
+    /// past its 3 bits after [`parse`](Self::parse).
     #[must_use]
     pub fn bit_depth_chroma(&self) -> u8 {
-        self.bit_depth_chroma_minus8 + 8
+        self.bit_depth_chroma_minus8.saturating_add(8)
     }
 
     /// The chroma sampling `chroma_format_idc` declares (`references/heif` §1): 0 is monochrome
@@ -470,5 +474,18 @@ mod tests {
                 chroma
             );
         }
+    }
+
+    #[test]
+    fn bit_depths_saturate_a_caller_set_field_instead_of_overflowing() {
+        // `parse` keeps 3 bits, but the fields are `pub`: 248 + 8 overflowed `u8`, a debug-build
+        // panic, before the additions saturated.
+        let mut raw = vec![0u8; 23];
+        raw[0] = 1;
+        let mut config = HevcConfig::parse(&raw).unwrap();
+        config.bit_depth_luma_minus8 = 248;
+        config.bit_depth_chroma_minus8 = u8::MAX;
+        assert_eq!(config.bit_depth_luma(), u8::MAX);
+        assert_eq!(config.bit_depth_chroma(), u8::MAX);
     }
 }
