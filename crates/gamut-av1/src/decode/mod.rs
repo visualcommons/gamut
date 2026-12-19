@@ -457,6 +457,9 @@ fn reject_unreconstructed_tools(seq: &SequenceHeader, frame: &FrameHeader) -> Re
     let refusal = if seq.use_128x128_superblock {
         Some("AV1 decode: 128x128 superblocks are not implemented")
     } else if seq.enable_filter_intra {
+        // Refused for the sequence, not where a block uses it as palette is: with the flag set
+        // every eligible DC_PRED block codes a `use_filter_intra` symbol (§5.11.24), and reading
+        // past it needs the filter-intra CDF tables, which land with the predictor (#1295).
         Some("AV1 decode: filter intra (enable_filter_intra) is not implemented")
     } else if frame.use_superres {
         Some("AV1 decode: superres is not implemented")
