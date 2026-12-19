@@ -81,11 +81,19 @@ impl LeicaMakerNote {
         let (ifd, mut unreadable) = decode_lenient(&mut reader, &raw)?;
         let mut subdirectories = [None, None, None, None];
         if dialect == D::Leica4 {
+            // A `Leica4` subdirectory sits inside its entry's `UNDEFINED` value, which the note's
+            // own decode has already copied and charged: parsing those bytes again as a directory
+            // is the shared storage TIFF 6.0 §7 says a file *should* avoid, here by design. So the
+            // subdirectories are read through a reader of their own over the same source, whose
+            // copy budget — the note's length again — they share, so a repeated subdirectory tag
+            // cannot multiply it (gamut-ifd #1316).
+            let (order, variant) = (reader.order(), reader.variant());
+            let mut sub_reader = IfdReader::with_layout(reader.source_mut(), order, variant);
             for entry in &raw.entries {
                 let Some(slot) = SUBDIRECTORIES.iter().position(|&tag| tag == entry.tag) else {
                     continue;
                 };
-                match read_subdirectory(&mut reader, entry)? {
+                match read_subdirectory(&mut sub_reader, entry)? {
                     Some((sub, inner)) => {
                         subdirectories[slot] = Some(sub);
                         unreadable.extend(inner);
