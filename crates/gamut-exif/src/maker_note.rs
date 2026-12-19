@@ -2,6 +2,7 @@
 
 pub mod apple;
 pub mod canon;
+pub mod casio;
 pub mod fujifilm;
 pub mod leica;
 pub mod nikon;
@@ -62,6 +63,9 @@ const ONE_ENTRY_IFD: usize = 14;
 /// - **Sigma** — [`SigmaMakerNote`](sigma::SigmaMakerNote), through [`MakerNote::sigma`]
 ///   (issue #986), for the [`Sigma`](MakerNoteDialect::Sigma) dialect, Foveon's signature
 ///   included.
+/// - **Casio** — [`CasioMakerNote`](casio::CasioMakerNote), through [`MakerNote::casio`]
+///   (issue #987), for both Casio dialects, [`Casio1`](MakerNoteDialect::Casio1) and
+///   [`Casio2`](MakerNoteDialect::Casio2).
 ///
 /// Every other vendor's tags stay undecoded; their views are the remainder of issue #418 and can
 /// be added without breaking this API (every MakerNote enum and the layout struct are
@@ -336,6 +340,33 @@ impl MakerNote {
             at: note_at,
         };
         sigma::SigmaMakerNote::read(placed, note_at, layout)
+    }
+
+    /// The block decoded as a Casio note of either dialect, given `outer` and `note_at` as for
+    /// [`canon`](Self::canon). Both dialects' value offsets count from the TIFF header; a
+    /// [`Casio2`](MakerNoteDialect::Casio2) note is big-endian whatever `outer` says.
+    ///
+    /// Reads only these bytes, so a value whose offset points outside the note is unreadable here
+    /// and named by [`CasioMakerNote::unreadable_tags`](casio::CasioMakerNote::unreadable_tags);
+    /// [`CasioMakerNote::read`](casio::CasioMakerNote::read) reads through the whole stream
+    /// instead.
+    ///
+    /// `Ok(None)` when the block has neither a [`MakerNoteDialect::Casio1`] layout nor a
+    /// [`Casio2`](MakerNoteDialect::Casio2) one.
+    ///
+    /// # Errors
+    ///
+    /// [`ExifError::Core`](crate::ExifError::Core) when the note's IFD itself — its entry count,
+    /// entries and next-IFD pointer — does not fit in the note.
+    pub fn casio(&self, outer: ByteOrder, note_at: u64) -> Result<Option<casio::CasioMakerNote>> {
+        let Some(layout) = self.layout(outer) else {
+            return Ok(None);
+        };
+        let placed = Placed {
+            bytes: &self.bytes,
+            at: note_at,
+        };
+        casio::CasioMakerNote::read(placed, note_at, layout)
     }
 }
 

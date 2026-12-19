@@ -42,7 +42,7 @@ is checked against exiv2 tag by tag in `crates/gamut-exif/tests/oracle_casio.rs`
 
 ### Type 1 (`Casio1Tags`)
 
-All twenty tags of exiv2's `Casio` table:
+All nineteen tags of exiv2's `Casio` table:
 
 | Tag | exiv2 key (`Exif.Casio.` +) | exiv2 type (`casiomn_int.cpp`) | Accessor |
 | --- | --- | --- | --- |
