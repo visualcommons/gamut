@@ -1646,7 +1646,7 @@ mod tests {
     }
 
     /// A libaom 8-bit 4:2:0 still inside the reconstructed tool set (see
-    /// `tests/decode_profile0.rs`, which checks its planes against dav1d).
+    /// `tests/decode_profile0.rs`, which checks its planes against libaom and dav1d).
     const PROFILE0_STILL: &[u8] = include_bytes!("../../tests/data/av1-decode/q2-16x16.obu");
 
     #[test]

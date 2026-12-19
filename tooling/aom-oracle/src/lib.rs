@@ -7,10 +7,11 @@
 //! equality against the most authoritative implementation — without depending on a system
 //! `aom` install.
 //!
-//! [`encode_still_intra`] is the mirror direction: libaom's reference **encoder** produces a
-//! conformant AV1 still bitstream. gamut has no AV1 decoder yet (it is encoder-first), so this
-//! is the golden oracle awaiting that future decoder — a reference bitstream source to decode
-//! and check against. It is exercised today by this crate's own lossless round-trip self-test.
+//! [`encode_still_intra`] and [`encode_still_with`] are the mirror direction: libaom's reference
+//! **encoder** produces conformant AV1 still bitstreams for gamut's decoder to decode and check
+//! against. `encode_still_with` takes caller-chosen encoder controls (and an explicit tile
+//! layout), which is how `gamut-av1`'s `tests/decode_profile0.rs` builds its committed fixtures;
+//! `encode_still_intra` is exercised by this crate's own lossless round-trip self-test.
 //!
 //! The C library is built from the `third_party/aom` git submodule by `build.rs`; see that
 //! file for the build wiring. All `unsafe` FFI is confined here behind two safe entry points.
@@ -152,8 +153,8 @@ unsafe fn copy_plane(base: *const u8, byte_stride: c_int, w: usize, h: usize, bp
 /// libaom's constant-quality level (`0..=63`), coarser for higher `qindex`, matching gamut's
 /// `base_q_idx` sense.
 ///
-/// This is the reference-encoder half of the oracle, provided for the future gamut AV1 decoder;
-/// it does not attempt to reproduce gamut's exact bitstream choices.
+/// This is the reference-encoder half of the oracle; it does not attempt to reproduce gamut's
+/// exact bitstream choices.
 ///
 /// # Errors
 ///
@@ -189,7 +190,7 @@ pub fn encode_still_intra(
     };
     // SAFETY: every libaom resource acquired below (image, encoder context) is freed before
     // each return path.
-    unsafe { encode_inner(width, height, [y, u, v], Layout::Yuv444, rate, &[]) }
+    unsafe { encode_inner(width, height, [y, u, v], Layout::Yuv444, rate, &[], None) }
 }
 
 /// A libaom encoder control ID (`aome_enc_control_id`, e.g. [`ctrl::AV1E_SET_ENABLE_CDEF`]).
@@ -199,25 +200,39 @@ pub type ControlId = sys::aome_enc_control_id;
 /// takes one `int`.
 pub mod ctrl {
     pub use crate::sys::{
-        AOME_SET_CPUUSED, AV1E_SET_DELTAQ_MODE, AV1E_SET_ENABLE_CDEF, AV1E_SET_ENABLE_FILTER_INTRA,
-        AV1E_SET_ENABLE_INTRA_EDGE_FILTER, AV1E_SET_ENABLE_INTRABC, AV1E_SET_ENABLE_PALETTE,
-        AV1E_SET_ENABLE_RESTORATION, AV1E_SET_ENABLE_SUPERRES, AV1E_SET_ENABLE_TX64,
-        AV1E_SET_LOOPFILTER_CONTROL, AV1E_SET_REDUCED_TX_TYPE_SET, AV1E_SET_SUPERBLOCK_SIZE,
-        AV1E_SET_TILE_COLUMNS,
+        AOM_CONTENT_SCREEN, AOME_SET_CPUUSED, AV1E_SET_CDF_UPDATE_MODE, AV1E_SET_DELTAQ_MODE,
+        AV1E_SET_ENABLE_CDEF, AV1E_SET_ENABLE_FILTER_INTRA, AV1E_SET_ENABLE_INTRA_EDGE_FILTER,
+        AV1E_SET_ENABLE_INTRABC, AV1E_SET_ENABLE_PALETTE, AV1E_SET_ENABLE_RESTORATION,
+        AV1E_SET_ENABLE_SUPERRES, AV1E_SET_ENABLE_TX64, AV1E_SET_LOOPFILTER_CONTROL,
+        AV1E_SET_REDUCED_TX_TYPE_SET, AV1E_SET_SUPERBLOCK_SIZE, AV1E_SET_TILE_COLUMNS,
+        AV1E_SET_TILE_ROWS, AV1E_SET_TUNE_CONTENT,
     };
+}
+
+/// An explicit (non-uniform) tile layout: each tile column's width and each tile row's height in
+/// superblocks, which libaom codes with `uniform_tile_spacing_flag = 0` (`aom_codec_enc_cfg_t`'s
+/// `tile_widths` / `tile_heights`; libaom cycles a list shorter than the frame).
+#[derive(Clone, Copy, Debug)]
+pub struct ExplicitTiles<'a> {
+    /// Tile-column widths in superblocks (`1..=64` entries).
+    pub widths: &'a [i32],
+    /// Tile-row heights in superblocks (`1..=64` entries).
+    pub heights: &'a [i32],
 }
 
 /// Reference-encodes an 8-bit still in chroma layout `layout` with libaom's all-intra encoder at
 /// constant-quality level `cq_level` (`0..=63`), applying each `(control, value)` of `controls`
-/// after libaom's defaults, and returns the AV1 temporal unit.
+/// after libaom's defaults, and returns the AV1 temporal unit. `tiles`, when given, replaces the
+/// uniform tile layout (`AV1E_SET_TILE_COLUMNS` / `AV1E_SET_TILE_ROWS`) with explicit sizes.
 ///
 /// `y` is `width * height` bytes; `u` and `v` are each the layout's chroma plane size
 /// ([`Layout::chroma_dimensions`]).
 ///
 /// # Errors
 ///
-/// Returns a message if the plane lengths do not match those dimensions, or if libaom fails to
-/// configure, initialize, or encode.
+/// Returns a message if the plane lengths do not match those dimensions, if an explicit tile
+/// list is empty or longer than libaom's 64 entries, or if libaom fails to configure,
+/// initialize, or encode.
 pub fn encode_still_with(
     width: u32,
     height: u32,
@@ -225,6 +240,7 @@ pub fn encode_still_with(
     [y, u, v]: [&[u8]; 3],
     cq_level: u8,
     controls: &[(ControlId, i32)],
+    tiles: Option<ExplicitTiles<'_>>,
 ) -> Result<Vec<u8>, String> {
     if width == 0 || height == 0 {
         return Err("width and height must be non-zero".to_string());
@@ -243,7 +259,7 @@ pub fn encode_still_with(
     let rate = Rate::CqLevel(i32::from(cq_level.min(63)));
     // SAFETY: every libaom resource acquired below (image, encoder context) is freed before
     // each return path.
-    unsafe { encode_inner(width, height, [y, u, v], layout, rate, controls) }
+    unsafe { encode_inner(width, height, [y, u, v], layout, rate, controls, tiles) }
 }
 
 /// The chroma layout an 8-bit encode takes its planes in, which fixes its `seq_profile`.
@@ -282,6 +298,7 @@ unsafe fn encode_inner(
     layout: Layout,
     rate: Rate,
     controls: &[(ControlId, i32)],
+    tiles: Option<ExplicitTiles<'_>>,
 ) -> Result<Vec<u8>, String> {
     // SAFETY (whole body): FFI into libaom; the image and context are freed before every return.
     unsafe {
@@ -303,6 +320,21 @@ unsafe fn encode_inner(
         cfg.g_input_bit_depth = 8;
         cfg.g_threads = 1;
         cfg.rc_end_usage = sys::AOM_Q;
+        if let Some(t) = tiles {
+            let (widths, heights) = (&mut cfg.tile_widths, &mut cfg.tile_heights);
+            for (list, slot) in [(t.widths, &mut widths[..]), (t.heights, &mut heights[..])] {
+                if list.is_empty() || list.len() > slot.len() {
+                    return Err(format!(
+                        "an explicit tile list takes 1..={} entries (got {})",
+                        slot.len(),
+                        list.len()
+                    ));
+                }
+                slot[..list.len()].copy_from_slice(list);
+            }
+            cfg.tile_width_count = t.widths.len() as c_int;
+            cfg.tile_height_count = t.heights.len() as c_int;
+        }
 
         let mut ctx: sys::aom_codec_ctx_t = std::mem::zeroed();
         let r = sys::aomshim_enc_init(&mut ctx, iface, &cfg);

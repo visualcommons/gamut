@@ -130,7 +130,9 @@ encoder-only crate unchanged.
 It is checked against **libaom**, the AV1 reference codec, in the direction that matters for a
 decoder: libaom *encodes* the stills and its own decoder says what they mean, so the suite
 exercises tools this crate's encoder never emits. Reconstructed planes are compared sample for
-sample against **dav1d** on libaom-encoded 4:2:0 stills (`tests/decode_profile0.rs`).
+sample against libaom's decoder and, as an independent corroboration, **dav1d** on libaom-encoded
+4:2:0 and 4:4:4 stills (`tests/decode_profile0.rs`), including per-superblock `delta_q`,
+non-adapting CDFs, tile rows and explicit tile spacing.
 
 ## Roadmap
 
