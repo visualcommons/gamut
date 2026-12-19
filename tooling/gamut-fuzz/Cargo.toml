@@ -49,6 +49,8 @@ gamut-tiff = { path = "../../crates/gamut-tiff" }
 gamut-dng = { path = "../../crates/gamut-dng" }
 gamut-isobmff = { path = "../../crates/gamut-isobmff" }
 gamut-heic = { path = "../../crates/gamut-heic" }
+# The `Decoder` seam `heic_hvcc` drives `gamut_heic::AbiHevcDecoder` through (#1270).
+gamut-codec-abi = { path = "../../crates/gamut-codec-abi", features = ["std"] }
 # The decoder and metadata-parser robustness targets (#311). gamut-jxl is taken decode-only, as
 # gamut-dng already takes it: its `encode` feature statically builds libjxl with cmake, which no
 # target here drives and which would put a C++ toolchain on the path of every fuzz build.

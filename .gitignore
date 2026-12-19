@@ -67,6 +67,9 @@ tooling/gamut-fuzz/corpus/**
 !tooling/gamut-fuzz/corpus/heic_container/heic-single-item.heic
 !tooling/gamut-fuzz/corpus/heic_container/trailer.heic
 !tooling/gamut-fuzz/corpus/heic_hvcc/main-still-vps-sps-pps.bin
+!tooling/gamut-fuzz/corpus/heic_hvcc/sps-420-64x48-window.bin
+!tooling/gamut-fuzz/corpus/heic_hvcc/sps-inband-400-40x24.bin
+!tooling/gamut-fuzz/corpus/heic_hvcc/sps-past-limits-2048x2048.bin
 !tooling/gamut-fuzz/corpus/heic_hvcc/truncated-payload-nal.bin
 !tooling/gamut-fuzz/corpus/heif_decode_limits/coded-420-limits-8.heic
 !tooling/gamut-fuzz/corpus/icc_parse/xyb-srgb.icc
