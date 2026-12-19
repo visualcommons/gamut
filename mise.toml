@@ -294,6 +294,23 @@ run = "cargo test --locked --manifest-path tooling/c2pa-oracle/Cargo.toml"
 description = "Compile the C2PA differential oracle (no signing, no corpus)"
 run = "cargo check --locked --manifest-path tooling/c2pa-oracle/Cargo.toml --all-targets"
 
+# The shared rate-distortion toolkit (issue #1215). It is workspace-excluded and only a path
+# dev-dependency of gamut-av1 and gamut-jpeg, so `clippy --workspace` compiles it without linting
+# it (Clippy lints workspace members only) and `test --workspace` never runs its own tests -- among
+# them `tests/experiment_29_records.rs`, the drift guard that recomputes every recorded experiment
+# #29 BD-rate table from its recorded measurements. Unlike the tiers above, its tests are cheap
+# enough for the per-PR lane: pure Rust (the crate and `ssimulacra2`), no corpus, no submodule, no
+# C toolchain, and no encode -- the guard reads CSVs already committed under `experiments/29/raw/`.
+# So this one task runs both halves, Clippy under `-D warnings` (#615) and then the tests, and
+# ci.yml's `lint` job calls it beside `check-dng-real`. No `--locked`: like
+# `tooling/gamut-dng-real-conformance` it commits no lockfile (`tooling/*/Cargo.lock` is ignored).
+[tasks.check-rd-harness]
+description = "Lint the shared RD toolkit with Clippy and run its tests, including the experiment #29 BD-rate drift guard"
+run = """
+cargo clippy --manifest-path tooling/rd-harness/Cargo.toml --all-targets -- -D warnings
+cargo test --manifest-path tooling/rd-harness/Cargo.toml
+"""
+
 # The interactive ICC sandbox (issue #247), the flagship gamut-icc/gamut-cmm example: an egui/eframe
 # app under `examples/icc-sandbox`, workspace-excluded so egui stays out of `test --workspace` and
 # the coverage gate. Like `tooling/c2pa-oracle` it commits its own lockfile (no root-lockfile entry
