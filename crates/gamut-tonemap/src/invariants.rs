@@ -22,7 +22,7 @@
 //! This module is the test oracle, not the system under test, so `.cargo/mutants.toml` excludes
 //! `crates/*/src/invariants.rs` from mutation.
 
-use crate::{CurveToneMapper, ToneCurve, ToneMapper};
+use crate::{Bt2390, CurveToneMapper, ToneCurve, ToneMapper};
 
 /// The largest magnitude a normalised input can take.
 ///
@@ -404,6 +404,50 @@ pub fn source_peak_grey_maps_to_target_peak<C: ToneCurve>(
             LAW,
             format!("map_rgb([{peak:e}; 3]) == {out:?}, want {target:e}"),
         ));
+    }
+    Ok(())
+}
+
+// ---- the BT.2390 EETF ------------------------------------------------------------------------
+//
+// `Bt2390` is held to the curve laws above like every built-in (non-negative and never NaN
+// everywhere, monotonic wherever `Bt2390::is_monotonic` says so). What it adds is where its ends
+// go, which the Report fixes rather than a normalization.
+
+/// Law: an unlifted EETF maps the source white onto the target white — onto itself when the
+/// target is the brighter, since there is then no knee — and every input above the source white
+/// onto exactly the same value.
+///
+/// "Unlifted" is a target black equal to the source black, so `b = minLum = 0`; the caller checks
+/// only such curves, because a lift raises the white end by `b·(1 − maxLum)⁴` by design. At
+/// `E1 = 1` the spline ends at `maxLum`, so the output is `EOTF(EOTF⁻¹(min(Lmax, LW)))`: the PQ
+/// round trip in `f64` and one narrowing to `f32`, held here to four `f32` ULPs. Above the source
+/// white `E1` is clamped to the same `1`, so those outputs must agree bit for bit.
+///
+/// # Errors
+///
+/// Returns the source white's output if it misses the target, or the first input above the
+/// source white whose output differs from it.
+pub fn eetf_source_white_maps_to_target_white(curve: &Bt2390, xs: &[f32]) -> Result<(), Violation> {
+    const LAW: &str = "eetf_source_white_maps_to_target_white";
+
+    let white = curve.source_white();
+    let target = curve.target_white().min(white);
+    let y = curve.map(white);
+    if (y - target).abs() > target * 4.0 * f32::EPSILON {
+        return Err(Violation::new(
+            LAW,
+            format!("map({white:e}) == {y:e}, want {target:e}"),
+        ));
+    }
+    for &x in xs.iter().filter(|&&x| x > white) {
+        let above = curve.map(x);
+        if above.to_bits() != y.to_bits() {
+            return Err(Violation::new(
+                LAW,
+                format!("map({x:e}) == {above:e} above the source white, map({white:e}) == {y:e}"),
+            ));
+        }
     }
     Ok(())
 }

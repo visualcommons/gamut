@@ -22,6 +22,8 @@ test-support = []
 
 [dependencies]
 gamut-core.workspace = true
+# ST 2084 PQ transfer functions the BT.2390 EETF round-trips through (`Bt2390`).
+gamut-color.workspace = true
 
 [dev-dependencies]
 divan.workspace = true
