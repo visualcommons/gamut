@@ -23,6 +23,7 @@ mod common;
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
+use std::sync::Arc;
 
 use gamut_core::ErrorKind;
 use gamut_dng::{
@@ -387,28 +388,27 @@ fn sub_images_naming_one_strip_share_the_decode_limits() {
     assert!(peak < 24 << 20, "held {peak} bytes at once");
 }
 
-/// Sub-images carried as their chunks copy at most the file's length between them: sixteen
-/// previews naming one strip, none admitted by the limits, copied it sixteen times before.
+/// Sub-images carried as their chunks share the bytes they name: sixteen previews naming one
+/// strip, none admitted by the limits, are all carried over one buffer holding the strip once,
+/// where each copied it out on its own before.
 #[test]
-fn undecoded_sub_images_copy_their_chunks_at_most_the_input_once() {
+fn undecoded_sub_images_naming_one_strip_share_its_bytes_once() {
     let dng = previews_naming_one_strip();
     let decoder = DngDecoder::new().with_limits(DecodeLimits::new().with_max_width(512));
     let decoded = decoder.decode(&dng).expect("decode");
-    let copied: usize = decoded
+    let buffers: Vec<_> = decoded
         .sub_images
         .iter()
-        .map(|sub| match &sub.data {
-            SubImageData::Undecoded { chunks, .. } => chunks.iter().map(Vec::len).sum(),
-            _ => 0,
+        .filter_map(|sub| match &sub.data {
+            SubImageData::Undecoded { chunks, .. } => Some(chunks.bytes()),
+            _ => None,
         })
-        .sum();
-    assert!(!decoded.sub_images.is_empty());
-    assert!(decoded.sub_images.len() < PREVIEWS);
-    assert!(
-        copied <= dng.len(),
-        "copied {copied} of a {}-byte file",
-        dng.len()
-    );
+        .collect();
+    assert_eq!(buffers.len(), PREVIEWS);
+    assert!(buffers.iter().all(|b| Arc::ptr_eq(b, buffers[0])));
+    // The strip, after the raw's four samples, runs to the end of the file.
+    assert_eq!(buffers[0][..], dng[dng.len() - buffers[0].len()..]);
+    assert!(buffers[0].len() < dng.len());
 }
 
 /// The lossy `NewRawImageDigest` hashes each chunk where it lies: 512 strips each naming the whole

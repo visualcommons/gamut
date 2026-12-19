@@ -9,6 +9,10 @@
 //! decode contract). Semantic-mask IFDs additionally carry their [`SemanticMaskInfo`]
 //! (`SemanticName`/`SemanticInstanceID`/`MaskSubArea`).
 
+use std::fmt;
+use std::ops::Range;
+use std::sync::Arc;
+
 use gamut_core::Dimensions;
 
 /// The role of a non-raw sub-image, from its IFD's `NewSubFileType` (DNG 1.7.1 pp. 22-23).
@@ -94,8 +98,99 @@ pub enum SubImageData {
         /// The IFD's `Compression` code.
         compression: u16,
         /// The compressed chunk bytes, in offset-array order.
-        chunks: Vec<Vec<u8>>,
+        chunks: SubImageChunks,
     },
+}
+
+/// The verbatim chunks of an undecoded sub-image: ranges into one buffer that every undecoded
+/// sub-image of a decode **shares**.
+///
+/// The buffer holds each byte of the file that some undecoded chunk names exactly once, however
+/// many chunks name it: TIFF 6.0 (p. 19, `StripOffsets`/`StripByteCounts`) is silent on extents
+/// sharing bytes, and a DNG's previews may legitimately name the same strip, so the chunks are
+/// carried as ranges rather than copied one per offset naming them (#1273). Cloning is cheap: it
+/// shares the buffer.
+///
+/// Equality compares the chunks' bytes, not the buffer they lie in.
+#[derive(Clone)]
+pub struct SubImageChunks {
+    /// The shared buffer.
+    bytes: Arc<[u8]>,
+    /// One range of [`bytes`](Self::bytes) per chunk, in offset-array order. Each lies inside it.
+    ranges: Vec<Range<usize>>,
+}
+
+impl SubImageChunks {
+    /// Chunks at `ranges` of a shared `bytes`. The decoder's one constructor: it builds every
+    /// range inside `bytes`.
+    pub(crate) fn shared(bytes: Arc<[u8]>, ranges: Vec<Range<usize>>) -> Self {
+        Self { bytes, ranges }
+    }
+
+    /// The number of chunks.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.ranges.len()
+    }
+
+    /// Whether there are no chunks.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.ranges.is_empty()
+    }
+
+    /// Chunk `index`, or `None` past the last.
+    #[must_use]
+    pub fn get(&self, index: usize) -> Option<&[u8]> {
+        self.bytes.get(self.ranges.get(index)?.clone())
+    }
+
+    /// The chunks, in offset-array order.
+    pub fn iter(&self) -> impl ExactSizeIterator<Item = &[u8]> + '_ {
+        self.ranges
+            .iter()
+            .map(|range| self.bytes.get(range.clone()).unwrap_or_default())
+    }
+
+    /// The buffer the chunks lie in, shared with every other undecoded sub-image of the same
+    /// decode.
+    #[must_use]
+    pub fn bytes(&self) -> &Arc<[u8]> {
+        &self.bytes
+    }
+
+    /// Each chunk's range of [`bytes`](Self::bytes), in offset-array order.
+    #[must_use]
+    pub fn ranges(&self) -> &[Range<usize>] {
+        &self.ranges
+    }
+}
+
+impl From<Vec<Vec<u8>>> for SubImageChunks {
+    /// Chunks of their own buffer: `chunks` laid end to end.
+    fn from(chunks: Vec<Vec<u8>>) -> Self {
+        let mut ranges = Vec::with_capacity(chunks.len());
+        let mut start = 0;
+        for chunk in &chunks {
+            ranges.push(start..start + chunk.len());
+            start += chunk.len();
+        }
+        Self::shared(chunks.concat().into(), ranges)
+    }
+}
+
+impl PartialEq for SubImageChunks {
+    fn eq(&self, other: &Self) -> bool {
+        self.iter().eq(other.iter())
+    }
+}
+
+impl Eq for SubImageChunks {}
+
+impl fmt::Debug for SubImageChunks {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_list().entries(self.iter()).finish()
+    }
 }
 
 /// `MaskSubArea` (52536): how a cropped semantic mask places into the full mask area (which
@@ -201,5 +296,30 @@ mod tests {
             assert_eq!(SubImageKind::from_code(code), kind, "{code:#x}");
             assert_eq!(kind.code(), code, "{kind:?}");
         }
+    }
+
+    /// Chunks built from owned vectors lie end to end in their own buffer and read back as given,
+    /// through every accessor.
+    #[test]
+    fn chunks_from_vectors_read_back_as_given() {
+        let chunks = SubImageChunks::from(vec![vec![1, 2, 3], vec![], vec![4, 5]]);
+        assert_eq!(chunks.len(), 3);
+        assert!(!chunks.is_empty());
+        assert_eq!(chunks.ranges(), [0..3, 3..3, 3..5]);
+        assert_eq!(chunks.bytes()[..], [1, 2, 3, 4, 5]);
+        assert_eq!(chunks.get(0), Some(&[1, 2, 3][..]));
+        assert_eq!(chunks.get(2), Some(&[4, 5][..]));
+        assert_eq!(chunks.get(3), None);
+        assert_eq!(format!("{chunks:?}"), "[[1, 2, 3], [], [4, 5]]");
+        assert!(SubImageChunks::from(Vec::new()).is_empty());
+    }
+
+    /// Equality is the chunks' bytes, not their buffer: the same chunks over a different buffer
+    /// are equal, and a different split of the same bytes is not.
+    #[test]
+    fn chunks_equal_by_their_bytes() {
+        let shared = SubImageChunks::shared(Arc::from(&[9, 1, 2, 3][..]), vec![1..3, 3..4]);
+        assert_eq!(shared, SubImageChunks::from(vec![vec![1, 2], vec![3]]));
+        assert_ne!(shared, SubImageChunks::from(vec![vec![1], vec![2, 3]]));
     }
 }

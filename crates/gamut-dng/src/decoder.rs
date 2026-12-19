@@ -32,7 +32,7 @@ use gamut_ifd::{
 use self::image_data::{chunk_grid, compression_code, decode_image_data, grid_chunks};
 pub(crate) use self::profile_tags::f64_vec;
 use self::profile_tags::{bytes_value, decode_profile, ratio, read_version, unsigned_f64s};
-use self::sub_image::{SubImagePool, decode_depth_info, decode_sub_image};
+use self::sub_image::{SubImagePool, decode_depth_info, decode_sub_image, share_undecoded};
 use self::walk::{select_raw_ifd, walk_ifds};
 use crate::color_profile::{ColorProfileInfo, NoiseProfile, TagSource};
 use crate::gain_map::ProfileGainTableMap;
@@ -135,6 +135,18 @@ impl<'a> TrackedIfd<'a> {
     /// `MaskSubArea`, which the spec says to ignore) still surfaces in the extras.
     fn untouch(&self, tag: u16) {
         self.seen.borrow_mut().retain(|&t| t != tag);
+    }
+
+    /// A mark of what is consumed so far, for [`unconsume_since`](Self::unconsume_since).
+    fn consumed(&self) -> usize {
+        self.seen.borrow().len()
+    }
+
+    /// Un-marks every tag consumed since `mark` was taken, so a reader that read an IFD and then
+    /// left it leaves those fields to whichever channel surfaces the IFD instead. `touch` only
+    /// appends, so the tags consumed since are exactly those past `mark`.
+    fn unconsume_since(&self, mark: usize) {
+        self.seen.borrow_mut().truncate(mark);
     }
 
     fn get(&self, tag: u16) -> Option<&Value> {
@@ -373,7 +385,10 @@ impl DngDecoder {
     /// is decoded. The sub-images (previews, masks, depth maps) share **one** set of them between
     /// them, apart from the raw image's: their pixel counts and decoded bytes together are held to
     /// the pixel cap and the byte budget, in walk order, so a file cannot multiply the limits by
-    /// repeating a sub-image.
+    /// repeating a sub-image. That is a trade: a conformant raw of about 150 MP with two
+    /// decodable full-size sub-images (an uncompressed preview and a transparency mask, say) sums
+    /// to about 300 MP, past the default cap of 2²⁸ pixels, so the second is carried as its
+    /// chunks where it used to decode. Raise the pixel cap to decode both.
     ///
     /// The budget counts the **decoded** samples: `width × height × SamplesPerPixel` `u16`s, two
     /// bytes each, whatever `BitsPerSample` the file packs them at — that is the buffer
@@ -571,7 +586,7 @@ impl DngDecoder {
         // Sub-images last, so an IFD-0 preview's extras reflect every root-level consumer above.
         let mut sub_images = Vec::new();
         let mut sub_indices = Vec::new();
-        let mut pool = SubImagePool::new(self.limits, data.len());
+        let mut pool = SubImagePool::new(self.limits);
         for (i, t) in tracked.iter().enumerate() {
             if i == raw_index {
                 continue;
@@ -581,6 +596,7 @@ impl DngDecoder {
                 sub_indices.push(i);
             }
         }
+        share_undecoded(&mut sub_images, data);
         // Extras are computed only after every consumer has run. IFD 0's unmodelled tags go to
         // `ifd0_extra` alone (even when IFD 0 doubles as the raw IFD or a preview sub-image).
         for (sub, &i) in sub_images.iter_mut().zip(&sub_indices) {

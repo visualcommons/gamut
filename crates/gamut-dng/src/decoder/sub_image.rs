@@ -1,6 +1,9 @@
 //! Sub-image decoding: every non-raw image IFD — preview, transparency or semantic mask, depth
 //! map, enhanced image — as a [`SubImage`], plus IFD 0's depth-map description tags.
 
+use std::ops::Range;
+use std::sync::Arc;
+
 use gamut_core::{DecodeLimits, Dimensions};
 use gamut_ifd::{ByteOrder, Value, extent_slices};
 
@@ -8,7 +11,7 @@ use super::TrackedIfd;
 use super::image_data::{compression_code, decode_image_data};
 use super::profile_tags::ascii_value;
 use crate::subimage::{
-    DepthInfo, MaskSubArea, SemanticMaskInfo, SubImage, SubImageData, SubImageKind,
+    DepthInfo, MaskSubArea, SemanticMaskInfo, SubImage, SubImageChunks, SubImageData, SubImageKind,
 };
 use crate::tags;
 
@@ -18,29 +21,23 @@ fn rational_pair(value: Option<&Value>) -> Option<(u32, u32)> {
 }
 
 /// What every sub-image of one decode draws on: the caller's limits, spent as **one** pool across
-/// all of them, and the bytes undecoded chunks may still copy out of the file.
+/// all of them.
 ///
 /// Holding each sub-image to the limits separately bounded none of their sum. A sub-image IFD is a
 /// few dozen bytes, and every one of them may name the same Deflate strip, so a file of `n` such
-/// IFDs decoded `n` full-limit rasters (#1273). Undecoded chunks had the same shape at the input's
-/// scale: distinct offsets may name overlapping bytes, so `n` chunks each naming the whole file
-/// copied it `n` times. Both are now pools spent as the sub-images are read, in walk order.
+/// IFDs decoded `n` full-limit rasters (#1273). The pool is spent as the sub-images are read, in
+/// walk order. (Undecoded chunks had the same shape at the input's scale, `n` chunks each naming
+/// the whole file copying it `n` times; [`share_undecoded`] removes that one structurally.)
 pub(super) struct SubImagePool {
     /// What is left of the caller's limits: the pixel cap and the byte budget shrink by each
     /// sub-image decoded; the per-side caps stay as given.
     limits: DecodeLimits,
-    /// The chunk bytes undecoded sub-images may still copy: the input's length, which chunks that
-    /// do not overlap never exceed together.
-    copy_bytes: usize,
 }
 
 impl SubImagePool {
-    /// A pool of `limits` for the decoded sub-images and `input_len` bytes for the undecoded ones.
-    pub(super) fn new(limits: DecodeLimits, input_len: usize) -> Self {
-        Self {
-            limits,
-            copy_bytes: input_len,
-        }
+    /// A pool of `limits` for the decoded sub-images.
+    pub(super) fn new(limits: DecodeLimits) -> Self {
+        Self { limits }
     }
 
     /// Spends a decoded `pixels`-pixel raster of `bytes` decoded bytes. `decode_image_data` held
@@ -60,9 +57,28 @@ impl SubImagePool {
 /// decode scope (baseline-DCT JPEG previews, lossy JPEG, float JXL) falls back to carrying the
 /// compressed chunks verbatim rather than failing the whole decode. So does a sub-image (or a
 /// tile of one) past what is left of the caller's limits in `pool`: its verbatim chunks are bytes
-/// the file already holds. A sub-image whose chunks would take the copies past the input's length
-/// is `None`, as malformed chunks are, so its fields reach the verbatim channels instead.
+/// the file already holds. Undecoded chunks come back as ranges of the input; [`share_undecoded`]
+/// gives them their buffer once every sub-image is read.
+///
+/// An IFD that is `None` reads as if this had not run: every tag it consumed is consumed again
+/// only by whatever channel the IFD reaches instead, so its `ImageWidth`, offsets, counts and the
+/// rest surface there verbatim rather than being dropped.
 pub(super) fn decode_sub_image(
+    ifd: &TrackedIfd,
+    data: &[u8],
+    order: ByteOrder,
+    pool: &mut SubImagePool,
+) -> Option<SubImage> {
+    let mark = ifd.consumed();
+    let sub = read_sub_image(ifd, data, order, pool);
+    if sub.is_none() {
+        ifd.unconsume_since(mark);
+    }
+    sub
+}
+
+/// [`decode_sub_image`] before it restores the consumed tags of an IFD it leaves.
+fn read_sub_image(
     ifd: &TrackedIfd,
     data: &[u8],
     order: ByteOrder,
@@ -108,7 +124,7 @@ pub(super) fn decode_sub_image(
         }
         Err(_) => SubImageData::Undecoded {
             compression,
-            chunks: undecoded_chunks(ifd, data, &mut pool.copy_bytes)?,
+            chunks: undecoded_chunks(ifd, data)?,
         },
     };
 
@@ -135,13 +151,9 @@ pub(super) fn decode_sub_image(
 /// (`RowsPerStrip`, `TileWidth`/`TileLength`, `SampleFormat`, interleave factors, …) stay in the
 /// extras — the consumer of undecoded chunks needs them to interpret the data.
 ///
-/// The copies are spent from `copy_bytes` ([`SubImagePool`]), and `None` once these chunks would
-/// take them past it. What that stops carrying: undecoded chunks that, with those of earlier
-/// sub-images, sum past the input's length. Only extents sharing bytes can: TIFF 6.0 (p. 19,
-/// `StripOffsets`/`StripByteCounts`) gives each strip its own offset and length and is silent on
-/// sharing, so a file that shares them is not refused, but such an IFD reaches the verbatim
-/// channels instead, its offsets and counts included, from which the bytes can still be read.
-fn undecoded_chunks(ifd: &TrackedIfd, data: &[u8], copy_bytes: &mut usize) -> Option<Vec<Vec<u8>>> {
+/// Nothing is copied here: the chunks come back as their ranges of `data`, over an empty buffer,
+/// and [`share_undecoded`] copies the bytes they name once for every sub-image of the decode.
+fn undecoded_chunks(ifd: &TrackedIfd, data: &[u8]) -> Option<SubImageChunks> {
     let (offset_tag, count_tag) = if ifd.get(tags::TILE_OFFSETS).is_some() {
         (tags::TILE_OFFSETS, tags::TILE_BYTE_COUNTS)
     } else {
@@ -150,11 +162,68 @@ fn undecoded_chunks(ifd: &TrackedIfd, data: &[u8], copy_bytes: &mut usize) -> Op
     let offsets = ifd.get_u64_vec(offset_tag)?;
     let counts = ifd.get_u64_vec(count_tag)?;
     let chunks = extent_slices(&offsets, &counts, data, env!("CARGO_PKG_NAME")).ok()?;
-    let total = chunks
+    // Each chunk is a subslice of `data`, so its address less `data`'s is its offset: the range
+    // `extent_slices` has just checked, without converting the `u64`s a second time.
+    let ranges = chunks
         .iter()
-        .try_fold(0usize, |sum, chunk| sum.checked_add(chunk.len()))?;
-    *copy_bytes = copy_bytes.checked_sub(total)?;
-    Some(chunks.into_iter().map(<[u8]>::to_vec).collect())
+        .map(|chunk| {
+            let start = chunk.as_ptr().addr() - data.as_ptr().addr();
+            start..start + chunk.len()
+        })
+        .collect();
+    Some(SubImageChunks::shared(Arc::default(), ranges))
+}
+
+/// Gives every undecoded sub-image's chunks, still ranges of `data` ([`undecoded_chunks`]), one
+/// shared buffer: the bytes of `data` that some chunk names, each copied once.
+///
+/// TIFF 6.0 (p. 19, `StripOffsets`/`StripByteCounts`) gives each strip an offset and a length and
+/// is silent on two of them sharing bytes, and a DNG's previews may name the same strip. Copying
+/// each chunk out on its own let `n` chunks naming the whole file copy it `n` times (#1273); the
+/// buffer is at most the input's length however the chunks overlap, so every conformant sub-image
+/// is carried and none is demoted to make room.
+///
+/// The ranges are swept in order of their starts. `covered` is the furthest input byte copied so
+/// far, and the run of input bytes copied up to it, from the start of the range that opened the
+/// run, is the buffer's tail; a later range starts no earlier, so one starting `k` bytes before it
+/// starts `k` bytes before the buffer's end, and one starting at or past it after the buffer's
+/// end. It copies only what lies past `covered`. That is one expression for both cases, with no
+/// comparison choosing between them: overlapping, touching and disjoint ranges differ only in what
+/// `saturating_sub` and `max` return.
+pub(super) fn share_undecoded(sub_images: &mut [SubImage], data: &[u8]) {
+    let mut spans: Vec<(usize, Range<usize>)> = sub_images
+        .iter()
+        .filter_map(|sub| match &sub.data {
+            SubImageData::Undecoded { chunks, .. } => Some(chunks.ranges()),
+            SubImageData::Decoded(_) => None,
+        })
+        .flatten()
+        .cloned()
+        .enumerate()
+        .collect();
+    spans.sort_unstable_by_key(|(_, span)| span.start);
+    let mut bytes = Vec::new();
+    let mut covered = 0usize;
+    let mut starts = vec![0; spans.len()];
+    for (i, span) in spans {
+        starts[i] = bytes.len() - covered.saturating_sub(span.start);
+        let fresh = data.get(span.start.max(covered)..span.end.max(covered));
+        bytes.extend_from_slice(fresh.unwrap_or_default());
+        covered = covered.max(span.end);
+    }
+    let shared: Arc<[u8]> = bytes.into();
+    let mut starts = starts.into_iter();
+    for sub in sub_images {
+        if let SubImageData::Undecoded { chunks, .. } = &mut sub.data {
+            let ranges = chunks
+                .ranges()
+                .iter()
+                .zip(starts.by_ref())
+                .map(|(range, start)| start..start + range.len())
+                .collect();
+            *chunks = SubImageChunks::shared(Arc::clone(&shared), ranges);
+        }
+    }
 }
 
 /// Reads the semantic-mask tags, when any is present. `MaskSubArea` is validated by pairing top
@@ -241,21 +310,12 @@ mod tests {
     /// the same fallback as a scheme outside decode scope, and decodes once the limits admit it.
     #[test]
     fn a_sub_image_past_the_limits_is_carried_undecoded() {
-        let mut ifd = Ifd::new();
-        ifd.set(tags::IMAGE_WIDTH, Value::Short(vec![2]));
-        ifd.set(tags::IMAGE_LENGTH, Value::Short(vec![1]));
-        ifd.set(tags::BITS_PER_SAMPLE, Value::Short(vec![8]));
-        ifd.set(tags::STRIP_OFFSETS, Value::Long(vec![0]));
-        ifd.set(tags::STRIP_BYTE_COUNTS, Value::Long(vec![2]));
         let data = |limits: DecodeLimits| {
-            decode_sub_image(
-                &TrackedIfd::new(&ifd),
-                &[7, 9],
-                ByteOrder::LittleEndian,
-                &mut SubImagePool::new(limits, 2),
-            )
-            .expect("an image IFD")
-            .data
+            let mut pool = SubImagePool::new(limits);
+            decode_shared(&two_pixel_sub_image(), &POOL_DATA, 1, &mut pool)
+                .pop()
+                .expect("an image IFD")
+                .data
         };
         assert_eq!(
             data(DecodeLimits::new().with_max_width(2)),
@@ -265,9 +325,21 @@ mod tests {
             data(DecodeLimits::new().with_max_width(1)),
             SubImageData::Undecoded {
                 compression: 1,
-                chunks: vec![vec![7, 9]],
+                chunks: vec![vec![7, 9]].into(),
             }
         );
+    }
+
+    /// Reads `ifd` over `data` `n` times from one `pool`, as `n` IFDs naming the same chunks, and
+    /// shares the undecoded chunks among them as `decode` does.
+    fn decode_shared(ifd: &Ifd, data: &[u8], n: usize, pool: &mut SubImagePool) -> Vec<SubImage> {
+        let mut subs: Vec<SubImage> = (0..n)
+            .filter_map(|_| {
+                decode_sub_image(&TrackedIfd::new(ifd), data, ByteOrder::LittleEndian, pool)
+            })
+            .collect();
+        share_undecoded(&mut subs, data);
+        subs
     }
 
     /// A 2 × 1 8-bit strip sub-image over the two bytes [`POOL_DATA`] holds.
@@ -285,32 +357,26 @@ mod tests {
     const POOL_DATA: [u8; 2] = [7, 9];
 
     /// Decodes [`two_pixel_sub_image`] twice from one `pool`, as two IFDs naming the same strip.
-    fn decode_twice(pool: &mut SubImagePool) -> [Option<SubImageData>; 2] {
-        let ifd = two_pixel_sub_image();
-        [(), ()].map(|()| {
-            decode_sub_image(
-                &TrackedIfd::new(&ifd),
-                &POOL_DATA,
-                ByteOrder::LittleEndian,
-                pool,
-            )
+    fn decode_twice(pool: &mut SubImagePool) -> Vec<SubImageData> {
+        decode_shared(&two_pixel_sub_image(), &POOL_DATA, 2, pool)
+            .into_iter()
             .map(|sub| sub.data)
-        })
+            .collect()
     }
 
     /// The sub-images of one decode share the pixel cap: limits that admit one two-pixel raster
     /// admit it once, and the second IFD naming the same strip is carried as its chunks.
     #[test]
     fn sub_images_share_the_pixel_cap() {
-        let mut pool = SubImagePool::new(DecodeLimits::new().with_max_pixels(3), 4);
+        let mut pool = SubImagePool::new(DecodeLimits::new().with_max_pixels(3));
         assert_eq!(
             decode_twice(&mut pool),
             [
-                Some(SubImageData::Decoded(vec![7, 9])),
-                Some(SubImageData::Undecoded {
+                SubImageData::Decoded(vec![7, 9]),
+                SubImageData::Undecoded {
                     compression: 1,
-                    chunks: vec![vec![7, 9]],
-                }),
+                    chunks: vec![vec![7, 9]].into(),
+                },
             ]
         );
     }
@@ -318,24 +384,111 @@ mod tests {
     /// The byte-budget twin: four bytes of `u16` samples admit the two-pixel raster once.
     #[test]
     fn sub_images_share_the_byte_budget() {
-        let mut pool = SubImagePool::new(DecodeLimits::new().with_max_image_bytes(7), 4);
-        let [first, second] = decode_twice(&mut pool);
-        assert_eq!(first, Some(SubImageData::Decoded(vec![7, 9])));
-        assert!(matches!(second, Some(SubImageData::Undecoded { .. })));
+        let mut pool = SubImagePool::new(DecodeLimits::new().with_max_image_bytes(7));
+        let subs = decode_twice(&mut pool);
+        assert_eq!(subs[0], SubImageData::Decoded(vec![7, 9]));
+        assert!(matches!(subs[1], SubImageData::Undecoded { .. }));
     }
 
-    /// Undecoded chunks copy at most the input's length between them: two IFDs carrying the same
-    /// two-byte strip over a two-byte file copy it once, and the second reaches no `SubImage`.
+    /// Two undecoded IFDs naming one strip are both carried, over one buffer holding the strip
+    /// once: neither is demoted, and nothing is copied twice.
     #[test]
-    fn undecoded_chunks_copy_at_most_the_input_length() {
-        let refuse = DecodeLimits::new().with_max_width(1);
-        let mut pool = SubImagePool::new(refuse, POOL_DATA.len());
-        let [first, second] = decode_twice(&mut pool);
-        assert!(matches!(first, Some(SubImageData::Undecoded { .. })));
-        assert_eq!(second, None);
-        // With room for both, both are carried.
-        let mut pool = SubImagePool::new(refuse, 2 * POOL_DATA.len());
-        assert!(decode_twice(&mut pool).iter().all(Option::is_some));
+    fn undecoded_sub_images_naming_one_strip_share_its_bytes() {
+        let mut pool = SubImagePool::new(DecodeLimits::new().with_max_width(1));
+        let subs = decode_twice(&mut pool);
+        let [
+            SubImageData::Undecoded { chunks: first, .. },
+            SubImageData::Undecoded { chunks: second, .. },
+        ] = subs.as_slice()
+        else {
+            panic!("two undecoded sub-images: {subs:?}");
+        };
+        assert_eq!(*first, SubImageChunks::from(vec![POOL_DATA.to_vec()]));
+        assert_eq!(first, second);
+        assert!(Arc::ptr_eq(first.bytes(), second.bytes()));
+        assert_eq!(first.bytes()[..], POOL_DATA);
+    }
+
+    /// A sub-image whose chunks are the ranges `ranges` of [`SHARE_DATA`], undecoded.
+    fn undecoded(ranges: Vec<Range<usize>>) -> SubImage {
+        SubImage {
+            kind: SubImageKind::Preview,
+            photometric: 1,
+            dimensions: Dimensions::new(1, 1).expect("1 × 1"),
+            bits_per_sample: 8,
+            samples_per_pixel: 1,
+            data: SubImageData::Undecoded {
+                compression: 7,
+                chunks: SubImageChunks::shared(Arc::default(), ranges),
+            },
+            semantic: None,
+            extra_tags: Vec::new(),
+        }
+    }
+
+    /// The input [`share_undecoded_copies_each_named_byte_once`] shares: byte `i` is `i`.
+    const SHARE_DATA: [u8; 20] = {
+        let mut data = [0; 20];
+        let mut i = 0;
+        while i < data.len() {
+            data[i] = i as u8;
+            i += 1;
+        }
+        data
+    };
+
+    /// Every chunk reads back the input bytes its range names, whether it overlaps, nests in,
+    /// touches or stands apart from the others, in any order and across sub-images, and the
+    /// shared buffer holds the union of the ranges exactly once. A decoded sub-image between them
+    /// is left alone.
+    #[test]
+    fn share_undecoded_copies_each_named_byte_once() {
+        let first = vec![10..12, 2..6];
+        let second = vec![4..8, 12..14, 16..16, 3..5];
+        let mut subs = vec![undecoded(first.clone()), undecoded(second.clone())];
+        let mut decoded = undecoded(Vec::new());
+        decoded.data = SubImageData::Decoded(vec![1]);
+        subs.insert(1, decoded);
+        share_undecoded(&mut subs, &SHARE_DATA);
+        assert_eq!(subs[1].data, SubImageData::Decoded(vec![1]));
+        for (sub, ranges) in [(&subs[0], first), (&subs[2], second)] {
+            let SubImageData::Undecoded { chunks, .. } = &sub.data else {
+                panic!("undecoded: {sub:?}");
+            };
+            let expected: Vec<&[u8]> = ranges.into_iter().map(|r| &SHARE_DATA[r]).collect();
+            assert_eq!(chunks.iter().collect::<Vec<_>>(), expected);
+            // The union: 2..8 and 10..14.
+            assert_eq!(chunks.bytes()[..], [2, 3, 4, 5, 6, 7, 10, 11, 12, 13]);
+        }
+    }
+
+    /// An image IFD the reader leaves returns every tag it consumed, so the IFD's channel carries
+    /// its `ImageWidth`, offsets, counts and the rest verbatim; tags consumed before it stay
+    /// consumed. `BitsPerSample` past `u16` leaves it after the geometry is read.
+    #[test]
+    fn an_ifd_left_unread_returns_the_tags_it_consumed() {
+        let mut ifd = two_pixel_sub_image();
+        ifd.set(tags::BITS_PER_SAMPLE, Value::Long(vec![65536]));
+        ifd.set(tags::DNG_VERSION, Value::Byte(vec![1, 4, 0, 0]));
+        ifd.set(tags::NEW_SUBFILE_TYPE, Value::Long(vec![1]));
+        let tracked = TrackedIfd::new(&ifd);
+        tracked.touch(tags::DNG_VERSION);
+        tracked.touch(tags::NEW_SUBFILE_TYPE);
+        let mut pool = SubImagePool::new(DecodeLimits::new());
+        assert!(
+            decode_sub_image(&tracked, &POOL_DATA, ByteOrder::LittleEndian, &mut pool).is_none()
+        );
+        let remaining: Vec<u16> = tracked.remaining().iter().map(|t| t.tag).collect();
+        assert_eq!(
+            remaining,
+            [
+                tags::IMAGE_WIDTH,
+                tags::IMAGE_LENGTH,
+                tags::BITS_PER_SAMPLE,
+                tags::STRIP_OFFSETS,
+                tags::STRIP_BYTE_COUNTS,
+            ]
+        );
     }
 
     #[test]
