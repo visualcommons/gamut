@@ -198,6 +198,45 @@ fn overlapping_extents_cannot_amplify_the_input() {
     assert_read_fails(&f, "extents exceed the file size");
 }
 
+/// A file with one 1000-byte property and `associations` 8-bit `ipma` associations of item 1 to it.
+fn file_associating_one_large_property(associations: u8) -> Vec<u8> {
+    let ipco = bx(b"ipco", &bx(b"zzzz", &[0x5A; 1000]));
+    let ipma = full(
+        b"ipma",
+        0,
+        0,
+        &cat(&[
+            &1u32.to_be_bytes()[..],                // entry_count
+            &1u16.to_be_bytes(),                    // item_ID
+            &[associations],                        // association_count
+            &vec![0x01; usize::from(associations)], // property_index 1, not essential
+        ]),
+    );
+    let m = meta(&[
+        hdlr(),
+        pitm_v0(1),
+        iinf_v0(&[infe_v2(1, b"av01")]),
+        bx(b"iprp", &cat(&[ipco, ipma])),
+    ]);
+    cat(&[ftyp(), m])
+}
+
+#[test]
+fn shared_property_copies_cannot_amplify_the_input() {
+    // #1271: every association clones its property into the item, so 255 associations to one
+    // 1000-byte property copied ~250 KB out of a ~1.4 KB file. One association (1008 bytes
+    // charged) fits the file; 255 of them do not.
+    let one = file_associating_one_large_property(1);
+    assert_eq!(
+        IsoBmffImage::parse(&one).unwrap().items[0].properties.len(),
+        1
+    );
+    assert_read_fails(
+        &file_associating_one_large_property(255),
+        "item properties exceed the file size",
+    );
+}
+
 #[test]
 fn construction_method_2_is_unsupported() {
     // iloc v1 with construction_method 2 (item offsets) — structurally valid, out of scope.
