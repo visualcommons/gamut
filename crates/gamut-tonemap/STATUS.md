@@ -240,7 +240,10 @@ are never-NaN/non-negative channels, `map_rgb_slice` as pixelwise `map_rgb`, one
 kept) in the luminance and max-RGB modes, and a grey source peak mapping to the target peak.
 `Bt2390` is driven through the curve laws (monotonicity wherever `is_monotonic` holds), the mapper
 laws through `mapper()` in every mode, and its own law: unlifted, the source white lands on the
-target white and everything above it on the same value. Those laws are driven by
+target white and everything above it on the same value. `Bt2446a` is driven through the mapper
+laws (never NaN or negative, `map_rgb_slice` pixelwise) and two of its own: a grey stays grey,
+bit for bit, and a grey at the source peak lands on the target peak with every brighter grey on
+the same pixel. Those laws are driven by
 pinned-seed `proptest` properties here and are the attachment point for the out-of-tree fuzz tier
 (`test-support`); see `docs/testing.md`. The per-operator tests above pin *where* each curve goes,
 the laws pin *what shape* it has everywhere.
