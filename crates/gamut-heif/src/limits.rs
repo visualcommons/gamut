@@ -149,9 +149,9 @@ impl DecodeLimits {
 /// [`DecodeOptions::default`] holds the default limits, [`ChromaUpsampling::Interpolated`]
 /// (libavif's bilinear filter), un-premultiplied colour (libavif's `alphaPremultiplied = false`),
 /// the transformative properties applied (libheif's `ignore_transformations = false`) and no
-/// narrowing of a deeper frame onto the 8-bit surface (libheif's `convert_hdr_to_8bit = false`).
-/// A codec crate whose reference decoder upsamples otherwise starts from its own default — HEIC
-/// presents with [`ChromaUpsampling::Nearest`]. The struct is `#[non_exhaustive]`; build it from
+/// narrowing of a deeper frame onto the 8-bit surface (libavif's and libheif's default). A codec
+/// crate whose reference decoder presents otherwise starts from its own default — HEIC presents
+/// with [`ChromaUpsampling::Nearest`] and with `prem` colour as coded, as libheif does. The struct is `#[non_exhaustive]`; build it from
 /// the default with the `with_*` methods.
 ///
 /// The three switches act on the RGBA surfaces only: the planar surface
@@ -173,9 +173,12 @@ pub struct DecodeOptions {
     /// Whether the `clap`/`irot`/`imir` transformative properties are skipped, presenting the
     /// image as decoded — libheif's `ignore_transformations`. Default `false`.
     pub ignore_transformations: bool,
-    /// Whether the 8-bit surface narrows a frame coded deeper than 8 bits (round-to-nearest onto
-    /// `0..=255`, libavif's `depth = 8` conversion and libheif's `convert_hdr_to_8bit`) instead of
-    /// refusing it. Default `false`: narrowing loses precision, so it is opted into.
+    /// Whether the 8-bit surface narrows a frame coded deeper than 8 bits instead of refusing it.
+    /// Default `false`: narrowing loses precision, so it is opted into. The narrowing is
+    /// libavif's `depth = 8` conversion — the colour converted at the coded depth, then rounded to
+    /// nearest onto `0..=255` — not libheif's `convert_hdr_to_8bit`, which truncates each coded
+    /// plane (`in >> shift`) before colour conversion, so the two can differ by a code value or
+    /// more.
     pub narrow_to_8bit: bool,
 }
 

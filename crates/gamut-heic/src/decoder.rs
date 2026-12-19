@@ -144,7 +144,8 @@ impl Codestream for Hevc {
 /// [`Rgba8`] presents 8-bit coded frames (deeper ones only under
 /// [`with_narrow_to_8bit`](Self::with_narrow_to_8bit)) and [`Rgba16`] any coded depth scaled to
 /// the full 16-bit range; both apply the item's colour, alpha (colour declared premultiplied is
-/// un-premultiplied unless [`with_unpremultiply`](Self::with_unpremultiply) turns that off),
+/// returned as coded, as libheif does, unless [`with_unpremultiply`](Self::with_unpremultiply)
+/// divides it out),
 /// `iovl` compositing and `clap`/`irot`/`imir` (skipped under
 /// [`with_ignore_transformations`](Self::with_ignore_transformations)). An item with no `colr`
 /// presents as BT.601 at limited range.
@@ -190,12 +191,16 @@ impl HeifDecoder {
     /// [`ChromaUpsampling::Nearest`] — the nearest-neighbour reconstruction libheif's own default
     /// decode runs. libheif prefers bilinear but does not insist on it, and its colour pipeline
     /// then takes the cheaper one-step nearest-neighbour conversion; bilinear runs only when a
-    /// caller forces it (`heif-dec -C bilinear`).
+    /// caller forces it (`heif-dec -C bilinear`). It also starts with
+    /// [`with_unpremultiply(false)`](Self::with_unpremultiply): libheif only flags a `prem` item's
+    /// alpha as premultiplied and returns its colour as coded.
     #[must_use]
     pub fn new() -> Self {
         Self {
             backends: Registry::new(),
-            options: DecodeOptions::default().with_chroma_upsampling(ChromaUpsampling::Nearest),
+            options: DecodeOptions::default()
+                .with_chroma_upsampling(ChromaUpsampling::Nearest)
+                .with_unpremultiply(false),
         }
     }
 
@@ -231,9 +236,10 @@ impl HeifDecoder {
     }
 
     /// Selects whether colour the file declares premultiplied (a `prem` reference to its alpha)
-    /// is divided back out by that alpha on the RGBA surfaces. The default is `true`, so the
-    /// surfaces always carry unassociated alpha; `false` returns the colour as coded
-    /// ([`DecodeOptions::unpremultiply`]).
+    /// is divided back out by that alpha on the RGBA surfaces, so they always carry unassociated
+    /// alpha. The default is `false`, libheif's: the colour is returned as coded and
+    /// [`HeifImage::is_premultiplied`](gamut_heif::HeifImage::is_premultiplied) says how to read
+    /// it ([`DecodeOptions::unpremultiply`]).
     #[must_use]
     pub fn with_unpremultiply(mut self, unpremultiply: bool) -> Self {
         self.options = self.options.with_unpremultiply(unpremultiply);
@@ -251,9 +257,10 @@ impl HeifDecoder {
         self
     }
 
-    /// Selects whether [`Rgba8`] narrows a frame coded deeper than 8 bits (round-to-nearest,
-    /// libheif's `convert_hdr_to_8bit`) instead of refusing it. The default is `false`
-    /// ([`DecodeOptions::narrow_to_8bit`]).
+    /// Selects whether [`Rgba8`] narrows a frame coded deeper than 8 bits instead of refusing it.
+    /// The default is `false` ([`DecodeOptions::narrow_to_8bit`]). The narrowing is libavif's
+    /// `depth = 8` conversion, rounded to nearest after colour conversion — not libheif's
+    /// `convert_hdr_to_8bit`, which truncates each coded plane before it, so the two can differ.
     #[must_use]
     pub fn with_narrow_to_8bit(mut self, narrow_to_8bit: bool) -> Self {
         self.options = self.options.with_narrow_to_8bit(narrow_to_8bit);
@@ -453,6 +460,7 @@ mod tests {
 
     #[test]
     fn the_presentation_switches_default_to_libheifs_and_reach_the_options() {
+        // libheif returns `prem` colour as coded, applies the transforms and does not narrow.
         let options = HeifDecoder::new().options;
         assert_eq!(
             (
@@ -460,10 +468,10 @@ mod tests {
                 options.ignore_transformations,
                 options.narrow_to_8bit
             ),
-            (true, false, false)
+            (false, false, false)
         );
         let options = HeifDecoder::new()
-            .with_unpremultiply(false)
+            .with_unpremultiply(true)
             .with_ignore_transformations(true)
             .with_narrow_to_8bit(true)
             .options;
@@ -473,7 +481,7 @@ mod tests {
                 options.ignore_transformations,
                 options.narrow_to_8bit
             ),
-            (false, true, true)
+            (true, true, true)
         );
     }
 

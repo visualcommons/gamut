@@ -2130,18 +2130,18 @@ fn composite_over_source_over_rounding_is_golden() {
 // ---- presentation switches through HeifDecoder -----------------------------------------------
 
 #[test]
-fn a_prem_item_is_unpremultiplied_by_default_and_kept_when_asked() {
-    // Identity 4:4:4 colour declared premultiplied by a gradient alpha.
+fn a_prem_item_is_kept_as_coded_by_default_and_unpremultiplied_when_asked() {
+    // Identity 4:4:4 colour declared premultiplied by a gradient alpha. libheif's default flags
+    // the alpha as premultiplied and returns the colour as coded; dividing it out is opted into.
     let master = coded_item(1, 3, 8, 33, 2, 2, vec![colr(0, true)])
         .with_references(vec![ItemReference::new(*b"prem", vec![2])]);
     let bytes = file(1, vec![master, alpha_aux(2, 1, 77, 2, 2)]);
     let decoder = HeifDecoder::new().with_backend(Mock::default());
-    let kept: ImageBuf<gamut_core::Rgba8> = decoder
-        .clone()
-        .with_unpremultiply(false)
+    let kept: ImageBuf<gamut_core::Rgba8> = decoder.clone().decode_image(&bytes).unwrap();
+    let divided: ImageBuf<gamut_core::Rgba8> = decoder
+        .with_unpremultiply(true)
         .decode_image(&bytes)
         .unwrap();
-    let divided: ImageBuf<gamut_core::Rgba8> = decoder.decode_image(&bytes).unwrap();
     // libavif's `avifRGBImageUnpremultiplyAlpha`: min(round(c·255/a), 255), alpha untouched.
     let want: Vec<u8> = kept
         .as_samples()
