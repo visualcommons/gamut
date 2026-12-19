@@ -29,7 +29,7 @@ mod tests;
 
 use std::fmt;
 
-use gamut_color::ChromaSubsampling;
+use gamut_color::{ChromaSubsampling, TransferCharacteristics};
 // Named only by the docs: the impls live in `encode`.
 #[cfg(doc)]
 use gamut_core::{EncodeImage, Gray8, Rgb8};
@@ -210,6 +210,10 @@ pub struct JpegEncoder {
     quality: u8,
     /// The jpegli butteraugli distance ([`Self::with_distance`]); `None` selects [`Self::quality`].
     distance: Option<f32>,
+    /// jpegli's standard-table mode for a distance ([`Self::with_standard_tables`]).
+    standard_tables: bool,
+    /// The input's transfer function, for a distance ([`Self::with_input_transfer`]).
+    input_transfer: TransferCharacteristics,
     subsampling: ChromaSubsampling,
     restart_interval: u16,
     density_unit: DensityUnit,
@@ -233,6 +237,8 @@ impl fmt::Debug for JpegEncoder {
         f.debug_struct("JpegEncoder")
             .field("quality", &self.quality)
             .field("distance", &self.distance)
+            .field("standard_tables", &self.standard_tables)
+            .field("input_transfer", &self.input_transfer)
             .field("subsampling", &self.subsampling)
             .field("restart_interval", &self.restart_interval)
             .field("density_unit", &self.density_unit)

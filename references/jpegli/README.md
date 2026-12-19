@@ -20,7 +20,7 @@ from.
 | File | What it holds | SHA-256 |
 | --- | --- | --- |
 | `quant.cc` (vendored verbatim, 768 lines) | `kBaseQuantMatrixXYB`, `kBaseQuantMatrixYCbCr`, `kBaseQuantMatrixStd`, `kGlobalScaleXYB`, `kGlobalScaleYCbCr`, `k420GlobalScale`, `k420Rescale`, `kExponent`, `kDist0`, `DistanceToScale`, `DistanceToLinearQuality`, `SetQuantMatrices` | `7165b08fdeb1798eaadb2681d652ecdeecc4ef182e06144905a40a33c47f808d` |
-| `lib/jpegli/encode.cc` (not vendored; excerpts below) | `jpegli_set_distance`, `jpegli_quality_to_distance`, the component-to-table assignment in `jpegli_set_colorspace`, and the defaults `force_baseline = true`, `cicp_transfer_function = 2` | `1d53b6b1a49e63ce0dccb57035ccf4e4b4dc895887f0aa8e11453368b7df88fb` (1274 lines) |
+| `lib/jpegli/encode.cc` (not vendored; excerpts below) | `jpegli_set_distance`, `jpegli_quality_to_distance`, `jpegli_use_standard_quant_tables`, `jpegli_set_cicp_transfer_function`, the component-to-table assignment in `jpegli_set_colorspace`, and the defaults `force_baseline = true`, `cicp_transfer_function = 2` | `1d53b6b1a49e63ce0dccb57035ccf4e4b4dc895887f0aa8e11453368b7df88fb` (1274 lines) |
 
 ## The parts of `encode.cc` gamut-jpeg relies on
 
@@ -56,6 +56,29 @@ YCbCr puts Cb and Cr on table 1, and `SetQuantMatrices` then moves Cr to table 2
 under `jpegli_set_xyb_mode`) puts X on 0, Y on 1 and B on 2. A grayscale frame is not YCbCr, so
 `SetQuantMatrices` takes its third branch: the Annex K luminance table (`kBaseQuantMatrixStd`)
 scaled by `0.01 · DistanceToLinearQuality(distance)`.
+
+The two setters behind `JpegEncoder::with_standard_tables` and `JpegEncoder::with_input_transfer`
+(issue #1252), verbatim. Both must run before `jpegli_set_defaults`, as `EncodeJpeg` calls them
+(`jpegli_use_standard_quant_tables` only outside XYB mode, for `--std_quant`):
+
+```cpp
+void jpegli_set_cicp_transfer_function(j_compress_ptr cinfo, int code) {
+  CheckState(cinfo, jpegli::kEncStart);
+  cinfo->master->cicp_transfer_function = code;
+}
+
+void jpegli_use_standard_quant_tables(j_compress_ptr cinfo) {
+  CheckState(cinfo, jpegli::kEncStart);
+  cinfo->master->use_std_tables = true;
+}
+```
+
+`SetQuantMatrices` reads both in its YCbCr branch, which `use_std_tables` skips: the frame then
+takes the third branch, grayscale's, over both `kBaseQuantMatrixStd` tables (Annex K luminance
+and chrominance), and `jpegli_set_colorspace` leaves Cb and Cr on table 1. Otherwise
+`kGlobalScaleYCbCr` is multiplied by `.4f` when `cicp_transfer_function` is 16 (PQ,
+`kTransferFunctionPQ`) or `.5f` when it is 18 (HLG, `kTransferFunctionHLG`), before the 4:2:0
+factor.
 
 ## How gamut-jpeg reproduces the arithmetic
 
