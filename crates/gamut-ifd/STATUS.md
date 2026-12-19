@@ -45,8 +45,10 @@ whole IFD *tree* — [`Ifd::set_sub_ifd`](src/entry.rs) attaches children under 
 side closed with v1 (issue #181): [`read_tree`](src/stream.rs) follows caller-named pointer tags
 (the generic [`read`] cannot know which `LONG` tags are offsets) with depth and cycle guards,
 rebuilding the tree `write` flattens; [`read_ifd_at`](src/reader.rs) stays as the per-pointer escape
-hatch for lenient decoders (gamut-dng skips unparseable children while hunting the raw IFD,
-gamut-exif tolerates malformed sub-IFDs in lenient mode).
+hatch for a single directory. Lenient decoders that follow many pointers by hand (gamut-dng skips
+unparseable children while hunting the raw IFD, gamut-exif tolerates malformed sub-IFDs in lenient
+mode) read them through one `IfdReader`, so the walk shares its copy budget (see the decoder
+security audit below).
 
 P6's corpus ([`tests/robustness.rs`](tests/robustness.rs)) drives `read`/`read_tree` over specific
 malformed inputs, a full truncation sweep, an LCG byte-flip fuzz, and an exhaustive single-byte
@@ -287,3 +289,27 @@ header bound as `MIN_STORE_LEN` here. The dependency graph gives the two no shar
 `gamut-ifd` sits *below* `gamut-heic` and neither may depend on the other — and both cite the
 same clause (C2PA 2.4 §8.4.2.3's incidental description, recorded in
 `references/c2pa/README.md`). Factoring it out would mean a new crate for one integer.
+
+## Decoder security audit (issue #1274)
+
+The #311 checklist's verdicts and their evidence are gamut-ifd's row of
+[`docs/security-audit.md`](../../docs/security-audit.md). What the audit changed here:
+
+- **The copy budget (#1316). A reader bound narrowed.** An `IfdReader` copies at most its
+  source's length in directory bodies (charged once per offset) and out-of-line values (charged
+  once per decoded directory); [`IfdReader::value`](src/stream.rs) stays per call. Before, entries
+  naming one blob copied it once each, and directories at distinct but overlapping offsets
+  re-parsed one run of records, so the copies were bounded by the entry count times the input.
+  **Clause:** TIFF 6.0 §7, "No Duplicate Pointers" (p. 26): no data should be referenced from
+  more than one place, for field value offsets and offset fields alike, so a conforming file's
+  directories and values occupy disjoint bytes and sum to at most its length. **What it stops
+  accepting:** a file whose directories and values, counted each time one is named, need more
+  bytes than the file holds. Only data referenced from several places reaches that; overlap
+  short of it still parses, report-not-reject (#262). The bound is the input's length rather
+  than shared storage because sharing would change `Value`'s representation, which the whole
+  workspace constructs and matches.
+- **One sort per directory.** The decode builds each `Ifd` with `Ifd::from_fields`, one stable
+  sort, where it had inserted every entry into a sorted list: a directory of descending tags
+  cost 0.84 s per 786 KB.
+- **The record walk.** `read_ifd_body` walks its body with `chunks_exact`, so no loop or cast is
+  sized by the declared entry count.
