@@ -672,10 +672,15 @@ mod tests {
 
     #[test]
     fn rcs2_offset_table_past_the_element_is_refused_before_it_is_reserved() {
-        // 65535 measurement types and no offsets: refused by the table bound, not by a read that
-        // would first have reserved 65535 offsets.
-        let err = decode_response_curve_set16(&rcs2_header(0, u16::MAX)).unwrap_err();
-        assert_eq!(err.message(), "icc: rcs2 offset table exceeds element");
+        // Declared counts the bytes cannot hold are refused by the table bound, not by a read that
+        // would first have reserved them (65535 offsets at most). Two measurement types with one
+        // offset's bytes: 4 bytes short, so the bound is `count × 4`, not a looser function of it.
+        for (count, present) in [(u16::MAX, 0), (2, 1)] {
+            let mut e = rcs2_header(0, count);
+            e.extend_from_slice(&vec![0; 4 * present]);
+            let err = decode_response_curve_set16(&e).unwrap_err();
+            assert_eq!(err.message(), "icc: rcs2 offset table exceeds element");
+        }
     }
 
     #[test]
@@ -694,13 +699,17 @@ mod tests {
 
     #[test]
     fn rcs2_channel_data_past_the_element_is_refused_before_it_is_reserved() {
-        // 65535 channels and only a unit signature: refused by the channel bound, not by a read
-        // that would first have reserved 65535 counts and PCS values.
-        let mut e = rcs2_header(u16::MAX, 1);
-        e.extend_from_slice(&16u32.to_be_bytes());
-        e.extend_from_slice(b"StaA");
-        let err = decode_response_curve_set16(&e).unwrap_err();
-        assert_eq!(err.message(), "icc: rcs2 channel data exceeds element");
+        // Declared channels the bytes cannot hold are refused by the channel bound, not by a read
+        // that would first have reserved their counts and PCS values (65535 of each at most). Two
+        // channels with one channel's 16 bytes: the bound is `channels × 16`, not a looser one.
+        for (channels, present) in [(u16::MAX, 0), (2, 1)] {
+            let mut e = rcs2_header(channels, 1);
+            e.extend_from_slice(&16u32.to_be_bytes());
+            e.extend_from_slice(b"StaA");
+            e.extend_from_slice(&vec![0; 16 * present]);
+            let err = decode_response_curve_set16(&e).unwrap_err();
+            assert_eq!(err.message(), "icc: rcs2 channel data exceeds element");
+        }
     }
 
     #[test]
