@@ -2,8 +2,8 @@
 //!
 //! The structure is offset-driven (a parser-exploit surface), so every read is bounds-checked via
 //! [`BoxReader`], counts are never trusted for allocation, the total resolved payload is capped at
-//! the input size (a file cannot expand), so are the property copies the items' associations make
-//! (see [`IsoBmffImage::parse`]), and out-of-scope features (a sequence-only file, external
+//! the input size (a file cannot expand), so is the number of property associations, each of which
+//! shares its `ipco` property rather than copying it (see [`IsoBmffImage::parse`]), and out-of-scope features (a sequence-only file, external
 //! data references, `construction_method` 2, protected or `uri ` items) are rejected with a typed
 //! error rather than mis-parsed. Unlike [`IsoBmffImage::to_bytes`] — which always normalises to the smallest
 //! box versions — the reader also accepts what foreign encoders emit: `iloc` v0–v2 with
@@ -49,6 +49,7 @@
 //! input buffer, so an `iloc` extent that points into the appended region still resolves.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use gamut_core::{Cicp, Error, Result};
 
@@ -80,15 +81,16 @@ impl IsoBmffImage {
     /// foreign "motion photo" stream: it stops at a second top-level `ftyp` (the first wins) and
     /// at a malformed trailing box once `ftyp`+`meta` are seen.
     ///
-    /// Each [`Item::properties`](crate::Item::properties) list owns a copy of every property its
-    /// `ipma` row associates, so the copies are capped like the payloads: each association is
-    /// charged its `ipco` child's body length plus 8 bytes, and the charges of all items together
-    /// may not exceed `data.len()`. ISO/IEC 14496-12's `ItemPropertyAssociationBox` lets any number
-    /// of items share one property, so this is a reader bound no clause states. What it stops accepting is a file in
-    /// which many items share properties larger than each item's own share of the file — thousands
-    /// of near-empty `grid` tiles each associating a large `hvcC`, say. Before it, one 1 KiB
-    /// property associated 255 times by each of 5000 twenty-byte `infe` entries repeating one
-    /// `item_ID` turned a file of about 100 KiB into 1.3 GB of copies.
+    /// Each `ipco` child is parsed once, and every [`Item::properties`](crate::Item::properties)
+    /// entry associating it shares that one [`PropertyKind`] through an `Arc`, so property memory
+    /// is the parsed `ipco` plus one small [`Property`] per association. The associations of all
+    /// items together may number at most `data.len()`: a conformant file cannot exceed that, since
+    /// each association takes at least one byte of its `ipma` row, an `item_ID` names one item, and
+    /// it occurs at most once across `ipma` (ISO/IEC 14496-12 §8.11.14.1), so each row is used
+    /// once. Only a file repeating an `item_ID`
+    /// across `infe` entries (each of which reuses that id's row) reaches the bound — 5000
+    /// twenty-byte `infe` entries sharing one 255-association row would otherwise make 1.3 million
+    /// associations out of about 100 KiB.
     ///
     /// # Errors
     ///
@@ -96,9 +98,7 @@ impl IsoBmffImage {
     /// is truncated or overruns, a required box (`ftyp`, `meta` in a file without a track,
     /// `hdlr`, `pitm`, `iinf`) is missing, an `iloc` extent overflows or points outside its
     /// source, the items' extents sum to more than the file size, the items' property associations
-    /// copy more than the file size (each association is charged its property's body plus 8
-    /// bytes, the smallest box header), an `ipma` property index is out
-    /// of range, an `iref` names an unknown `from_item`, or a string is not UTF-8. A malformed
+    /// number more than the file's bytes, an `ipma` property index is out of range, an `iref` names an unknown `from_item`, or a string is not UTF-8. A malformed
     /// top-level box is only an error *before* both `ftyp` and `meta` have been parsed; after
     /// that it is treated as the start of an appended vendor trailer and stops the walk cleanly.
     /// Returns an [`ErrorKind::Unsupported`](gamut_core::ErrorKind::Unsupported) error for
@@ -201,13 +201,12 @@ fn read(data: &[u8]) -> Result<IsoBmffImage> {
 
     // Assemble items. `budget` caps the total resolved payload at the input size so overlapping
     // extents in a hostile file cannot amplify a small input into a huge allocation.
-    // `property_budget` does the same for the property copies: every association clones its
-    // property into the item, so one large `ipco` child shared by many items (or by many `infe`
-    // entries repeating one `item_ID`, which reuse that id's `ipma` row) would otherwise multiply
-    // the input. Each association is charged its property's `PROPERTY_HEADER_CHARGE + body`, so
-    // the association count is bounded by the input too, not only the copied bytes.
+    // `associations` caps the number of property associations the same way: each one shares its
+    // `ipco` property, so it costs one `Property`, but many `infe` entries repeating one `item_ID`
+    // all reuse that id's `ipma` row and would otherwise multiply it. No conformant file has more
+    // associations than bytes (see `IsoBmffImage::parse`).
     let mut budget = data.len();
-    let mut property_budget = data.len();
+    let mut associations = data.len();
     let mut items = Vec::with_capacity(meta.infe.len());
     for infe in &meta.infe {
         let payload = match iloc_by_id.get(&infe.id) {
@@ -222,7 +221,7 @@ fn read(data: &[u8]) -> Result<IsoBmffImage> {
         for &(index, essential) in assoc {
             // `property_index` is 1-based; 0 means "no property" and is refused like an index
             // past the end.
-            let (kind, charge) = usize::from(index)
+            let kind = usize::from(index)
                 .checked_sub(1)
                 .and_then(|i| meta.ipco.get(i))
                 .ok_or_else(|| {
@@ -231,15 +230,15 @@ fn read(data: &[u8]) -> Result<IsoBmffImage> {
                         "ISOBMFF: ipma property index out of range",
                     )
                 })?;
-            property_budget = property_budget.checked_sub(*charge).ok_or_else(|| {
+            associations = associations.checked_sub(1).ok_or_else(|| {
                 Error::invalid_input(
                     env!("CARGO_PKG_NAME"),
-                    "ISOBMFF: item properties exceed the file size",
+                    "ISOBMFF: property associations exceed the file size",
                 )
             })?;
             properties.push(Property {
                 essential,
-                kind: kind.clone(),
+                kind: Arc::clone(kind),
             });
         }
 
@@ -291,8 +290,8 @@ struct Meta<'a> {
     primary_item_id: u32,
     iloc: Vec<IlocEntry>,
     infe: Vec<InfeEntry>,
-    /// Each `ipco` child with the budget charge an association to it costs (see [`parse_ipco`]).
-    ipco: Vec<(PropertyKind, usize)>,
+    /// Each `ipco` child, shared by every association to it.
+    ipco: Vec<Arc<PropertyKind>>,
     ipma: ItemAssociations,
     iref: Vec<(u32, ItemReference)>,
     idat: Option<&'a [u8]>,
@@ -710,7 +709,7 @@ fn parse_grpl(body: &[u8]) -> Result<Vec<EntityGroup>> {
 }
 
 /// `iprp`: the `ipco` property list (1-based) and the `ipma` per-item associations.
-fn parse_iprp(body: &[u8]) -> Result<(Vec<(PropertyKind, usize)>, ItemAssociations)> {
+fn parse_iprp(body: &[u8]) -> Result<(Vec<Arc<PropertyKind>>, ItemAssociations)> {
     let mut r = BoxReader::new(body);
     let mut ipco = None;
     let mut ipma = None;
@@ -730,25 +729,12 @@ fn parse_iprp(body: &[u8]) -> Result<(Vec<(PropertyKind, usize)>, ItemAssociatio
     Ok((ipco, ipma))
 }
 
-/// What [`IsoBmffImage::parse`] charges an item's property budget for each association beyond the
-/// property's body: the size of the smallest box header, so an association to an empty property
-/// still costs something and the number of associations, not only the bytes they copy, is bounded
-/// by the input.
-const PROPERTY_HEADER_CHARGE: usize = 8;
-
-/// `ipco`: the ordered property container; each child box becomes one [`PropertyKind`], paired
-/// with what one association to it charges the property budget: its body length plus
-/// [`PROPERTY_HEADER_CHARGE`].
-fn parse_ipco(body: &[u8]) -> Result<Vec<(PropertyKind, usize)>> {
+/// `ipco`: the ordered property container; each child box becomes one shared [`PropertyKind`].
+fn parse_ipco(body: &[u8]) -> Result<Vec<Arc<PropertyKind>>> {
     let mut r = BoxReader::new(body);
     let mut props = Vec::new();
     while let Some(b) = r.next().transpose()? {
-        // A body is a slice of the input, at most `isize::MAX` bytes long, so adding 8 cannot
-        // overflow `usize`.
-        props.push((
-            parse_property(b.ty, b.body)?,
-            b.body.len() + PROPERTY_HEADER_CHARGE,
-        ));
+        props.push(Arc::new(parse_property(b.ty, b.body)?));
     }
     Ok(props)
 }
@@ -950,27 +936,6 @@ mod tests {
             0, 3, // extent_count
         ];
         assert_eq!(parse_iloc(&body).unwrap()[0].extents, [(0, 0)]);
-    }
-
-    #[test]
-    fn parse_ipco_charges_each_property_its_body_and_a_minimum_header() {
-        // An empty `free` and a 12-byte `ispe` body: charged 0 + 8 and 12 + 8.
-        let body = [
-            &[0, 0, 0, 8][..],
-            b"free",
-            &[0, 0, 0, 20],
-            b"ispe",
-            &[0; 4],        // FullBox v0
-            &[0, 0, 0, 64], // width
-            &[0, 0, 0, 48], // height
-        ]
-        .concat();
-        let charges: Vec<usize> = parse_ipco(&body)
-            .unwrap()
-            .into_iter()
-            .map(|(_, charge)| charge)
-            .collect();
-        assert_eq!(charges, [8, 20]);
     }
 
     #[test]

@@ -76,7 +76,7 @@ fn iloc_v1_idat_multi_extent_with_base_offset() {
     assert_eq!(img.items.len(), 1);
     assert_eq!(img.items[0].payload, b"XYZABCD");
     assert_eq!(
-        img.items[0].properties[0].kind,
+        *img.items[0].properties[0].kind,
         PropertyKind::ImageSpatialExtents {
             width: 64,
             height: 48
@@ -173,7 +173,7 @@ fn v2_boxes_with_32bit_ids_and_wide_ipma() {
     assert_eq!(img.items[0].payload, b"MAIN");
     assert!(img.items[0].properties[0].essential);
     assert_eq!(
-        img.items[0].properties[0].kind,
+        *img.items[0].properties[0].kind,
         PropertyKind::ImageSpatialExtents {
             width: 8,
             height: 8
