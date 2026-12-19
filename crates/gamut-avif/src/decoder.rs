@@ -112,7 +112,7 @@ impl Codestream for Av1 {
 ///
 /// The container, the item derivations and the presentation are decoded in pure Rust by
 /// `gamut-heif`; only the coded AV1 picture is handed to a backend (dav1d, a platform hardware
-/// decoder, …). `gamut-av1` reconstructs no samples yet, so there is no built-in tail: a decoder
+/// decoder, …). `gamut-av1`'s decoder is not wired in as a built-in tail yet (#1298): a decoder
 /// with no backend — or whose every backend declines the item — refuses it with
 /// [`gamut_heif::NO_BACKEND`].
 ///

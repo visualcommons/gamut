@@ -17,7 +17,8 @@
 //!   signal.
 //! - On the encode side `gamut-av1`'s [`encode_still`](gamut_av1::encode_still) is the
 //!   **implicit tail**, used when every backend declines. The decode side has no tail yet:
-//!   `gamut-av1` reconstructs no samples, so a coded item no backend accepts is refused.
+//!   `gamut-av1`'s decoder is not wired in as one (#1298), so a coded item no backend accepts is
+//!   refused.
 //! - A backend that *accepts* a job and then fails returns its error unchanged; nothing after it
 //!   is tried, because silently substituting a different codec would make the output
 //!   non-deterministic.
