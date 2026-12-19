@@ -161,7 +161,7 @@ mod tag2 {
 /// followed by the IFD at byte 6, big-endian whatever the outer stream says
 /// ([`Casio2`](MakerNoteDialect::Casio2)). Both count their value offsets from the outer TIFF
 /// header. The view decodes the IFD through [`gamut_ifd`] at that layout and keeps every entry as
-/// a [`Value`] ([`CasioMakerNote::ifd`]). Typed accessors follow exiv2's two tables
+/// a [`Value`](crate::Value) ([`CasioMakerNote::ifd`]). Typed accessors follow exiv2's two tables
 /// (`third_party/exiv2/src/casiomn_int.cpp`), which are also the differential oracle; the tables
 /// reuse tag numbers for different things, so they sit on per-dialect views:
 /// [`casio1`](Self::casio1) for a `Casio1` note and [`casio2`](Self::casio2) for a `Casio2` note.
