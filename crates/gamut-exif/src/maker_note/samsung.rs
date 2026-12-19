@@ -126,7 +126,7 @@ impl SamsungMakerNote {
     /// `Ok(None)` unless `layout` is [`MakerNoteDialect::Samsung`]. An entry whose value cannot be
     /// read is left out of [`ifd`](Self::ifd) and named by
     /// [`unreadable_tags`](Self::unreadable_tags), as exiv2 skips it too; so is a `Preview`
-    /// pointer that is not one `LONG` or names no IFD the source holds.
+    /// pointer that is not one `LONG` or `IFD` value, or names no IFD the source holds.
     ///
     /// # Errors
     ///

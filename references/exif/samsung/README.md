@@ -101,10 +101,11 @@ Notes on reading them:
   with any padding stays in `ifd()`. As for Canon (`../canon/README.md`), a text field holding any
   non-UTF-8 byte is unreadable through `gamut-ifd` and its accessor returns `None` where exiv2
   still reports the prefix.
-- **`Preview`** is followed: the IFD at the `LONG` it holds, counted from the note's start, is
-  read leniently and returned whole by `preview()`; its entries (`0x0201`/`0x0202`, the preview
-  JPEG's offset and length, also note-relative) are not interpreted. A pointer that is not one
-  `LONG`, or that names no IFD the source holds, leaves `preview()` `None` and puts `0x0035` among
+- **`Preview`** is followed: the IFD at the `LONG` or `IFD` offset it holds, counted from the
+  note's start, is read leniently and returned whole by `preview()`; its entries
+  (`0x0201`/`0x0202`, the preview JPEG's offset and length, also note-relative) are not
+  interpreted. A pointer that is not one `LONG` or `IFD` value, or that names no IFD the source
+  holds, leaves `preview()` `None` and puts `0x0035` among
   the unreadable tags; an unreadable entry inside the preview IFD is named by its own tag.
 - **Offsets** count from the note's start, so a well-formed note reads completely from its own
   bytes (`MakerNote::samsung`), wherever it stands in the stream.
