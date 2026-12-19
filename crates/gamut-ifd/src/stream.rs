@@ -251,10 +251,15 @@ impl<S: ReadAt> IfdReader<S> {
     }
 
     /// Caps this reader's copy budget (see [`IfdReader`]) at `limit` bytes. The cap only lowers
-    /// the budget, never raises it: the charged copies — directory bodies and the values a decode
-    /// copies — total at most the smaller of `limit` and the source's length, and a second call
-    /// keeps the smaller of the two caps. [`value`](Self::value) is not charged, so the cap does
-    /// not bound it; each call is bounded by the source's length alone.
+    /// the budget, never raises it: the charged bytes total at most the smaller of `limit` and the
+    /// source's length, and a second call keeps the smaller of the two caps.
+    ///
+    /// What is charged: a directory's body the first time its offset is read, and the out-of-line
+    /// values a decode copies until that offset has been decoded whole once. Reading a directory
+    /// again, or decoding again an offset already decoded whole, is not charged. A decode that
+    /// failed, or a lenient one that skipped an entry, did not pay in full, so the next decode of
+    /// that offset is charged in full again. [`value`](Self::value) is not charged, so the cap
+    /// does not bound it; each call is bounded by the source's length alone.
     ///
     /// For a source whose length counts bytes it does not hold — a maker note read in the
     /// enclosing file's offset space, its length the note's offset plus the note's size — cap the
