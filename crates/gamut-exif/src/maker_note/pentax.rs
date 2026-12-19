@@ -292,7 +292,8 @@ impl PentaxMakerNote {
     }
 
     /// `Temperature` (`0x0047`): the camera's temperature, in °C. Stored as one `SBYTE`, or as an
-    /// unsigned `BYTE` that is read as signed, as exiv2 reads it.
+    /// unsigned `BYTE` that is read as signed, the type exiv2 relabels it to (its `exif_get` still
+    /// reports the byte unsigned).
     #[must_use]
     pub fn temperature(&self) -> Option<i8> {
         match self.ifd.get(TEMPERATURE)? {
@@ -634,7 +635,7 @@ mod tests {
         assert_eq!(view.date(), Some(&[0x07, 0xe9, 1, 2][..]));
     }
 
-    /// A `Temperature` stored as an unsigned `BYTE` reads as signed, as exiv2 reads it.
+    /// A `Temperature` stored as an unsigned `BYTE` reads as signed, the type exiv2 relabels it to.
     #[test]
     fn an_unsigned_temperature_reads_as_signed() {
         let order = LE;

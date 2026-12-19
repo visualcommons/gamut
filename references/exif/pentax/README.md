@@ -87,9 +87,12 @@ Notes on reading them:
   `shutter_count`) accept `BYTE` or `UNDEFINED` and come back whole. `lens_type` is a `BYTE`
   array, `flash_exposure_compensation` a single `SLONG`, and `serial_number` text; any other type
   or count reads as `None` and stays in `ifd()`.
-- **`Temperature`** is a single `SBYTE`, in °C. A body that stores it as an unsigned `BYTE` is read
-  as signed, which is what exiv2 does for this one tag (`toTypeId` in `tiffcomposite_int.cpp`,
-  line 1459), so `0xF6` reads as −10.
+- **`Temperature`** is a single signed byte, in °C, and `temperature` returns an `i8` whether the
+  body stores it as `SBYTE` or as an unsigned `BYTE`, so `0xF6` reads as −10. exiv2 types the tag
+  `signedByte` and relabels a stored `BYTE` as one (`toTypeId` in `tiffcomposite_int.cpp`, line
+  1459), but its `DataValue` keeps every 8-bit value as an unsigned byte (`value.cpp`, line 135),
+  so `exif_get` reports `246` for that entry; the differential check therefore compares the stored
+  byte, not its sign.
 - **Raw values.** Nothing is scaled or interpreted: `exposure_time` is in 1/100 000 s, `f_number`
   in tenths, `focal_length` in hundredths of a millimetre, `exposure_compensation` is biased by 50
   (50 is 0 EV), `date` is a big-endian year then month and day, `time` is hour, minute and
