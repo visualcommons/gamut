@@ -40,9 +40,9 @@
 //!   interpolated piecewise-linearly in `ln(bpp)` (200 evenly spaced metric values), reported as
 //!   `exp(mean) - 1` in percent: `rd_harness::bd_rate`, the one BD-rate definition every codec
 //!   experiment shares (issue #1215; its drift guard rebuilds this experiment's recorded tables).
-//!   Curves that do not overlap get no number. Negative is smaller files at equal fidelity. SSIM is taken as
-//!   `-10 log10(1 - SSIM)` so its top end is not compressed; the SSIMULACRA 2 score is used as
-//!   is. Columns:
+//!   Curves that do not overlap get no number. Negative is smaller files at equal fidelity. SSIM
+//!   is taken as `-10 log10(1 - SSIM)` so its top end is not compressed; the SSIMULACRA 2 score
+//!   is used as is. Columns:
 //!   `image,variant,baseline,metric,bd_rate_pct,overlap_lo,overlap_hi`; an `image` of `mean` is the
 //!   arithmetic mean over the images whose curves overlap.
 //!
