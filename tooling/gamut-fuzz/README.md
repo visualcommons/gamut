@@ -168,7 +168,7 @@ defect, not a restatement of a documented default:
 | `jxl_decode` | `gamut-jxl` | `info`, `embedded_icc_profile`, `metadata_boxes`, `DecodeImage<Rgba8>`, and `decode_partial` where the full decode fails | a 64 MiB `DecodeLimits` byte budget set by the target (beneath the fixed `1 << 28`-sample jxl-rs ceiling); `decode` feature only (no libjxl build); `permissive` policy |
 | `av1_inspect` | `gamut-av1` | `Av1Decoder::inspect`, then `Av1Decoder::decode` (the tile bodies and reconstruction) | `inspect` at the default `DecodeLimits` (headers only, nothing frame-sized allocated); `decode` under a 16 MiB decoded-size budget set by the target, since the default admits a 16 384 × 16 384 4:4:4 frame that peaks above libFuzzer's 2048 MB RSS limit |
 | `icc_parse` | `gamut-icc` | `IccProfile::parse` | lenient (strict only adds refusals) |
-| `exif_parse` | `gamut-exif` | `ExifReader::parse_with_report`, then `gps`, `thumbnail_bytes`, `MakerNote::canon` | `with_entry_recovery` and `with_byte_audit` on: the widest walk |
+| `exif_parse` | `gamut-exif` | `ExifReader::parse_with_report`, then `gps`, `thumbnail_bytes` and every `MakerNote` vendor view (`apple` … `sony`, #1277) | `with_entry_recovery` and `with_byte_audit` on: the widest walk |
 | `xmp_parse` | `gamut-xmp` | `XmpMeta::parse` | — |
 | `iptc_read_irb` | `gamut-iptc` | `IptcReader::read_irb`, then `read` | default conflict policy |
 | `cmm_transform` | `gamut-cmm` | `IccTransform::embedded_to_srgb`; `between` from built-in sRGB at the header's intent; `device_link` for a `link` profile; each transform run over a fixed 81-pixel grid as `f64`, `u16` and `u8` | `embedded_to_srgb` as `gamut-jpeg`'s `decode_srgb` calls it; the reverse link with black-point compensation and `PrecalculateFixed16` |
@@ -486,7 +486,11 @@ workspace — from one of two sources. Where a crate's own suite already tracks 
 is a copy of it: `jpeg_decode/` holds `gamut-jpeg`'s `color_baseline.jpg` and
 `color_progressive.jpg` goldens (sequential and progressive scans enter the decoder through
 different code), `exif_parse/` holds `gamut-exif`'s `golden_bare_le.bin` and `golden_marker_le.bin`
-(a bare TIFF stream and an `Exif\0\0`-prefixed one), `icc_parse/` holds `gamut-jpeg`'s vendored
+(a bare TIFF stream and an `Exif\0\0`-prefixed one), plus four bare streams that `gamut-exif`'s
+writer laid out around a vendor note from that crate's suite (#1277). `leica4_le.bin` and
+`apple_be.bin` carry its Leica M Monochrom and iPhone 12 Pro fixtures, and `fujifilm_le.bin` and
+`sony2_le.bin` carry the notes its exiv2 oracle tests build. Each starts the search inside a vendor
+view. Neither golden carries a `Make` or a `MakerNote`, so neither reaches one. `icc_parse/` holds `gamut-jpeg`'s vendored
 XYB profile, and `av1_inspect/` holds two of `gamut-av1`'s libaom-encoded decode fixtures from
 `tests/data/av1-decode/` — `q16-40x24-444.obu` (a 40 × 24 4:4:4 lossy still) and `q50-37x23.obu`
 (a 37 × 23 4:2:0 one, committed here as `q50-37x23-420.obu`) — because only a lossy still reaches
