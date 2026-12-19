@@ -365,7 +365,7 @@ copy, which is what a decoder does for an independently decodable tile.
 | AVIF container decode + codestream handoff (`AvifContainer`/`AvifDecoder`/`Av1` over `gamut-heif`, `Av1CodestreamDecoder`) | gamut-avif §L | ✅ | D |
 | AV1 **encode** backend seam (`Av1CodestreamEncoder`/`Av1EncodeRequest`/`with_backend`/`AbiAv1Encoder`) | gamut-avif §M | ✅ | D |
 | AV1 **decode** backend registry (`AvifDecoder::with_backend` over `Av1CodestreamDecoder`) | gamut-avif §M | ✅ (#1085; the `gamut-codec-abi` adapter is ☐) | D |
-| `gamut_core::Decoder` (AVIF → pixels with **no** external decoder; needs the pure-Rust AV1 decoder — `libaom`'s reference encoder is staged as its oracle) | gamut-avif | ☐ | D |
+| `gamut_core::Decoder` (AVIF → pixels with **no** external decoder; needs `gamut-av1`'s pure-Rust `Av1Decoder` wired in as the tail, #1298 — `libaom`'s reference encoder is staged as its oracle) | gamut-avif | ☐ | D |
 | CLI / wasm / ffi wiring for AVIF | gamut-{cli,wasm,ffi} | ☐ | D |
 
 ## L. AVIF decode surface (issue #250)
@@ -494,8 +494,8 @@ surface:
 pub struct AbiAv1Decoder<D: gamut_codec_abi::Decoder>;  // StreamConfig(av01) + ImageDesc
 ```
 
-It lands semver-minor. The pure-Rust AV1 decoder, when it arrives, becomes the implicit tail
-exactly as `gamut-av1` is on the encode side.
+It lands semver-minor. `gamut-av1`'s pure-Rust `Av1Decoder` (section N), once wired in (#1298),
+becomes the implicit tail exactly as `gamut-av1` is on the encode side.
 
 ## N. Pure-Rust AV1 codestream decoder (issue #259)
 

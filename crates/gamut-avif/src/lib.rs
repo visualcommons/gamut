@@ -192,11 +192,12 @@
 //! `cclv`/`amve`/`reve`/`ndwt` properties and film grain), `grid` / `tmap` (gain-map) / `sato` derivations and the remaining
 //! container transforms on the encode side, layered/progressive still images, rate control, a
 //! **built-in AV1 codestream decoder** behind [`Av1CodestreamDecoder`], and a `gamut-codec-abi`
-//! adapter for the decode seam. On the decoder: `gamut-av1` ships the pure-Rust one (its default
-//! `decode` feature), but today it parses only the header and tile-framing layer and reconstructs
-//! no samples, so gamut-avif does not yet register it as the implicit tail of
-//! [`AvifDecoder`]'s registry — until it does, the caller adds a backend. All of these land semver-minor — the current major's
-//! surface is designed so no deferred feature reshapes it.
+//! adapter for the decode seam. On the decoder: `gamut-av1` ships the pure-Rust one,
+//! `gamut_av1::Av1Decoder` (its default `decode` feature), which reconstructs 8-bit 4:2:0 and
+//! 4:4:4 intra stills whose in-loop filters are off and refuses the rest with a typed error (each
+//! a ☐ row in `STATUS.md` §N). gamut-avif does not yet register it as the implicit tail of
+//! [`AvifDecoder`]'s registry (#1298) — until it does, the caller adds a backend. All of these
+//! land semver-minor — the current major's surface is designed so no deferred feature reshapes it.
 //!
 //! **Permanently out of scope** (workspace charter — gamut is image-first): image sequences and
 //! tracks (the `avis`/`avio` brands) and AV1 inter-frame coding. An `avis` file that also carries
