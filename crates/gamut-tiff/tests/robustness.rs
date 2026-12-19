@@ -276,10 +276,11 @@ fn a_page_is_not_reserved_from_its_header_alone() {
 
 /// The tile reader crops each tile to the page as soon as it decompresses, so a decode holds the
 /// page and one tile rather than a band of whole tiles. A 4096 × 1 page (4 KiB) in 16 × 4096 tiles
-/// is one band of 256 tiles of 64 KiB, each a Deflate stream of about a hundred bytes: before
-/// #1272 the band's tiles were all decompressed before any was cropped, 16 MiB held at once for
-/// the 4 KiB page. Every tile passes the limits on its own, so only their sum showed it, and at the
-/// format's limits (a 32768 × 1 RGBA16 page in 1 × 32768 tiles) the sum was 8 GiB.
+/// is one band of 256 tiles of 64 KiB, each a Deflate stream of about a hundred bytes. Before
+/// #1272 the band's tiles were all decompressed before any was cropped: 16 MiB of tiles, and
+/// 26 456 682 bytes measured held at once, for the 4 KiB page. Every tile passes the limits on
+/// its own, so only their sum showed it, and at the format's limits (a 32768 × 1 RGBA16 page in
+/// 1 × 32768 tiles) the sum was 8 GiB.
 #[test]
 fn a_band_of_tiles_is_cropped_to_the_page_as_each_tile_decodes() {
     let pixels: Vec<u8> = (0..4096u32).map(|i| (i % 251) as u8).collect();
