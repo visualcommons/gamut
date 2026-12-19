@@ -299,6 +299,13 @@ pub(crate) fn decode_response_curve_set16(element: &[u8]) -> Result<ResponseCurv
     let channels = r.u16()?;
     let measurement_count = r.u16()? as usize;
     let n = channels as usize;
+    // Bound the offset table (one uInt32 per measurement type) against the element before reserving
+    // it; a `u16` count times 4 cannot overflow.
+    if measurement_count * 4 > r.remaining() {
+        return Err(IccError::Malformed(
+            "icc: rcs2 offset table exceeds element",
+        ));
+    }
     let mut offsets = Vec::with_capacity(measurement_count);
     for _ in 0..measurement_count {
         offsets.push(r.u32()? as usize);
@@ -314,6 +321,14 @@ pub(crate) fn decode_response_curve_set16(element: &[u8]) -> Result<ResponseCurv
 fn decode_response_curve(element: &[u8], offset: usize, n: usize) -> Result<ResponseCurve> {
     let mut r = ByteReader::at(element, offset)?;
     let measurement_unit = r.signature()?;
+    // Each channel carries a uInt32 response count and an XYZNumber (4 + 12 bytes); bound them
+    // against the element before reserving either vector. A `u16` channel count times 16 cannot
+    // overflow.
+    if n * 16 > r.remaining() {
+        return Err(IccError::Malformed(
+            "icc: rcs2 channel data exceeds element",
+        ));
+    }
     let mut counts = Vec::with_capacity(n);
     for _ in 0..n {
         counts.push(r.u32()? as usize);
@@ -645,5 +660,64 @@ mod tests {
         assert_eq!(decoded.curves.len(), 2);
         assert_eq!(decoded.curves[0].measurement_unit, Signature(*b"StaA"));
         assert_eq!(decoded.curves[1].measurement_unit, Signature(*b"StaE"));
+    }
+
+    /// An `rcs2` header: zero reserved bytes, the channel count and the measurement-type count.
+    fn rcs2_header(channels: u16, measurements: u16) -> Vec<u8> {
+        let mut e = b"rcs2\0\0\0\0".to_vec();
+        e.extend_from_slice(&channels.to_be_bytes());
+        e.extend_from_slice(&measurements.to_be_bytes());
+        e
+    }
+
+    #[test]
+    fn rcs2_offset_table_past_the_element_is_refused_before_it_is_reserved() {
+        // 65535 measurement types and no offsets: refused by the table bound, not by a read that
+        // would first have reserved 65535 offsets.
+        let err = decode_response_curve_set16(&rcs2_header(0, u16::MAX)).unwrap_err();
+        assert_eq!(err.message(), "icc: rcs2 offset table exceeds element");
+    }
+
+    #[test]
+    fn rcs2_offset_table_that_exactly_fills_the_element_decodes() {
+        // One offset, pointing at itself: a zero-channel curve is just its 4-byte unit signature,
+        // so the offset field doubles as the structure and the table ends at the element's end.
+        let mut e = rcs2_header(0, 1);
+        e.extend_from_slice(&12u32.to_be_bytes());
+        let rcs = decode_response_curve_set16(&e).unwrap();
+        assert_eq!(rcs.curves.len(), 1);
+        assert_eq!(
+            rcs.curves[0].measurement_unit,
+            Signature(12u32.to_be_bytes())
+        );
+    }
+
+    #[test]
+    fn rcs2_channel_data_past_the_element_is_refused_before_it_is_reserved() {
+        // 65535 channels and only a unit signature: refused by the channel bound, not by a read
+        // that would first have reserved 65535 counts and PCS values.
+        let mut e = rcs2_header(u16::MAX, 1);
+        e.extend_from_slice(&16u32.to_be_bytes());
+        e.extend_from_slice(b"StaA");
+        let err = decode_response_curve_set16(&e).unwrap_err();
+        assert_eq!(err.message(), "icc: rcs2 channel data exceeds element");
+    }
+
+    #[test]
+    fn rcs2_channel_data_that_exactly_fills_the_element_decodes() {
+        // One channel with an empty response array: the structure ends with its PCS value, at the
+        // element's last byte.
+        let rcs = ResponseCurveSet16 {
+            channels: 1,
+            curves: vec![ResponseCurve {
+                measurement_unit: Signature(*b"StaA"),
+                pcs_values: vec![XyzNumber::from_f64([0.5, 0.5, 0.5])],
+                responses: vec![Vec::new()],
+            }],
+        };
+        let mut out = Vec::new();
+        encode_response_curve_set16(&rcs, &mut out).unwrap();
+        assert_eq!(out.len(), 12 + 4 + 4 + 4 + 12);
+        assert_eq!(decode_response_curve_set16(&out).unwrap(), rcs);
     }
 }

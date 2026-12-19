@@ -184,8 +184,12 @@ pub(crate) fn mluc_len(bytes: &[u8]) -> Result<usize> {
 /// counterpart of [`mluc_len`], for descriptions embedded in `profileSequenceDescType`).
 pub(crate) fn text_description_len(bytes: &[u8]) -> Result<usize> {
     let ascii_count = ByteReader::at(bytes, 8)?.u32()? as usize;
-    // The Unicode count sits after the ASCII block and the 4-byte Unicode language code.
-    let unicode_count = ByteReader::at(bytes, 16 + ascii_count)?.u32()? as usize;
+    // The Unicode count sits after the ASCII block and the 4-byte Unicode language code. The sum is
+    // checked: a `u32` count plus 16 overflows a 32-bit `usize` (wasm32).
+    let unicode_count_at = ascii_count
+        .checked_add(16)
+        .ok_or(IccError::Malformed("icc: textDescription length overflow"))?;
+    let unicode_count = ByteReader::at(bytes, unicode_count_at)?.u32()? as usize;
     // 8 (header) + 4 + ascii + 4 + 4 + 2·unicode + 2 (script) + 1 (mac count) + 67 (mac buffer).
     let unicode_bytes = unicode_count
         .checked_mul(2)
@@ -491,6 +495,16 @@ mod tests {
         let encoded_len = bytes.len();
         bytes.extend_from_slice(&[0xAB; 8]);
         assert_eq!(text_description_len(&bytes).unwrap(), encoded_len);
+    }
+
+    #[test]
+    fn text_description_len_with_a_u32_max_ascii_count_errors_rather_than_wrapping() {
+        // `16 + ascii_count` wrapped on a 32-bit `usize` (debug: a panic) and located the Unicode
+        // count back at byte 15. It is checked now; on 64-bit the offset is past the element.
+        let mut bytes = b"desc\0\0\0\0".to_vec();
+        bytes.extend_from_slice(&u32::MAX.to_be_bytes());
+        bytes.resize(90, 0);
+        assert!(text_description_len(&bytes).is_err());
     }
 
     #[test]
