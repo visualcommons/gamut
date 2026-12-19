@@ -53,6 +53,12 @@ use crate::{ByteOrder, Field, FieldType, Ifd, ReadAt, TiffFile, Value, Variant};
 /// [`value`](Self::value) is not charged: each call is the caller's own on-demand fetch, bounded
 /// by the source's length.
 ///
+/// [`with_copy_limit`](Self::with_copy_limit) caps that budget below the source's length, for a
+/// source that addresses more bytes than it holds — a maker note placed at its offset in the
+/// enclosing file's address space reports a length of that offset plus the note, though it holds
+/// only the note. The cap only ever lowers the budget: the effective limit is the smaller of the
+/// cap and the source's length.
+///
 /// TIFF 6.0 §7 ("No Duplicate Pointers", p. 26) says no data *should* be referenced from more than
 /// one place, for field value offsets and offset fields alike, and that readers are under no
 /// obligation to detect it. That "should" is what permits a reader to refuse shared values, not a
@@ -84,10 +90,14 @@ pub struct IfdReader<S> {
 struct CopyBudget {
     /// Bytes charged so far.
     spent: u64,
-    /// The bytes that may be charged; `None` is the source's length. Only the
-    /// [`audit`](crate::audit) walk sets it, so that a chain it reads through a
-    /// [`Rebased`](crate::Rebased) view shares the whole file's budget.
+    /// The bytes that may be charged before [`cap`](Self::cap); `None` is the source's length.
+    /// Only the [`audit`](crate::audit) walk sets it, so that a chain it reads through a
+    /// [`Rebased`](crate::Rebased) view shares the whole file's budget — which may exceed the
+    /// view's own length.
     limit: Option<u64>,
+    /// The caller's cap from [`IfdReader::with_copy_limit`]; `None` is no cap. The bytes that may
+    /// be charged are the smaller of this and `limit`, so a cap never raises the budget.
+    cap: Option<u64>,
     /// The directory offsets whose bodies are charged.
     bodies: BTreeSet<u64>,
     /// The directory offsets whose values are charged.
@@ -240,6 +250,21 @@ impl<S: ReadAt> IfdReader<S> {
         self
     }
 
+    /// Caps this reader's copy budget (see [`IfdReader`]) at `limit` bytes. The cap only lowers
+    /// the budget, never raises it: the reader copies at most the smaller of `limit` and its
+    /// source's length, and a second call keeps the smaller of the two caps.
+    ///
+    /// For a source whose length counts bytes it does not hold — a maker note read in the
+    /// enclosing file's offset space, its length the note's offset plus the note's size — cap the
+    /// reader at the bytes the source does hold, so the bound scales with them rather than with a
+    /// file-chosen offset. Once the cap is spent, the read or decode that would pass it fails with
+    /// [`ErrorKind::InvalidInput`](gamut_core::ErrorKind::InvalidInput).
+    #[must_use]
+    pub fn with_copy_limit(mut self, limit: u64) -> Self {
+        self.budget.cap = Some(self.budget.cap.map_or(limit, |cap| cap.min(limit)));
+        self
+    }
+
     /// The bytes this reader's copy budget has charged, including any it started with.
     pub(crate) fn spent(&self) -> u64 {
         self.budget.spent
@@ -251,6 +276,7 @@ impl<S: ReadAt> IfdReader<S> {
             Some(limit) => limit,
             None => self.source.len()?,
         };
+        let limit = self.budget.cap.map_or(limit, |cap| cap.min(limit));
         match self.budget.spent.checked_add(bytes) {
             Some(spent) if spent <= limit => {
                 self.budget.spent = spent;
@@ -1624,5 +1650,108 @@ mod tests {
             "both copies are past the budget"
         );
         assert_eq!(again.findings.len(), 2);
+    }
+
+    /// A source that holds `bytes` placed at `at` in a larger address space, as a maker note read
+    /// in its enclosing file's offsets is (#1319): its length is `at + bytes.len()`, though it
+    /// holds only `bytes`, and nothing below `at` is readable. Nothing of the space is allocated.
+    struct Placed<'a> {
+        at: u64,
+        bytes: &'a [u8],
+    }
+
+    impl ReadAt for Placed<'_> {
+        fn read_exact_at(&mut self, offset: u64, buf: &mut [u8]) -> Result<()> {
+            let start = offset
+                .checked_sub(self.at)
+                .ok_or_else(|| Error::invalid_input("test", "below the placed bytes"))?;
+            let mut bytes = self.bytes;
+            bytes.read_exact_at(start, buf)
+        }
+
+        fn len(&mut self) -> Result<u64> {
+            Ok(self.at + self.bytes.len() as u64)
+        }
+    }
+
+    /// A bare directory (no header) placed at `at`, whose two `UNDEFINED` entries both name one
+    /// `len`-byte blob after it: `30 + len` bytes, all of them charged by one decode, after which
+    /// the second copy of the blob is the next charge.
+    fn placed_directory_sharing_a_blob(at: u32, len: u32) -> Vec<u8> {
+        let blob_at = at + 2 + 2 * 12 + 4;
+        let mut note = 2u16.to_le_bytes().to_vec();
+        for tag in [0x8000, 0x8001] {
+            note.extend_from_slice(&le_entry(tag, 7, len, blob_at.to_le_bytes()));
+        }
+        note.extend_from_slice(&[0, 0, 0, 0]);
+        note.extend((0..len).map(|b| b as u8));
+        note
+    }
+
+    /// #1319: a reader over a source addressing `0xF000_0000` bytes more than it holds would copy
+    /// a shared value once per entry under the source's length; capped at the bytes held, it
+    /// copies the directory and one copy of the value — exactly the cap — and refuses the second.
+    #[test]
+    fn copy_limit_caps_budget_below_source_len() {
+        const AT: u32 = 0xF000_0000;
+        let note = placed_directory_sharing_a_blob(AT, 64);
+        let held = note.len() as u64;
+        let open = || {
+            IfdReader::with_layout(
+                Placed {
+                    at: u64::from(AT),
+                    bytes: &note,
+                },
+                ByteOrder::LittleEndian,
+                Variant::Classic,
+            )
+        };
+
+        let mut uncapped = open();
+        let raw = uncapped.read_ifd(u64::from(AT)).expect("read");
+        assert_eq!(uncapped.decode_ifd(&raw).expect("decode").fields().len(), 2);
+        assert_eq!(uncapped.spent(), held + 64, "the blob is copied twice");
+
+        let mut capped = open().with_copy_limit(held);
+        let raw = capped.read_ifd(u64::from(AT)).expect("read");
+        let error = capped
+            .decode_ifd(&raw)
+            .expect_err("the second copy passes the cap");
+        assert_eq!(error.kind(), ErrorKind::InvalidInput);
+        assert_eq!(error.static_message(), Some(OVER_BUDGET));
+        assert_eq!(capped.spent(), held, "it copied exactly the cap");
+    }
+
+    /// The cap lowers the budget and never raises it: a cap past the source's length leaves the
+    /// source's length the limit, so a file one byte over it is still refused.
+    #[test]
+    fn copy_limit_does_not_raise_budget_above_source_len() {
+        let past = entries_sharing_a_blob(2, 9);
+        let source_len = past.len() as u64;
+        for cap in [source_len + 1, u64::MAX] {
+            let mut r = IfdReader::open(&past[..])
+                .expect("open")
+                .with_copy_limit(cap);
+            let error = r
+                .read_tree(&[])
+                .expect_err("still past the source's length");
+            assert_eq!(error.static_message(), Some(OVER_BUDGET), "cap {cap}");
+        }
+    }
+
+    /// A second cap keeps the smaller of the two, so a later, looser call cannot undo an earlier
+    /// one: a file that fits its own length is refused under a one-byte cap however it is
+    /// re-capped.
+    #[test]
+    fn a_second_copy_limit_keeps_the_smaller() {
+        let fits = entries_sharing_a_blob(2, 8);
+        for (first, second) in [(1, u64::MAX), (u64::MAX, 1)] {
+            let mut r = IfdReader::open(&fits[..])
+                .expect("open")
+                .with_copy_limit(first)
+                .with_copy_limit(second);
+            let error = r.read_tree(&[]).expect_err("capped at one byte");
+            assert_eq!(error.static_message(), Some(OVER_BUDGET));
+        }
     }
 }
