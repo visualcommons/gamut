@@ -463,7 +463,7 @@ mod tests {
     fn every_tag(order: ByteOrder) -> Vec<Entry> {
         vec![
             bytes(VERSION, &[3, 0, 0, 0]),
-            shorts(MODE, &[1], order),
+            shorts(MODE, &[13], order),
             longs(MODEL_ID, &[0x12_cd2], order),
             undefined(DATE, &[0x07, 0xe8, 5, 17]),
             bytes(TIME, &[13, 45, 9]),
@@ -496,7 +496,7 @@ mod tests {
 
     fn assert_every_accessor(view: &PentaxMakerNote) {
         assert_eq!(view.version(), Some(&[3, 0, 0, 0][..]));
-        assert_eq!(view.mode(), Some(1));
+        assert_eq!(view.mode(), Some(13));
         assert_eq!(view.model_id(), Some(0x12_cd2));
         assert_eq!(view.date(), Some(&[0x07, 0xe8, 5, 17][..]));
         assert_eq!(view.time(), Some(&[13, 45, 9][..]));
