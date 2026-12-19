@@ -517,6 +517,16 @@ pub(crate) fn bytes(ifd: &Ifd, tag: u16) -> Option<&[u8]> {
     }
 }
 
+/// `tag` of `ifd` as whole octets, from a `BYTE` or an `UNDEFINED` entry, or `None` if absent or
+/// of another type: the tags exiv2 types `undefined` that bodies also write as `BYTE` (Pentax,
+/// and Casio's `ArtModeParameters`, which ExifTool records as `int8u`).
+pub(crate) fn octets(ifd: &Ifd, tag: u16) -> Option<&[u8]> {
+    match ifd.get(tag)? {
+        Value::Byte(values) | Value::Undefined(values) => Some(values),
+        _ => None,
+    }
+}
+
 /// `tag` of `ifd` as a single `BYTE`, or `None` if absent, of another type, or not one value.
 pub(crate) fn byte(ifd: &Ifd, tag: u16) -> Option<u8> {
     single(bytes(ifd, tag)?)

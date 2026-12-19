@@ -3,7 +3,7 @@
 
 use gamut_ifd::{Ifd, ReadAt, Value};
 
-use super::{MakerNoteDialect, MakerNoteLayout, bytes, read_note_ifd, single, slong, text};
+use super::{MakerNoteDialect, MakerNoteLayout, bytes, octets, read_note_ifd, single, slong, text};
 use crate::error::Result;
 
 /// `Version`: four bytes.
@@ -332,15 +332,6 @@ impl PentaxMakerNote {
     #[must_use]
     pub fn serial_number(&self) -> Option<&str> {
         text(&self.ifd, SERIAL_NUMBER)
-    }
-}
-
-/// `tag` of `ifd` as a whole `BYTE` or `UNDEFINED` array — exiv2 types these tags `undefined`,
-/// and Pentax bodies write either — or `None` if absent or of another type.
-fn octets(ifd: &Ifd, tag: u16) -> Option<&[u8]> {
-    match ifd.get(tag)? {
-        Value::Byte(values) | Value::Undefined(values) => Some(values),
-        _ => None,
     }
 }
 

@@ -1,10 +1,10 @@
 //! A read-only view of a Casio `MakerNote` (issue #987).
 
-use gamut_ifd::{Ifd, ReadAt, Value};
+use gamut_ifd::{Ifd, ReadAt};
 
 use super::{
-    MakerNoteDialect, MakerNoteLayout, byte, bytes, longs, rational, read_note_ifd, short, shorts,
-    single, text,
+    MakerNoteDialect, MakerNoteLayout, byte, bytes, longs, octets, rational, read_note_ifd, short,
+    shorts, single, text,
 };
 use crate::error::Result;
 use crate::value::Rational;
@@ -156,15 +156,6 @@ mod tag2 {
 /// `tag` of `ifd` as a single `LONG`, or `None` if absent, of another type, or not one value.
 fn long(ifd: &Ifd, tag: u16) -> Option<u32> {
     single(longs(ifd, tag)?)
-}
-
-/// `tag` of `ifd` as whole octets, from an `UNDEFINED` or a `BYTE` entry: the tags exiv2 types
-/// `undefined`, some of which (`ArtModeParameters`) ExifTool records as `int8u`.
-fn octets(ifd: &Ifd, tag: u16) -> Option<&[u8]> {
-    match ifd.get(tag)? {
-        Value::Undefined(values) | Value::Byte(values) => Some(values),
-        _ => None,
-    }
 }
 
 /// The decoded IFD of a Casio `MakerNote`: every entry, plus typed accessors for the tags staked
