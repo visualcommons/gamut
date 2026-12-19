@@ -1932,7 +1932,8 @@ fn premultiplied_flag_is_queryable() {
     let bytes = file(1, vec![master, alpha_aux(2, 1, 77, 2, 2)]);
     let container = AvifContainer::parse(&bytes).unwrap();
     assert!(container.image().is_premultiplied(1));
-    // Decoding still succeeds and does not silently un-premultiply (alpha still the gradient).
+    // Decoding succeeds and the alpha is still the auxiliary's gradient: un-premultiplying (on by
+    // default) divides the colour, never the alpha.
     let rgba = container.rgba8(1, &mut Mock::default()).unwrap();
     assert_eq!(rgba.as_samples()[3], ey(77, 0, 0, 8) as u8);
 }
@@ -2787,4 +2788,103 @@ fn an_overlay_evaluation_is_charged_to_the_derived_cap_before_its_canvas_is_buil
             .rgba16_with_limits(1, &mut Mock::default(), work_caps(1, 1))
             .is_ok()
     );
+}
+
+// ---- presentation switches against libavif ----------------------------------------------------
+
+/// A 21 × 13 RGBA source with every alpha from transparent to opaque and colour independent of it.
+fn switch_source() -> (Vec<u8>, gamut_core::Dimensions) {
+    let (w, h) = (21u32, 13u32);
+    let px = (0..w * h)
+        .flat_map(|i| {
+            let (x, y) = (i % w, i / w);
+            [
+                ((x * 11 + y * 5) & 0xff) as u8,
+                ((x * x + y * 3) & 0xff) as u8,
+                ((x ^ (y * 7)) & 0xff) as u8,
+                ((i * 37) % 256) as u8,
+            ]
+        })
+        .collect();
+    (px, gamut_core::Dimensions::new(w, h).unwrap())
+}
+
+/// The file `encoder` writes for [`switch_source`].
+fn encode_switch_source(encoder: gamut_avif::AvifEncoder) -> Vec<u8> {
+    use gamut_core::{EncodeImage, ImageRef};
+    let (px, dims) = switch_source();
+    encoder
+        .encode_to_vec(ImageRef::<Rgba8>::new(&px, dims).unwrap())
+        .unwrap()
+}
+
+/// The largest per-sample difference between `ours` and libavif's default RGBA8 presentation of
+/// `avif` (`alphaPremultiplied = false`, `depth = 8`, bilinear chroma), checking the sizes agree.
+fn max_diff_from_libavif(ours: &ImageBuf<Rgba8>, avif: &[u8]) -> u8 {
+    let (w, h, oracle) = libavif_oracle::decode_rgba_default_upsampling(avif).unwrap();
+    assert_eq!((ours.width(), ours.height()), (w, h));
+    ours.as_samples()
+        .iter()
+        .zip(&oracle)
+        .map(|(a, b)| a.abs_diff(*b))
+        .max()
+        .unwrap()
+}
+
+#[test]
+fn a_prem_file_decodes_to_libavifs_unpremultiplied_rgba() {
+    // Lossless, so both readers un-premultiply the same coded colour and only the division's
+    // rounding can differ: libavif's `f32` quotient against the exact integer one.
+    let avif = encode_switch_source(
+        gamut_avif::AvifEncoder::new().with_alpha_mode(gamut_avif::AlphaMode::PremultiplyOnEncode),
+    );
+    let decoder = AvifDecoder::new().with_backend(common::Dav1dDecoder);
+    let ours: ImageBuf<Rgba8> = decoder.decode_image(&avif).unwrap();
+    assert!(max_diff_from_libavif(&ours, &avif) <= 1);
+    // Kept premultiplied, no colour exceeds its alpha, and the output is not libavif's.
+    let kept: ImageBuf<Rgba8> = decoder
+        .with_unpremultiply(false)
+        .decode_image(&avif)
+        .unwrap();
+    assert!(
+        kept.as_samples()
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .all(|px| px[..3].iter().all(|&c| c <= px[3]))
+    );
+    assert!(max_diff_from_libavif(&kept, &avif) > 1);
+}
+
+#[test]
+fn a_10_bit_file_reaches_rgba8_only_when_narrowing_and_then_matches_libavif_depth_8() {
+    let avif = encode_switch_source(
+        gamut_avif::AvifEncoder::new().with_bit_depth(gamut_color::BitDepth::Ten),
+    );
+    let decoder = AvifDecoder::new().with_backend(common::Dav1dDecoder);
+    let refused: Result<ImageBuf<Rgba8>> = decoder.decode_image(&avif);
+    assert_eq!(refused.unwrap_err().kind(), ErrorKind::Unsupported);
+    let narrowed: ImageBuf<Rgba8> = decoder
+        .with_narrow_to_8bit(true)
+        .decode_image(&avif)
+        .unwrap();
+    // libavif scales through `f32` and gamut through the 10-bit integer result: one code value.
+    assert!(max_diff_from_libavif(&narrowed, &avif) <= 1);
+}
+
+#[test]
+fn ignoring_transformations_presents_the_coded_orientation() {
+    // A 4 × 2 coded item rotated a quarter turn presents 2 × 4, and 4 × 2 when told to ignore it.
+    let item = coded_item(1, 3, 8, 33, 4, 2, vec![colr(0, true)]);
+    let mut properties = item.properties.clone();
+    properties.push(Property::new(false, PropertyKind::Rotation(1)));
+    let bytes = file(1, vec![item.with_properties(properties)]);
+    let decoder = AvifDecoder::new().with_backend(Mock::default());
+    let rotated: ImageBuf<Rgba8> = decoder.decode_image(&bytes).unwrap();
+    assert_eq!((rotated.width(), rotated.height()), (2, 4));
+    let ignoring = decoder.with_ignore_transformations(true);
+    let as_coded: ImageBuf<Rgba8> = ignoring.decode_image(&bytes).unwrap();
+    assert_eq!((as_coded.width(), as_coded.height()), (4, 2));
+    let as_coded16: ImageBuf<Rgba16> = ignoring.decode_image(&bytes).unwrap();
+    assert_eq!((as_coded16.width(), as_coded16.height()), (4, 2));
 }

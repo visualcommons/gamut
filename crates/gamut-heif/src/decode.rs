@@ -8,8 +8,9 @@
 //!   and returns a [`DecodedFrame`] untouched by colour or transforms, at full bit depth and
 //!   native chroma. `iovl` compositing is *not* on this surface (it is defined over RGBA).
 //! - [`HeifImage::decode_item_rgba8`] — the **presentation** surface: planar decode (or `iovl`
-//!   compositing), colour conversion, alpha merge, then the transformative properties in `ipma`
-//!   order. It presents **8-bit coded frames only**.
+//!   compositing), colour conversion, alpha merge and un-premultiplication, then the
+//!   transformative properties in `ipma` order. It presents **8-bit coded frames only**, unless
+//!   [`DecodeOptions::narrow_to_8bit`](crate::DecodeOptions::narrow_to_8bit) is set.
 //! - [`HeifImage::decode_item_rgba16`] — the same pipeline over 16-bit samples, accepting every
 //!   coded depth a [`DecodedFrame`] admits.
 //!
@@ -23,7 +24,7 @@ use gamut_isobmff::ColourInformation;
 
 use crate::codestream::{self, Codestream};
 use crate::convert::{
-    Rgba, RgbaSample, apply_alpha, apply_transforms, composite_over, frame_to_rgba,
+    Rgba, RgbaSample, apply_alpha, apply_transforms, composite_over, frame_to_rgba, unpremultiply,
 };
 use crate::frame::DecodedFrame;
 use crate::image::{HeifImage, HeifItem, ItemKind};
@@ -115,18 +116,23 @@ impl HeifImage {
     /// **Alpha.** The item's alpha auxiliary (if any) is decoded through the same planar path,
     /// must match the master's **pre-transform** dimensions, and its luma plane is rescaled to
     /// the surface; [`C::ALPHA`](Codestream::ALPHA) says whether a coloured auxiliary is
-    /// accepted. An absent alpha is opaque. Premultiplication is **not** undone — query
-    /// [`is_premultiplied`](Self::is_premultiplied).
+    /// accepted. An absent alpha is opaque. Colour the item declares premultiplied
+    /// ([`is_premultiplied`](Self::is_premultiplied)) is un-premultiplied after the merge, as
+    /// libavif does, unless `options.unpremultiply` is `false`.
     ///
     /// **Transforms** are applied in `ipma` order even when it violates the MIAF constraint.
     /// `clap` crops per ISO/IEC 14496-12 §12.1.4, `irot` rotates anti-clockwise, and `imir`
-    /// mirrors per ISO/IEC 23008-12:2022 §6.5.12.
+    /// mirrors per ISO/IEC 23008-12:2022 §6.5.12. `options.ignore_transformations` skips all
+    /// three, on the item and on every `iovl` input.
+    ///
+    /// **Depth.** A frame deeper than 8 bits is refused unless `options.narrow_to_8bit` is set,
+    /// when its samples are rescaled round-to-nearest onto `0..=255`.
     ///
     /// # Errors
     ///
     /// As [`decode_item_planar`](Self::decode_item_planar), plus an
     /// [`ErrorKind::Unsupported`](gamut_core::ErrorKind::Unsupported) error for an unsupported
-    /// colour configuration or a frame deeper than 8 bits, and an
+    /// colour configuration or, without `options.narrow_to_8bit`, a frame deeper than 8 bits, and an
     /// [`ErrorKind::InvalidInput`](gamut_core::ErrorKind::InvalidInput) error for a mismatched
     /// alpha auxiliary or an out-of-range or non-integer `clap`.
     pub fn decode_item_rgba8<C: Codestream>(
@@ -155,7 +161,7 @@ impl HeifImage {
     /// # Errors
     ///
     /// As [`decode_item_rgba8`](Self::decode_item_rgba8), except that a frame deeper than 8 bits
-    /// is not refused.
+    /// is not refused (`options.narrow_to_8bit` has nothing to do here).
     pub fn decode_item_rgba16<C: Codestream>(
         &self,
         id: u32,
@@ -391,16 +397,31 @@ impl<'a, C: Codestream> Walk<'a, C> {
             // frame it returns is within them, so the RGBA buffer sized from it is too.
             let frame = self.planar(id)?;
             let colour = self.presentation_colour(item, &frame)?;
-            let mut rgba =
-                frame_to_rgba::<T>(&frame, colour, self.options.chroma_upsampling, C::ORIGIN)?;
+            let mut rgba = frame_to_rgba::<T>(
+                &frame,
+                colour,
+                self.options.chroma_upsampling,
+                self.options.narrow_to_8bit,
+                C::ORIGIN,
+            )?;
             let size = (frame.width(), frame.height());
             if let Some(alpha) = self.image.alpha_auxiliary_of(id) {
                 let alpha_frame = self.planar(alpha.id())?;
                 apply_alpha(&mut rgba, size, &alpha_frame, C::ALPHA, C::ORIGIN)?;
+                // `prem` names the alpha the colour was multiplied by; with none merged there is
+                // nothing to divide by, so the declaration is moot (libavif likewise ignores it).
+                if self.options.unpremultiply && self.image.is_premultiplied(id) {
+                    unpremultiply(&mut rgba);
+                }
             }
             (rgba, size.0, size.1)
         };
-        let (rgba, w, h) = apply_transforms(item.transformative_properties(), decoded, C::ORIGIN)?;
+        let transforms = if self.options.ignore_transformations {
+            Vec::new()
+        } else {
+            item.transformative_properties()
+        };
+        let (rgba, w, h) = apply_transforms(transforms, decoded, C::ORIGIN)?;
         Ok((rgba, Dimensions::new(w, h)?))
     }
 
@@ -1178,6 +1199,58 @@ mod tests {
         // The planar surface does not transform.
         let frame = planar(&image, 1, DecodeLimits::default()).unwrap();
         assert_eq!((frame.width(), frame.height()), (3, 1));
+    }
+
+    #[test]
+    fn ignoring_transformations_presents_the_image_as_decoded() {
+        let rotated = with(coded(1, &[2, 0, 5]), PropertyKind::Rotation(1));
+        let image = image(vec![rotated]);
+        let options = DecodeOptions::default().with_ignore_transformations(true);
+        let rgba = image
+            .decode_item_rgba8::<StubCodec>(1, &StubBackend::registry(), options)
+            .unwrap();
+        assert_eq!((rgba.width(), rgba.height()), (3, 1));
+    }
+
+    #[test]
+    fn premultiplied_colour_is_divided_by_its_alpha_unless_asked_not_to() {
+        // A 1×1 gray 64 premultiplied by alpha 128 (each payload's first byte is its sample, and
+        // `64 % 16` and `128 % 16` keep the frame 1×1).
+        let master =
+            coded(1, &[64, 0]).with_references(vec![ItemReference::new(*b"prem", vec![2])]);
+        let image = image(vec![master, alpha_of(2, 1, &[128, 0], hvcc(3, 1))]);
+        // round(64·255/128) = round(127.5) = 128.
+        assert_eq!(rgba8(&image, 1).unwrap().as_samples(), [128, 128, 128, 128]);
+        let kept = DecodeOptions::default().with_unpremultiply(false);
+        let rgba = image
+            .decode_item_rgba8::<StubCodec>(1, &StubBackend::registry(), kept)
+            .unwrap();
+        assert_eq!(rgba.as_samples(), [64, 64, 64, 128]);
+    }
+
+    #[test]
+    fn a_deeper_frame_reaches_the_8_bit_surface_only_when_narrowing() {
+        // 10-bit monochrome, full range: luma 16 narrows to round(16·255/1023) = 4.
+        let image = image(vec![coded_as(
+            1,
+            &[16, 0],
+            Property::new(
+                true,
+                PropertyKind::CodecConfiguration {
+                    kind: *b"hvcC",
+                    data: vec![3, 10, 1, 1],
+                },
+            ),
+        )]);
+        assert_eq!(
+            refusal(rgba8(&image, 1)),
+            (ErrorKind::Unsupported, Some(u8::TOO_DEEP))
+        );
+        let narrow = DecodeOptions::default().with_narrow_to_8bit(true);
+        let rgba = image
+            .decode_item_rgba8::<StubCodec>(1, &StubBackend::registry(), narrow)
+            .unwrap();
+        assert_eq!(rgba.as_samples(), [4, 4, 4, 255]);
     }
 
     fn overlay(id: u32, fill: [u16; 4], output: (u32, u32), inputs: &[(u32, i32, i32)]) -> Item {

@@ -141,9 +141,14 @@ impl Codestream for Hevc {
 /// with no backend — or whose every backend declines the item — refuses it with
 /// [`gamut_heif::NO_BACKEND`].
 ///
-/// [`Rgba8`] presents 8-bit coded frames and [`Rgba16`] any coded depth scaled to the full 16-bit
-/// range; both apply the item's colour, alpha, `iovl` compositing and `clap`/`irot`/`imir`. An
-/// item with no `colr` presents as BT.601 at limited range.
+/// [`Rgba8`] presents 8-bit coded frames (deeper ones only under
+/// [`with_narrow_to_8bit`](Self::with_narrow_to_8bit)) and [`Rgba16`] any coded depth scaled to
+/// the full 16-bit range; both apply the item's colour, alpha (colour declared premultiplied is
+/// returned as coded, as libheif does, unless [`with_unpremultiply`](Self::with_unpremultiply)
+/// divides it out),
+/// `iovl` compositing and `clap`/`irot`/`imir` (skipped under
+/// [`with_ignore_transformations`](Self::with_ignore_transformations)). An item with no `colr`
+/// presents as BT.601 at limited range.
 ///
 /// # Resource limits
 ///
@@ -160,7 +165,7 @@ impl Codestream for Hevc {
 pub struct HeifDecoder {
     /// The codestream decoders, tried in the order they were added.
     backends: Registry<dyn HevcCodestreamDecoder + Send>,
-    /// The limits and chroma upsampling every decode runs under.
+    /// The limits, chroma upsampling and presentation switches every decode runs under.
     options: DecodeOptions,
 }
 
@@ -186,12 +191,16 @@ impl HeifDecoder {
     /// [`ChromaUpsampling::Nearest`] — the nearest-neighbour reconstruction libheif's own default
     /// decode runs. libheif prefers bilinear but does not insist on it, and its colour pipeline
     /// then takes the cheaper one-step nearest-neighbour conversion; bilinear runs only when a
-    /// caller forces it (`heif-dec -C bilinear`).
+    /// caller forces it (`heif-dec -C bilinear`). It also starts with
+    /// [`with_unpremultiply(false)`](Self::with_unpremultiply): libheif only flags a `prem` item's
+    /// alpha as premultiplied and returns its colour as coded.
     #[must_use]
     pub fn new() -> Self {
         Self {
             backends: Registry::new(),
-            options: DecodeOptions::default().with_chroma_upsampling(ChromaUpsampling::Nearest),
+            options: DecodeOptions::default()
+                .with_chroma_upsampling(ChromaUpsampling::Nearest)
+                .with_unpremultiply(false),
         }
     }
 
@@ -223,6 +232,38 @@ impl HeifDecoder {
     #[must_use]
     pub fn with_chroma_upsampling(mut self, upsampling: ChromaUpsampling) -> Self {
         self.options = self.options.with_chroma_upsampling(upsampling);
+        self
+    }
+
+    /// Selects whether colour the file declares premultiplied (a `prem` reference to its alpha)
+    /// is divided back out by that alpha on the RGBA surfaces, so they always carry unassociated
+    /// alpha. The default is `false`, libheif's: the colour is returned as coded and
+    /// [`HeifImage::is_premultiplied`](gamut_heif::HeifImage::is_premultiplied) says how to read
+    /// it ([`DecodeOptions::unpremultiply`]).
+    #[must_use]
+    pub fn with_unpremultiply(mut self, unpremultiply: bool) -> Self {
+        self.options = self.options.with_unpremultiply(unpremultiply);
+        self
+    }
+
+    /// Selects whether the RGBA surfaces skip `clap`/`irot`/`imir`, presenting the image as
+    /// decoded — libheif's `ignore_transformations`. The default is `false`
+    /// ([`DecodeOptions::ignore_transformations`]).
+    #[must_use]
+    pub fn with_ignore_transformations(mut self, ignore_transformations: bool) -> Self {
+        self.options = self
+            .options
+            .with_ignore_transformations(ignore_transformations);
+        self
+    }
+
+    /// Selects whether [`Rgba8`] narrows a frame coded deeper than 8 bits instead of refusing it.
+    /// The default is `false` ([`DecodeOptions::narrow_to_8bit`]). The narrowing is libavif's
+    /// `depth = 8` conversion, rounded to nearest after colour conversion — not libheif's
+    /// `convert_hdr_to_8bit`, which truncates each coded plane before it, so the two can differ.
+    #[must_use]
+    pub fn with_narrow_to_8bit(mut self, narrow_to_8bit: bool) -> Self {
+        self.options = self.options.with_narrow_to_8bit(narrow_to_8bit);
         self
     }
 
@@ -271,7 +312,8 @@ impl HeifDecoder {
 }
 
 impl DecodeImage<Rgba8> for HeifDecoder {
-    /// Decodes the primary item to 8-bit RGBA; a frame coded deeper than 8 bits is refused.
+    /// Decodes the primary item to 8-bit RGBA; a frame coded deeper than 8 bits is refused unless
+    /// [`HeifDecoder::with_narrow_to_8bit`] is set.
     fn decode_image(&self, data: &[u8]) -> Result<ImageBuf<Rgba8>> {
         let image = Self::parse(data)?;
         image.decode_item_rgba8::<Hevc>(image.primary_item().id(), &self.backends, self.options)
@@ -408,6 +450,39 @@ mod tests {
         assert_eq!(rgba.unwrap_err().kind(), ErrorKind::Unsupported);
         let rgba16: ImageBuf<Rgba16> = decoder.decode_image(&deep).unwrap();
         assert_eq!(rgba16.as_samples()[3], u16::MAX);
+        // Narrowing opted into, the same frame reaches the 8-bit surface.
+        let narrowed: ImageBuf<Rgba8> = decoder
+            .with_narrow_to_8bit(true)
+            .decode_image(&deep)
+            .unwrap();
+        assert_eq!(narrowed.as_samples()[3], u8::MAX);
+    }
+
+    #[test]
+    fn the_presentation_switches_default_to_libheifs_and_reach_the_options() {
+        // libheif returns `prem` colour as coded, applies the transforms and does not narrow.
+        let options = HeifDecoder::new().options;
+        assert_eq!(
+            (
+                options.unpremultiply,
+                options.ignore_transformations,
+                options.narrow_to_8bit
+            ),
+            (false, false, false)
+        );
+        let options = HeifDecoder::new()
+            .with_unpremultiply(true)
+            .with_ignore_transformations(true)
+            .with_narrow_to_8bit(true)
+            .options;
+        assert_eq!(
+            (
+                options.unpremultiply,
+                options.ignore_transformations,
+                options.narrow_to_8bit
+            ),
+            (true, true, true)
+        );
     }
 
     #[test]

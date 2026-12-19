@@ -142,14 +142,22 @@ impl DecodeLimits {
     }
 }
 
-/// Options for the decode surfaces: the [`DecodeLimits`] the decode runs under and the
-/// [`ChromaUpsampling`] the RGBA conversion uses.
+/// Options for the decode surfaces: the [`DecodeLimits`] the decode runs under, the
+/// [`ChromaUpsampling`] the RGBA conversion uses, and three presentation switches modelled on the
+/// reference decoders' own — libavif's `avifRGBImage` and libheif's `heif_decoding_options`.
 ///
-/// [`DecodeOptions::default`] holds the default limits and [`ChromaUpsampling::Interpolated`]
-/// (libavif's bilinear filter). A codec crate whose reference decoder upsamples otherwise starts
-/// from its own default — HEIC presents with [`ChromaUpsampling::Nearest`]. The struct is
-/// `#[non_exhaustive]`; build it from the default with the `with_*` methods.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+/// [`DecodeOptions::default`] holds the default limits, [`ChromaUpsampling::Interpolated`]
+/// (libavif's bilinear filter), un-premultiplied colour (libavif's `alphaPremultiplied = false`),
+/// the transformative properties applied (libheif's `ignore_transformations = false`) and no
+/// narrowing of a deeper frame onto the 8-bit surface (libavif's and libheif's default). A codec
+/// crate whose reference decoder presents otherwise starts from its own default — HEIC presents
+/// with [`ChromaUpsampling::Nearest`] and with `prem` colour as coded, as libheif does. The struct is `#[non_exhaustive]`; build it from
+/// the default with the `with_*` methods.
+///
+/// The three switches act on the RGBA surfaces only: the planar surface
+/// ([`HeifImage::decode_item_planar`](crate::HeifImage::decode_item_planar)) returns the coded
+/// samples as decoded, whatever they say.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct DecodeOptions {
     /// The size and work caps the decode runs under. Default [`DecodeLimits::default`].
@@ -157,6 +165,33 @@ pub struct DecodeOptions {
     /// How 4:2:0 and 4:2:2 chroma is reconstructed before colour conversion. Default
     /// [`ChromaUpsampling::Interpolated`].
     pub chroma_upsampling: ChromaUpsampling,
+    /// Whether colour an item declares premultiplied (a `prem` reference to its alpha) is divided
+    /// back out by that alpha, so the surface always carries unassociated alpha. Default `true`,
+    /// libavif's: `false` returns the colour as coded, and the caller reads
+    /// [`HeifImage::is_premultiplied`](crate::HeifImage::is_premultiplied) to interpret it.
+    pub unpremultiply: bool,
+    /// Whether the `clap`/`irot`/`imir` transformative properties are skipped, presenting the
+    /// image as decoded — libheif's `ignore_transformations`. Default `false`.
+    pub ignore_transformations: bool,
+    /// Whether the 8-bit surface narrows a frame coded deeper than 8 bits instead of refusing it.
+    /// Default `false`: narrowing loses precision, so it is opted into. The narrowing is
+    /// libavif's `depth = 8` conversion — the colour converted at the coded depth, then rounded to
+    /// nearest onto `0..=255` — not libheif's `convert_hdr_to_8bit`, which truncates each coded
+    /// plane (`in >> shift`) before colour conversion, so the two can differ by a code value or
+    /// more.
+    pub narrow_to_8bit: bool,
+}
+
+impl Default for DecodeOptions {
+    fn default() -> Self {
+        Self {
+            limits: DecodeLimits::default(),
+            chroma_upsampling: ChromaUpsampling::Interpolated,
+            unpremultiply: true,
+            ignore_transformations: false,
+            narrow_to_8bit: false,
+        }
+    }
 }
 
 impl DecodeOptions {
@@ -171,6 +206,33 @@ impl DecodeOptions {
     pub const fn with_chroma_upsampling(self, chroma_upsampling: ChromaUpsampling) -> Self {
         Self {
             chroma_upsampling,
+            ..self
+        }
+    }
+
+    /// These options with [`unpremultiply`](Self::unpremultiply) replaced.
+    #[must_use]
+    pub const fn with_unpremultiply(self, unpremultiply: bool) -> Self {
+        Self {
+            unpremultiply,
+            ..self
+        }
+    }
+
+    /// These options with [`ignore_transformations`](Self::ignore_transformations) replaced.
+    #[must_use]
+    pub const fn with_ignore_transformations(self, ignore_transformations: bool) -> Self {
+        Self {
+            ignore_transformations,
+            ..self
+        }
+    }
+
+    /// These options with [`narrow_to_8bit`](Self::narrow_to_8bit) replaced.
+    #[must_use]
+    pub const fn with_narrow_to_8bit(self, narrow_to_8bit: bool) -> Self {
+        Self {
+            narrow_to_8bit,
             ..self
         }
     }
@@ -257,6 +319,47 @@ mod tests {
             .with_chroma_upsampling(ChromaUpsampling::Nearest);
         assert_eq!(options.limits, DecodeLimits::new(1, 1));
         assert_eq!(options.chroma_upsampling, ChromaUpsampling::Nearest);
+    }
+
+    #[test]
+    fn options_default_to_libavifs_and_libheifs_presentation_switches() {
+        // libavif: alphaPremultiplied = false; libheif: ignore_transformations = false,
+        // convert_hdr_to_8bit = false.
+        let options = DecodeOptions::default();
+        assert_eq!(
+            (
+                options.unpremultiply,
+                options.ignore_transformations,
+                options.narrow_to_8bit
+            ),
+            (true, false, false)
+        );
+    }
+
+    #[test]
+    fn each_switch_builder_sets_its_own_field_only() {
+        let base = DecodeOptions::default().with_limits(DecodeLimits::new(3, 9));
+        let switches = |o: DecodeOptions| {
+            (
+                o.limits,
+                o.unpremultiply,
+                o.ignore_transformations,
+                o.narrow_to_8bit,
+            )
+        };
+        let limits = DecodeLimits::new(3, 9);
+        assert_eq!(
+            switches(base.with_unpremultiply(false)),
+            (limits, false, false, false)
+        );
+        assert_eq!(
+            switches(base.with_ignore_transformations(true)),
+            (limits, true, true, false)
+        );
+        assert_eq!(
+            switches(base.with_narrow_to_8bit(true)),
+            (limits, true, false, true)
+        );
     }
 
     #[test]

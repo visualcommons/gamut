@@ -117,8 +117,13 @@ impl Codestream for Av1 {
 /// [`gamut_heif::NO_BACKEND`].
 ///
 /// [`Rgba8`] presents 8-bit coded frames (a deeper frame is refused with
-/// [`ErrorKind::Unsupported`](gamut_core::ErrorKind::Unsupported) rather than narrowed) and
-/// [`Rgba16`] any coded depth scaled to the full 16-bit range; both apply the item's colour, alpha, `iovl` compositing and `clap`/`irot`/`imir`.
+/// [`ErrorKind::Unsupported`](gamut_core::ErrorKind::Unsupported) unless
+/// [`with_narrow_to_8bit`](Self::with_narrow_to_8bit) opts into narrowing it) and [`Rgba16`] any
+/// coded depth scaled to the full 16-bit range; both apply the item's colour, alpha (colour
+/// declared premultiplied is un-premultiplied, as libavif does, unless
+/// [`with_unpremultiply`](Self::with_unpremultiply) turns that off), `iovl` compositing and
+/// `clap`/`irot`/`imir` (skipped under
+/// [`with_ignore_transformations`](Self::with_ignore_transformations)).
 ///
 /// # Resource limits
 ///
@@ -136,7 +141,7 @@ impl Codestream for Av1 {
 pub struct AvifDecoder {
     /// The codestream decoders, tried in the order they were added.
     backends: DecoderRegistry,
-    /// The limits and chroma upsampling every decode runs under.
+    /// The limits, chroma upsampling and presentation switches every decode runs under.
     options: DecodeOptions,
 }
 
@@ -194,6 +199,36 @@ impl AvifDecoder {
         self
     }
 
+    /// Selects whether colour the file declares premultiplied (a `prem` reference to its alpha)
+    /// is divided back out by that alpha on the RGBA surfaces. The default is `true`, libavif's
+    /// (`alphaPremultiplied = false`); `false` returns the colour as coded
+    /// ([`DecodeOptions::unpremultiply`]).
+    #[must_use]
+    pub fn with_unpremultiply(mut self, unpremultiply: bool) -> Self {
+        self.options = self.options.with_unpremultiply(unpremultiply);
+        self
+    }
+
+    /// Selects whether the RGBA surfaces skip `clap`/`irot`/`imir`, presenting the image as
+    /// decoded — libheif's `ignore_transformations`. The default is `false`
+    /// ([`DecodeOptions::ignore_transformations`]).
+    #[must_use]
+    pub fn with_ignore_transformations(mut self, ignore_transformations: bool) -> Self {
+        self.options = self
+            .options
+            .with_ignore_transformations(ignore_transformations);
+        self
+    }
+
+    /// Selects whether [`Rgba8`] narrows a frame coded deeper than 8 bits (round-to-nearest, as
+    /// libavif's `depth = 8` conversion does) instead of refusing it. The default is `false`
+    /// ([`DecodeOptions::narrow_to_8bit`]).
+    #[must_use]
+    pub fn with_narrow_to_8bit(mut self, narrow_to_8bit: bool) -> Self {
+        self.options = self.options.with_narrow_to_8bit(narrow_to_8bit);
+        self
+    }
+
     /// Decodes the primary item to its planar frame — native bit depth and chroma, with `grid`
     /// and `iden` derivations resolved but no colour conversion, alpha, `clap`, `irot` or `imir`:
     /// the surface for a caller with its own colour pipeline.
@@ -240,7 +275,8 @@ impl AvifDecoder {
 }
 
 impl DecodeImage<Rgba8> for AvifDecoder {
-    /// Decodes the primary item to 8-bit RGBA; a frame coded deeper than 8 bits is refused.
+    /// Decodes the primary item to 8-bit RGBA; a frame coded deeper than 8 bits is refused unless
+    /// [`AvifDecoder::with_narrow_to_8bit`] is set.
     fn decode_image(&self, data: &[u8]) -> Result<ImageBuf<Rgba8>> {
         let image = Self::parse(data)?;
         image.decode_item_rgba8::<Av1>(image.primary_item().id(), &self.backends, self.options)
@@ -390,6 +426,32 @@ mod tests {
         assert_eq!(
             rgba16.unwrap_err().static_message(),
             Some(gamut_heif::DIMENSION_LIMIT)
+        );
+    }
+
+    #[test]
+    fn the_presentation_switches_default_to_libavifs_and_reach_the_options() {
+        let options = AvifDecoder::new().options;
+        assert_eq!(
+            (
+                options.unpremultiply,
+                options.ignore_transformations,
+                options.narrow_to_8bit
+            ),
+            (true, false, false)
+        );
+        let options = AvifDecoder::new()
+            .with_unpremultiply(false)
+            .with_ignore_transformations(true)
+            .with_narrow_to_8bit(true)
+            .options;
+        assert_eq!(
+            (
+                options.unpremultiply,
+                options.ignore_transformations,
+                options.narrow_to_8bit
+            ),
+            (false, true, true)
         );
     }
 
