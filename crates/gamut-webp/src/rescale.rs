@@ -570,6 +570,15 @@ mod tests {
             rescale_plane(&[0, 30, 60, 90, 120], (5, 1), (3, 1), 1),
             [12, 60, 108]
         );
+        // 2 → 3 rows: the vertical blend, whose middle row weights both source rows by half.
+        assert_eq!(
+            rescale_plane(&[0, 0, 200, 200], (2, 2), (2, 3), 1),
+            [0, 0, 100, 100, 200, 200]
+        );
+        // libwebp's quirk, kept for byte identity: enlarging a one-column source vertically
+        // exports zeros, because its `fy_scale = WEBP_RESCALER_FRAC(1, x_add)` truncates
+        // `2³² / 1` to `0` (`tests/scaled.rs` checks libwebp agrees).
+        assert_eq!(rescale_plane(&[0, 200], (1, 2), (1, 3), 1), [0, 0, 0]);
         // 1 → 4 rows: a single source row is repeated.
         assert_eq!(
             rescale_plane(&[7, 9], (2, 1), (2, 4), 1),
