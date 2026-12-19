@@ -948,7 +948,7 @@ dependencies = [
  "jpegli-oracle",
  "lcms2-oracle",
  "libjpeg-oracle",
- "perceptual-oracle",
+ "rd-harness",
  "zune-jpeg",
 ]
 
@@ -1740,6 +1740,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "60aa6af80be32871323012e02e6e65f8a7cc7890931ae421d217ad8fe0df2ccf"
 dependencies = [
  "rand_core",
+]
+
+[[package]]
+name = "rd-harness"
+version = "0.0.0"
+dependencies = [
+ "perceptual-oracle",
 ]
 
 [[package]]

@@ -28,7 +28,8 @@
 //!   source; `psnr_rgb` is PSNR over all three sRGB channels; `ssim_y` is Wang et al. (2004) SSIM
 //!   on that luma with the paper's 11x11 Gaussian window (sigma 1.5), K1 = 0.01, K2 = 0.03,
 //!   averaged over every window that fits (no padding); `ssimulacra2` is the SSIMULACRA 2 score of
-//!   the decoded sRGB against the source (`tooling/perceptual-oracle`, issue #972; 100 is
+//!   the decoded sRGB against the source (`tooling/perceptual-oracle` through
+//!   `tooling/rd-harness`, issues #972 and #1215; 100 is
 //!   identical), the one perceptual metric here: unlike the other three, it does not credit a flat
 //!   table by construction. Inputs are binary PPM (`P6`, maxval 255) or uncompressed 24-bit BMP.
 //!   `--synthetic` adds the deterministic photo-like generator the decode bench uses
@@ -37,7 +38,9 @@
 //!   Bjontegaard-style rate difference against the baseline: the mean of
 //!   `ln(bpp_variant) - ln(bpp_baseline)` over the metrics' overlapping range, with each curve
 //!   interpolated piecewise-linearly in `ln(bpp)` (200 evenly spaced metric values), reported as
-//!   `exp(mean) - 1` in percent. Negative is smaller files at equal fidelity. SSIM is taken as
+//!   `exp(mean) - 1` in percent: `rd_harness::bd_rate`, the one BD-rate definition every codec
+//!   experiment shares (issue #1215; its drift guard rebuilds this experiment's recorded tables).
+//!   Curves that do not overlap get no number. Negative is smaller files at equal fidelity. SSIM is taken as
 //!   `-10 log10(1 - SSIM)` so its top end is not compressed; the SSIMULACRA 2 score is used as
 //!   is. Columns:
 //!   `image,variant,baseline,metric,bd_rate_pct,overlap_lo,overlap_hi`; an `image` of `mean` is the
@@ -55,6 +58,7 @@ use gamut_jpeg::{
     CHROMINANCE, ChromaSubsampling, JpegColorMode, JpegEncoder, LUMINANCE, Process, QuantTables,
     RdOptimization,
 };
+use rd_harness::{BdRate, RdCurve, RdPoint, bd_rate, psnr_from_sse};
 
 #[allow(
     dead_code,
@@ -281,15 +285,6 @@ fn luma(rgb: &[u8]) -> Vec<f64> {
         .collect()
 }
 
-fn psnr(sse: f64, n: usize) -> f64 {
-    let mse = sse / n as f64;
-    if mse == 0.0 {
-        f64::INFINITY
-    } else {
-        10.0 * (255.0 * 255.0 / mse).log10()
-    }
-}
-
 /// Separable 11x11 Gaussian (sigma 1.5) over the windows that fit: a `(w - 10) x (h - 10)` plane.
 fn blur(p: &[f64], w: usize, h: usize, kernel: &[f64; 11]) -> Vec<f64> {
     let (ow, oh) = (w - 10, h - 10);
@@ -434,52 +429,18 @@ fn measure(args: &[String]) {
                     .sum();
                 let bpp = jpeg.len() as f64 * 8.0 / (wu * hu) as f64;
                 let ssimulacra2 =
-                    perceptual_oracle::ssimulacra2_srgb8(rgb, &out, *w, *h).expect("SSIMULACRA 2");
+                    rd_harness::ssimulacra2_srgb8(rgb, &out, *w, *h).expect("SSIMULACRA 2");
                 println!(
                     "{name},{w},{h},{},{q},{},{bpp:.5},{:.4},{:.4},{:.6},{ssimulacra2:.4}",
                     variant.name,
                     jpeg.len(),
-                    psnr(sse_y, wu * hu),
-                    psnr(sse_rgb, wu * hu * 3),
+                    psnr_from_sse(sse_y, wu * hu),
+                    psnr_from_sse(sse_rgb, wu * hu * 3),
                     ssim(&src_y, &out_y, wu, hu)
                 );
             }
         }
     }
-}
-
-/// One rate-distortion point: `(metric, ln bpp)`.
-type Curve = Vec<(f64, f64)>;
-
-/// Piecewise-linear `ln bpp` at metric value `m` on a curve sorted by metric.
-fn interp(curve: &Curve, m: f64) -> f64 {
-    let i = curve.partition_point(|p| p.0 < m).clamp(1, curve.len() - 1);
-    let ((m0, r0), (m1, r1)) = (curve[i - 1], curve[i]);
-    if m1 == m0 {
-        r0
-    } else {
-        r0 + (r1 - r0) * (m - m0) / (m1 - m0)
-    }
-}
-
-/// Mean `ln` rate difference of `b` against `a` over their overlapping metric range, or `None`
-/// where the ranges do not overlap. Returns `(percent, lo, hi)`.
-fn bd_rate(a: &Curve, b: &Curve) -> Option<(f64, f64, f64)> {
-    let lo = a[0].0.max(b[0].0);
-    let hi = a[a.len() - 1].0.min(b[b.len() - 1].0);
-    // Metrics are finite (non-finite points are dropped when the curves are built).
-    if hi <= lo {
-        return None;
-    }
-    let n = 200;
-    let mean = (0..n)
-        .map(|i| {
-            let m = lo + (hi - lo) * (f64::from(i) + 0.5) / f64::from(n);
-            interp(b, m) - interp(a, m)
-        })
-        .sum::<f64>()
-        / f64::from(n);
-    Some(((mean.exp() - 1.0) * 100.0, lo, hi))
 }
 
 fn bdrate(args: &[String]) {
@@ -489,29 +450,28 @@ fn bdrate(args: &[String]) {
     assert_eq!(flag, "--baseline");
     let text = std::fs::read_to_string(file).expect("read CSV");
     const METRICS: [&str; 4] = ["psnr_y", "psnr_rgb", "ssim_y_db", "ssimulacra2"];
-    // (image, variant) -> per metric curve.
-    let mut curves: BTreeMap<(String, String), [Curve; 4]> = BTreeMap::new();
+    // (image, variant) -> per metric curve. `RdCurve` drops the non-finite scores (a lossless
+    // point's PSNR) and sorts by score.
+    let mut points: BTreeMap<(String, String), [Vec<RdPoint>; 4]> = BTreeMap::new();
     let mut variant_order: Vec<String> = Vec::new();
     for line in text.lines().skip(1) {
         let c: Vec<&str> = line.split(',').collect();
         let num = |i: usize| c[i].parse::<f64>().expect("number");
-        let ln_bpp = num(6).ln();
         let ssim_db = -10.0 * (1.0 - num(9)).log10();
-        let e = curves
+        let e = points
             .entry((c[0].to_owned(), c[3].to_owned()))
             .or_default();
         for (curve, m) in e.iter_mut().zip([num(7), num(8), ssim_db, num(10)]) {
-            if m.is_finite() {
-                curve.push((m, ln_bpp));
-            }
+            curve.push(RdPoint::new(num(6), m));
         }
         if !variant_order.iter().any(|v| v == c[3]) {
             variant_order.push(c[3].to_owned());
         }
     }
-    for curve in curves.values_mut().flat_map(|c| c.iter_mut()) {
-        curve.sort_by(|p, q| p.0.total_cmp(&q.0));
-    }
+    let curves: BTreeMap<(String, String), [RdCurve; 4]> = points
+        .into_iter()
+        .map(|(k, v)| (k, v.map(RdCurve::new)))
+        .collect();
     let images: Vec<String> = {
         let mut v: Vec<String> = curves.keys().map(|k| k.0.clone()).collect();
         v.dedup();
@@ -526,12 +486,17 @@ fn bdrate(args: &[String]) {
                 let base = &curves[&(image.clone(), baseline.clone())][mi];
                 let this = &curves[&(image.clone(), variant.clone())][mi];
                 match bd_rate(base, this) {
-                    Some((pct, lo, hi)) => {
+                    Ok(BdRate {
+                        percent: pct,
+                        overlap_lo: lo,
+                        overlap_hi: hi,
+                    }) => {
                         sum += pct;
                         count += 1;
                         println!("{image},{variant},{baseline},{metric},{pct:.2},{lo:.3},{hi:.3}");
                     }
-                    None => println!("{image},{variant},{baseline},{metric},,,"),
+                    // Not comparable (no overlapping range): no number, never an extrapolated one.
+                    Err(_) => println!("{image},{variant},{baseline},{metric},,,"),
                 }
             }
             if count > 0 {
