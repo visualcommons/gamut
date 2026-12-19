@@ -21,6 +21,9 @@
 //!   [`CurveToneMapper`], which applies any [`ToneCurve`] to a pixel per channel, from its
 //!   luminance, or from its brightest channel ([`ApplyMode`]), between explicit source and target
 //!   peaks and with ffmpeg `tonemap`'s desaturation ([`DEFAULT_DESAT`]).
+//! - [`Bt2446a`] — ITU-R BT.2446 Method A, a [`ToneMapper`] that is not a curve in a mode: it tone
+//!   maps the luma of the gamma-encoded BT.2020 pixel in a perceptually linearized domain and
+//!   rescales the colour differences by how far the luma moved, from linear cd/m² to linear cd/m².
 //! - [`ToneOperator`] / [`ToneParams`] — the plain-data route to the same operators for a caller
 //!   that selects one at run time (a C caller, a config file): a fieldless `#[repr(u8)]` selector
 //!   plus a `Copy` record of every operator's parameters and the [`CurveToneMapper`] settings,
@@ -102,6 +105,6 @@ pub use constants::{
 pub use curve::ToneCurve;
 pub use mapper::{ApplyMode, CurveToneMapper, DEFAULT_DESAT, ToneMapper};
 pub use operators::{
-    Aces, Bt2390, Clamp, Drago, Exposure, Hable, Linear, Reinhard, ReinhardExtended,
+    Aces, Bt2390, Bt2446a, Clamp, Drago, Exposure, Hable, Linear, Reinhard, ReinhardExtended,
 };
 pub use selector::{BuiltinCurve, ToneOperator, ToneParams};

@@ -10,11 +10,13 @@ Part of the [gamut](../../README.md) workspace, this crate exists to provide ton
 - **Memory-safe.** `#![forbid(unsafe_code)]`; pure `f32` math, no I/O.
 - **Clean-slate and self-contained.** Built-in operators are implemented directly from their
   published definitions (Reinhard et al.; ACES/Narkowicz; Hable; Drago et al.; the BT.2390 EETF
-  from Report ITU-R BT.2408-8 Annex 5), transcribed in
+  from Report ITU-R BT.2408-8 Annex 5; BT.2446 Method A from Report ITU-R BT.2446-1 §4.1),
+  transcribed in
   [`references/tonemap`](../../references/tonemap/README.md), not wrapped from a C library.
 - **Layered on shared crates.** Built on [`gamut-core`](../gamut-core) and designed to slot between
   [`gamut-color`](../gamut-color)'s transfer-function handling and an SDR encoder; the BT.2390
-  EETF uses `gamut-color`'s PQ transfer functions directly.
+  EETF uses `gamut-color`'s PQ transfer functions directly, and BT.2446 Method A its BT.1886
+  EOTF.
 
 ## Use cases
 
@@ -91,6 +93,22 @@ assert!(display.iter().all(|c| (0.0..=100.69).contains(c)));
 # Ok::<(), gamut_core::Error>(())
 ```
 
+BT.2446 Method A is a `ToneMapper` in its own right: it tone maps the gamma-encoded luma and
+corrects the colour differences, from linear BT.2020 cd/m² to linear SDR cd/m²:
+
+```rust
+use gamut_tonemap::{Bt2446a, ToneMapper};
+
+// The Report's own case: a 1000 cd/m² master onto a 100 cd/m² SDR display.
+let method_a = Bt2446a::new(1000.0, 100.0)?;
+assert_eq!(method_a, Bt2446a::default());
+let grey = method_a.map_rgb([1000.0; 3]);
+assert!(grey.iter().all(|c| (c - 100.0).abs() < 1e-3));
+let sdr = method_a.map_rgb([500.0, 200.0, 50.0]);
+assert!(sdr[0] > sdr[1] && sdr[1] > sdr[2]);
+# Ok::<(), gamut_core::Error>(())
+```
+
 A runtime-selected operator, e.g. from a config file or across a C boundary, is a plain-data
 `ToneOperator` plus a `Copy` `ToneParams` record, built into the same mapper:
 
@@ -110,7 +128,8 @@ assert!(sdr.iter().all(|c| c.is_finite()));
 The `ToneCurve` trait (with a blanket impl for any `Fn(f32) -> f32`) and nine built-in operators —
 `Linear`, `Clamp`, `Exposure`, `Reinhard`, `ReinhardExtended`, `Aces`, `Hable`, `Drago`, and the
 BT.2390 EETF `Bt2390` (#1254) — plus their parameter-default constants; the RGB-aware `ToneMapper` trait with `CurveToneMapper`,
-`ApplyMode` and `DEFAULT_DESAT` (#1236); and the plain-data `ToneOperator` selector with
+`ApplyMode` and `DEFAULT_DESAT` (#1236), and BT.2446 Method A, `Bt2446a`, as a direct
+`ToneMapper` (#1255); and the plain-data `ToneOperator` selector with
 `ToneParams` and `BuiltinCurve` (#1103). Every item is at the crate root, its one public path.
 Each is implemented clean-slate from the primary source documented in
 [`references/tonemap`](../../references/tonemap/README.md); `CurveToneMapper`'s desaturation and
@@ -122,8 +141,7 @@ for the surface table and settled design decisions.
 ## Deferred
 
 Planned but not yet implemented: a turnkey HDR→SDR helper pairing curves with `gamut-color` transfer
-functions, curve-composition combinators, BT.2446 Method A (#1255) as a `ToneMapper`, and selecting
-`Bt2390` through `ToneOperator`. See [STATUS.md](STATUS.md).
+functions, curve-composition combinators, and selecting `Bt2390` through `ToneOperator`. See [STATUS.md](STATUS.md).
 
 ## License
 
