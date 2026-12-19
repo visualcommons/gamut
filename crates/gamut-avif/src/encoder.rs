@@ -1639,7 +1639,7 @@ fn pixi_channels(c: &Av1StillConfig) -> Vec<u8> {
 fn av1_profile_level(item: &Item) -> Option<(u8, u8)> {
     /// The four-CC of the AV1 item configuration property (AV1-ISOBMFF v1.3.0 §2.2.1).
     const AV1C: [u8; 4] = *b"av1C";
-    item.properties.iter().find_map(|p| match &p.kind {
+    item.properties.iter().find_map(|p| match &*p.kind {
         PropertyKind::CodecConfiguration { kind: AV1C, data } => {
             data.get(1).map(|&b| (b >> 5, b & 0x1f))
         }
@@ -2676,12 +2676,12 @@ mod tests {
             let item = &img.items[0];
             assert_eq!(item.item_type, *b"av01");
             let props = &item.properties;
-            let ispe = props.iter().find_map(|p| match p.kind {
+            let ispe = props.iter().find_map(|p| match *p.kind {
                 PropertyKind::ImageSpatialExtents { width, height } => Some((width, height)),
                 _ => None,
             });
             assert_eq!(ispe, Some((34, 18)), "ispe = display dimensions");
-            let pixi = props.iter().find_map(|p| match &p.kind {
+            let pixi = props.iter().find_map(|p| match &*p.kind {
                 PropertyKind::PixelInformation { bits_per_channel } => {
                     Some(bits_per_channel.clone())
                 }
@@ -2690,7 +2690,7 @@ mod tests {
             assert_eq!(pixi, Some(vec![8u8, 8, 8]), "three 8-bit channels (4:4:4)");
             let nclx = props
                 .iter()
-                .find_map(|p| match &p.kind {
+                .find_map(|p| match &*p.kind {
                     PropertyKind::Colour(ColourInformation::Nclx(n)) => Some(n),
                     _ => None,
                 })
@@ -2722,7 +2722,7 @@ mod tests {
         let colrs: Vec<&ColourInformation> = img.items[0]
             .properties
             .iter()
-            .filter_map(|p| match &p.kind {
+            .filter_map(|p| match &*p.kind {
                 PropertyKind::Colour(c) => Some(c),
                 _ => None,
             })
@@ -2759,7 +2759,7 @@ mod tests {
             4,
         ))
         .expect("parses");
-        let icc = img.items[0].properties.iter().find_map(|p| match &p.kind {
+        let icc = img.items[0].properties.iter().find_map(|p| match &*p.kind {
             PropertyKind::Colour(ColourInformation::UnrestrictedIcc(icc)) => Some(icc.clone()),
             _ => None,
         });
