@@ -297,15 +297,20 @@ The #311 checklist's verdicts and their evidence are gamut-ifd's row of
 
 - **The copy budget (#1316). A reader bound narrowed.** An `IfdReader` copies at most its
   source's length in directory bodies (charged once per offset) and out-of-line values (charged
-  once per decoded directory); [`IfdReader::value`](src/stream.rs) stays per call. Before, entries
+  once per directory, by the first decode that keeps every entry: a failed decode, or a lenient
+  one that skipped an entry, leaves the next decode of that offset charged in full);
+  [`IfdReader::value`](src/stream.rs) stays per call. Before, entries
   naming one blob copied it once each, and directories at distinct but overlapping offsets
   re-parsed one run of records, so the copies were bounded by the entry count times the input.
-  **Clause:** TIFF 6.0 §7, "No Duplicate Pointers" (p. 26): no data should be referenced from
-  more than one place, for field value offsets and offset fields alike, so a conforming file's
-  directories and values occupy disjoint bytes and sum to at most its length. **What it stops
-  accepting:** a file whose directories and values, counted each time one is named, need more
-  bytes than the file holds. Only data referenced from several places reaches that; overlap
-  short of it still parses, report-not-reject (#262). The bound is the input's length rather
+  **Clause:** TIFF 6.0 §7, "No Duplicate Pointers" (p. 26): no data *should* be referenced from
+  more than one place, for field value offsets and offset fields alike, and readers are under no
+  obligation to detect it. The "should" permits a reader to refuse shared values; it does not
+  promise that no file shares them. **What it stops accepting:** a file whose directories and
+  values, counted each time one is named, need more bytes than the file holds. That happens only
+  when the bytes counted more than once exceed the bytes the reader never charges (the 8-byte
+  header and the pixel and thumbnail data the directories point at), so a file sharing a few
+  small values stays inside it; overlap short of it still parses, report-not-reject (#262). The
+  bound is the input's length rather
   than shared storage because sharing would change `Value`'s representation, which the whole
   workspace constructs and matches.
 - **One sort per directory.** The decode builds each `Ifd` with `Ifd::from_fields`, one stable
