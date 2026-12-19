@@ -199,11 +199,16 @@ float oracle_jpegli_quality_to_distance(int quality) { return jpegli_quality_to_
 // a 4:2:0 YCbCr frame scales its tables differently: component 0 — and in XYB mode component 1 too,
 // gamut's layout — takes `h0 x v0`, every other component 1x1.
 //
+// `std_tables != 0` calls `jpegli_use_standard_quant_tables` and `cicp_transfer` is handed to
+// `jpegli_set_cicp_transfer_function` (2, "unspecified", is jpegli's own default), both before
+// `jpegli_set_defaults`, the order their documentation requires and `EncodeJpeg` follows.
+//
 // Writes the component count to `*num_components`, each component's table destination to `tq[c]`
 // and its table, natural order, to `tables[c * 64 .. c * 64 + 64]` (room for three components).
 // Returns 0 on success, 1 on a jpegli error.
-int oracle_jpegli_distance_tables(int space, int h0, int v0, float distance, int* num_components,
-                                  int* tq, uint16_t* tables) {
+int oracle_jpegli_distance_tables(int space, int h0, int v0, float distance, int std_tables,
+                                  int cicp_transfer, int* num_components, int* tq,
+                                  uint16_t* tables) {
   jpeg_compress_struct cinfo;
   OracleErrorMgr jerr;
 
@@ -220,6 +225,8 @@ int oracle_jpegli_distance_tables(int space, int h0, int v0, float distance, int
   cinfo.input_components = space == 0 ? 1 : 3;
   cinfo.in_color_space = space == 0 ? JCS_GRAYSCALE : JCS_RGB;
   if (space == 2) jpegli_set_xyb_mode(&cinfo);
+  if (std_tables) jpegli_use_standard_quant_tables(&cinfo);
+  jpegli_set_cicp_transfer_function(&cinfo, cicp_transfer);
   jpegli_set_defaults(&cinfo);
   for (int c = 0; c < cinfo.num_components; ++c) {
     const bool full = c == 0 || (space == 2 && c == 1);
