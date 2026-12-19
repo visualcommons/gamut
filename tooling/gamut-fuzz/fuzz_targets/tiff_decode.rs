@@ -108,6 +108,12 @@ fuzz_target!(|data: &[u8]| {
         return;
     };
 
+    // The fourth entry point #1272's audit names: it follows IFD 0's `ExifIFD` and `GPSInfo`
+    // pointers and walks the chain to its last IFD for the C2PA store, offset-driven reads no
+    // pixel decode takes. Its result is the crash oracle's alone; `tests/robustness.rs` pins its
+    // shapes.
+    let _ = decoder.metadata(data);
+
     for page in 0..pages.min(MAX_PAGES) {
         let info = decoder.info_page(data, page);
         let image = decoder.decode_page(data, page);

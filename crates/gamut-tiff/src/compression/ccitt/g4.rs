@@ -34,8 +34,8 @@ fn changing_elements(row: &[u8], width: usize) -> Vec<usize> {
 ///
 /// `cod` is ascending, so the first element right of `a0` is a partition point: a bounded search
 /// rather than a hand-stepped cursor, which hung under the `+= -> *=` mutation (#585).
-fn coding_changes(cod: &[usize], a0: i32, width: usize) -> (usize, usize) {
-    let k = cod.partition_point(|&c| c as i32 <= a0);
+fn coding_changes(cod: &[usize], a0: Option<usize>, width: usize) -> (usize, usize) {
+    let k = cod.partition_point(|&c| a0.is_some_and(|a0| c <= a0));
     let a1 = cod.get(k).copied().unwrap_or(width);
     let a2 = cod.get(k + 1).copied().unwrap_or(width);
     (a1, a2)
@@ -43,10 +43,15 @@ fn coding_changes(cod: &[usize], a0: i32, width: usize) -> (usize, usize) {
 
 /// `b1`/`b2`: the first changing element on the reference line to the right of `a0` and of the
 /// colour opposite `a0`, and the one after it.
-fn reference_changes(refr: &[usize], a0: i32, a0_color: u8, width: usize) -> (usize, usize) {
+fn reference_changes(
+    refr: &[usize],
+    a0: Option<usize>,
+    a0_color: u8,
+    width: usize,
+) -> (usize, usize) {
     let opposite = 1 - a0_color;
     // Ascending, so a partition point; see `coding_changes`.
-    let mut k = refr.partition_point(|&c| c as i32 <= a0);
+    let mut k = refr.partition_point(|&c| a0.is_some_and(|a0| c <= a0));
     // The colour to the right of `refr[k]` is black when `k` is even. Skip one if it doesn't match.
     if refr.get(k).is_none() {
         return (width, width);
@@ -60,8 +65,18 @@ fn reference_changes(refr: &[usize], a0: i32, a0_color: u8, width: usize) -> (us
     (b1, b2)
 }
 
+/// The vertical-mode offset `a1 − b1`, or `None` when `|a1 − b1| > 3` and the pair
+/// needs pass or horizontal mode.
+///
+/// The difference is taken modulo `usize` and read back signed, which is exact for any two
+/// positions up to `isize::MAX`, so no position is ever narrowed to a smaller type (#1272).
+fn vertical_offset(a1: usize, b1: usize) -> Option<isize> {
+    let d = a1.wrapping_sub(b1).cast_signed();
+    (d.unsigned_abs() <= 3).then_some(d)
+}
+
 /// Writes a vertical-mode code for the offset `d` (|d| ≤ 3).
-fn put_vertical(out: &mut BitWriter, d: i32) {
+fn put_vertical(out: &mut BitWriter, d: isize) {
     match d {
         0 => out.put_bits(0b1, 1),
         1 => out.put_bits(0b011, 3),
@@ -81,27 +96,28 @@ fn put_vertical(out: &mut BitWriter, d: i32) {
 /// `a0 < width`, so a mutant that stalls `a0` — a constant `coding_changes`/`reference_changes`,
 /// or a relaxed bound — runs out of steps and emits a wrong row instead of hanging (#585).
 fn encode_row(out: &mut BitWriter, cod: &[usize], refr: &[usize], width: usize) -> Result<()> {
-    let mut a0: i32 = -1;
+    // `None` is the imaginary position just before column 0 where every row starts.
+    let mut a0: Option<usize> = None;
     let mut a0_color = 0u8;
     for _ in 0..=cod.len() + refr.len() {
-        if a0 >= width as i32 {
+        if a0.is_some_and(|a0| a0 >= width) {
             break;
         }
         let (a1, a2) = coding_changes(cod, a0, width);
         let (b1, b2) = reference_changes(refr, a0, a0_color, width);
         if b2 < a1 {
             out.put_bits(0b0001, 4); // pass mode
-            a0 = b2 as i32;
-        } else if (a1 as i32 - b1 as i32).abs() <= 3 {
-            put_vertical(out, a1 as i32 - b1 as i32);
-            a0 = a1 as i32;
+            a0 = Some(b2);
+        } else if let Some(d) = vertical_offset(a1, b1) {
+            put_vertical(out, d);
+            a0 = Some(a1);
             a0_color = 1 - a0_color;
         } else {
             out.put_bits(0b001, 3); // horizontal mode
-            let start = a0.max(0) as usize;
+            let start = a0.unwrap_or(0);
             encode_run(out, a1 - start, a0_color == 0)?;
             encode_run(out, a2 - a1, a0_color != 0)?;
-            a0 = a2 as i32;
+            a0 = Some(a2);
         }
     }
     Ok(())
@@ -158,7 +174,7 @@ fn fill(dst: &mut [u8], from: usize, to: usize, black: bool, width: usize) {
 enum Mode {
     Pass,
     Horizontal,
-    Vertical(i32),
+    Vertical(isize),
 }
 
 fn read_mode(r: &mut BitReader) -> Result<Mode> {
@@ -194,6 +210,15 @@ fn read_mode(r: &mut BitReader) -> Result<Mode> {
     ))
 }
 
+/// `a1` in vertical mode: `b1` moved by `d`, kept inside `0..=width`.
+///
+/// Positions stay `usize` for every width the caller passes. They were `i32` before #1272, so a
+/// caller-raised `max_width` past `i32::MAX − 3` overflowed `b1 + d`, and a width of 2³¹ or more
+/// cast negative and decoded every row white without an error.
+fn vertical_a1(b1: usize, d: isize, width: usize) -> usize {
+    b1.saturating_add_signed(d).min(width)
+}
+
 /// Two-dimensionally decodes one row into `dst`, returning its changing elements (the next
 /// reference line).
 fn decode_row(
@@ -202,15 +227,16 @@ fn decode_row(
     width: usize,
     dst: &mut [u8],
 ) -> Result<Vec<usize>> {
-    let mut a0: i32 = -1;
+    // `None` is the imaginary position just before column 0 where every row starts.
+    let mut a0: Option<usize> = None;
     let mut a0_color = 0u8;
-    while a0 < width as i32 {
+    while a0.is_none_or(|a0| a0 < width) {
         let (b1, b2) = reference_changes(refr, a0, a0_color, width);
-        let start = a0.max(0) as usize;
+        let start = a0.unwrap_or(0);
         match read_mode(r)? {
             Mode::Pass => {
                 fill(dst, start, b2, a0_color == BLACK, width);
-                a0 = b2 as i32;
+                a0 = Some(b2);
             }
             Mode::Horizontal => {
                 let run1 = decode_run(r, a0_color == 0)?;
@@ -219,12 +245,12 @@ fn decode_row(
                 let a2 = (a1 + run2).min(width);
                 fill(dst, start, a1, a0_color == BLACK, width);
                 fill(dst, a1, a2, a0_color != BLACK, width);
-                a0 = a2 as i32;
+                a0 = Some(a2);
             }
             Mode::Vertical(d) => {
-                let a1 = (b1 as i32 + d).clamp(0, width as i32) as usize;
+                let a1 = vertical_a1(b1, d, width);
                 fill(dst, start, a1, a0_color == BLACK, width);
-                a0 = a1 as i32;
+                a0 = Some(a1);
                 a0_color = 1 - a0_color;
             }
         }
@@ -363,6 +389,41 @@ mod tests {
             error
                 .static_message()
                 .is_some_and(|message| message.contains("truncated mode code"))
+        );
+    }
+
+    /// Past `i32::MAX`, as a caller-raised `max_width` allows.
+    const WIDE: usize = 1 << 31;
+
+    /// Vertical mode moves `b1` by `d` without overflow at the widest row (#1272). With `i32`
+    /// positions, `b1 = width = i32::MAX` plus 3 overflowed. A full row that wide is 256 MiB
+    /// whose changing elements take 2³¹ steps to scan, so the arithmetic is pinned here.
+    #[test]
+    fn vertical_mode_addresses_positions_past_i32_max() {
+        let max = i32::MAX as usize;
+        assert_eq!(vertical_a1(max, 3, max), max, "clamped to the row end");
+        assert_eq!(vertical_a1(WIDE + 5, -3, 2 * WIDE), WIDE + 2);
+        assert_eq!(vertical_a1(WIDE + 5, 3, 2 * WIDE), WIDE + 8);
+        assert_eq!(vertical_a1(2, -3, WIDE), 0, "clamped to the row start");
+
+        assert_eq!(vertical_offset(WIDE + 3, WIDE), Some(3));
+        assert_eq!(vertical_offset(WIDE, WIDE + 3), Some(-3));
+        assert_eq!(vertical_offset(WIDE + 4, WIDE), None);
+        assert_eq!(vertical_offset(WIDE, WIDE + 4), None);
+    }
+
+    /// The changing-element searches compare positions past `i32::MAX` as positions (#1272).
+    /// An `i32` cast read them as negative, so they sorted before `a0`.
+    #[test]
+    fn changing_elements_are_found_past_i32_max() {
+        let width = 2 * WIDE;
+        assert_eq!(
+            coding_changes(&[WIDE + 7], Some(WIDE), width),
+            (WIDE + 7, width)
+        );
+        assert_eq!(
+            reference_changes(&[WIDE, WIDE + 1], Some(WIDE - 1), 0, width),
+            (WIDE, WIDE + 1)
         );
     }
 
