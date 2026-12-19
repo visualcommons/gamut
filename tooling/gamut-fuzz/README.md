@@ -151,7 +151,7 @@ one only together with the injection that shows it can fail.
 | `dng_decode` | `gamut-dng` | `DngDecoder::{decode,verify_new_raw_image_digest}` | none — the crash oracle alone; its two assertions are structure pins |
 | `isobmff_boxes` | `gamut-isobmff` | `walk_segments`, `walk_meta_children`, `IsoBmffImage::parse`, `BoxReader` | the segments tile `0..len` exactly — contiguous, **and** covering to end of file |
 | `heic_container` | `gamut-heic` | `HeifContainer::parse` | every accessor agrees with the segment list, **and** every borrowed slice lies inside `data()` |
-| `heic_hvcc` | `gamut-heic` | `HevcConfig::parse`, `annex_b*`, `validate_still_payload`, `iter_nal_units` | the Annex-B emitters append rather than replace — on the success path **and** on the error path |
+| `heic_hvcc` | `gamut-heic` | `HevcConfig::parse`, `annex_b*`, `validate_still_payload`, `iter_nal_units`, `AbiHevcDecoder` (its SPS walk) | the Annex-B emitters append rather than replace — on the success path **and** on the error path; **and** no backend is lent planes past the adapter's limits |
 
 The decoder and metadata-parser targets (#311) complete the per-crate table's "Fuzz entry point"
 column: every entry point it lists is now driven. Each runs with the configuration a caller
@@ -233,6 +233,7 @@ check spans several bodies that each carry the contract on their own.
 | every borrowed slice lies inside `data()` | `heic_container` | 2 — `data()` returns a copy; `boxes()` yields copies |
 | the emitters append on the success path | `heic_hvcc` | 2 — `annex_b_parameter_sets` begins `out.clear()`; `annex_b`'s own body begins `out.clear()` |
 | the emitters append on the error path | `heic_hvcc` | 1 — `annex_b_payload` clears before returning `Err` |
+| no backend is lent planes past the limits | `heic_hvcc` | 1 — `AbiHevcDecoder::decode_still` skips its `limits.check` |
 
 Each injection's message and the command that reproduces it are in the target's own module docs;
 this table only accounts for *coverage*, so a row with no injection is visible without reading six
@@ -463,7 +464,7 @@ of numbered text, a dynamic-Huffman block), `short-fixed.bin` (`gamut`, a fixed-
 
 Beyond those, **a seed is added whenever a listed check turns out to have no witness in the
 corpus** — that is what the injection audit above is for, and a check whose only witness has to be
-synthesised by the engine is a check the tier is asking luck for. Four exist for that reason and
+synthesised by the engine is a check the tier is asking luck for. Five exist for that reason and
 each names the check it feeds:
 
 | seed | the check it makes reachable |
@@ -472,6 +473,7 @@ each names the check it feeds:
 | `heic_container/appended-stream.heic` | `appended_stream()` returning `None` when a segment of that kind exists — silent on a file that has no appended stream, which the original seed did not. A second top-level `ftyp`, as a motion-photo phone writes. |
 | `heic_container/trailer.heic` | `trailer()` returning `None` when a trailer exists. A truncated trailing box header, retained as a trailer once `ftyp` and `meta` are seen. |
 | `heic_hvcc/truncated-payload-nal.bin` | the append contract **on the error path**. The well-formed record's payload splits cleanly, so `annex_b_payload` never returns `Err` for it. Same record, one NAL length prefix raised past the end of the payload. |
+| `heic_hvcc/sps-past-limits-2048x2048.bin` | no backend is lent planes past the limits. The earlier seeds' parameter sets are placeholders the SPS walk refuses, so none reached the adapter's limits check. A 2048 × 2048 SPS, past the target's 1024-a-side limits; `sps-420-64x48-window.bin` and `sps-inband-400-40x24.bin` beside it reach the backend, through the record's SPS and an inband one. |
 
 `corpus/tiff_decode/` carries two — `rgb8-none.tif` and `rgb8-lzw.tif` — because an uncompressed
 strip and an LZW strip enter the decoder through different code, and seeding only one leaves the
