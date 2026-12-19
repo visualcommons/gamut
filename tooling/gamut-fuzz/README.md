@@ -166,7 +166,7 @@ defect, not a restatement of a documented default:
 | `webp_decode` | `gamut-webp` | `DecodeImage<Rgba8>` | a 64 MiB frame budget set by the target (#1025's `with_limits`), since the default admits a conformant 16 384 × 16 384 lossless frame that peaks above libFuzzer's 2048 MB RSS limit |
 | `riff_chunks` | `gamut-riff` | `RiffReader` (to `None`), `MetadataChunks::read`, `WebpLayout::parse`, `c2pa_summary` | — |
 | `jxl_decode` | `gamut-jxl` | `info`, `embedded_icc_profile`, `metadata_boxes`, `DecodeImage<Rgba8>`, and `decode_partial` where the full decode fails | a 64 MiB `DecodeLimits` byte budget set by the target (beneath the fixed `1 << 28`-sample jxl-rs ceiling); `decode` feature only (no libjxl build); `permissive` policy |
-| `av1_inspect` | `gamut-av1` | `Av1Decoder::inspect` | default `DecodeLimits` (headers only, nothing frame-sized allocated) |
+| `av1_inspect` | `gamut-av1` | `Av1Decoder::inspect`, then `Av1Decoder::decode` (the tile bodies and reconstruction) | `inspect` at the default `DecodeLimits` (headers only, nothing frame-sized allocated); `decode` under a 16 MiB decoded-size budget set by the target, since the default admits a 16 384 × 16 384 4:4:4 frame that peaks above libFuzzer's 2048 MB RSS limit |
 | `icc_parse` | `gamut-icc` | `IccProfile::parse` | lenient (strict only adds refusals) |
 | `exif_parse` | `gamut-exif` | `ExifReader::parse_with_report`, then `gps`, `thumbnail_bytes`, `MakerNote::canon` | `with_entry_recovery` and `with_byte_audit` on: the widest walk |
 | `xmp_parse` | `gamut-xmp` | `XmpMeta::parse` | — |
@@ -489,7 +489,9 @@ written by the workspace's encoders over one 5 × 3 image — an odd width, so n
 a filter stride: `png_decode/` an RGB and an RGBA PNG; `webp_decode/` a lossless `VP8L` RGBA file
 and a lossy `VP8 ` RGB one; `riff_chunks/` a lossless `VP8X` file carrying the Exif golden above
 and an XMP packet as `EXIF` and `XMP ` chunks; `av1_inspect/` `encode_still_lossless_identity`'s
-4:4:4 temporal unit, the one profile the decoder accepts; `xmp_parse/` an `XmpMeta::to_bytes`
+4:4:4 temporal unit, plus copies of two of `gamut-av1`'s libaom-encoded decode fixtures (a 4:2:0
+and a 4:4:4 lossy still, `tests/data/av1-decode/`), because the lossless one is refused before
+its tile bodies are read and only a lossy still reaches reconstruction; `xmp_parse/` an `XmpMeta::to_bytes`
 packet with two properties; and `iptc_read_irb/` `IptcWriter::write_irb`'s block for a headline and
 a city.
 
