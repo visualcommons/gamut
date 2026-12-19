@@ -85,10 +85,10 @@ pub(crate) fn new_raw_image_digest(raw: &RawImage) -> [u8; 16] {
 /// (the SDK's `dng_lossy_compressed_image::FindDigest`): MD5 per compressed chunk, then MD5
 /// over the concatenated chunk digests in offset order.
 #[must_use]
-pub(crate) fn lossy_compressed_digest(chunks: &[Vec<u8>]) -> [u8; 16] {
+pub(crate) fn lossy_compressed_digest<C: AsRef<[u8]>>(chunks: &[C]) -> [u8; 16] {
     let mut chunk_digests = Vec::new();
     for chunk in chunks {
-        chunk_digests.extend_from_slice(&md5(chunk));
+        chunk_digests.extend_from_slice(&md5(chunk.as_ref()));
     }
     md5(&chunk_digests)
 }
