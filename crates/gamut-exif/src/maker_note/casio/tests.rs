@@ -404,13 +404,23 @@ fn an_absent_tag_reads_as_none() {
 #[test]
 fn only_a_casio_layout_is_read() {
     let bytes = note(&[], &[shorts_entry(tag1::ISO, &[50], LE)], LE, 0);
-    for vendor in [MakerNoteVendor::Sigma, MakerNoteVendor::Unknown] {
+    // A Canon note is laid out exactly as a type 1 note, so it has a layout, which the view
+    // refuses by dialect; an unknown vendor's note has no layout at all.
+    for vendor in [MakerNoteVendor::Canon, MakerNoteVendor::Unknown] {
         let other = MakerNote {
             vendor,
             bytes: bytes.clone(),
         };
         assert_eq!(other.casio(LE, 0).expect("not an error"), None);
     }
+    assert!(
+        MakerNote {
+            vendor: MakerNoteVendor::Canon,
+            bytes: bytes.clone(),
+        }
+        .layout(LE)
+        .is_some()
+    );
     // A Casio `Make` over a note too short for one entry has no layout.
     assert_eq!(
         casio(bytes[..13].to_vec())
