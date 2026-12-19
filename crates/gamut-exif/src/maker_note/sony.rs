@@ -369,9 +369,12 @@ mod tests {
     /// Both dialects carry the one tag table, so each accessor reads its tag from either.
     #[test]
     fn every_accessor_reads_its_own_tag() {
-        let dialects: [fn(&[Entry], ByteOrder, u32) -> Vec<u8>; 2] = [sony_note, sony1_note];
-        for (order, build) in [LE, BE].into_iter().flat_map(|o| dialects.map(|b| (o, b))) {
-            let note = maker(build(&every_tag(order), order, 200));
+        for (order, header) in [(LE, false), (LE, true), (BE, false), (BE, true)] {
+            let note = maker(if header {
+                sony1_note(&every_tag(order), order, 200)
+            } else {
+                sony_note(&every_tag(order), order, 200)
+            });
             let view = note.sony(order, 200).expect("reads").expect("is Sony");
             assert_eq!(view.quality(), Some(2));
             assert_eq!(view.flash_exposure_comp(), Some(SRational::from((-2, 3))));
