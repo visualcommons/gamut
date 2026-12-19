@@ -174,8 +174,8 @@ the catalogue and vendor enums are `#[non_exhaustive]`):
   `references/exif/canon/`), and Leica's into a `LeicaMakerNote` view (`MakerNote::leica`, issue
   #978; typed accessors for the M9/M Monochrom and M10/S tables, staked in
   `references/exif/leica/`), and Sony's into a `SonyMakerNote` view (`MakerNote::sony`, issue
-  #980; the headerless `Sony2` dialect only, staked in `references/exif/sony/`; a `SONY DSC`
-  note has no view until issue #1033), and Fujifilm's into a `FujifilmMakerNote` view
+  #980; the headerless `Sony2` dialect and, since issue #1033, the `SONY DSC` `Sony1` one,
+  staked in `references/exif/sony/`), and Fujifilm's into a `FujifilmMakerNote` view
   (`MakerNote::fujifilm`, issue #981; Leica's Fujifilm-built bodies included, staked in
   `references/exif/fujifilm/`), and Apple's into an `AppleMakerNote` view (`MakerNote::apple`,
   issue #976; after ExifTool's `Apple.pm`, staked in `references/exif/apple/`), and Nikon's into a
