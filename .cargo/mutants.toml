@@ -19,7 +19,6 @@ all_features = true
 # (av2/vvc) contain no function bodies and generate no mutants, so they need no entry here.
 exclude_globs = [
     "crates/gamut-cli/**",
-    "crates/gamut-wasm/**",
     "crates/gamut-ffi/**",
     # gamut-jxl-sys is declarations-only (hand-written `#[repr(C)]` types + `unsafe extern "C"`
     # signatures for libjxl, no function bodies), so it produces no meaningful mutants; its

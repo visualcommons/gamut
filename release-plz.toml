@@ -17,6 +17,6 @@ dependencies_update = true
 git_release_enable = true
 git_tag_enable = true
 # All workspace crates publish to crates.io by default — this reserves the `gamut-*`
-# namespace. To stop distributing a crate via crates.io later (e.g. move gamut-wasm
-# to npm or gamut-ffi to compiled artifacts), add a `[[package]]` block with
+# namespace. To stop distributing a crate via crates.io later (e.g. move
+# gamut-ffi to compiled artifacts), add a `[[package]]` block with
 # `publish = false`.
