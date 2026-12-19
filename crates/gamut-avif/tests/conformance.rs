@@ -172,7 +172,7 @@ fn structure_agrees_with_libavif() {
             .as_isobmff_item()
             .properties
             .iter()
-            .find_map(|p| match &p.kind {
+            .find_map(|p| match &*p.kind {
                 gamut_isobmff::PropertyKind::Colour(ColourInformation::Nclx(n)) => Some(n),
                 _ => None,
             });
@@ -228,7 +228,7 @@ fn metadata_payloads_agree_with_libavif() {
         .as_isobmff_item()
         .properties
         .iter()
-        .find_map(|p| match &p.kind {
+        .find_map(|p| match &*p.kind {
             gamut_isobmff::PropertyKind::Colour(ColourInformation::RestrictedIcc(b))
             | gamut_isobmff::PropertyKind::Colour(ColourInformation::UnrestrictedIcc(b)) => {
                 Some(b.clone())
@@ -798,7 +798,7 @@ fn strip_colr(bytes: &[u8]) -> Vec<u8> {
     let mut model = gamut_isobmff::IsoBmffImage::parse(bytes).unwrap();
     for item in &mut model.items {
         item.properties
-            .retain(|p| !matches!(p.kind, PropertyKind::Colour(_)));
+            .retain(|p| !matches!(*p.kind, PropertyKind::Colour(_)));
     }
     model.to_bytes().unwrap()
 }

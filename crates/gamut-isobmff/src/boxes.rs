@@ -180,6 +180,8 @@ impl<'a> BoxReader<'a> {
     /// Bytes not yet consumed.
     #[must_use]
     pub fn remaining(&self) -> usize {
+        // `pos` only ever moves to an `end` that `bytes` just sliced out of `data`, or to
+        // `data.len()` itself, so it never passes the end.
         self.data.len() - self.pos
     }
 
@@ -198,6 +200,9 @@ impl<'a> BoxReader<'a> {
         self.pos = end;
         Ok(slice)
     }
+
+    // The scalar readers below index the slice `bytes(n)` returns, which is exactly `n` bytes
+    // long or an error, so every index is in range.
 
     /// Reads one byte.
     pub(crate) fn u8(&mut self) -> Result<u8> {
@@ -237,6 +242,7 @@ impl<'a> BoxReader<'a> {
         let size = self.u32()?;
         let ty = self.fourcc()?;
         let (size, header_size) = match size {
+            // `offset` was `pos`, which never passes the end (see `remaining`).
             0 => (self.data.len() - offset, 8),
             1 => {
                 let large_size = usize::try_from(self.u64()?).map_err(|_| {
@@ -266,18 +272,17 @@ impl<'a> BoxReader<'a> {
             )
             .with_byte_offset(offset as u64));
         }
+        // `size >= header_size` was just checked.
         let body = self.bytes(size - header_size)?;
         let user_type = if &ty == b"uuid" {
-            if body.len() < 16 {
+            let Some(user_type) = body.first_chunk::<16>() else {
                 return Err(Error::invalid_input(
                     env!("CARGO_PKG_NAME"),
                     "ISOBMFF: truncated uuid user type",
                 )
                 .with_byte_offset(offset as u64));
-            }
-            let mut user_type = [0; 16];
-            user_type.copy_from_slice(&body[..16]);
-            Some(user_type)
+            };
+            Some(*user_type)
         } else {
             None
         };

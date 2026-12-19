@@ -93,9 +93,11 @@ impl ImageOverlay {
         } else {
             (u32::from(r.u16()?), u32::from(r.u16()?))
         };
-        // `reference_count` comes from the already-parsed `dimg` list, not the untrusted stream, but
-        // the bounded reads below still fail cleanly on a payload too short for it.
-        let mut offsets = Vec::with_capacity(reference_count);
+        // `reference_count` is the caller's, so nothing is reserved from it: before #1271 a
+        // `with_capacity(reference_count)` here panicked with "capacity overflow" on
+        // `usize::MAX`. Each offset pair reads at least four bytes, so the `Vec` grows only as far
+        // as the payload delivers, and a count the payload cannot satisfy fails as truncation.
+        let mut offsets = Vec::new();
         for _ in 0..reference_count {
             let horizontal = read_signed(&mut r, wide)?;
             let vertical = read_signed(&mut r, wide)?;

@@ -224,7 +224,7 @@ fn validate_item(item: &Item) -> Result<()> {
         ));
     }
     for property in &item.properties {
-        match &property.kind {
+        match &*property.kind {
             PropertyKind::Rotation(angle) if *angle > 3 => {
                 return Err(Error::invalid_input(
                     env!("CARGO_PKG_NAME"),

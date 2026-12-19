@@ -140,7 +140,7 @@ fn alpha_is_a_conformant_auxiliary_image_item() {
     let aux_property = raw
         .properties
         .iter()
-        .find(|p| matches!(p.kind, gamut_isobmff::PropertyKind::AuxiliaryType { .. }))
+        .find(|p| matches!(*p.kind, gamut_isobmff::PropertyKind::AuxiliaryType { .. }))
         .expect("auxC present");
     assert!(aux_property.essential, "auxC must be essential");
     // `auxl` runs auxiliary → master, so the reference lives on the auxiliary.
