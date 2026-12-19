@@ -55,10 +55,44 @@
 //! **minimised and promoted into a named deterministic case in that file**; the corpus is a search
 //! aid, not the regression record.
 
+//!
+//! ## The copy budget (#1274, #1316)
+//!
+//! A reader copies at most its input's length in directory bodies and out-of-line values. When
+//! `read` succeeds, the directories it returns and the out-of-line values they hold therefore sum
+//! to at most `data.len()`, and that is asserted: before #1316, entries naming one blob copied it
+//! once each, and nothing here could see it because the copies were not a crash until they ran
+//! out of memory. The same entry points the sibling codecs walk with — the lenient decode of
+//! every chain directory, the [`audit`] walk and the C2PA summary — are driven too, for the
+//! engine's own oracle.
+
 #![no_main]
 
-use gamut_ifd::{AuditedFile, IfdReader, read, read_audited};
+use gamut_ifd::{
+    AuditedFile, IfdReader, StandardAuditSpec, TiffFile, audit, c2pa_summary, read, read_audited,
+};
 use libfuzzer_sys::fuzz_target;
+
+/// The bytes `file`'s directories and out-of-line values occupy, counting each directory's
+/// fields: what the reader charged to produce it, less the entries a later duplicate shadowed.
+fn copied(file: &TiffFile) -> u64 {
+    let v = file.variant;
+    let inline = v.inline_threshold() as u64;
+    file.ifds
+        .iter()
+        .map(|ifd| {
+            let body = (v.count_size() + v.offset_size()) as u64
+                + ifd.fields().len() as u64 * v.entry_size() as u64;
+            let values: u64 = ifd
+                .fields()
+                .iter()
+                .filter_map(|field| field.value.byte_len())
+                .filter(|&len| len > inline)
+                .sum();
+            body + values
+        })
+        .sum()
+}
 
 /// Sub-IFD pointer tags a DNG/EXIF-shaped consumer would follow.
 ///
@@ -86,6 +120,21 @@ fuzz_target!(|data: &[u8]| {
     // offsets the flat chain never visits, so it is a separate reach rather than a stronger
     // version of the flat one; neither result is compared against anything, because the only
     // available comparand is the same function under another name (see the module docs).
-    let _ = read(data);
+    if let Ok(file) = read(data) {
+        assert!(
+            copied(&file) <= data.len() as u64,
+            "the read copied more than the input holds"
+        );
+    }
     let _ = IfdReader::open(data).and_then(|mut reader| reader.read_tree(POINTER_TAGS));
+
+    // The lenient decode a codec recovers with, over every directory of the chain, on one reader.
+    if let Ok(mut reader) = IfdReader::open(data) {
+        let raws: Vec<_> = reader.ifds().map_while(Result::ok).collect();
+        for raw in &raws {
+            let _ = reader.decode_ifd_lenient(raw);
+        }
+    }
+    let _ = audit(data, &StandardAuditSpec);
+    let _ = c2pa_summary(data);
 });
