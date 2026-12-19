@@ -584,7 +584,7 @@ impl DngDecoder {
         let gain_table_map2 = decode_gain_map(ifd0, tags::PROFILE_GAIN_TABLE_MAP2, order)?;
         let depth_info = decode_depth_info(ifd0);
         // Sub-images last, so an IFD-0 preview's extras reflect every root-level consumer above.
-        let mut sub_images = Vec::new();
+        let mut read_sub_images = Vec::new();
         let mut sub_indices = Vec::new();
         let mut pool = SubImagePool::new(self.limits);
         for (i, t) in tracked.iter().enumerate() {
@@ -592,11 +592,11 @@ impl DngDecoder {
                 continue;
             }
             if let Some(sub) = decode_sub_image(t, data, order, &mut pool) {
-                sub_images.push(sub);
+                read_sub_images.push(sub);
                 sub_indices.push(i);
             }
         }
-        share_undecoded(&mut sub_images, data);
+        let mut sub_images = share_undecoded(read_sub_images, data);
         // Extras are computed only after every consumer has run. IFD 0's unmodelled tags go to
         // `ifd0_extra` alone (even when IFD 0 doubles as the raw IFD or a preview sub-image).
         for (sub, &i) in sub_images.iter_mut().zip(&sub_indices) {

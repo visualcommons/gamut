@@ -121,8 +121,9 @@ pub struct SubImageChunks {
 }
 
 impl SubImageChunks {
-    /// Chunks at `ranges` of a shared `bytes`. The decoder's one constructor: it builds every
-    /// range inside `bytes`.
+    /// Chunks at `ranges` of a shared `bytes`; every range must lie inside `bytes`. The decoder
+    /// calls it only once the chunks have their shared buffer, holding their ranges of the input
+    /// apart until then, so no value of this type ever names a byte its buffer lacks.
     pub(crate) fn shared(bytes: Arc<[u8]>, ranges: Vec<Range<usize>>) -> Self {
         Self { bytes, ranges }
     }
@@ -142,14 +143,12 @@ impl SubImageChunks {
     /// Chunk `index`, or `None` past the last.
     #[must_use]
     pub fn get(&self, index: usize) -> Option<&[u8]> {
-        self.bytes.get(self.ranges.get(index)?.clone())
+        Some(&self.bytes[self.ranges.get(index)?.clone()])
     }
 
     /// The chunks, in offset-array order.
     pub fn iter(&self) -> impl ExactSizeIterator<Item = &[u8]> + '_ {
-        self.ranges
-            .iter()
-            .map(|range| self.bytes.get(range.clone()).unwrap_or_default())
+        self.ranges.iter().map(|range| &self.bytes[range.clone()])
     }
 
     /// The buffer the chunks lie in, shared with every other undecoded sub-image of the same

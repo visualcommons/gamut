@@ -50,7 +50,20 @@ impl SubImagePool {
     }
 }
 
-/// Decodes one non-raw image IFD into a [`SubImage`], or `None` when the IFD carries no image
+/// A sub-image as [`decode_sub_image`] reads it, before [`share_undecoded`] gives its undecoded
+/// chunks their buffer.
+///
+/// The chunks' ranges of the input are held here, beside the sub-image, rather than in its
+/// [`SubImageChunks`]: those are ranges of the chunks' own buffer, and every value of that type
+/// keeps each one inside it. Until it is shared, an undecoded sub-image carries no chunks.
+pub(super) struct ReadSubImage {
+    /// The sub-image; an undecoded one's chunks are empty.
+    sub: SubImage,
+    /// Its chunks' ranges of the input, in offset-array order; empty when it decoded.
+    input_ranges: Vec<Range<usize>>,
+}
+
+/// Decodes one non-raw image IFD into a [`ReadSubImage`], or `None` when the IFD carries no image
 /// data (or its geometry/chunks are too malformed to represent — `deconstruct` diagnoses those).
 ///
 /// Sub-images are auxiliary, so pixel decoding is **best-effort**: a scheme or stream outside
@@ -68,7 +81,7 @@ pub(super) fn decode_sub_image(
     data: &[u8],
     order: ByteOrder,
     pool: &mut SubImagePool,
-) -> Option<SubImage> {
+) -> Option<ReadSubImage> {
     let mark = ifd.consumed();
     let sub = read_sub_image(ifd, data, order, pool);
     if sub.is_none() {
@@ -83,7 +96,7 @@ fn read_sub_image(
     data: &[u8],
     order: ByteOrder,
     pool: &mut SubImagePool,
-) -> Option<SubImage> {
+) -> Option<ReadSubImage> {
     if ifd.get(tags::STRIP_OFFSETS).is_none() && ifd.get(tags::TILE_OFFSETS).is_none() {
         return None;
     }
@@ -105,6 +118,7 @@ fn read_sub_image(
     let kind = SubImageKind::from_code(ifd.get_u32(tags::NEW_SUBFILE_TYPE).unwrap_or(0));
     let compression = compression_code(ifd)?;
 
+    let mut input_ranges = Vec::new();
     let data_payload = match decode_image_data(
         ifd,
         data,
@@ -122,14 +136,17 @@ fn read_sub_image(
             );
             SubImageData::Decoded(samples)
         }
-        Err(_) => SubImageData::Undecoded {
-            compression,
-            chunks: undecoded_chunks(ifd, data)?,
-        },
+        Err(_) => {
+            input_ranges = undecoded_ranges(ifd, data)?;
+            SubImageData::Undecoded {
+                compression,
+                chunks: SubImageChunks::from(Vec::new()),
+            }
+        }
     };
 
     let semantic = semantic_mask_info(ifd, dimensions);
-    Some(SubImage {
+    let sub = SubImage {
         kind,
         photometric,
         dimensions,
@@ -143,7 +160,8 @@ fn read_sub_image(
         },
         // Filled in by `decode` once every consumer has run.
         extra_tags: Vec::new(),
-    })
+    };
+    Some(ReadSubImage { sub, input_ranges })
 }
 
 /// The stored chunks of an image IFD, verbatim (strips or tiles, in offset order). Only the
@@ -151,9 +169,9 @@ fn read_sub_image(
 /// (`RowsPerStrip`, `TileWidth`/`TileLength`, `SampleFormat`, interleave factors, …) stay in the
 /// extras — the consumer of undecoded chunks needs them to interpret the data.
 ///
-/// Nothing is copied here: the chunks come back as their ranges of `data`, over an empty buffer,
-/// and [`share_undecoded`] copies the bytes they name once for every sub-image of the decode.
-fn undecoded_chunks(ifd: &TrackedIfd, data: &[u8]) -> Option<SubImageChunks> {
+/// Nothing is copied here: the chunks come back as their ranges of `data`, and
+/// [`share_undecoded`] copies the bytes they name once for every sub-image of the decode.
+fn undecoded_ranges(ifd: &TrackedIfd, data: &[u8]) -> Option<Vec<Range<usize>>> {
     let (offset_tag, count_tag) = if ifd.get(tags::TILE_OFFSETS).is_some() {
         (tags::TILE_OFFSETS, tags::TILE_BYTE_COUNTS)
     } else {
@@ -171,11 +189,13 @@ fn undecoded_chunks(ifd: &TrackedIfd, data: &[u8]) -> Option<SubImageChunks> {
             start..start + chunk.len()
         })
         .collect();
-    Some(SubImageChunks::shared(Arc::default(), ranges))
+    Some(ranges)
 }
 
-/// Gives every undecoded sub-image's chunks, still ranges of `data` ([`undecoded_chunks`]), one
-/// shared buffer: the bytes of `data` that some chunk names, each copied once.
+/// Gives every undecoded sub-image's chunks, still ranges of `data` ([`undecoded_ranges`]), one
+/// shared buffer: the bytes of `data` that some chunk names, each copied once. This is the one
+/// place an undecoded sub-image's [`SubImageChunks`] is built, and it builds each range inside the
+/// buffer.
 ///
 /// TIFF 6.0 (p. 19, `StripOffsets`/`StripByteCounts`) gives each strip an offset and a length and
 /// is silent on two of them sharing bytes, and a DNG's previews may name the same strip. Copying
@@ -190,15 +210,10 @@ fn undecoded_chunks(ifd: &TrackedIfd, data: &[u8]) -> Option<SubImageChunks> {
 /// end. It copies only what lies past `covered`. That is one expression for both cases, with no
 /// comparison choosing between them: overlapping, touching and disjoint ranges differ only in what
 /// `saturating_sub` and `max` return.
-pub(super) fn share_undecoded(sub_images: &mut [SubImage], data: &[u8]) {
-    let mut spans: Vec<(usize, Range<usize>)> = sub_images
+pub(super) fn share_undecoded(read: Vec<ReadSubImage>, data: &[u8]) -> Vec<SubImage> {
+    let mut spans: Vec<(usize, Range<usize>)> = read
         .iter()
-        .filter_map(|sub| match &sub.data {
-            SubImageData::Undecoded { chunks, .. } => Some(chunks.ranges()),
-            SubImageData::Decoded(_) => None,
-        })
-        .flatten()
-        .cloned()
+        .flat_map(|read| read.input_ranges.iter().cloned())
         .enumerate()
         .collect();
     spans.sort_unstable_by_key(|(_, span)| span.start);
@@ -213,17 +228,21 @@ pub(super) fn share_undecoded(sub_images: &mut [SubImage], data: &[u8]) {
     }
     let shared: Arc<[u8]> = bytes.into();
     let mut starts = starts.into_iter();
-    for sub in sub_images {
+    let mut sub_images = Vec::with_capacity(read.len());
+    for read in read {
+        let mut sub = read.sub;
         if let SubImageData::Undecoded { chunks, .. } = &mut sub.data {
-            let ranges = chunks
-                .ranges()
+            let ranges = read
+                .input_ranges
                 .iter()
                 .zip(starts.by_ref())
                 .map(|(range, start)| start..start + range.len())
                 .collect();
             *chunks = SubImageChunks::shared(Arc::clone(&shared), ranges);
         }
+        sub_images.push(sub);
     }
+    sub_images
 }
 
 /// Reads the semantic-mask tags, when any is present. `MaskSubArea` is validated by pairing top
@@ -333,13 +352,12 @@ mod tests {
     /// Reads `ifd` over `data` `n` times from one `pool`, as `n` IFDs naming the same chunks, and
     /// shares the undecoded chunks among them as `decode` does.
     fn decode_shared(ifd: &Ifd, data: &[u8], n: usize, pool: &mut SubImagePool) -> Vec<SubImage> {
-        let mut subs: Vec<SubImage> = (0..n)
+        let read = (0..n)
             .filter_map(|_| {
                 decode_sub_image(&TrackedIfd::new(ifd), data, ByteOrder::LittleEndian, pool)
             })
             .collect();
-        share_undecoded(&mut subs, data);
-        subs
+        share_undecoded(read, data)
     }
 
     /// A 2 × 1 8-bit strip sub-image over the two bytes [`POOL_DATA`] holds.
@@ -409,20 +427,23 @@ mod tests {
         assert_eq!(first.bytes()[..], POOL_DATA);
     }
 
-    /// A sub-image whose chunks are the ranges `ranges` of [`SHARE_DATA`], undecoded.
-    fn undecoded(ranges: Vec<Range<usize>>) -> SubImage {
-        SubImage {
-            kind: SubImageKind::Preview,
-            photometric: 1,
-            dimensions: Dimensions::new(1, 1).expect("1 × 1"),
-            bits_per_sample: 8,
-            samples_per_pixel: 1,
-            data: SubImageData::Undecoded {
-                compression: 7,
-                chunks: SubImageChunks::shared(Arc::default(), ranges),
+    /// A sub-image read as undecoded, whose chunks are the ranges `ranges` of [`SHARE_DATA`].
+    fn undecoded(ranges: Vec<Range<usize>>) -> ReadSubImage {
+        ReadSubImage {
+            sub: SubImage {
+                kind: SubImageKind::Preview,
+                photometric: 1,
+                dimensions: Dimensions::new(1, 1).expect("1 × 1"),
+                bits_per_sample: 8,
+                samples_per_pixel: 1,
+                data: SubImageData::Undecoded {
+                    compression: 7,
+                    chunks: SubImageChunks::from(Vec::new()),
+                },
+                semantic: None,
+                extra_tags: Vec::new(),
             },
-            semantic: None,
-            extra_tags: Vec::new(),
+            input_ranges: ranges,
         }
     }
 
@@ -445,11 +466,11 @@ mod tests {
     fn share_undecoded_copies_each_named_byte_once() {
         let first = vec![10..12, 2..6];
         let second = vec![4..8, 12..14, 16..16, 3..5];
-        let mut subs = vec![undecoded(first.clone()), undecoded(second.clone())];
+        let mut read = vec![undecoded(first.clone()), undecoded(second.clone())];
         let mut decoded = undecoded(Vec::new());
-        decoded.data = SubImageData::Decoded(vec![1]);
-        subs.insert(1, decoded);
-        share_undecoded(&mut subs, &SHARE_DATA);
+        decoded.sub.data = SubImageData::Decoded(vec![1]);
+        read.insert(1, decoded);
+        let subs = share_undecoded(read, &SHARE_DATA);
         assert_eq!(subs[1].data, SubImageData::Decoded(vec![1]));
         for (sub, ranges) in [(&subs[0], first), (&subs[2], second)] {
             let SubImageData::Undecoded { chunks, .. } = &sub.data else {
