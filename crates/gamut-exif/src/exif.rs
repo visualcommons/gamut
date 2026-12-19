@@ -3,7 +3,7 @@
 use gamut_ifd::{ByteOrder, Ifd, Value};
 
 use crate::gps::GpsInfo;
-use crate::maker_note::{MakerNote, MakerNoteLayout, MakerNoteVendor};
+use crate::maker_note::{AdobeMakerNote, MakerNote, MakerNoteLayout, MakerNoteVendor};
 use crate::tag::{ExifTag, IfdKind};
 use crate::thumbnail::Thumbnail;
 use crate::value::{Rational, as_text};
@@ -16,6 +16,9 @@ pub(crate) const EXIF_IFD_POINTER: u16 = gamut_ifd::tags::EXIF_IFD;
 pub(crate) const GPS_IFD_POINTER: u16 = gamut_ifd::tags::GPS_INFO;
 /// `Interoperability` pointer (Exif sub-IFD → Interop sub-IFD).
 pub(crate) const INTEROP_IFD_POINTER: u16 = gamut_ifd::tags::INTEROPERABILITY_IFD;
+/// `DNGPrivateData` (DNG 1.7.1 Chapter 4), a 0th-IFD tag `gamut-ifd`'s DNG tag block lists but
+/// names no constant for.
+const DNG_PRIVATE_DATA: u16 = 50740;
 
 /// A parsed EXIF blob — the directories of the TIFF stream that follows the optional `Exif\0\0`
 /// marker.
@@ -339,6 +342,19 @@ impl Exif {
         self.maker_note()?.layout(self.order)
     }
 
+    /// The MakerNote Adobe DNG Converter moved into this DNG's `DNGPrivateData` (0th-IFD tag
+    /// `0xC634`) as an `Adobe\0MakN` record, with its vendor detected from `Make`. `None` when the
+    /// tag is absent, not `BYTE` or `UNDEFINED`, or holds no such record; see
+    /// [`MakerNote::from_adobe_makn`].
+    ///
+    /// [`maker_note`](Self::maker_note) still reads only tag `0x927C`. The tag's bytes stay as
+    /// they are in this model, so a rewrite carries the record verbatim.
+    #[must_use]
+    pub fn dng_maker_note(&self) -> Option<AdobeMakerNote> {
+        let private_data = crate::maker_note::octets(&self.image, DNG_PRIVATE_DATA)?;
+        MakerNote::from_adobe_makn(private_data, MakerNoteVendor::detect(self.make()))
+    }
+
     /// The directory for `kind`, if present.
     fn directory(&self, kind: IfdKind) -> Option<&Ifd> {
         match kind {
@@ -515,6 +531,61 @@ mod tests {
             assert_eq!(parsed.maker_note().expect("note").bytes, note);
             assert_eq!(parsed.to_bytes().expect("re-serialise"), bytes);
         }
+    }
+
+    /// `DNGPrivateData` holding one `MakN` section: an `MM` note of `note` that stood at 996.
+    fn makn_record(note: &[u8]) -> Vec<u8> {
+        let mut record = b"Adobe\0MakN".to_vec();
+        record.extend_from_slice(&(6 + note.len() as u32).to_be_bytes());
+        record.extend_from_slice(b"MM");
+        record.extend_from_slice(&996u32.to_be_bytes());
+        record.extend_from_slice(note);
+        record
+    }
+
+    /// The accessor reads `DNGPrivateData` from the 0th IFD, as `BYTE` (the DNG type) or
+    /// `UNDEFINED`, and the rewrite carries the record byte for byte.
+    #[test]
+    fn dng_maker_note_reads_the_private_data_record_and_rewrites_it_verbatim() {
+        let note = vec![0x5A; 18];
+        let record = makn_record(&note);
+        let wrap: [fn(Vec<u8>) -> Value; 2] = [Value::Byte, Value::Undefined];
+        for wrap in wrap {
+            let mut exif = Exif::new(ByteOrder::LittleEndian);
+            exif.set_tag(ExifTag::Make, Value::Ascii("Canon".into()));
+            exif.set(IfdKind::Image, DNG_PRIVATE_DATA, wrap(record.clone()));
+            let bytes = exif.to_bytes().expect("serialise");
+            let parsed = Exif::parse(&bytes).expect("parse");
+
+            let moved = parsed.dng_maker_note().expect("a MakN record");
+            assert_eq!(moved.note.vendor, MakerNoteVendor::Canon);
+            assert_eq!(moved.note.bytes, note);
+            assert_eq!(moved.byte_order, ByteOrder::BigEndian);
+            assert_eq!(moved.original_offset, 996);
+            // The 0x927C path is untouched: this DNG has no `MakerNote` tag.
+            assert_eq!(parsed.maker_note(), None);
+            assert_eq!(
+                parsed.get(IfdKind::Image, DNG_PRIVATE_DATA),
+                Some(&wrap(record.clone()))
+            );
+            assert_eq!(parsed.to_bytes().expect("re-serialise"), bytes);
+        }
+    }
+
+    #[test]
+    fn dng_maker_note_is_none_without_a_record() {
+        let mut exif = Exif::new(ByteOrder::LittleEndian);
+        assert_eq!(exif.dng_maker_note(), None);
+        let ascii = Value::Ascii("Adobe".into());
+        exif.set(IfdKind::Image, DNG_PRIVATE_DATA, ascii);
+        assert_eq!(exif.dng_maker_note(), None);
+        // A record in another directory is not `DNGPrivateData`.
+        exif.set(
+            IfdKind::Exif,
+            DNG_PRIVATE_DATA,
+            Value::Byte(makn_record(&[1])),
+        );
+        assert_eq!(exif.dng_maker_note(), None);
     }
 
     #[test]

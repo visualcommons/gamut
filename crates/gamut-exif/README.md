@@ -195,8 +195,12 @@ the catalogue and vendor enums are `#[non_exhaustive]`):
   Casio's into a `CasioMakerNote` view (`MakerNote::casio`, issue #987; both Casio dialects,
   staked in `references/exif/casio/`), and
   Minolta's into a `MinoltaMakerNote` view (`MakerNote::minolta`, issue #988; Konica Minolta's
-  included, the camera-settings arrays as raw octets, staked in `references/exif/minolta/`);
-  every other
+  included, the camera-settings arrays as raw octets, staked in `references/exif/minolta/`).
+  A note Adobe DNG Converter moved into a DNG's `DNGPrivateData` as an `Adobe\0MakN` record is
+  read by `MakerNote::from_adobe_makn` / `Exif::dng_maker_note` (issue #989, staked in
+  `references/exif/dng-makn/`), with the raw file's byte order and the note's original offset,
+  which the views above take unchanged; the note a Pentax, Samsung or Ricoh body writes there
+  directly is issue #1306. Every other
   vendor's are not yet — that is the rest of the per-vendor
   work of issue #418. Since issue #263 a parsed model records the
   note's absolute source offset and the writer **pins** the byte range there on a rewrite, so
