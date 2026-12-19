@@ -115,6 +115,7 @@ pub use maker_note::olympus::{
     OlympusCameraSettingsTags, OlympusEquipmentTags, OlympusMakerNote, OlympusTags,
 };
 pub use maker_note::panasonic::PanasonicMakerNote;
+pub use maker_note::pentax::PentaxMakerNote;
 pub use maker_note::sony::SonyMakerNote;
 pub use maker_note::{MakerNote, MakerNoteDialect, MakerNoteLayout, MakerNoteVendor, OffsetBase};
 pub use reader::{ExifReader, ReadOutcome};
