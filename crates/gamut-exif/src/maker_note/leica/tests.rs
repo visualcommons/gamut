@@ -459,10 +459,10 @@ impl ReadAt for Counting<'_> {
 /// #1274 review D3: 200 `0x3000` entries all naming one subdirectory of four 64-byte values
 /// re-read it once each, about 62 KB out of a 2.7 KB note, because the second reader decodes
 /// an offset it has charged again for free. Each distinct offset is read once, so the note
-/// reads at most twice its length: once for its own directory and values, once for its
-/// subdirectories.
+/// reads exactly its own directory and values, then its one subdirectory: 3 026 bytes, under
+/// twice its length.
 #[test]
-fn leica4_repeated_subdirectory_tags_read_at_most_twice_the_note() {
+fn leica4_repeated_subdirectory_tags_read_each_offset_once() {
     let order = LE;
     let repeats: u32 = 200;
     let main_len = 8 + 2 + 12 * repeats as usize + 4;
@@ -495,12 +495,10 @@ fn leica4_repeated_subdirectory_tags_read_at_most_twice_the_note() {
         Some(4),
         "the subdirectory reads whole"
     );
-    assert!(
-        source.read <= 2 * bytes.len() as u64,
-        "{} bytes read from a {}-byte note",
-        source.read,
-        bytes.len()
-    );
+    // The note's own IFD; the 310 bytes every entry's value names, once; the subdirectory's
+    // 54-byte IFD and its 256 bytes of values, once.
+    assert_eq!(bytes.len(), 2414 + 310);
+    assert_eq!(source.read, 2406 + 310 + 54 + 256);
 }
 
 /// Only a `Leica4` note's subdirectory entries are followed: the same entries in a `Leica5`
