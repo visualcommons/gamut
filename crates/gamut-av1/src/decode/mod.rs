@@ -159,8 +159,10 @@ pub struct StreamInfo {
 /// attacker chose. The [`DecodeLimits`] and the tile cap are checked against the *header* before
 /// a single sample is allocated, so a hostile stream is refused rather than serviced. The
 /// [`DecodeLimits`] bound the frame's width, height, pixel count and, when the caller sets one,
-/// decoded size in bytes (every plane it carries, one byte per sample at 8 bits and two above); the
-/// tile cap bounds `TileCols * TileRows`.
+/// decoded size in bytes — the bytes the call returns, over every plane: one per sample for
+/// [`Av1Decoder::decode`], two per sample at every depth for [`Av1Decoder::decode16`], and the
+/// stream's own sample width (one byte at 8 bits, two above) for [`Av1Decoder::inspect`], as
+/// [`Av1Decoder::with_limits`] details; the tile cap bounds `TileCols * TileRows`.
 ///
 /// ```
 /// use gamut_av1::Av1Decoder;
