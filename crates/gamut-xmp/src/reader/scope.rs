@@ -5,7 +5,7 @@ use std::collections::HashMap;
 
 use quick_xml::name::{PrefixDeclaration, QName};
 
-use super::decode;
+use super::tree::decode;
 use crate::error::{Result, XmpError};
 use crate::namespace::XML_NAMESPACE;
 
