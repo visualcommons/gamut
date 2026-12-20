@@ -125,6 +125,10 @@ shape. P9 adds the streaming layer **additively** — the frozen v1 slice surfac
   `StreamSource<R: Read + Seek>`, and `Rebased<S>` (the offset-shifting adapter maker-note
   mini-IFDs and embedded TIFF blocks need). Transport failures surface as the new
   `gamut_core::ErrorKind::Io`; a stream that ends early stays `InvalidInput`, like a short slice.
+  Since #1277 a defaulted `readable(offset, len)` lets a source deny a span its length admits
+  (a maker note placed at its file offset holds nothing before itself), asked before a value is
+  charged or allocated; the default is the span check `len` implies, and `&mut S`, `Rebased` and
+  `Tracked` forward it.
 - [`IfdReader`](src/stream.rs) — lazy walker: `read_ifd` fetches one directory body into raw
   entries (value/offset words verbatim, in file byte order); `value` fetches/decodes one value
   on demand, span-checked against the source length *before* allocating; `ifds()` iterates the

@@ -40,6 +40,25 @@ pub trait ReadAt {
         Ok(self.len()? == 0)
     }
 
+    /// Whether the `len` bytes at `offset` can be read, asked before anything is allocated for
+    /// them: an [`IfdReader`](crate::IfdReader) refuses an out-of-line value this denies before
+    /// charging it to its copy budget or allocating its buffer.
+    ///
+    /// The default is the span check [`len`](Self::len) implies — the span ends at or before the
+    /// source's end. Override it where the length admits bytes the source cannot read: a maker
+    /// note placed at its offset in the enclosing file's address space reports a length of that
+    /// offset plus the note, but holds nothing before the note. A wrapper forwards it, so the
+    /// inner source's answer survives the wrapping. It is a pre-check only, never a promise:
+    /// [`read_exact_at`](Self::read_exact_at) keeps every one of its own errors.
+    ///
+    /// # Errors
+    ///
+    /// Propagates [`ReadAt::len`]'s errors.
+    fn readable(&mut self, offset: u64, len: u64) -> Result<bool> {
+        let total = self.len()?;
+        Ok(offset.checked_add(len).is_some_and(|end| end <= total))
+    }
+
     /// Adapts this source so logical offset `o` reads physical offset `base + o`.
     ///
     /// This is the offset-rebasing primitive for maker notes — vendor mini-IFDs whose internal
@@ -86,6 +105,10 @@ impl<S: ReadAt + ?Sized> ReadAt for &mut S {
 
     fn len(&mut self) -> Result<u64> {
         (**self).len()
+    }
+
+    fn readable(&mut self, offset: u64, len: u64) -> Result<bool> {
+        (**self).readable(offset, len)
     }
 }
 
@@ -202,6 +225,14 @@ impl<S: ReadAt> ReadAt for Rebased<S> {
         // only ever *read through*, and every read then fails its own bounds check.
         Ok(self.inner.len()?.saturating_sub(self.base))
     }
+
+    fn readable(&mut self, offset: u64, len: u64) -> Result<bool> {
+        // An offset whose physical position overflows names nothing the inner source holds.
+        match self.base.checked_add(offset) {
+            Some(physical) => self.inner.readable(physical, len),
+            None => Ok(false),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -238,6 +269,57 @@ mod tests {
     fn mut_ref_delegates() {
         let mut data: &[u8] = &[9, 8, 7];
         assert_eq!(read_generic(&mut data, 1), (8, 3));
+    }
+
+    /// The default `readable` is the span check the length implies: a span ending at the end is
+    /// readable, one byte past it is not, and a span whose end overflows is not.
+    #[test]
+    fn default_readable_is_the_span_check() {
+        let mut data: &[u8] = &[1, 2, 3, 4];
+        assert!(data.readable(1, 3).expect("readable"));
+        assert!(!data.readable(1, 4).expect("readable"));
+        assert!(!data.readable(u64::MAX, 1).expect("readable"));
+    }
+
+    /// A source whose `readable` holds only at offset 5, whatever its length says: what a
+    /// wrapper must forward rather than recompute from the length.
+    struct OnlyAtFive;
+
+    impl ReadAt for OnlyAtFive {
+        fn read_exact_at(&mut self, _offset: u64, _buf: &mut [u8]) -> Result<()> {
+            Ok(())
+        }
+
+        fn len(&mut self) -> Result<u64> {
+            Ok(u64::MAX)
+        }
+
+        fn readable(&mut self, offset: u64, _len: u64) -> Result<bool> {
+            Ok(offset == 5)
+        }
+    }
+
+    /// Through a generic bound, so `&mut source` takes the blanket `&mut S` impl.
+    fn readable_generic<S: ReadAt>(mut source: S, offset: u64) -> bool {
+        source.readable(offset, 1).expect("readable")
+    }
+
+    #[test]
+    fn mut_ref_forwards_readable() {
+        let mut source = OnlyAtFive;
+        assert!(readable_generic(&mut source, 5));
+        assert!(!readable_generic(&mut source, 4));
+    }
+
+    /// A rebased view asks its inner source at the physical offset, and an offset whose physical
+    /// position overflows is unreadable.
+    #[test]
+    fn rebased_forwards_readable_at_the_physical_offset() {
+        let mut view = OnlyAtFive.rebased(2);
+        assert!(view.readable(3, 1).expect("readable"));
+        assert!(!view.readable(5, 1).expect("readable"));
+        let mut far = OnlyAtFive.rebased(u64::MAX);
+        assert!(!far.readable(1, 0).expect("readable"));
     }
 
     #[test]
