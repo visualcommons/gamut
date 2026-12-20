@@ -1,5 +1,7 @@
 //! `Av1Decoder::decode` against libaom and dav1d on libaom-encoded 8-bit stills: 4:2:0 (Main
-//! profile), plus one 4:4:4 (High profile) still for the unsubsampled chroma path (#1013).
+//! profile), plus one 4:4:4 (High profile) still for the unsubsampled chroma path (#1013). Every
+//! one also decodes through `Av1Decoder::decode16` to the same samples; the deeper depths, 4:2:2
+//! and monochrome are the `formats` module's (#1297).
 //!
 //! AV1 reconstruction is normative, so the decoder's planes must equal the reference decoders'
 //! sample for sample. The fixtures under `tests/data/av1-decode/` are libaom all-intra encodes of
@@ -28,7 +30,11 @@ use std::path::PathBuf;
 
 use aom_oracle::{ControlId, ExplicitTiles, Layout, ctrl};
 use gamut_av1::Av1Decoder;
-use gamut_color::ChromaSubsampling;
+use gamut_color::{BitDepth, ChromaSubsampling, Planar16};
+
+/// The 10- and 12-bit, 4:2:2 and monochrome fixtures.
+#[path = "decode_profile0/formats.rs"]
+mod formats;
 
 /// A fixture's tile layout.
 #[derive(Clone, Copy)]
@@ -785,10 +791,6 @@ fn controls(f: &Fixture) -> Vec<(ControlId, i32)> {
 fn regenerate_decode_fixtures() {
     for f in FIXTURES {
         let [y, u, v] = source(f);
-        let tiles = match f.tiling {
-            Tiling::Uniform { .. } => None,
-            Tiling::Explicit { widths, heights } => Some(ExplicitTiles { widths, heights }),
-        };
         let obus = aom_oracle::encode_still_with(
             f.width,
             f.height,
@@ -796,26 +798,49 @@ fn regenerate_decode_fixtures() {
             [&y, &u, &v],
             f.cq_level,
             &controls(f),
-            tiles,
+            explicit_tiles(f),
         )
         .unwrap_or_else(|e| panic!("{}: libaom encode failed: {e}", f.name));
-        let path = fixture_path(f.name);
-        std::fs::create_dir_all(path.parent().expect("fixture directory")).expect("mkdir");
-        std::fs::write(&path, obus).expect("write fixture");
+        write_fixture(f.name, &obus);
     }
 }
 
-/// A fixture's temporal unit, after checking its headers carry what the fixture was built for.
-fn read_fixture(f: &Fixture) -> Vec<u8> {
+/// The explicit tile layout libaom is handed, for a [`Tiling::Explicit`] fixture.
+fn explicit_tiles(f: &Fixture) -> Option<ExplicitTiles<'static>> {
+    match f.tiling {
+        Tiling::Uniform { .. } => None,
+        Tiling::Explicit { widths, heights } => Some(ExplicitTiles { widths, heights }),
+    }
+}
+
+/// Commits a regenerated fixture.
+fn write_fixture(name: &str, obus: &[u8]) {
+    let path = fixture_path(name);
+    std::fs::create_dir_all(path.parent().expect("fixture directory")).expect("mkdir");
+    std::fs::write(&path, obus).expect("write fixture");
+}
+
+/// A fixture's temporal unit, after checking its headers carry what the fixture was built for:
+/// `bit_depth`, and the `seq_profile` it and the layout fix.
+fn read_fixture(f: &Fixture, bit_depth: BitDepth) -> Vec<u8> {
     let obus = std::fs::read(fixture_path(f.name))
         .unwrap_or_else(|e| panic!("{}: missing fixture ({e})", f.name));
     let info = Av1Decoder::new().inspect(&obus).expect("headers parse");
     let (profile, subsampling) = match f.layout {
         Layout::Yuv420 => (0, ChromaSubsampling::Cs420),
         Layout::Yuv444 => (1, ChromaSubsampling::Cs444),
+        Layout::Yuv422 => (2, ChromaSubsampling::Cs422),
+        Layout::Monochrome => (0, ChromaSubsampling::Cs400),
+    };
+    // Annex A: 12 bits is profile 2 whatever the layout.
+    let profile = if bit_depth == BitDepth::Twelve {
+        2
+    } else {
+        profile
     };
     let (sequence, frame) = (&info.sequence, &info.frame);
     assert_eq!(sequence.seq_profile, profile, "{}", f.name);
+    assert_eq!(sequence.color.bit_depth, bit_depth, "{}", f.name);
     assert_eq!(sequence.color.subsampling, subsampling, "{}", f.name);
     let tiles = &frame.tile_info;
     assert_eq!(
@@ -861,11 +886,45 @@ fn read_fixture(f: &Fixture) -> Vec<u8> {
     obus
 }
 
+/// Decodes an 8-bit still both ways and returns [`Av1Decoder::decode16`]'s planes, after asserting
+/// they are tagged 8-bit and that [`Av1Decoder::decode`]'s are the same samples narrowed.
+fn decode_8bit(name: &str, obus: &[u8]) -> Planar16 {
+    let decoder = Av1Decoder::new();
+    let narrow = decoder
+        .decode(obus)
+        .unwrap_or_else(|e| panic!("{name}: gamut decode failed: {e}"));
+    let wide = decoder
+        .decode16(obus)
+        .unwrap_or_else(|e| panic!("{name}: gamut decode16 failed: {e}"));
+    assert_eq!(wide.bit_depth(), BitDepth::Eight, "{name}");
+    for (p, (n, w)) in narrow.planes().iter().zip(wide.planes()).enumerate() {
+        let widened: Vec<u16> = n.iter().map(|&s| u16::from(s)).collect();
+        assert!(widened == w, "{name} plane {p}: decode and decode16 differ");
+    }
+    wide
+}
+
+/// Asserts `ours` equals each reference decoder's picture — libaom's, then dav1d's — sample for
+/// sample.
+fn assert_matches_oracles(name: &str, ours: &Planar16, obus: &[u8]) {
+    let aom = aom_oracle::decode_av1(obus)
+        .unwrap_or_else(|e| panic!("{name}: libaom decode failed: {e}"));
+    assert_planes_equal(name, "libaom", ours, (aom.width, aom.height, &aom.planes));
+    let dav1d = dav1d_oracle::decode_obu(obus)
+        .unwrap_or_else(|e| panic!("{name}: dav1d decode failed: {e}"));
+    assert_planes_equal(
+        name,
+        "dav1d",
+        ours,
+        (dav1d.width, dav1d.height, &dav1d.planes),
+    );
+}
+
 /// Asserts `ours` equals one reference decoder's picture sample for sample.
 fn assert_planes_equal(
     name: &str,
     oracle: &str,
-    ours: &gamut_color::Planar8,
+    ours: &Planar16,
     (width, height, planes): (u32, u32, &[Vec<u16>; 3]),
 ) {
     assert_eq!(
@@ -873,14 +932,21 @@ fn assert_planes_equal(
         (width, height),
         "{name} vs {oracle}"
     );
-    for (p, (mine, reference)) in ours.planes().iter().zip(planes).enumerate() {
-        let reference: Vec<u8> = reference.iter().map(|&s| s as u8).collect();
+    // A monochrome picture is its luma plane alone; libaom still hands back mid-grey chroma.
+    let coded = ours.subsampling().num_planes();
+    for (p, (mine, reference)) in ours
+        .planes()
+        .into_iter()
+        .zip(planes)
+        .enumerate()
+        .take(coded)
+    {
         assert_eq!(
             mine.len(),
             reference.len(),
             "{name} plane {p} size vs {oracle}"
         );
-        if let Some(i) = mine.iter().zip(&reference).position(|(a, b)| a != b) {
+        if let Some(i) = mine.iter().zip(reference).position(|(a, b)| a != b) {
             let (pw, _) = ours.plane_dimensions(p).expect("plane");
             panic!(
                 "{name} plane {p}: first mismatch at ({}, {}): gamut {} vs {oracle} {}",
@@ -896,26 +962,8 @@ fn assert_planes_equal(
 #[test]
 fn decoded_planes_equal_libaom_and_dav1d_on_libaom_8bit_stills() {
     for f in FIXTURES {
-        let obus = read_fixture(f);
-        let ours = Av1Decoder::new()
-            .decode(&obus)
-            .unwrap_or_else(|e| panic!("{}: gamut decode failed: {e}", f.name));
-        let aom = aom_oracle::decode_av1(&obus)
-            .unwrap_or_else(|e| panic!("{}: libaom decode failed: {e}", f.name));
-        assert_planes_equal(
-            f.name,
-            "libaom",
-            &ours,
-            (aom.width, aom.height, &aom.planes),
-        );
-        let dav1d = dav1d_oracle::decode_obu(&obus)
-            .unwrap_or_else(|e| panic!("{}: dav1d decode failed: {e}", f.name));
-        assert_planes_equal(
-            f.name,
-            "dav1d",
-            &ours,
-            (dav1d.width, dav1d.height, &dav1d.planes),
-        );
+        let obus = read_fixture(f, BitDepth::Eight);
+        assert_matches_oracles(f.name, &decode_8bit(f.name, &obus), &obus);
     }
 }
 
@@ -944,15 +992,6 @@ fn decoded_planes_equal_libaom_and_dav1d_on_gamut_encoded_skip_blocks() {
     let obus = gamut_av1::encode_still(&planes, &gamut_av1::Av1EncodeConfig::new(60))
         .unwrap()
         .obus;
-    let ours = Av1Decoder::new().decode(&obus).unwrap();
-    let aom = aom_oracle::decode_av1(&obus).unwrap();
     let name = "gamut-encoded skip blocks";
-    assert_planes_equal(name, "libaom", &ours, (aom.width, aom.height, &aom.planes));
-    let dav1d = dav1d_oracle::decode_obu(&obus).unwrap();
-    assert_planes_equal(
-        name,
-        "dav1d",
-        &ours,
-        (dav1d.width, dav1d.height, &dav1d.planes),
-    );
+    assert_matches_oracles(name, &decode_8bit(name, &obus), &obus);
 }

@@ -169,7 +169,7 @@ mod tests {
     /// only pass 0 (vertical edges) can change it, else rows, so only pass 1 can.
     fn changed(lf: &LoopFilterParams, vertical: bool) -> [bool; 3] {
         let still = StillBuilder::default().temporal_unit();
-        let (seq, fh, _) = Av1Decoder::new().parse_frame(&still).unwrap();
+        let (seq, fh, _) = Av1Decoder::new().parse_frame(&still, 1).unwrap();
         let mut f = FrameDecoder::new(&seq, &fh);
         let stride = f.strides[0];
         for plane in &mut f.planes {
@@ -276,7 +276,7 @@ mod tests {
         // of (or below) a segment 0 cell still filters their shared edge, and a lone segment 1
         // frame filters nothing.
         let still = StillBuilder::default().temporal_unit();
-        let (seq, fh, _) = Av1Decoder::new().parse_frame(&still).unwrap();
+        let (seq, fh, _) = Av1Decoder::new().parse_frame(&still, 1).unwrap();
         let lf = params([20, 20, 0, 0], false, 1);
         let run = |zeroed: &dyn Fn(usize, usize) -> bool, vertical: bool| {
             let mut f = FrameDecoder::new(&seq, &fh);
@@ -317,7 +317,7 @@ mod tests {
         // is 0 the vertical edge takes cell (3, 1) and the horizontal edge cell (1, 3). Each of
         // those cells is given its own Cb level so a wrong cell shows as a wrong level.
         let still = StillBuilder::default().temporal_unit();
-        let (seq, fh, _) = Av1Decoder::new().parse_frame(&still).unwrap();
+        let (seq, fh, _) = Av1Decoder::new().parse_frame(&still, 1).unwrap();
         let lf = params([20, 20, 30, 30], false, 1);
         let mut f = FrameDecoder::new(&seq, &fh);
         f.segmentation.enabled = true;

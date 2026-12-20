@@ -112,9 +112,7 @@ mod tests {
         assert!(seq.film_grain_params_present);
         assert!(fh.apply_grain);
         assert_eq!(
-            fh.reject_unsupported_tools(&seq)
-                .unwrap_err()
-                .static_message(),
+            fh.reject_unsupported_tools().unwrap_err().static_message(),
             Some("AV1 decode: film grain synthesis is not implemented")
         );
 

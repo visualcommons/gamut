@@ -97,7 +97,7 @@ mod tests {
             ..StillBuilder::default()
         }
         .temporal_unit();
-        let (seq, fh, _) = Av1Decoder::new().parse_frame(&still).unwrap();
+        let (seq, fh, _) = Av1Decoder::new().parse_frame(&still, 1).unwrap();
         let mut f = FrameDecoder::new(&seq, &fh);
         let mut t = TileDecoder::new(&mut f, &[], (0, 28), (0, 26));
         t.clear_block_decoded(16, 16);

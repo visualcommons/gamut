@@ -6,12 +6,13 @@
 //! encoder-only crate). `Av1Decoder::inspect` reads the **framing and header layer** of a still —
 //! the OBU walk (§5.3, also public as [`ObuIter`]), the sequence header (§5.5), the uncompressed
 //! frame header (§5.9) and tile-group framing (§5.11.1) — under `gamut_core::DecodeLimits` plus a
-//! tile cap, and `Av1Decoder::decode` reconstructs the samples of a still, applying the
-//! deblocking filter (§7.14) and CDEF (§7.15) it signals. Both accept 8-bit 4:2:0
-//! (`seq_profile = 0`) and 4:4:4 (`seq_profile = 1`) intra key frames only; the rest of the
-//! pixel-format matrix (10/12-bit, 4:2:2, monochrome), loop restoration, superres, intra block
-//! copy and film grain are refused with a typed error, each a ☐ row in `gamut-avif/STATUS.md`
-//! (`Av1Decoder::decode` lists the remaining tools it refuses).
+//! tile cap, and `Av1Decoder::decode16` reconstructs the samples of a still into a
+//! [`gamut_color::Planar16`] at the stream's bit depth, applying the deblocking filter (§7.14)
+//! and CDEF (§7.15) it signals; `Av1Decoder::decode` does the same for an 8-bit still into a
+//! [`Planar8`](gamut_color::Planar8). They accept intra key frames across the whole pixel-format
+//! matrix (8, 10 and 12 bits; 4:2:0, 4:2:2, 4:4:4 and monochrome); loop restoration, superres,
+//! intra block copy and film grain are refused with a typed error, each a ☐ row in
+//! `gamut-avif/STATUS.md` (`Av1Decoder::decode` lists the remaining tools it refuses).
 //!
 //! **Encoding** is one entry point per sample depth — [`encode_still`] for a
 //! [`Planar8`](gamut_color::Planar8), [`encode_still16`] for a [`gamut_color::Planar16`] — each
