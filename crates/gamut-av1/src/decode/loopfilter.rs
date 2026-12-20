@@ -37,26 +37,24 @@ fn level(lf: &LoopFilterParams, plane: usize, pass: usize) -> i32 {
     }
 }
 
-/// The loop filter process (§7.14.1) over `f`'s `CurrFrame`, for a frame `frame_w × frame_h`
-/// (`FrameWidth`, `FrameHeight`). The caller invokes it only when `loop_filter_level[0]` or
-/// `loop_filter_level[1]` is non-zero (§7.4 step 1).
-pub(super) fn deblock(f: &mut FrameDecoder, lf: &LoopFilterParams, frame_w: usize, frame_h: usize) {
-    for plane in 0..f.num_planes {
-        if plane > 0 && lf.level[1 + plane] == 0 {
+/// The loop filter process (§7.14.1) over `f`'s `CurrFrame`, for a frame of `(FrameWidth,
+/// FrameHeight)`.
+pub(super) fn deblock(f: &mut FrameDecoder, lf: &LoopFilterParams, (frame_w, frame_h): (u32, u32)) {
+    // §7.4 step 1 runs the process only when `loop_filter_level[0]` or `[1]` is non-zero, and
+    // §7.14.1 filters a chroma plane only when `loop_filter_level[1 + plane]` is: one switch per
+    // plane. (With both luma levels zero §5.9.11 codes no chroma level, so those are zero too.)
+    // The switch is not the level: with `loop_filter_delta_enabled` a zero level still filters.
+    let enabled = [lf.level[0] | lf.level[1], lf.level[2], lf.level[3]];
+    let frame = (frame_w as usize, frame_h as usize);
+    for (plane, &switch) in enabled.iter().enumerate().take(f.num_planes) {
+        if switch == 0 {
             continue;
         }
         let (sx, sy) = if plane == 0 { (0, 0) } else { f.ss };
         for pass in 0..2 {
             let lvl = level(lf, plane, pass);
             if lvl > 0 {
-                filter_pass(
-                    f,
-                    (plane, pass),
-                    (sx, sy),
-                    (frame_w, frame_h),
-                    lvl,
-                    lf.sharpness,
-                );
+                filter_pass(f, (plane, pass), (sx, sy), frame, lvl, lf.sharpness);
             }
         }
     }
@@ -76,15 +74,14 @@ fn filter_pass(
     let strength = Strength::new(lvl, sharpness, f.bit_depth);
     let cap = if plane == 0 { 16 } else { 8 };
     let stride = f.strides[plane];
-    // `MiRows` and `MiCols` are even (§5.9.9), so the plane's unit counts are exact.
-    for y4 in 0..f.mi_rows >> sy {
-        for x4 in 0..f.mi_cols >> sx {
-            // `onScreen`, in luma samples: both sides of the edge lie in the visible frame.
-            let (x, y) = ((x4 << sx) * 4, (y4 << sy) * 4);
-            let at_origin = if pass == 0 { x == 0 } else { y == 0 };
-            if x >= frame_w || y >= frame_h || at_origin {
-                continue;
-            }
+    // `onScreen`: the unit's luma origin `((x4 << subX) * 4, (y4 << subY) * 4)` lies inside the
+    // frame, and off its first column (pass 0) or row (pass 1). The walk visits exactly those
+    // units rather than the spec's whole `MiRows × MiCols` grid with a test per edge; the frame
+    // lies inside that grid, so no unit beyond it is reached.
+    let (cols, rows) = (frame_w.div_ceil(4 << sx), frame_h.div_ceil(4 << sy));
+    let (first_row, first_col) = if pass == 0 { (0, 1) } else { (1, 0) };
+    for y4 in first_row..rows {
+        for x4 in first_col..cols {
             let tx = f.lf_tx(plane, y4, x4);
             let (size, prev, edge) = if pass == 0 {
                 let prev = f.lf_tx(plane, y4, x4 - 1);
@@ -118,6 +115,57 @@ fn filter_pass(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::decode::Av1Decoder;
+    use crate::decode::testutil::StillBuilder;
+
+    /// Whether [`deblock`] at `lf` changes each plane of a 64×64 4:4:4 frame (every transform
+    /// `TX_4X4`) whose samples alternate 100/102 in 4-sample bands — columns when `vertical`, so
+    /// only pass 0 (vertical edges) can change it, else rows, so only pass 1 can.
+    fn changed(lf: &LoopFilterParams, vertical: bool) -> [bool; 3] {
+        let still = StillBuilder::default().temporal_unit();
+        let (seq, fh, _) = Av1Decoder::new().parse_frame(&still).unwrap();
+        let mut f = FrameDecoder::new(&seq, &fh);
+        let stride = f.strides[0];
+        for plane in &mut f.planes {
+            for (i, s) in plane.iter_mut().enumerate() {
+                let band = if vertical { i % stride } else { i / stride } / 4;
+                *s = 100 + 2 * (band % 2) as u16;
+            }
+        }
+        let before = f.planes.clone();
+        deblock(&mut f, lf, (64, 64));
+        std::array::from_fn(|p| f.planes[p] != before[p])
+    }
+
+    #[test]
+    fn each_luma_pass_filters_on_its_own_level() {
+        // A non-zero level filters a 2-step band edge (`blimit` far above it); level 0 does not.
+        let vert_only = params([20, 0, 0, 0], false, 1);
+        assert!(changed(&vert_only, true)[0]);
+        assert!(!changed(&vert_only, false)[0]);
+        let horz_only = params([0, 20, 0, 0], false, 1);
+        assert!(!changed(&horz_only, true)[0]);
+        assert!(changed(&horz_only, false)[0]);
+        let both = params([20, 20, 0, 0], false, 1);
+        assert!(changed(&both, true)[0]);
+        assert!(changed(&both, false)[0]);
+    }
+
+    #[test]
+    fn a_zero_switch_skips_a_plane_the_reference_delta_would_filter() {
+        // With the deltas on, a zero level still yields level 1, which filters these edges — yet
+        // §7.4 skips the whole process when both luma levels are zero, and §7.14.1 skips a chroma
+        // plane whose own level is zero.
+        assert_eq!(changed(&params([0; 4], true, 1), true), [false; 3]);
+        assert_eq!(
+            changed(&params([20, 20, 0, 9], true, 1), true),
+            [true, false, true]
+        );
+        assert_eq!(
+            changed(&params([20, 20, 9, 0], true, 1), false),
+            [true, true, false]
+        );
+    }
 
     fn params(level: [u8; 4], delta_enabled: bool, intra_delta: i8) -> LoopFilterParams {
         LoopFilterParams {

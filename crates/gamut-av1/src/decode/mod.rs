@@ -287,10 +287,7 @@ impl Av1Decoder {
         }
         let (width, height) = (frame.frame_width, frame.frame_height);
         // decode_frame_wrapup (§7.4) steps 1 and 2; superres and loop restoration are refused.
-        let lf = &frame.loop_filter;
-        if lf.level[0] != 0 || lf.level[1] != 0 {
-            loopfilter::deblock(&mut decoder, lf, width as usize, height as usize);
-        }
+        loopfilter::deblock(&mut decoder, &frame.loop_filter, (width, height));
         cdef::cdef(&mut decoder, &frame.cdef);
         let planes = decoder.into_planes8(width as usize, height as usize, seq.color.subsampling);
         Planar8::from_planes_subsampled(

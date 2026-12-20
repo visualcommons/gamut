@@ -52,3 +52,58 @@ pub(super) fn cdef(f: &mut FrameDecoder, params: &CdefParams) {
     }
     f.planes = out;
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::decode::Av1Decoder;
+    use crate::decode::testutil::StillBuilder;
+
+    /// A 64×64 4:4:4 frame of noise around mid-grey, which strong CDEF strengths visibly smooth.
+    fn noisy() -> FrameDecoder {
+        let still = StillBuilder::default().temporal_unit();
+        let (seq, fh, _) = Av1Decoder::new().parse_frame(&still).unwrap();
+        let mut f = FrameDecoder::new(&seq, &fh);
+        let mut state = 0x1234_5678u32;
+        for plane in &mut f.planes {
+            for s in plane.iter_mut() {
+                state ^= state << 13;
+                state ^= state >> 17;
+                state ^= state << 5;
+                *s = 120 + (state >> 28) as u16;
+            }
+        }
+        f
+    }
+
+    /// Whether the 8×8 luma block at MI `(r, c)` differs between `a` and `b`.
+    fn block_differs(a: &FrameDecoder, b: &FrameDecoder, r: usize, c: usize) -> bool {
+        let stride = a.strides[0];
+        (0..8).any(|i| {
+            let at = (r * 4 + i) * stride + c * 4;
+            a.planes[0][at..at + 8] != b.planes[0][at..at + 8]
+        })
+    }
+
+    #[test]
+    fn a_block_is_skipped_only_when_all_four_cells_skip() {
+        let before = noisy();
+        let mut f = noisy();
+        // Block (0, 0): all four cells skip. Block (0, 2): three of four do.
+        for (r, c) in [(0, 0), (0, 1), (1, 0), (1, 1), (0, 2), (0, 3), (1, 2)] {
+            f.set_skip(r, c);
+        }
+        let params = CdefParams {
+            damping: 6,
+            bits: 0,
+            y_pri: [15; 8],
+            y_sec: [4; 8],
+            uv_pri: [15; 8],
+            uv_sec: [4; 8],
+        };
+        cdef(&mut f, &params);
+        assert!(!block_differs(&f, &before, 0, 0));
+        assert!(block_differs(&f, &before, 0, 2));
+        assert!(block_differs(&f, &before, 2, 0));
+    }
+}

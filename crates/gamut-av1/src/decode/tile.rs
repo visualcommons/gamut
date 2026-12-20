@@ -73,8 +73,7 @@ pub(super) struct FrameDecoder {
     /// `MiRows`, `MiCols`.
     pub(super) mi_rows: usize,
     pub(super) mi_cols: usize,
-    /// `LoopfilterTxSizes[plane]`: one entry per 4×4 unit of the plane, `mi_stride >> subX` units
-    /// per row, written by `transform_block`.
+    /// `LoopfilterTxSizes[plane]`, one entry per 4×4 unit of the plane (`transform_block`).
     lf_tx: [Vec<TxSize>; 3],
     /// `cdef_idx` per 64×64 superblock, raster order. A superblock whose blocks all skip keeps 0
     /// for the spec's `-1`: every one of its 8×8 blocks is then skipped by §7.15.1's own test, so
@@ -250,6 +249,12 @@ impl FrameDecoder {
     /// `Skips[r][c]`.
     pub(super) fn skip(&self, r: usize, c: usize) -> bool {
         self.cell(r, c).skip
+    }
+
+    /// Sets `Skips[r][c]`, for the in-loop filters' unit tests.
+    #[cfg(test)]
+    pub(super) fn set_skip(&mut self, r: usize, c: usize) {
+        self.mi[r * self.mi_stride + c].skip = true;
     }
 
     /// `LoopfilterTxSizes[plane][y4][x4]`, at the plane's 4×4 unit `(y4, x4)`.
