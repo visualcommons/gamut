@@ -222,7 +222,9 @@ impl HeifDecoder {
     }
 
     /// Replaces the image-size limits every decode runs under. Of [`DecodeLimits`], the side and
-    /// pixel-count bounds apply; the byte budget and the scan bound are not consulted. An
+    /// pixel-count bounds and the byte budget apply — each output buffer held to the budget on
+    /// its own, its bytes counted as [`DecodeOptions`](gamut_heif::DecodeOptions) documents — and
+    /// the scan bound is not consulted. An
     /// [`AbiHevcDecoder`] backend checks the codestream's own picture size against limits of its
     /// own before it allocates (see its [Resource limits](crate::AbiHevcDecoder#resource-limits)),
     /// which these do not reach (#1312): set both to the same limits, whether raising or lowering

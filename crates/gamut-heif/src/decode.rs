@@ -29,7 +29,8 @@ use crate::convert::{
 use crate::frame::DecodedFrame;
 use crate::image::{HeifImage, HeifItem, ItemKind};
 use crate::limits::{
-    DECODED_ITEM_LIMIT, DERIVED_ITEM_LIMIT, DecodeOptions, charge, check_dimensions, try_filled,
+    DECODED_ITEM_LIMIT, DERIVED_ITEM_LIMIT, DecodeOptions, charge, check_bytes, check_dimensions,
+    planar_samples, rgba_samples, try_filled,
 };
 
 /// The maximum derivation-reference nesting depth. A derived item (`grid`/`iden`/`iovl`) may
@@ -213,6 +214,19 @@ impl<'a, C: Codestream> Walk<'a, C> {
         check_dimensions(self.options.limits, width, height, C::ORIGIN)
     }
 
+    /// Refuses a planar frame of `width × height` in `chroma` past the byte budget: every sample
+    /// at the two bytes of a [`DecodedFrame`] sample.
+    fn check_planar_bytes(&self, width: u32, height: u32, chroma: ChromaSubsampling) -> Result<()> {
+        let samples = planar_samples(width, height, chroma);
+        check_bytes(self.options.limits, samples, size_of::<u16>(), C::ORIGIN)
+    }
+
+    /// Refuses a `width × height` RGBA buffer of `T` samples past the byte budget.
+    fn check_rgba_bytes<T>(&self, width: u32, height: u32) -> Result<()> {
+        let samples = rgba_samples(width, height);
+        check_bytes(self.options.limits, samples, size_of::<T>(), C::ORIGIN)
+    }
+
     fn invalid(message: &'static str) -> Error {
         Error::invalid_input(C::ORIGIN, message)
     }
@@ -323,6 +337,7 @@ impl<'a, C: Codestream> Walk<'a, C> {
         )?;
         let frame = codestream::run::<C>(self.backends, &config, payload)?;
         self.check(frame.width(), frame.height())?;
+        self.check_planar_bytes(frame.width(), frame.height(), frame.chroma())?;
         Ok(frame)
     }
 
@@ -343,7 +358,7 @@ impl<'a, C: Codestream> Walk<'a, C> {
         for &tile_id in item.derivation_target_ids() {
             let tile = self.planar(tile_id)?;
             match tiles.first() {
-                None => self.check_grid_canvas((cols, rows), tile.dimensions(), output)?,
+                None => self.check_grid_canvas((cols, rows), &tile, output)?,
                 Some(first) if !same_shape(first, &tile) => {
                     return Err(Self::unsupported(
                         "HEIF: grid tiles are not uniform in dimensions, chroma, or bit depth",
@@ -359,15 +374,17 @@ impl<'a, C: Codestream> Walk<'a, C> {
     /// Checks a grid's tiled canvas — `columns·tile_w × rows·tile_h`, the samples its tiles hold
     /// before the crop — once the first tile has fixed the tile size: the arithmetic is checked,
     /// the declared output must be non-empty and fit within the canvas (ISO/IEC 23008-12
-    /// §6.6.2.3.2), and the canvas itself must be within the limits.
+    /// §6.6.2.3.2), and the canvas itself must be within the limits, its bytes counted as a
+    /// planar frame in the tile's chroma layout.
     ///
     /// Holding the canvas, not only the output, to the limits is what bounds the memory the
     /// decoded tiles occupy together. It refuses a grid whose tiles overhang its output by enough
-    /// to cross a limit the output itself respects; raise the limits to accept one.
+    /// to cross a limit the output itself respects; raise the limits to accept one. The cropped
+    /// output frame is no larger than the canvas, so it needs no byte check of its own.
     fn check_grid_canvas(
         &self,
         (cols, rows): (usize, usize),
-        tile: Dimensions,
+        tile: &DecodedFrame,
         (ow, oh): (u32, u32),
     ) -> Result<()> {
         let canvas_w = (cols as u32)
@@ -381,7 +398,8 @@ impl<'a, C: Codestream> Walk<'a, C> {
                 "HEIF: grid output dimensions exceed the tiled canvas",
             ));
         }
-        self.check(canvas_w, canvas_h)
+        self.check(canvas_w, canvas_h)?;
+        self.check_planar_bytes(canvas_w, canvas_h, tile.chroma())
     }
 
     // ---- RGBA pipeline -----------------------------------------------------------------------
@@ -397,8 +415,11 @@ impl<'a, C: Codestream> Walk<'a, C> {
             self.nested(id, |walk| walk.overlay::<T>(id, item))?
         } else {
             // The planar path applies its own cycle/depth guard for `id`, and its own limits: a
-            // frame it returns is within them, so the RGBA buffer sized from it is too.
+            // frame it returns is within the dimensional ones, so the RGBA buffer sized from it is
+            // too. Its bytes are not: four samples a pixel can outgrow a budget the planar frame
+            // fits, so the buffer is charged before the conversion allocates it.
             let frame = self.planar(id)?;
+            self.check_rgba_bytes::<T>(frame.width(), frame.height())?;
             let colour = self.presentation_colour(item, &frame)?;
             let mut rgba = frame_to_rgba::<T>(
                 &frame,
@@ -434,11 +455,10 @@ impl<'a, C: Codestream> Walk<'a, C> {
         let (ow, oh) = (overlay.output_width, overlay.output_height);
         // The declared canvas is refused before it is allocated (or any input decoded).
         self.check(ow, oh)?;
-        let len = (ow as usize)
-            .checked_mul(oh as usize)
-            .and_then(|p| p.checked_mul(4))
+        let len = rgba_samples(ow, oh)
             .filter(|_| ow != 0 && oh != 0)
             .ok_or_else(|| Self::invalid("HEIF: overlay canvas is empty or too large"))?;
+        self.check_rgba_bytes::<T>(ow, oh)?;
         // The `canvas_fill_value` channels are 16-bit; narrowing to a smaller sample takes the
         // most significant bits (ISO/IEC 23008-12 §6.6.2.4), deliberately *not* the
         // round-to-nearest rescale used for coded samples.
@@ -602,7 +622,7 @@ mod tests {
 
     use super::*;
     use crate::invariants::{STUB_ORIGIN, StubBackend, StubCodec};
-    use crate::{BACKEND_POISONED, DIMENSION_LIMIT, NO_BACKEND};
+    use crate::{BACKEND_POISONED, BYTE_LIMIT, DIMENSION_LIMIT, NO_BACKEND};
 
     /// The stub's `hvcC` body: `chroma` code (0 4:4:4, 3 monochrome), 8-bit, signalling
     /// `matrix` at full range.
@@ -1010,6 +1030,71 @@ mod tests {
         // A delivered frame past the limits is refused too, whatever `ispe` said.
         let result = planar(&image(vec![coded(1, &[10, 0])]), 1, bounded(10, 100));
         assert_eq!(refusal(result).1, Some(DIMENSION_LIMIT));
+    }
+
+    /// The default options under a byte budget of `bytes`.
+    fn budget(bytes: usize) -> DecodeOptions {
+        DecodeOptions::default().with_limits(DecodeLimits::new().with_max_image_bytes(bytes))
+    }
+
+    /// A 4:2:0 coded item the stub decodes from `payload`.
+    fn coded_420(id: u32, payload: &[u8]) -> Item {
+        coded_as(id, payload, hvcc(2, 1))
+    }
+
+    #[test]
+    fn a_planar_frame_one_byte_past_the_byte_budget_is_refused() {
+        // A 3×3 4:2:0 frame: 9 luma and 2 × 2·2 chroma samples, two bytes each — 34 bytes.
+        let image = image(vec![coded_420(1, &[2, 2])]);
+        assert!(planar(&image, 1, budget(34)).is_ok());
+        assert_eq!(
+            refusal(planar(&image, 1, budget(33))),
+            (ErrorKind::Unsupported, Some(BYTE_LIMIT))
+        );
+    }
+
+    #[test]
+    fn a_grid_canvas_past_the_byte_budget_is_refused_though_its_output_is_inside_it() {
+        // Two 4×2 4:2:0 tiles (24 bytes each) make an 8×2 canvas of 16 + 2·4 samples — 48 bytes —
+        // cropped to a 7×2 output of 14 + 2·4 samples, 44 bytes.
+        let image = image(vec![
+            grid(1, (2, 1), (7, 2), &[2, 3]),
+            coded_420(2, &[3, 1]),
+            coded_420(3, &[3, 1]),
+        ]);
+        assert!(planar(&image, 1, budget(48)).is_ok());
+        assert_eq!(refusal(planar(&image, 1, budget(47))).1, Some(BYTE_LIMIT));
+    }
+
+    #[test]
+    fn an_rgba_buffer_one_byte_past_the_byte_budget_is_refused() {
+        // An 8×8 4:2:0 frame is 2 · (64 + 2·16) = 192 planar bytes, inside every budget below;
+        // its RGBA buffer is 256 bytes on the 8-bit surface and 512 on the 16-bit one.
+        let image = image(vec![coded_420(1, &[7, 7])]);
+        let registry = StubBackend::registry();
+        let rgba8 = |bytes| image.decode_item_rgba8::<StubCodec>(1, &registry, budget(bytes));
+        let rgba16 = |bytes| image.decode_item_rgba16::<StubCodec>(1, &registry, budget(bytes));
+        assert!(rgba8(256).is_ok());
+        assert_eq!(
+            refusal(rgba8(255)),
+            (ErrorKind::Unsupported, Some(BYTE_LIMIT))
+        );
+        assert!(rgba16(512).is_ok());
+        assert_eq!(refusal(rgba16(511)).1, Some(BYTE_LIMIT));
+    }
+
+    #[test]
+    fn an_overlay_canvas_one_byte_past_the_byte_budget_is_refused() {
+        // An 8×8 canvas is 256 bytes of RGBA8; its 1×1 input is 2 planar and 4 RGBA bytes.
+        let image = image(vec![
+            overlay(1, [0; 4], (8, 8), &[(2, 0, 0)]),
+            coded(2, &[0, 0]),
+        ]);
+        let rgba8 = |bytes| {
+            image.decode_item_rgba8::<StubCodec>(1, &StubBackend::registry(), budget(bytes))
+        };
+        assert!(rgba8(256).is_ok());
+        assert_eq!(refusal(rgba8(255)).1, Some(BYTE_LIMIT));
     }
 
     #[test]

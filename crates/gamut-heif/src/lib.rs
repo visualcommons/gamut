@@ -118,8 +118,8 @@ pub use image::{
     PixelAspectRatio, TransformativeProperty,
 };
 pub use limits::{
-    DECODED_ITEM_LIMIT, DERIVED_ITEM_LIMIT, DIMENSION_LIMIT, DecodeOptions, PIXEL_LIMIT,
-    check_dimensions,
+    BYTE_LIMIT, DECODED_ITEM_LIMIT, DERIVED_ITEM_LIMIT, DIMENSION_LIMIT, DecodeOptions,
+    PIXEL_LIMIT, check_dimensions,
 };
 
 // Executable laws and the stub codec binding they decode through, for the property tests and

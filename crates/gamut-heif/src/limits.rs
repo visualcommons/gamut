@@ -1,7 +1,7 @@
 //! The budget a decode runs under — the workspace's [`DecodeLimits`] plus the container work caps
 //! of [`DecodeOptions`] — and how it presents.
 
-use gamut_color::ChromaUpsampling;
+use gamut_color::{ChromaSubsampling, ChromaUpsampling};
 use gamut_core::{DecodeLimits, Error, Result};
 
 /// The message of the error [`check_dimensions`] raises for a width past
@@ -12,6 +12,10 @@ pub const DIMENSION_LIMIT: &str =
 /// The message of the error [`check_dimensions`] raises for a pixel count past
 /// [`DecodeLimits::max_pixels`].
 pub const PIXEL_LIMIT: &str = "HEIF: image pixel count exceeds DecodeLimits::max_pixels";
+
+/// The message of the error the decode surfaces raise for an output buffer past
+/// [`DecodeLimits::max_image_bytes`] — see [`DecodeOptions`] for what a byte counts as.
+pub const BYTE_LIMIT: &str = "HEIF: decode buffer exceeds DecodeLimits::max_image_bytes";
 
 /// The message of the error the decode surfaces raise for a coded-item decode past
 /// [`DecodeOptions::max_decoded_items`].
@@ -28,10 +32,11 @@ pub const DERIVED_ITEM_LIMIT: &str =
 /// sizes its own buffers from the codestream to make before it allocates them.
 ///
 /// The bounds are [`DecodeLimits::admits_dimensions`]'s: each side against its own bound, and the
-/// pixel count against [`DecodeLimits::max_pixels`]. The byte budget
-/// ([`DecodeLimits::max_image_bytes`]) and the scan bound ([`DecodeLimits::max_scans`]) are not
-/// consulted: HEIF has no scan structure, and the decode surfaces size their buffers from the
-/// dimensions alone.
+/// pixel count against [`DecodeLimits::max_pixels`]. Neither the byte budget
+/// ([`DecodeLimits::max_image_bytes`]) nor the scan bound ([`DecodeLimits::max_scans`]) is
+/// consulted here: a byte depends on the buffer's sample layout, which the decode surfaces charge
+/// separately where they size each buffer (see [`DecodeOptions`]), and HEIF has no scan
+/// structure.
 ///
 /// # Errors
 ///
@@ -78,6 +83,23 @@ pub fn check_dimensions(
 ///   the first tile fixes the tile size;
 /// - an `iovl`'s output canvas, before it is allocated.
 ///
+/// **Bytes.** [`max_image_bytes`](DecodeLimits::max_image_bytes) holds each output buffer the
+/// decode sizes from the image to the budget **on its own** (they are not summed), counting the
+/// bytes that buffer occupies in memory:
+///
+/// - a planar frame — the coded item's frame the backend returns, and a `grid`'s tiled canvas
+///   (whose tiles the decode holds together) once the first tile fixes its size and layout — is
+///   every sample of its luma plane and both chroma planes at two bytes each, the `u16` sample of
+///   [`DecodedFrame`](crate::DecodedFrame), whatever the coded bit depth: a `W × H` 4:2:0 frame is
+///   `2 · (W·H + 2·⌈W/2⌉·⌈H/2⌉)` bytes, a monochrome one `2·W·H`;
+/// - the RGBA buffer a frame is presented into, before the colour conversion, and an `iovl`'s
+///   canvas, before it is allocated, are `4 · W · H` samples at the surface's sample size — one
+///   byte on the RGBA8 surface, two on RGBA16.
+///
+/// The transformative properties never grow an RGBA buffer, so their outputs need no charge of
+/// their own; transient conversion scratch (upsampled chroma rows) is not charged. The budget is
+/// unbounded by default.
+///
 /// The caps apply to the image *as decoded*, before `clap`/`irot`/`imir`. None of those can grow
 /// the pixel count; a quarter-turn `irot` swaps the axes, so under unequal
 /// [`max_width`](DecodeLimits::max_width) and [`max_height`](DecodeLimits::max_height) the
@@ -85,7 +107,8 @@ pub fn check_dimensions(
 /// buffers allocated are the same size either way. Each refusal is
 /// an [`ErrorKind::Unsupported`](gamut_core::ErrorKind::Unsupported) error — the file may be
 /// well-formed, it is this decoder's budget that declines it — whose message is one of
-/// [`DIMENSION_LIMIT`], [`PIXEL_LIMIT`], [`DECODED_ITEM_LIMIT`] and [`DERIVED_ITEM_LIMIT`].
+/// [`DIMENSION_LIMIT`], [`PIXEL_LIMIT`], [`BYTE_LIMIT`], [`DECODED_ITEM_LIMIT`] and
+/// [`DERIVED_ITEM_LIMIT`].
 ///
 /// Separately from these caps, every full-image buffer the pipeline allocates is reserved
 /// fallibly: an allocation the system refuses is an
@@ -253,6 +276,39 @@ pub(crate) fn charge(
         return Err(Error::unsupported(origin, message));
     }
     Ok(spent + 1)
+}
+
+/// Refuses, with [`BYTE_LIMIT`] under `origin`, a buffer of `elements` elements of
+/// `element_bytes` bytes each past `limits`' [`max_image_bytes`](DecodeLimits::max_image_bytes).
+/// `elements` is `None` when counting them overflowed `usize`: a buffer that large is past every
+/// budget, so it is refused the same way.
+pub(crate) fn check_bytes(
+    limits: DecodeLimits,
+    elements: Option<usize>,
+    element_bytes: usize,
+    origin: &'static str,
+) -> Result<()> {
+    match elements.and_then(|n| n.checked_mul(element_bytes)) {
+        Some(bytes) if bytes <= limits.max_image_bytes() => Ok(()),
+        _ => Err(Error::unsupported(origin, BYTE_LIMIT)),
+    }
+}
+
+/// The samples of a `width × height` planar frame of `chroma`: its luma plane and both chroma
+/// planes, or `None` if the count overflows `usize`.
+pub(crate) fn planar_samples(width: u32, height: u32, chroma: ChromaSubsampling) -> Option<usize> {
+    let (cw, ch) = chroma.chroma_dimensions(width, height);
+    let luma = (width as usize).checked_mul(height as usize)?;
+    let chroma = (cw as usize).checked_mul(ch as usize)?.checked_mul(2)?;
+    luma.checked_add(chroma)
+}
+
+/// The samples of a `width × height` interleaved RGBA buffer, or `None` if the count overflows
+/// `usize`.
+pub(crate) fn rgba_samples(width: u32, height: u32) -> Option<usize> {
+    (width as usize)
+        .checked_mul(height as usize)?
+        .checked_mul(4)
 }
 
 #[cfg(test)]

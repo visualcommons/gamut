@@ -185,7 +185,9 @@ impl AvifDecoder {
     }
 
     /// Replaces the image-size limits every decode runs under. Of [`DecodeLimits`], the side and
-    /// pixel-count bounds apply; the byte budget and the scan bound are not consulted.
+    /// pixel-count bounds and the byte budget apply — each output buffer held to the budget on
+    /// its own, its bytes counted as [`DecodeOptions`](gamut_heif::DecodeOptions) documents — and
+    /// the scan bound is not consulted.
     #[must_use]
     pub fn with_limits(mut self, limits: DecodeLimits) -> Self {
         self.options = self.options.with_limits(limits);
