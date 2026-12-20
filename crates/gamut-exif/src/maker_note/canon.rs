@@ -524,4 +524,32 @@ mod tests {
             Some(view)
         );
     }
+
+    /// #1277 review: a 94-byte Canon note at 1 000 whose first entry names a 64-byte value at
+    /// 900, before the note, and whose second names a 64-byte value inside it. The in-place
+    /// source's length admits the first value, so its read fails only after it is charged; that
+    /// charge is refunded (gamut-ifd), so under the note-length cap the second entry still reads.
+    #[test]
+    fn a_value_before_the_note_does_not_spend_an_in_note_value_budget() {
+        let (order, note_at) = (LE, 1000_u32);
+        let mut bytes = order.pack_u16(2).to_vec();
+        for (tag, at) in [(1_u16, 900), (2, note_at + 30)] {
+            bytes.extend_from_slice(&order.pack_u16(tag));
+            bytes.extend_from_slice(&order.pack_u16(FieldType::Undefined.code()));
+            bytes.extend_from_slice(&order.pack_u32(64));
+            bytes.extend_from_slice(&order.pack_u32(at));
+        }
+        bytes.extend_from_slice(&[0; 4]);
+        bytes.resize(94, 0xA5);
+        let view = maker(bytes)
+            .canon(order, note_at.into())
+            .expect("reads")
+            .expect("Canon");
+        assert_eq!(view.unreadable_tags(), &[1]);
+        assert_eq!(
+            view.ifd().get(2).map(Value::count),
+            Some(64),
+            "the in-note value reads"
+        );
+    }
 }

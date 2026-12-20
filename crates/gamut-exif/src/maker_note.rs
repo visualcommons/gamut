@@ -124,10 +124,12 @@ impl MakerNote {
     }
 
     /// The copy cap of a view over these bytes ([`open_note_ifd`]): the note's own length. A view
-    /// can only read bytes the note holds, and a first decode of a directory whose values do not
-    /// overlap copies each of them at most once, so the cap refuses no such note; it stops a
-    /// file-chosen `note_at` from scaling the budget, and leaves unreadable the entries past it
-    /// that re-copy one shared value (the storage TIFF 6.0 §7 says a file should avoid).
+    /// can only read bytes the note holds, and a value it cannot read — one outside the note —
+    /// costs nothing, since gamut-ifd refunds a failed read's charge. So a note whose in-note
+    /// values overlap neither each other nor its directory copies at most its own bytes and is
+    /// never refused by the cap. The cap stops a file-chosen `note_at` from scaling the budget,
+    /// and leaves unreadable the entries past it that re-copy shared bytes (the storage TIFF 6.0
+    /// §7 says a file should avoid).
     pub(crate) fn copy_limit(&self) -> u64 {
         self.bytes.len() as u64
     }
