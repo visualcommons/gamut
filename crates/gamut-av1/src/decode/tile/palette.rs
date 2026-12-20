@@ -8,19 +8,80 @@
 
 use super::super::block::{h4, mi_height_log2, mi_width_log2, w4};
 use super::super::predict::DC_PRED;
-use super::{Block, TileDecoder};
+use super::{Block, SB_MI, TileDecoder};
 use crate::tile::{ceil_log2, palette_color_context};
 
 /// `PALETTE_COLORS` (§3): the largest palette.
 pub(super) const PALETTE_COLORS: usize = 8;
+
+/// One block's palettes as its neighbours read them: `PaletteSizes[0..2]` and
+/// `PaletteColors[0..2]` (luma, and the chroma palette's U colours; nothing reads V across blocks).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct NeighbourPalette {
+    size: [u8; 2],
+    colors: [[u16; PALETTE_COLORS]; 2],
+}
+
+/// The spec's `PaletteSizes` and `PaletteColors` arrays, kept only where they are read: the
+/// syntax reads them solely at `(MiRow - 1, MiCol)` and `(MiRow, MiCol - 1)`, so the tile holds
+/// the last block's palettes per MI column (above) and per MI row of the superblock row (left),
+/// as libaom's above/left contexts do, rather than a copy in every MI cell of the frame.
+///
+/// That is exact because decoding order is top-to-bottom within an MI column and left-to-right
+/// within an MI row: the last block written at column `c` before `(r, c)` is the one covering
+/// `(r - 1, c)`, and the last at row `r` the one covering `(r, c - 1)`. Entries for positions
+/// outside the tile are never read (`AvailU`/`AvailL` are tile-local), so none is reset.
+pub(super) struct PaletteContext {
+    /// Indexed by absolute MI column, padded to whole superblocks.
+    above: Vec<NeighbourPalette>,
+    /// Indexed by MI row modulo the superblock side (a block never crosses a superblock row).
+    left: [NeighbourPalette; SB_MI],
+}
+
+impl PaletteContext {
+    /// An empty context for a frame `mi_cols` MI columns wide.
+    pub(super) fn new(mi_cols: usize) -> Self {
+        Self {
+            above: vec![NeighbourPalette::default(); mi_cols.next_multiple_of(SB_MI)],
+            left: [NeighbourPalette::default(); SB_MI],
+        }
+    }
+
+    /// The palettes of the block covering `(r - 1, c)`.
+    fn above(&self, c: usize) -> &NeighbourPalette {
+        &self.above[c]
+    }
+
+    /// The palettes of the block covering `(r, c - 1)`.
+    fn left(&self, r: usize) -> &NeighbourPalette {
+        &self.left[r % SB_MI]
+    }
+
+    /// Records `b`'s palettes as the above entry of its columns and the left entry of its rows.
+    pub(super) fn record(&mut self, b: &Block) {
+        let entry = NeighbourPalette {
+            size: b.palette_size.map(|n| n as u8),
+            colors: [b.palette_colors[0], b.palette_colors[1]],
+        };
+        self.fill((b.r, b.c), b.size, entry);
+    }
+
+    /// Makes `entry` the above entry of a `size` block at MI `(r, c)`'s columns and the left
+    /// entry of its rows.
+    fn fill(&mut self, (r, c): (usize, usize), size: usize, entry: NeighbourPalette) {
+        self.above[c..c + w4(size)].fill(entry);
+        let row = r % SB_MI;
+        self.left[row..row + h4(size)].fill(entry);
+    }
+}
 
 impl TileDecoder<'_, '_> {
     /// `palette_mode_info` (§5.11.46).
     pub(super) fn palette_mode_info(&mut self, b: &mut Block) {
         let bsize_ctx = mi_width_log2(b.size) + mi_height_log2(b.size) - 2;
         if b.y_mode == DC_PRED {
-            let ctx = usize::from(b.avail_u && self.f.cell(b.r - 1, b.c).palette_size[0] > 0)
-                + usize::from(b.avail_l && self.f.cell(b.r, b.c - 1).palette_size[0] > 0);
+            let ctx = usize::from(b.avail_u && self.palette.above(b.c).size[0] > 0)
+                + usize::from(b.avail_l && self.palette.left(b.r).size[0] > 0);
             if self.read(|c| c.palette_y_mode[bsize_ctx][ctx].slot()) == 1 {
                 let n = self.read(|c| c.palette_y_size[bsize_ctx].slot()) + 2;
                 let cache = self.palette_cache(b, 0);
@@ -44,16 +105,13 @@ impl TileDecoder<'_, '_> {
     /// palettes, merged in ascending order without repeats — the spec's merge of two sorted lists,
     /// which its own note equates to this sort and dedup.
     fn palette_cache(&self, b: &Block, plane: usize) -> Vec<u16> {
-        let palette = |r: usize, c: usize| {
-            let cell = self.f.cell(r, c);
-            cell.palette_colors[plane][..usize::from(cell.palette_size[plane])].to_vec()
-        };
+        let palette = |n: &NeighbourPalette| n.colors[plane][..usize::from(n.size[plane])].to_vec();
         let mut cache = Vec::with_capacity(2 * PALETTE_COLORS);
         if !b.r.is_multiple_of(16) {
-            cache.extend(palette(b.r - 1, b.c));
+            cache.extend(palette(self.palette.above(b.c)));
         }
         if b.avail_l {
-            cache.extend(palette(b.r, b.c - 1));
+            cache.extend(palette(self.palette.left(b.r)));
         }
         cache.sort_unstable();
         cache.dedup();
@@ -248,7 +306,43 @@ pub(super) fn predict_palette(
 #[cfg(test)]
 mod tests {
     use super::super::super::block::{BLOCK_8X8, BLOCK_64X64};
+    use super::super::MiCell;
     use super::*;
+
+    #[test]
+    fn palette_storage_is_one_row_of_columns_and_one_superblock_of_rows() {
+        // The frame-sized MI grid carries no palette: a cell stays at its five mode bytes, so
+        // palette state no longer scales with the frame area.
+        assert!(
+            size_of::<MiCell>() <= 8,
+            "MiCell is {} bytes",
+            size_of::<MiCell>()
+        );
+        // The tile's palette context is one entry per (superblock-padded) MI column above and
+        // one per MI row of a superblock to the left.
+        let ctx = PaletteContext::new(17);
+        assert_eq!(ctx.above.len(), 32);
+        assert_eq!(ctx.left.len(), SB_MI);
+    }
+
+    #[test]
+    fn palette_context_records_a_block_over_its_columns_and_superblock_rows() {
+        let mut ctx = PaletteContext::new(64);
+        let entry = NeighbourPalette {
+            size: [3, 2],
+            colors: [[1, 2, 3, 0, 0, 0, 0, 0], [4, 5, 0, 0, 0, 0, 0, 0]],
+        };
+        // BLOCK_16X8 (4×2 MI) at MI (18, 8): columns 8..12, superblock rows 2..4.
+        ctx.fill((18, 8), 5, entry);
+        let empty = NeighbourPalette::default();
+        let above: Vec<_> = (7..13).map(|c| *ctx.above(c) == entry).collect();
+        assert_eq!(above, [false, true, true, true, true, false]);
+        let left: Vec<_> = (17..21).map(|r| *ctx.left(r) == entry).collect();
+        assert_eq!(left, [false, true, true, false]);
+        assert_eq!(*ctx.left(1), empty);
+        // A row reads its superblock-relative entry: row 34 is row 2 of the next superblock row.
+        assert_eq!(*ctx.left(34), entry);
+    }
 
     /// Runs `read` against scripted `L(k)` values, returning its result and each `k` it asked for.
     fn scripted<T>(

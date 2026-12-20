@@ -37,14 +37,15 @@ mod coeffs;
 mod mode_info;
 mod palette;
 
-use palette::{PALETTE_COLORS, predict_palette};
+use palette::{PALETTE_COLORS, PaletteContext, predict_palette};
 
 /// The superblock side in MI units (`BLOCK_64X64`; 128×128 superblocks are refused upstream).
 const SB_MI: usize = 16;
 /// `DELTA_Q_SMALL` (§3).
 const DELTA_Q_SMALL: usize = 3;
 /// What one MI cell remembers for the blocks decoded after it (the spec's `MiSizes`, `YModes`,
-/// `UVModes`, `Skips`, `InterTxSizes`, `PaletteSizes` and `PaletteColors` arrays there).
+/// `UVModes`, `Skips` and `InterTxSizes` arrays there; `PaletteSizes` and `PaletteColors` are
+/// read only at the above and left neighbours, so the tile keeps them in [`PaletteContext`]).
 #[derive(Clone, Copy)]
 struct MiCell {
     /// `MiSizes`.
@@ -57,10 +58,6 @@ struct MiCell {
     skip: bool,
     /// `InterTxSizes`.
     tx_size: TxSize,
-    /// `PaletteSizes[0..2]` (luma, chroma).
-    palette_size: [u8; 2],
-    /// `PaletteColors[0..2]`: the luma palette and the chroma palette's U colours.
-    palette_colors: [[u16; PALETTE_COLORS]; 2],
 }
 
 /// The frame-level decoding state: `CurrFrame` and the MI-cell arrays, which the in-loop filters
@@ -180,8 +177,6 @@ impl FrameDecoder {
                     uv_mode: DC_PRED,
                     skip: false,
                     tx_size: TxSize::Tx4x4,
-                    palette_size: [0; 2],
-                    palette_colors: [[0; PALETTE_COLORS]; 2],
                 };
                 padded_rows * padded_cols
             ],
@@ -308,6 +303,8 @@ struct TileDecoder<'f, 'd> {
     left_dc: [Vec<u8>; 3],
     /// `BlockDecoded[plane][y][x]` for `y, x` in `-1..=16`, stored from index 0.
     block_decoded: [[[bool; BD_SIDE]; BD_SIDE]; 3],
+    /// The above and left neighbours' palettes.
+    palette: PaletteContext,
     /// Whether this superblock's `cdef_idx` has been read (`cdef_idx[][] != -1`).
     cdef_read: bool,
     /// `ReadDeltas`.
@@ -337,6 +334,7 @@ impl<'f, 'd> TileDecoder<'f, 'd> {
         let (left_level, left_dc) = (left(f), left(f));
         let cdfs = CdfContext::new(qctx_for(f.base_q_idx));
         let current_qindex = f.base_q_idx;
+        let palette = PaletteContext::new(f.mi_cols);
         Self {
             f,
             sym: SymbolDecoder::new(data),
@@ -348,6 +346,7 @@ impl<'f, 'd> TileDecoder<'f, 'd> {
             left_level,
             left_dc,
             block_decoded: [[[false; BD_SIDE]; BD_SIDE]; 3],
+            palette,
             cdef_read: false,
             read_deltas: false,
             current_qindex,
@@ -595,10 +594,9 @@ impl<'f, 'd> TileDecoder<'f, 'd> {
                 let cell = &mut self.f.mi[y * self.f.mi_stride + x];
                 cell.size = size as u8;
                 cell.skip = b.skip;
-                cell.palette_size = b.palette_size.map(|n| n as u8);
-                cell.palette_colors = [b.palette_colors[0], b.palette_colors[1]];
             }
         }
+        self.palette.record(&b);
         Ok(())
     }
 
