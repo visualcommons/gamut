@@ -1,12 +1,9 @@
 //! Extracting a unified model from metadata blocks.
 
-use std::collections::HashMap;
-use std::collections::hash_map::Entry;
-
 use gamut_exif::Exif;
 use gamut_icc::IccProfile;
 use gamut_iptc::{ConflictPolicy, FieldConflict, IimBlock, IptcReader, Sources};
-use gamut_xmp::{XmpMeta, XmpProperty};
+use gamut_xmp::XmpMeta;
 
 use crate::error::Result;
 use crate::metadata::Metadata;
@@ -92,10 +89,10 @@ impl MetadataExtractor {
                 iim: Some(&iim),
                 xmp: xmp.as_ref(),
             })?;
-            merge(
-                xmp.get_or_insert_with(XmpMeta::new),
-                reconciled.to_xmp().properties,
-            );
+            // One hash index, not a `set` per property: the view holds every IPTC property of
+            // the packet, so a `set` loop scans the graph n²/2 times (#1280).
+            xmp.get_or_insert_with(XmpMeta::new)
+                .merge(reconciled.to_xmp().properties);
         }
 
         // Keep `Metadata::xmp.is_none()` meaningful: an empty graph is no XMP at all.
@@ -138,79 +135,5 @@ impl MetadataExtractor {
         Ok(IptcReader::new()
             .with_policy(self.policy)
             .conflicts(&iim, &xmp)?)
-    }
-}
-
-/// Sets each of `properties` into `graph` exactly as calling [`XmpMeta::set`] on them in order
-/// would — replacing the first property of the same expanded name in place, else appending — but
-/// through one hash index of `graph`'s names, so the merge is linear.
-///
-/// `XmpMeta::set` scans the graph for each property, and the reconciled view holds every IPTC
-/// property of the packet, so the loop it replaces compared n²/2 names: an XMP packet of 40 000
-/// `dc:` attributes (549 KB) beside a one-dataset IIM block took 2.6 s to extract (#1280).
-fn merge(graph: &mut XmpMeta, properties: Vec<XmpProperty>) {
-    let mut slots: HashMap<(String, String), usize> = HashMap::new();
-    for (slot, property) in graph.properties.iter().enumerate() {
-        slots
-            .entry((property.namespace.clone(), property.name.clone()))
-            .or_insert(slot);
-    }
-    for property in properties {
-        match slots.entry((property.namespace.clone(), property.name.clone())) {
-            // Every recorded slot is a position in `graph.properties`, which only grows here.
-            Entry::Occupied(slot) => graph.properties[*slot.get()] = property,
-            Entry::Vacant(slot) => {
-                slot.insert(graph.properties.len());
-                graph.properties.push(property);
-            }
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use gamut_xmp::XmpValue;
-
-    use super::*;
-
-    fn prop(ns: &str, name: &str, text: &str) -> XmpProperty {
-        XmpProperty::new(ns, name, XmpValue::Simple(text.to_owned()))
-    }
-
-    /// The merge is `XmpMeta::set` in a loop: a name the graph holds is replaced where it stands
-    /// (its first occurrence only), a new name is appended in first-seen order, and a name set
-    /// twice keeps its last value.
-    #[test]
-    fn merge_matches_set_in_order() {
-        let graph = XmpMeta {
-            properties: vec![
-                prop("a:", "x", "old"),
-                prop("b:", "x", "keep"),
-                prop("a:", "x", "second"),
-            ],
-        };
-        let incoming = vec![
-            prop("c:", "y", "1"),
-            prop("a:", "x", "new"),
-            prop("c:", "y", "2"),
-            prop("c:", "z", "3"),
-        ];
-        let mut expected = graph.clone();
-        for property in incoming.clone() {
-            expected.set(property);
-        }
-        let mut merged = graph;
-        merge(&mut merged, incoming);
-        assert_eq!(merged, expected);
-        assert_eq!(
-            merged.properties,
-            [
-                prop("a:", "x", "new"),
-                prop("b:", "x", "keep"),
-                prop("a:", "x", "second"),
-                prop("c:", "y", "2"),
-                prop("c:", "z", "3"),
-            ]
-        );
     }
 }

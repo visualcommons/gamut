@@ -3,9 +3,10 @@
 //! Merging the reconciled IPTC view back into the XMP graph called `XmpMeta::set` once per
 //! property, and each call scans the graph: n²/2 name comparisons. The view holds every IPTC
 //! property of the packet, so 40 000 `dc:` attributes beside a one-dataset IIM block took 2.6 s;
-//! the 200 000 here would take over a minute. The merge is now one hash index, and this input
-//! extracts in well under a second. The bound is ten seconds so a loaded host cannot fail it,
-//! while the quadratic merge cannot pass it.
+//! the 200 000 here would take over a minute. `extract` now merges through `XmpMeta::merge`, one
+//! hash index, and this input extracts in well under a second. gamut-xmp's counting test holds
+//! `merge` itself linear; this one holds `extract` to calling it rather than a `set` loop. The
+//! bound is ten seconds so a loaded host cannot fail it, while the quadratic merge cannot pass it.
 
 use std::fmt::Write as _;
 use std::time::{Duration, Instant};
