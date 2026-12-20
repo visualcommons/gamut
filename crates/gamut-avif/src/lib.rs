@@ -194,8 +194,8 @@
 //! **built-in AV1 codestream decoder** behind [`Av1CodestreamDecoder`], and a `gamut-codec-abi`
 //! adapter for the decode seam. On the decoder: `gamut-av1` ships the pure-Rust one,
 //! `gamut_av1::Av1Decoder` (its default `decode` feature), which reconstructs 8-bit 4:2:0 and
-//! 4:4:4 intra stills whose in-loop filters are off and refuses the rest with a typed error (each
-//! a ☐ row in `STATUS.md` §N). gamut-avif does not yet register it as the implicit tail of
+//! 4:4:4 intra stills, applying the deblocking filter and CDEF they signal, and refuses the rest —
+//! loop restoration and superres among it — with a typed error (each a ☐ row in `STATUS.md` §N). gamut-avif does not yet register it as the implicit tail of
 //! [`AvifDecoder`]'s registry (#1298) — until it does, the caller adds a backend. All of these
 //! land semver-minor — the current major's surface is designed so no deferred feature reshapes it.
 //!

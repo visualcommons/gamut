@@ -8,9 +8,9 @@ give it a `.avif` file and a codestream decoder, get pixels. It is orchestration
 [`gamut-av1`](../gamut-av1) does the AV1 coding and [`gamut-isobmff`](../gamut-isobmff)
 reads/writes the container; on the decode side the AV1 codestream itself is supplied through the
 pluggable `Av1CodestreamDecoder` seam (a platform hardware decoder, dav1d, …). `gamut-av1`'s
-pure-Rust `Av1Decoder` already reconstructs 8-bit 4:2:0 and 4:4:4 intra stills with the in-loop
-filters off, but it is not yet wired in as the decoder's built-in tail (#1298), so today a caller
-supplies a backend.
+pure-Rust `Av1Decoder` already reconstructs 8-bit 4:2:0 and 4:4:4 intra stills, applying
+deblocking and CDEF (it refuses loop restoration and superres with a typed error), but it is not
+yet wired in as the decoder's built-in tail (#1298), so today a caller supplies a backend.
 
 ## Goals
 
