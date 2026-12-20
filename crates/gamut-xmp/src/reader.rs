@@ -220,6 +220,18 @@ fn start_element(scopes: &mut Scopes, e: &BytesStart) -> Result<Element> {
             value,
         });
     }
+    // Namespaces in XML 1.0 §6.3: no two attributes may share an expanded name, which the raw-name
+    // check above misses when two prefixes are bound to one namespace name (`a:x`, `b:x`).
+    let mut expanded = HashSet::new();
+    for attr in &attrs {
+        if !expanded.insert((attr.ns.as_deref(), attr.local.as_str())) {
+            return Err(XmpError::Xml(format!(
+                "attribute `{}` in namespace `{}` appears twice",
+                attr.local,
+                attr.ns.as_deref().unwrap_or_default()
+            )));
+        }
+    }
     Ok(Element {
         ns,
         local,
@@ -603,6 +615,22 @@ mod tests {
              xmlns:foo=\"{FOO}\">\
              <rdf:Description rdf:about=\"\">{body}</rdf:Description></rdf:RDF>"
         )
+    }
+
+    #[test]
+    fn two_prefixes_bound_to_one_namespace_name_one_local_name() {
+        // Namespaces in XML 1.0 §6.3's own example: `a:x` and `b:x` with `a` and `b` both bound to
+        // one URI are one expanded name twice, though their raw names differ.
+        let xml = format!(
+            "<rdf:RDF xmlns:rdf=\"{RDF_NAMESPACE}\" xmlns:a=\"{FOO}\" xmlns:b=\"{FOO}\">\
+             <rdf:Description rdf:about=\"\" a:x=\"1\" b:x=\"2\"/></rdf:RDF>"
+        );
+        assert_eq!(
+            XmpMeta::parse(xml.as_bytes()).err(),
+            Some(XmpError::Xml(format!(
+                "attribute `x` in namespace `{FOO}` appears twice"
+            )))
+        );
     }
 
     #[test]

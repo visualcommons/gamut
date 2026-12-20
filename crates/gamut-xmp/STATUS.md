@@ -149,8 +149,21 @@ placement, and array/struct nesting so output is stable, diffable, and round-tri
   now hashes each: an indexed merge with `XmpMeta::set`'s semantics, a set of languages, a set of
   a tag's attribute names, and its own namespace scopes (`reader/scope.rs`), which keep quick-xml
   0.40's resolution exactly (raw namespace names, `xmlns:p=""` unbinding, `xmlns:` declaring the
-  default namespace) so the swap changes no graph. Nothing is refused that was accepted before; a
-  duplicate attribute's message now reads ``duplicate attribute `name` ``. Pinned by
+  default namespace) so the swap changes no graph. Two messages changed: a duplicate attribute's now reads ``duplicate attribute `name` ``, and a
+  reserved binding's (`xmlns:xml` to another name, `xmlns:xmlns` at all, or another prefix to
+  either's name) reads ``xmlns:prefix cannot be bound to `name` `` where quick-xml's read
+  "the namespace prefix 'xml' cannot be bound to '…'". Nothing is refused that was accepted before,
+  except the namespace-qualified duplicate below.
+- **Two attributes with one expanded name are refused (issue #1278).** Namespaces in XML 1.0 §6.3
+  forbids a tag two attributes whose prefixes are bound to one namespace name and whose local parts
+  are identical, which XML 1.0 §3.1's raw-name check cannot see: `a:x` and `b:x` with `a` and `b`
+  both bound to one URI. The reader now compares a tag's resolved `(namespace, local name)` pairs in
+  a hash set, one lookup per attribute, and refuses the repeat with ``attribute `local` in
+  namespace `uri` appears twice``. quick-xml 0.40 accepted it too, and the graph kept the later
+  attribute. **What it stops accepting**, named because it narrows a reader: a tag carrying two
+  such attributes, which is not namespace-well-formed XML, while Part 1 §7.1 has an XMP reader
+  "conform to the rules of XML and RDF given in their respective specifications".
+  Pinned by `reader.rs`'s `two_prefixes_bound_to_one_namespace_name_one_local_name`. Pinned by
   `tests/amplification.rs` at 200 000 names each, under a ten-second bound.
 - **Namespace copies are bounded at 32 times the packet body (issue #1278).** Every resolved name
   copies its namespace name into the element tree and from there into the graph, whose
