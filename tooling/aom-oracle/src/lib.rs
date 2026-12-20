@@ -190,7 +190,8 @@ pub fn encode_still_intra(
     };
     // SAFETY: every libaom resource acquired below (image, encoder context) is freed before
     // each return path.
-    unsafe { encode_inner(width, height, [y, u, v], Layout::Yuv444, rate, &[], None) }
+    let samples = Samples::Eight([y, u, v]);
+    unsafe { encode_inner(width, height, samples, Layout::Yuv444, rate, &[], None) }
 }
 
 /// A libaom encoder control ID (`aome_enc_control_id`, e.g. [`ctrl::AV1E_SET_ENABLE_CDEF`]).
@@ -243,42 +244,130 @@ pub fn encode_still_with(
     controls: &[(ControlId, i32)],
     tiles: Option<ExplicitTiles<'_>>,
 ) -> Result<Vec<u8>, String> {
+    let samples = Samples::Eight([y, u, v]);
+    encode_checked(width, height, layout, samples, cq_level, controls, tiles)
+}
+
+/// [`encode_still_with`] at a deeper sample depth: reference-encodes a `bit_depth`-bit still
+/// (10 or 12) from planes of samples in `0..(1 << bit_depth)`, with libaom's high-bitdepth
+/// pipeline (`AOM_CODEC_USE_HIGHBITDEPTH`). A 10-bit 4:2:0 still is `seq_profile = 0` (Main),
+/// 10-bit 4:4:4 is 1 (High), and every 12-bit still is 2 (Professional).
+///
+/// # Errors
+///
+/// As [`encode_still_with`], and a message for a `bit_depth` other than 10 or 12.
+#[allow(clippy::too_many_arguments)]
+pub fn encode_still16_with(
+    width: u32,
+    height: u32,
+    layout: Layout,
+    bit_depth: u8,
+    planes: [&[u16]; 3],
+    cq_level: u8,
+    controls: &[(ControlId, i32)],
+    tiles: Option<ExplicitTiles<'_>>,
+) -> Result<Vec<u8>, String> {
+    if !matches!(bit_depth, 10 | 12) {
+        return Err(format!("a deep encode is 10- or 12-bit (got {bit_depth})"));
+    }
+    let samples = Samples::Deep { bit_depth, planes };
+    encode_checked(width, height, layout, samples, cq_level, controls, tiles)
+}
+
+/// The planes an encode takes, at their sample depth.
+#[derive(Clone, Copy)]
+enum Samples<'a> {
+    /// 8-bit samples.
+    Eight([&'a [u8]; 3]),
+    /// 10- or 12-bit samples, one `u16` each.
+    Deep {
+        bit_depth: u8,
+        planes: [&'a [u16]; 3],
+    },
+}
+
+impl Samples<'_> {
+    /// Each plane's sample count.
+    fn lens(self) -> [usize; 3] {
+        match self {
+            Self::Eight(p) => p.map(<[u8]>::len),
+            Self::Deep { planes, .. } => planes.map(<[u16]>::len),
+        }
+    }
+
+    /// `BitDepth`.
+    fn bit_depth(self) -> u8 {
+        match self {
+            Self::Eight(_) => 8,
+            Self::Deep { bit_depth, .. } => bit_depth,
+        }
+    }
+}
+
+/// Checks the plane sizes against the frame, then encodes at constant quality.
+fn encode_checked(
+    width: u32,
+    height: u32,
+    layout: Layout,
+    samples: Samples<'_>,
+    cq_level: u8,
+    controls: &[(ControlId, i32)],
+    tiles: Option<ExplicitTiles<'_>>,
+) -> Result<Vec<u8>, String> {
     if width == 0 || height == 0 {
         return Err("width and height must be non-zero".to_string());
     }
     let luma = width as usize * height as usize;
     let (cw, ch) = layout.chroma_dimensions(width, height);
     let chroma = cw as usize * ch as usize;
-    if y.len() != luma || u.len() != chroma || v.len() != chroma {
+    let [y, u, v] = samples.lens();
+    if y != luma || u != chroma || v != chroma {
         return Err(format!(
-            "planes must be {luma}, {chroma}, {chroma} bytes (got {}, {}, {})",
-            y.len(),
-            u.len(),
-            v.len()
+            "planes must be {luma}, {chroma}, {chroma} samples (got {y}, {u}, {v})"
         ));
     }
     let rate = Rate::CqLevel(i32::from(cq_level.min(63)));
     // SAFETY: every libaom resource acquired below (image, encoder context) is freed before
     // each return path.
-    unsafe { encode_inner(width, height, [y, u, v], layout, rate, controls, tiles) }
+    unsafe { encode_inner(width, height, samples, layout, rate, controls, tiles) }
 }
 
-/// The chroma layout an 8-bit encode takes its planes in, which fixes its `seq_profile`.
+/// The chroma layout an encode takes its planes in, which (with the bit depth) fixes its
+/// `seq_profile`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Layout {
     /// 4:4:4, `seq_profile = 1` (High).
     Yuv444,
     /// 4:2:0, `seq_profile = 0` (Main).
     Yuv420,
+    /// 4:2:2, `seq_profile = 2` (Professional).
+    Yuv422,
+    /// Luma only (`mono_chrome = 1`), `seq_profile = 0` (Main): the `u` and `v` planes are
+    /// empty.
+    Monochrome,
 }
 
 impl Layout {
-    /// The chroma plane size of a `width × height` frame in this layout.
+    /// The chroma plane size of a `width × height` frame in this layout: `(0, 0)` for
+    /// [`Layout::Monochrome`].
     #[must_use]
     pub fn chroma_dimensions(self, width: u32, height: u32) -> (u32, u32) {
         match self {
             Self::Yuv444 => (width, height),
             Self::Yuv420 => (width.div_ceil(2), height.div_ceil(2)),
+            Self::Yuv422 => (width.div_ceil(2), height),
+            Self::Monochrome => (0, 0),
+        }
+    }
+
+    /// The `seq_profile` a `bit_depth`-bit encode in this layout takes (Annex A): 2 at 12 bits
+    /// or 4:2:2, 1 at 4:4:4, otherwise 0.
+    fn profile(self, bit_depth: u8) -> u32 {
+        match self {
+            _ if bit_depth == 12 => 2,
+            Self::Yuv422 => 2,
+            Self::Yuv444 => 1,
+            Self::Yuv420 | Self::Monochrome => 0,
         }
     }
 }
@@ -295,12 +384,14 @@ enum Rate {
 unsafe fn encode_inner(
     width: u32,
     height: u32,
-    [y, u, v]: [&[u8]; 3],
+    samples: Samples<'_>,
     layout: Layout,
     rate: Rate,
     controls: &[(ControlId, i32)],
     tiles: Option<ExplicitTiles<'_>>,
 ) -> Result<Vec<u8>, String> {
+    let bit_depth = samples.bit_depth();
+    let deep = bit_depth > 8;
     // SAFETY (whole body): FFI into libaom; the image and context are freed before every return.
     unsafe {
         let iface = sys::aom_codec_av1_cx();
@@ -315,10 +406,10 @@ unsafe fn encode_inner(
         }
         cfg.g_w = width;
         cfg.g_h = height;
-        // 4:4:4 8-bit requires seq_profile 1 (High); profile 0 rejects 4:4:4.
-        cfg.g_profile = if layout == Layout::Yuv444 { 1 } else { 0 };
-        cfg.g_bit_depth = sys::AOM_BITS_8;
-        cfg.g_input_bit_depth = 8;
+        cfg.g_profile = layout.profile(bit_depth);
+        cfg.monochrome = u32::from(layout == Layout::Monochrome);
+        cfg.g_bit_depth = sys::aom_bit_depth_t::from(bit_depth);
+        cfg.g_input_bit_depth = u32::from(bit_depth);
         cfg.g_threads = 1;
         cfg.rc_end_usage = sys::AOM_Q;
         if let Some(t) = tiles {
@@ -338,7 +429,12 @@ unsafe fn encode_inner(
         }
 
         let mut ctx: sys::aom_codec_ctx_t = std::mem::zeroed();
-        let r = sys::aomshim_enc_init(&mut ctx, iface, &cfg);
+        let flags = if deep {
+            sys::aom_codec_flags_t::from(sys::AOM_CODEC_USE_HIGHBITDEPTH)
+        } else {
+            0
+        };
+        let r = sys::aomshim_enc_init(&mut ctx, iface, &cfg, flags);
         if r != sys::AOM_CODEC_OK {
             return Err(format!("aom_codec_enc_init failed: {}", err_str(r)));
         }
@@ -353,9 +449,16 @@ unsafe fn encode_inner(
             control(&mut ctx, id, value);
         }
 
+        // A monochrome encode takes a 4:2:0 image whose chroma libaom does not code; it is
+        // filled with mid-grey below rather than left uninitialized.
         let fmt = match layout {
             Layout::Yuv444 => sys::AOM_IMG_FMT_I444,
-            Layout::Yuv420 => sys::AOM_IMG_FMT_I420,
+            Layout::Yuv420 | Layout::Monochrome => sys::AOM_IMG_FMT_I420,
+            Layout::Yuv422 => sys::AOM_IMG_FMT_I422,
+        } | if deep {
+            sys::AOM_IMG_FMT_HIGHBITDEPTH
+        } else {
+            0
         };
         let (cw, ch) = layout.chroma_dimensions(width, height);
         let mut img: sys::aom_image_t = std::mem::zeroed();
@@ -363,9 +466,29 @@ unsafe fn encode_inner(
             sys::aom_codec_destroy(&mut ctx);
             return Err("aom_img_alloc failed".to_string());
         }
-        copy_into_plane(img.planes[0], img.stride[0], y, width, height);
-        copy_into_plane(img.planes[1], img.stride[1], u, cw, ch);
-        copy_into_plane(img.planes[2], img.stride[2], v, cw, ch);
+        if layout == Layout::Monochrome {
+            let (gw, gh) = Layout::Yuv420.chroma_dimensions(width, height);
+            let grey = vec![1u16 << (bit_depth - 1); gw as usize * gh as usize];
+            for p in 1..3 {
+                if deep {
+                    copy_into_plane(img.planes[p].cast(), img.stride[p], &grey, gw, gh);
+                } else {
+                    let grey: Vec<u8> = grey.iter().map(|&g| g as u8).collect();
+                    copy_into_plane(img.planes[p], img.stride[p], &grey, gw, gh);
+                }
+            }
+        }
+        let sizes = [(width, height), (cw, ch), (cw, ch)];
+        for (p, &(w, h)) in sizes.iter().enumerate() {
+            match samples {
+                Samples::Eight(planes) => {
+                    copy_into_plane(img.planes[p], img.stride[p], planes[p], w, h);
+                }
+                Samples::Deep { planes, .. } => {
+                    copy_into_plane(img.planes[p].cast(), img.stride[p], planes[p], w, h);
+                }
+            }
+        }
 
         // Encode the frame, then flush by passing a null image; drain packets after each call.
         let mut out = Vec::new();
@@ -410,14 +533,17 @@ unsafe fn control(ctx: *mut sys::aom_codec_ctx_t, id: sys::aome_enc_control_id, 
     }
 }
 
-/// Copies a full-resolution 8-bit plane into a strided libaom image buffer.
-unsafe fn copy_into_plane(dst: *mut u8, byte_stride: c_int, src: &[u8], w: u32, h: u32) {
+/// Copies a `w`×`h` plane of `T` samples (`u8`, or `u16` for a high-bitdepth image) into a
+/// strided libaom image buffer whose stride is in bytes.
+unsafe fn copy_into_plane<T: Copy>(dst: *mut T, byte_stride: c_int, src: &[T], w: u32, h: u32) {
     let (w, h, stride) = (w as usize, h as usize, byte_stride as usize);
-    // SAFETY: `dst` addresses `h` rows spaced `stride` bytes apart with room for `w` samples
-    // each (libaom allocated it for a `w`×`h` plane); `src` is exactly `w * h` bytes.
+    // SAFETY: `dst` addresses `h` rows spaced `stride` bytes apart with room for `w` samples of
+    // `T` each (libaom allocated it for a `w`×`h` plane of that sample size, aligned for it);
+    // `src` is exactly `w * h` samples.
     unsafe {
         for row in 0..h {
-            ptr::copy_nonoverlapping(src[row * w..].as_ptr(), dst.add(row * stride), w);
+            let line = dst.cast::<u8>().add(row * stride).cast::<T>();
+            ptr::copy_nonoverlapping(src[row * w..].as_ptr(), line, w);
         }
     }
 }

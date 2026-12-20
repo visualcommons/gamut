@@ -27,14 +27,16 @@
 //! [`dequant`](crate::quant::dequant), the `cdf` tables and the encoder's coefficient-context
 //! derivations.
 //!
-//! **Implemented scope.** 8-bit 4:2:0 (`seq_profile = 0`) and 4:4:4 (`seq_profile = 1`) intra key
-//! frames: [`Av1Decoder::inspect`] reads their headers, and [`Av1Decoder::decode`] reconstructs
-//! their samples when the frame stays inside the tool set [`Av1Decoder::decode`] documents. The
-//! rest of the pixel-format matrix (10/12-bit, 4:2:2, monochrome), intra block copy, and film grain
-//! are refused by both; each is a ☐ row in `gamut-avif/STATUS.md`.
+//! **Implemented scope.** 4:2:0 and 4:4:4 intra key frames at 8, 10 or 12 bits (`seq_profile` 0,
+//! 1, and 2 for 12 bits): [`Av1Decoder::inspect`] reads their headers, [`Av1Decoder::decode16`]
+//! reconstructs their samples at the stream's depth, and [`Av1Decoder::decode`] does so for an
+//! 8-bit stream into 8-bit planes, when the frame stays inside the tool set
+//! [`Av1Decoder::decode`] documents. The rest of the pixel-format matrix (4:2:2, monochrome),
+//! intra block copy, and film grain are refused by all three; each is a ☐ row in
+//! `gamut-avif/STATUS.md`.
 
 use gamut_bitstream::BitReader;
-use gamut_color::{BitDepth, Planar8};
+use gamut_color::{BitDepth, Planar8, Planar16};
 use gamut_core::{DecodeLimits, Dimensions, Error, Result};
 
 mod block;
@@ -142,9 +144,10 @@ pub struct StreamInfo {
 /// [`Av1Decoder::decode`] goes on to reconstruct the samples of an 8-bit 4:2:0 or 4:4:4 intra key
 /// frame (§5.11 tile syntax, §7.11.2 intra prediction, §7.12.3 reconstruction) and apply its
 /// deblocking (§7.14) and CDEF (§7.15); the tools it does not reconstruct yet are listed on it.
+/// [`Av1Decoder::decode16`] does the same at 8, 10 or 12 bits, into planes at the stream's depth.
 ///
-/// Streams are accepted only at 8 bits, 4:2:0 (`seq_profile = 0`) or 4:4:4 (`seq_profile = 1`),
-/// with intra key frames. Anything else is refused with a typed
+/// Streams are accepted only at 4:2:0 (`seq_profile` 0, or 2 at 12 bits) or 4:4:4 (`seq_profile`
+/// 1, or 2 at 12 bits), with intra key frames. Anything else is refused with a typed
 /// [`ErrorKind::Unsupported`](gamut_core::ErrorKind::Unsupported) error naming the tool — never
 /// approximated. The remaining surface is tracked row by row in `gamut-avif/STATUS.md`.
 ///
@@ -267,38 +270,67 @@ impl Av1Decoder {
     ///
     /// Refused with [`ErrorKind::Unsupported`](gamut_core::ErrorKind::Unsupported), naming the
     /// tool: loop restoration, superres and quantizer matrices, plus everything
-    /// [`Av1Decoder::inspect`] refuses.
+    /// [`Av1Decoder::inspect`] refuses. A 10- or 12-bit stream is refused too — its samples do
+    /// not fit 8-bit planes — and decodes with [`Av1Decoder::decode16`] instead.
     ///
     /// # Errors
     ///
     /// Returns an [`ErrorKind::InvalidInput`](gamut_core::ErrorKind::InvalidInput) error if the
     /// bitstream is malformed or truncated, and an
     /// [`ErrorKind::Unsupported`](gamut_core::ErrorKind::Unsupported) error if it exceeds this
-    /// decoder's limits or uses a coding tool that is not implemented.
+    /// decoder's limits, is deeper than 8 bits, or uses a coding tool that is not implemented.
     pub fn decode(&self, temporal_unit: &[u8]) -> Result<Planar8> {
         let (seq, frame, tiles) = self.parse_frame(temporal_unit)?;
-        reject_unreconstructed_tools(&frame)?;
-        let info = &frame.tile_info;
-        let mut decoder = tile::FrameDecoder::new(&seq, &frame);
-        for (n, data) in tiles.iter().enumerate() {
-            let (row, col) = (n / info.tile_cols, n % info.tile_cols);
-            let span = |starts: &[u32], i: usize| (starts[i] as usize, starts[i + 1] as usize);
-            decoder.decode_tile(
-                data,
-                span(&info.mi_row_starts, row),
-                span(&info.mi_col_starts, col),
-            )?;
+        // Refused before a sample is allocated: narrowing a deeper frame would discard its low
+        // bits, which is the caller's decision to make, not this decoder's.
+        if seq.color.bit_depth != BitDepth::Eight {
+            return Err(Error::unsupported(
+                ORIGIN,
+                "AV1 decode: decode returns 8-bit planes; decode a 10- or 12-bit stream with decode16",
+            ));
         }
-        let (width, height) = (frame.frame_width, frame.frame_height);
-        // decode_frame_wrapup (§7.4) steps 1 and 2; superres and loop restoration are refused.
-        loopfilter::deblock(&mut decoder, &frame.loop_filter, (width, height));
-        cdef::cdef(&mut decoder, &frame.cdef);
-        let planes = decoder.into_planes8(width as usize, height as usize, seq.color.subsampling);
-        Planar8::from_planes_subsampled(
-            Dimensions::new(width, height)?,
-            seq.color.subsampling,
-            planes,
-        )
+        let (dims, decoder) = reconstruct(&seq, &frame, &tiles)?;
+        let size = (dims.width() as usize, dims.height() as usize);
+        let sub = seq.color.subsampling;
+        // Lossless: the stream is 8-bit, so every sample lies in 0..=255 (`into_planes`).
+        Planar8::from_planes_subsampled(dims, sub, decoder.into_planes(size, sub, |s| s as u8))
+    }
+
+    /// Decodes a still of any AV1 sample depth into its `Y/Cb/Cr` planes, at the frame's size,
+    /// chroma layout and bit depth — the mirror of [`encode_still16`](crate::encode_still16).
+    ///
+    /// The samples are those [`Av1Decoder::decode`] would produce, held at the stream's own
+    /// `BitDepth` (§5.5.2): a 10-bit still decodes to samples in `0..=1023` tagged
+    /// [`BitDepth::Ten`], a 12-bit one to `0..=4095` tagged [`BitDepth::Twelve`], and an 8-bit one
+    /// to `0..=255` tagged [`BitDepth::Eight`]. Every tool [`Av1Decoder::decode`] accepts is
+    /// accepted here at every depth, and everything it refuses but the depth is refused here too.
+    ///
+    /// ```
+    /// use gamut_av1::{Av1Decoder, Av1EncodeConfig, encode_still16};
+    /// use gamut_color::{BitDepth, Planar16};
+    /// use gamut_core::Dimensions;
+    ///
+    /// let dims = Dimensions::new(16, 8)?;
+    /// let planes = std::array::from_fn(|i| (0..16 * 8).map(|s| (s * 8 + i as u16) % 1024).collect());
+    /// let source = Planar16::from_planes(dims, BitDepth::Ten, planes)?;
+    /// let still = encode_still16(&source, &Av1EncodeConfig::new(0))?;
+    /// let decoded = Av1Decoder::new().decode16(&still.obus)?;
+    /// assert_eq!(decoded.bit_depth(), BitDepth::Ten);
+    /// // `base_q_idx = 0` is lossless, so the planes come back exactly.
+    /// assert_eq!(decoded.planes(), source.planes());
+    /// # Ok::<(), gamut_core::Error>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// As [`Av1Decoder::decode`], less its refusal of a 10- or 12-bit stream.
+    pub fn decode16(&self, temporal_unit: &[u8]) -> Result<Planar16> {
+        let (seq, frame, tiles) = self.parse_frame(temporal_unit)?;
+        let (dims, decoder) = reconstruct(&seq, &frame, &tiles)?;
+        let size = (dims.width() as usize, dims.height() as usize);
+        let sub = seq.color.subsampling;
+        let planes = decoder.into_planes(size, sub, |s| s);
+        Planar16::from_planes_subsampled(dims, sub, seq.color.bit_depth, planes)
     }
 
     /// Walks the temporal unit and parses everything up to (but not including) the tile bodies.
@@ -449,8 +481,35 @@ impl Av1Decoder {
             decoded_bytes(&seq.color, size.0, size.1),
             frame.tile_info.tile_cols * frame.tile_info.tile_rows,
         )?;
-        frame.reject_unsupported_tools(seq)
+        frame.reject_unsupported_tools()
     }
+}
+
+/// Reconstructs a parsed frame at its own bit depth: every tile (§5.11), then
+/// `decode_frame_wrapup`'s (§7.4) deblocking and CDEF. Backs [`Av1Decoder::decode`] and
+/// [`Av1Decoder::decode16`], which differ only in the sample type they crop `CurrFrame` into.
+fn reconstruct(
+    seq: &SequenceHeader,
+    frame: &FrameHeader,
+    tiles: &[&[u8]],
+) -> Result<(Dimensions, tile::FrameDecoder)> {
+    reject_unreconstructed_tools(frame)?;
+    let info = &frame.tile_info;
+    let mut decoder = tile::FrameDecoder::new(seq, frame);
+    for (n, data) in tiles.iter().enumerate() {
+        let (row, col) = (n / info.tile_cols, n % info.tile_cols);
+        let span = |starts: &[u32], i: usize| (starts[i] as usize, starts[i + 1] as usize);
+        decoder.decode_tile(
+            data,
+            span(&info.mi_row_starts, row),
+            span(&info.mi_col_starts, col),
+        )?;
+    }
+    let (width, height) = (frame.frame_width, frame.frame_height);
+    // decode_frame_wrapup (§7.4) steps 1 and 2; superres and loop restoration are refused.
+    loopfilter::deblock(&mut decoder, &frame.loop_filter, (width, height));
+    cdef::cdef(&mut decoder, &frame.cdef);
+    Ok((Dimensions::new(width, height)?, decoder))
 }
 
 /// Refuses, by name, each tool a frame signals that [`Av1Decoder::decode`] cannot yet reconstruct.
