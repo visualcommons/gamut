@@ -8,7 +8,7 @@ use gamut_icc::{BuiltinProfile, ColorSpace, DeviceClass, IccProfile, RenderingIn
 use crate::chain;
 use crate::error::{CmmError, Result};
 use crate::optimize::{self, MatShaper8, PipelineOptimization};
-use crate::pipeline::{MAX_CHANNELS, Pipeline};
+use crate::pipeline::{MAX_CHANNELS, Pipeline, check_channel_count};
 
 /// A runnable colour transform: interleaved `f64` pixels in, interleaved `f64` pixels out.
 ///
@@ -55,7 +55,10 @@ pub trait Transform {
     ///
     /// The buffer contract of [`transform`](Transform::transform), in samples:
     /// [`CmmError::BufferLength`] if `src` is not whole pixels or `dst` does not hold the
-    /// matching pixel count; plus anything `transform` itself returns.
+    /// matching pixel count; plus anything `transform` itself returns. The provided
+    /// implementation also returns [`CmmError::TooManyChannels`] when the transform declares
+    /// a channel count outside `1..=`[`MAX_CHANNELS`] — never the case for the transforms this
+    /// crate builds.
     fn transform_u16(&self, src: &[u16], dst: &mut [u16]) -> Result<()> {
         through_f64(self, src, dst, 65535.0, encode_u16)
     }
@@ -142,6 +145,11 @@ where
     S: Copy + Into<f64>,
 {
     let (n_in, n_out) = (transform.input_channels(), transform.output_channels());
+    // Every transform this crate builds holds both counts in `1..=MAX_CHANNELS`, but a
+    // foreign `Transform` reaches this provided method too, and the stack scratch holds
+    // `THROUGH_F64_PIXELS` pixels of at most `MAX_CHANNELS` samples.
+    check_channel_count(n_in)?;
+    check_channel_count(n_out)?;
     check_buffers(n_in, n_out, src.len(), dst.len())?;
     let mut fin = [0.0_f64; THROUGH_F64_PIXELS * MAX_CHANNELS as usize];
     let mut fout = [0.0_f64; THROUGH_F64_PIXELS * MAX_CHANNELS as usize];
@@ -743,6 +751,49 @@ mod tests {
         super::check_buffers(3, 4, 6, 8).unwrap();
         // Empty buffers are zero pixels, not an error.
         HalfAndInverse.transform_u16(&[], &mut []).unwrap();
+    }
+
+    /// A foreign transform declaring `(input, output)` channels and overriding nothing else.
+    struct Declares(u8, u8);
+
+    impl Transform for Declares {
+        fn transform(&self, _: &[f64], _: &mut [f64]) -> crate::Result<()> {
+            Ok(())
+        }
+
+        fn input_channels(&self) -> u8 {
+            self.0
+        }
+
+        fn output_channels(&self) -> u8 {
+            self.1
+        }
+    }
+
+    #[test]
+    fn provided_integer_entry_points_refuse_a_channel_count_past_the_scratch() {
+        use crate::CmmError;
+        // 17 channels would chunk 64 × 17 samples into the 64 × 16-sample stack scratch, and
+        // zero would chunk by zero; each side is refused before a chunk is cut.
+        for (transform, refused) in [
+            (Declares(17, 1), 17),
+            (Declares(1, 17), 17),
+            (Declares(0, 1), 0),
+            (Declares(1, 0), 0),
+        ] {
+            assert!(matches!(
+                transform.transform_u8(&[0; 17 * 64], &mut [0; 17 * 64]),
+                Err(CmmError::TooManyChannels(n)) if n == refused
+            ));
+            assert!(matches!(
+                transform.transform_u16(&[0; 17 * 64], &mut [0; 17 * 64]),
+                Err(CmmError::TooManyChannels(n)) if n == refused
+            ));
+        }
+        // The cap itself is accepted on both sides.
+        Declares(16, 16)
+            .transform_u8(&[0; 16 * 65], &mut [0; 16 * 65])
+            .unwrap();
     }
 
     #[test]
