@@ -29,8 +29,8 @@
 //! [`Process::Optimized`], tables fitted to the image's own symbol statistics
 //! (Annex K.2), a few percent smaller for the same decoded pixels — a quality→quantization mapping
 //! (or caller-supplied [`QuantTables`] via [`JpegEncoder::with_quant_tables`], or jpegli's
-//! distance-scaled tables via [`JpegEncoder::with_distance`], with its standard-table mode and
-//! PQ/HLG scaling), opt-in
+//! distance-scaled tables via [`JpegEncoder::with_distance`], with its standard-table mode,
+//! PQ/HLG scaling and adaptive quantization, [`JpegEncoder::with_adaptive_quantization`]), opt-in
 //! rate–distortion optimized coefficient selection ([`JpegEncoder::with_rd_optimization`]:
 //! per-block AC trellis, optionally with per-block adaptive quantization), an opt-in jpegli-style
 //! **XYB colour mode** ([`JpegEncoder::with_color_mode`]: scaled-XYB samples, no JFIF APP0, Adobe

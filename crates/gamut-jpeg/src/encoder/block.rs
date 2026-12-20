@@ -5,6 +5,7 @@
 use gamut_dsp::jpeg::forward_dct8x8;
 use gamut_dsp::math::round_div_nearest;
 
+use super::jpegli::BlockCoefficients;
 use crate::rd::{self, RdCtx};
 
 /// A single-channel sample plane at a component's own resolution (row-major, 8-bit).
@@ -12,9 +13,23 @@ pub(crate) struct Plane {
     pub(crate) data: Vec<u8>,
     pub(crate) width: usize,
     pub(crate) height: usize,
+    /// The component's quantized coefficients when jpegli's adaptive quantization chose them
+    /// ([`super::jpegli`]); `None` runs this module's own transform on `data`.
+    pub(crate) coefficients: Option<BlockCoefficients>,
 }
 
 impl Plane {
+    /// A plane whose quantized coefficients jpegli's pipeline already chose: it carries no
+    /// samples, since [`quantize_block_rd`] returns its blocks without transforming any.
+    pub(crate) fn from_coefficients(coefficients: BlockCoefficients) -> Self {
+        Self {
+            data: Vec::new(),
+            width: 0,
+            height: 0,
+            coefficients: Some(coefficients),
+        }
+    }
+
     /// The sample at `(x, y)` with edge replication (clamping past the plane bounds), level-shifted
     /// to the signed baseline range by subtracting 128 (§A.3.1, `P = 8`). Edge replication is the
     /// encoder's free choice for padding partial edge blocks/MCUs to a whole 8×8 (§A.2.3): repeating
@@ -56,8 +71,9 @@ pub(crate) fn quantize_block(plane: &Plane, quant: &[u16; 64], bx: usize, by: us
 
 /// [`quantize_block`] with an optional rate–distortion context: `None` is exactly the plain
 /// nearest-rounding path (the frozen default, byte-for-byte), `Some` routes the unquantized DCT
-/// output through the [`crate::rd`] trellis. The single quantization seam shared by the baseline
-/// and progressive processes, so an RD choice is identical in both.
+/// output through the [`crate::rd`] trellis. A plane whose coefficients jpegli's pipeline already
+/// chose ([`Plane::coefficients`]) returns them as they are. The single quantization seam shared by
+/// the baseline and progressive processes, so a choice is identical in both.
 pub(crate) fn quantize_block_rd(
     plane: &Plane,
     quant: &[u16; 64],
@@ -65,6 +81,9 @@ pub(crate) fn quantize_block_rd(
     by: usize,
     rd: Option<&RdCtx>,
 ) -> [i32; 64] {
+    if let Some(coefficients) = &plane.coefficients {
+        return coefficients.blocks[by * coefficients.stride + bx];
+    }
     match rd {
         None => quantize_block(plane, quant, bx, by),
         Some(ctx) => rd::trellis_quantize(&dct_block(plane, bx, by), quant, ctx),
@@ -101,6 +120,7 @@ pub(super) fn downsample(plane: &[u8], width: usize, height: usize, sx: usize, s
         data,
         width: cw,
         height: ch,
+        coefficients: None,
     }
 }
 
@@ -148,6 +168,7 @@ mod tests {
             data: vec![200u8, 100, 50, 0],
             width: 2,
             height: 2,
+            coefficients: None,
         };
         assert_eq!(plane.level_shifted(0, 0), 200 - 128);
         assert_eq!(plane.level_shifted(1, 1), 0 - 128);

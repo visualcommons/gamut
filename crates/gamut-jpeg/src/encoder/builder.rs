@@ -59,6 +59,11 @@ impl FrameQuant {
     pub(super) fn table(&self, c: usize) -> &[u16; 64] {
         &self.tables[usize::from(self.tq[c])]
     }
+
+    /// Every DQT table, by destination.
+    pub(super) fn tables(&self) -> &[[u16; 64]] {
+        &self.tables
+    }
 }
 
 impl JpegEncoder {
@@ -71,6 +76,7 @@ impl JpegEncoder {
             distance: None,
             standard_tables: false,
             input_transfer: TransferCharacteristics::Unspecified,
+            adaptive_quantization: false,
             subsampling: ChromaSubsampling::Cs420,
             restart_interval: 0,
             density_unit: DensityUnit::AspectRatio,
@@ -148,9 +154,10 @@ impl JpegEncoder {
     /// [`Self::with_standard_tables`] (`jpegli_use_standard_quant_tables`) and
     /// [`Self::with_input_transfer`] (`jpegli_set_cicp_transfer_function`).
     ///
-    /// Only the tables are jpegli's. Coefficients are still chosen by this encoder's own
-    /// quantizer ([`Self::with_rd_optimization`]): jpegli's adaptive quantization is not
-    /// reproduced, so the coded bytes differ from `cjpegli`'s. The tables are computed in `f32`
+    /// By default only the tables are jpegli's: coefficients are chosen by this encoder's own
+    /// integer quantizer (or [`Self::with_rd_optimization`]), so the coded bytes differ from
+    /// `cjpegli`'s. [`Self::with_adaptive_quantization`] opts into jpegli's own coefficient
+    /// pipeline, adaptive quantization included. The tables are computed in `f32`
     /// with the platform's `powf`, as jpegli's are, so — unlike the frozen quality contract —
     /// they are not guaranteed byte-stable across platforms.
     ///
@@ -195,6 +202,29 @@ impl JpegEncoder {
     #[must_use]
     pub fn with_input_transfer(mut self, transfer: TransferCharacteristics) -> Self {
         self.input_transfer = transfer;
+        self
+    }
+
+    /// Selects jpegli's adaptive quantization for [`Self::with_distance`]
+    /// (`jpegli_enable_adaptive_quantization`, on by default in `cjpegli`): the coefficients come
+    /// from jpegli's own pipeline — `float` colour conversion and box downsampling, its `float`
+    /// DCT, and a per-coefficient zero-bias threshold raised per block by a quantization field
+    /// computed from the luma plane — instead of gamut's integer transform and nearest rounding.
+    /// Blocks the field rates as masked (busy texture) drop more small coefficients, so a file is
+    /// smaller at the same distance; the quantization tables are unchanged.
+    ///
+    /// The coefficients are checked against jpegli's own (`tooling/jpegli-oracle`); `STATUS.md`
+    /// records how closely they agree. It costs a float pass over every plane and the field's
+    /// per-sample kernels, several times the integer pipeline's work.
+    ///
+    /// Off by default, so the default output is unchanged. It changes nothing without a distance
+    /// or under [`Self::with_quant_tables`] (whose tables then govern). With a distance it applies
+    /// to grayscale and YCbCr; the encode fails with `Unsupported` in [`JpegColorMode::Xyb`] (its
+    /// float input path is not reproduced) and with `InvalidInput` beside
+    /// [`Self::with_rd_optimization`], which would choose the same coefficients another way.
+    #[must_use]
+    pub fn with_adaptive_quantization(mut self, adaptive: bool) -> Self {
+        self.adaptive_quantization = adaptive;
         self
     }
 
@@ -350,6 +380,20 @@ impl JpegEncoder {
     /// Fails with `InvalidInput` for a distance that is not finite and non-negative, so the
     /// encoders call this before writing anything.
     pub(super) fn frame_quant(&self, frame: Frame) -> Result<FrameQuant> {
+        if self.jpegli_adaptive() {
+            if frame == Frame::Xyb {
+                return Err(Error::unsupported(
+                    env!("CARGO_PKG_NAME"),
+                    "JPEG: jpegli adaptive quantization is not available in the XYB colour mode",
+                ));
+            }
+            if self.rd != RdOptimization::None {
+                return Err(Error::invalid_input(
+                    env!("CARGO_PKG_NAME"),
+                    "JPEG: adaptive quantization and RD optimization both choose the coefficients",
+                ));
+            }
+        }
         let tables = match (self.quant_tables, self.distance) {
             (Some(tables), _) => tables,
             (None, Some(distance)) => {
@@ -404,6 +448,13 @@ impl JpegEncoder {
                 tq: [0, 0, 1],
             },
         })
+    }
+
+    /// Whether jpegli's adaptive quantization chooses the coefficients
+    /// ([`Self::with_adaptive_quantization`]): it was asked for and a jpegli distance, not caller
+    /// tables, governs the quantization tables.
+    pub(super) fn jpegli_adaptive(&self) -> bool {
+        self.adaptive_quantization && self.distance.is_some() && self.quant_tables.is_none()
     }
 
     /// The rate–distortion context for one component class (`chroma` selects the typical AC rate
@@ -502,6 +553,7 @@ mod tests {
         assert_eq!(d.distance, None);
         assert!(!d.standard_tables);
         assert_eq!(d.input_transfer, TransferCharacteristics::Unspecified);
+        assert!(!d.adaptive_quantization);
         assert_eq!(d.subsampling, ChromaSubsampling::Cs420);
         assert_eq!(d.restart_interval, 0);
         assert_eq!(d.density_unit, DensityUnit::AspectRatio);
@@ -696,5 +748,54 @@ mod tests {
         assert_eq!(fq.table(1), &quant::scale(&quant::CHROMINANCE, 75));
         assert_eq!(fq.table(0)[0], 8);
         assert_eq!(fq.table(2)[0], 9);
+    }
+
+    #[test]
+    fn adaptive_quantization_needs_a_distance_that_governs_the_tables() {
+        let on = JpegEncoder::new().with_adaptive_quantization(true);
+        assert!(!on.jpegli_adaptive());
+        assert!(on.clone().with_distance(1.0).jpegli_adaptive());
+        assert!(
+            !on.clone()
+                .with_distance(1.0)
+                .with_quant_tables(QuantTables::annex_k())
+                .jpegli_adaptive()
+        );
+        assert!(
+            !JpegEncoder::new()
+                .with_distance(1.0)
+                .with_adaptive_quantization(false)
+                .jpegli_adaptive()
+        );
+    }
+
+    #[test]
+    fn debug_shows_the_configuration_with_payloads_as_lengths() {
+        let e = JpegEncoder::new()
+            .with_adaptive_quantization(true)
+            .with_exif(&[1, 2, 3]);
+        let shown = format!("{e:?}");
+        assert!(shown.starts_with("JpegEncoder {"), "{shown}");
+        assert!(shown.contains("adaptive_quantization: true"), "{shown}");
+        assert!(shown.contains("exif: Some(3)"), "{shown}");
+        assert!(shown.contains("backends: 0"), "{shown}");
+    }
+
+    #[test]
+    fn adaptive_quantization_refuses_xyb_and_rd_optimization() {
+        use gamut_core::ErrorKind;
+        let adaptive = JpegEncoder::new()
+            .with_distance(1.0)
+            .with_adaptive_quantization(true);
+        let kind = |e: &JpegEncoder, frame| e.frame_quant(frame).map(|_| ()).map_err(|e| e.kind());
+        assert_eq!(kind(&adaptive, Frame::Xyb), Err(ErrorKind::Unsupported));
+        assert_eq!(kind(&adaptive, Frame::Gray), Ok(()));
+        let rd = adaptive.with_rd_optimization(RdOptimization::Trellis);
+        assert_eq!(kind(&rd, Frame::Gray), Err(ErrorKind::InvalidInput));
+        // Neither refusal applies where adaptive quantization does not.
+        let off = JpegEncoder::new()
+            .with_distance(1.0)
+            .with_rd_optimization(RdOptimization::Trellis);
+        assert_eq!(kind(&off, Frame::Xyb), Ok(()));
     }
 }
