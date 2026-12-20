@@ -197,3 +197,41 @@ pub(crate) fn quant_vals_to_distance(
         0.5 * (dist_min + dist_max)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scale_to_distance_is_linear_to_the_knee_and_capped_at_twice_the_scale() {
+        for k in 0..64 {
+            assert_eq!(scale_to_distance(1.0, k), 1.0, "{k}");
+        }
+        // The knee itself takes the power law (`scale < kDist0` is false there), whose f32
+        // evaluation at k = 11 (exponent 0.87) lands one step below 1.5.
+        assert_eq!(scale_to_distance(1.5, 11), 1.5f32.next_down());
+        // At k = 1 (exponent 0.51) the power law outgrows the scale; `2 · scale` caps it.
+        assert_eq!(scale_to_distance(100.0, 1), 200.0);
+    }
+
+    /// The upper (`qval + 0.5`) or lower (`qval - 0.5`) distance one table entry allows.
+    fn entry_bound(qval: f32, k: usize) -> f32 {
+        let invq = 1.0 / JPEGLI_BASE_YCBCR[0][k] as f32 / JPEGLI_GLOBAL_SCALE_YCBCR;
+        scale_to_distance(qval * invq, k)
+    }
+
+    #[test]
+    fn quant_vals_to_distance_leaves_the_end_a_saturated_entry_cannot_bound_open() {
+        let sdr = TransferCharacteristics::Srgb;
+        // An entry of 1 bounds the distance only from above: the result is the tightest upper end.
+        let ones = quant_vals_to_distance(&[[1; 64]], &[0], sdr);
+        let upper = (0..64)
+            .map(|k| entry_bound(1.5, k))
+            .fold(DIST_MAX, f32::min);
+        assert_eq!(ones, upper);
+        // An entry of 255 (the baseline cap) bounds it only from below: the tightest lower end.
+        let capped = quant_vals_to_distance(&[[255; 64]], &[0], sdr);
+        let lower = (0..64).map(|k| entry_bound(254.5, k)).fold(0.0, f32::max);
+        assert_eq!(capped, lower);
+    }
+}

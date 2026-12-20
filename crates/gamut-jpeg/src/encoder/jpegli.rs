@@ -64,8 +64,10 @@ impl FloatPlane {
         const KB: f32 = 0.114;
         const AMP_R: f32 = 0.701;
         const AMP_B: f32 = 0.886;
-        let diff_r = AMP_R + KR;
-        let diff_b = AMP_B + KB;
+        // jpegli scales B and R by `kDiffB = kAmpB + kB` and `kDiffR = kAmpR + kR` first; both
+        // sums are exactly `1.0f`, so the multiplications are the identity and are left out (a
+        // `* 1.0` no input can tell from `/ 1.0`). The assertions pin the premise.
+        const _: () = assert!(AMP_B + KB == 1.0 && AMP_R + KR == 1.0);
         let norm_r = 1.0 / (AMP_R + (KG + KB));
         let norm_b = 1.0 / (KR + (KG + AMP_B));
         let mut planes = [(); 3].map(|()| Vec::with_capacity(padded_width * padded_height));
@@ -80,8 +82,8 @@ impl FloatPlane {
                 );
                 let luma = r * KR + (g * KG + b * KB);
                 planes[0].push(luma);
-                planes[1].push((b * diff_b - luma).mul_add(norm_b, 128.0));
-                planes[2].push((r * diff_r - luma).mul_add(norm_r, 128.0));
+                planes[1].push((b - luma).mul_add(norm_b, 128.0));
+                planes[2].push((r - luma).mul_add(norm_r, 128.0));
             }
         }
         planes.map(|data| Self {
@@ -236,8 +238,9 @@ fn masking_sqrt(v: f32) -> f32 {
 /// averaged over 4×4 cells. Returns the `xsize/4 × rows/4` grid, row-major.
 fn pre_erosion(luma: &FloatPlane, xsize: usize) -> Vec<f32> {
     let match_gamma_offset = (0.019 / f64::from(INPUT_SCALING)) as f32;
-    let (width4, rows) = (xsize / 4, luma.height);
-    let mut out = Vec::with_capacity(width4 * rows / 4);
+    let rows = luma.height;
+    // No capacity hint: its size arithmetic would be a mutation site no output can observe.
+    let mut out = Vec::new();
     let mut acc = vec![0.0f32; xsize];
     for y in 0..rows as isize {
         for (x, sum) in (0..xsize as isize).zip(acc.iter_mut()) {
@@ -602,6 +605,34 @@ pub(super) fn ycbcr_coefficients(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fast_log2f_reduces_by_the_exponent_and_is_its_rational_at_one() {
+        // At 1 the reduced argument is 0, so the value is the constant terms' quotient P0/Q0.
+        assert_eq!(
+            fast_log2f(1.0),
+            -1.850_383_340_051_831e-6 / 9.903_281_427_759_072e-1
+        );
+        // Powers of two outside [2/3, 4/3) go through the range reduction; jpegli's L1 error
+        // bound is about 3.9e-6.
+        for (x, log) in [(8.0, 3.0), (0.25, -2.0), (1024.0, 10.0)] {
+            assert!((fast_log2f(x) - log).abs() < 1e-5, "{x}");
+        }
+    }
+
+    #[test]
+    fn ratio_of_derivatives_at_zero_is_jpeglis_offset_quotient() {
+        // `kVOffset / kNumOffset` from adaptive_quantization.cc's literals, in f64: at v = 0
+        // both cubic terms vanish.
+        let scaling = 255.0f64;
+        let v_offset = (7.146_724_700_03 * 0.693_147_181 + 0.01) * scaling;
+        let num_offset = 0.01 * scaling * scaling;
+        let ratio = f64::from(ratio_of_derivatives(0.0, false));
+        assert!(
+            (ratio / (v_offset / num_offset) - 1.0).abs() < 1e-6,
+            "{ratio}"
+        );
+    }
 
     #[test]
     fn quantize_keeps_a_coefficient_at_its_threshold_and_rounds_as_jpegli() {
