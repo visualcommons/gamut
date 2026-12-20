@@ -186,20 +186,22 @@ fn clip1(v: u32, bd: u32) -> u16 {
 
 /// `palette_tokens`' `(blockWidth, blockHeight)` and `(onscreenWidth, onscreenHeight)` for a block
 /// of `size` with `left = (MiCols - MiCol, MiRows - MiRow)` MI columns and rows left in the frame,
-/// on a plane subsampled by `(sx, sy)`. A chroma side under 4 is widened by the spec's `+= 2`.
+/// on a plane subsampled by `(sx, sy)`.
+///
+/// The spec widens a chroma side under 4 by `+= 2`. That side is always 2 (a 4-sample luma side,
+/// subsampled), so the result is 4. Its on-screen part is 2 as well: `MiCols` and `MiRows` are
+/// even, so a block never crosses the frame edge along a 4-sample side. In the other direction,
+/// a side of 8 or more starts on an even MI position, so at least 8 luma samples, and so 4
+/// chroma samples, of it are on screen. Every side the MI grid allows therefore meets the spec
+/// when floored at 4. The floor is written that way because `+ 2` and `* 2` agree on 2, so the
+/// spec's form only produced mutants no input could tell apart.
 fn map_extents(
     size: usize,
     (cols, rows): (usize, usize),
     (sx, sy): (u32, u32),
 ) -> ((usize, usize), (usize, usize)) {
-    let side = |luma: usize, left: usize, s: u32| {
-        let (block, onscreen) = (luma >> s, luma.min(4 * left) >> s);
-        if block < 4 {
-            (block + 2, onscreen + 2)
-        } else {
-            (block, onscreen)
-        }
-    };
+    let side =
+        |luma: usize, left: usize, s: u32| ((luma >> s).max(4), (luma.min(4 * left) >> s).max(4));
     let (bw, ow) = side(4 * w4(size), cols, sx);
     let (bh, oh) = side(4 * h4(size), rows, sy);
     ((bw, bh), (ow, oh))
