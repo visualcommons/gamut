@@ -110,7 +110,11 @@ pub(crate) fn check_buffers(
             found: src_len,
         });
     }
-    if dst_len != (src_len / n_in) * usize::from(output_channels) {
+    // Compared as pixel counts, never as `pixels × output_channels`: that product of a slice
+    // length can exceed `usize` (a 1-channel `u8` source of 2²⁸ bytes into 16 channels on a
+    // 32-bit target), and its wrapped value would accept a too-short `dst`.
+    let n_out = usize::from(output_channels);
+    if dst_len.checked_div(n_out) != Some(src_len / n_in) || !dst_len.is_multiple_of(n_out) {
         return Err(CmmError::BufferLength {
             channels: output_channels,
             found: dst_len,
@@ -739,6 +743,20 @@ mod tests {
         super::check_buffers(3, 4, 6, 8).unwrap();
         // Empty buffers are zero pixels, not an error.
         HalfAndInverse.transform_u16(&[], &mut []).unwrap();
+    }
+
+    #[test]
+    fn check_buffers_refuses_a_partial_trailing_output_pixel() {
+        use crate::CmmError;
+        // Two 3-channel pixels in; 9 samples is two whole 4-channel pixels plus one sample, so
+        // the pixel counts alone (9 / 4 = 2) would agree.
+        assert!(matches!(
+            super::check_buffers(3, 4, 6, 9),
+            Err(CmmError::BufferLength {
+                channels: 4,
+                found: 9
+            })
+        ));
     }
 
     #[test]
