@@ -224,8 +224,19 @@ impl Bt2390 {
     /// curve's value at the source white is not a positive `f32` — only a target white far below
     /// any display, near the bottom of the subnormal range, rounds it to zero.
     pub fn mapper(self, mode: ApplyMode) -> Result<CurveToneMapper<Self>> {
+        self.report_mapper(self, mode)
+    }
+
+    /// [`mapper`](Self::mapper)'s settings around `curve`, which must map as this EETF does: the
+    /// one statement of the Report options, shared with the `ToneParams` selection, which wraps
+    /// the curve in [`BuiltinCurve`](crate::BuiltinCurve).
+    pub(crate) fn report_mapper<C: ToneCurve>(
+        self,
+        curve: C,
+        mode: ApplyMode,
+    ) -> Result<CurveToneMapper<C>> {
         let target = self.map(self.source_white);
-        Ok(CurveToneMapper::new(self, self.source_white)?
+        Ok(CurveToneMapper::new(curve, self.source_white)?
             .with_target_peak(target)?
             .with_desat(0.0)?
             .with_luma_weights(BT2020_LUMA_WEIGHTS)?

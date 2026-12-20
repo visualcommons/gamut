@@ -28,7 +28,7 @@
 //!   that selects one at run time (a C caller, a config file): a fieldless `#[repr(u8)]` selector
 //!   plus a `Copy` record of every operator's parameters and the [`CurveToneMapper`] settings,
 //!   built by [`ToneParams::mapper`] into a mapper over [`BuiltinCurve`], which maps exactly as the
-//!   direct construction does.
+//!   direct construction does ([`Bt2390::mapper`]'s Report options, for the EETF).
 //! - Per-operator parameter defaults: [`SDR_WHITE_NORMALIZED`], [`DEFAULT_REINHARD_WHITE`],
 //!   [`DEFAULT_HABLE_WHITE`] and [`DEFAULT_DRAGO_BIAS`]. (Absolute reference luminances in nits
 //!   live in [`gamut_core::luminance`].)

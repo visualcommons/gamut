@@ -129,7 +129,8 @@ The `ToneCurve` trait (with a blanket impl for any `Fn(f32) -> f32`) and nine bu
 BT.2390 EETF `Bt2390` (#1254) — plus their parameter-default constants; the RGB-aware `ToneMapper` trait with `CurveToneMapper`,
 `ApplyMode` and `DEFAULT_DESAT` (#1236), and BT.2446 Method A, `Bt2446a`, as a direct
 `ToneMapper` (#1255); and the plain-data `ToneOperator` selector with
-`ToneParams` and `BuiltinCurve` (#1103). Every item is at the crate root, its one public path.
+`ToneParams` and `BuiltinCurve` (#1103), which selects every curve above, `Bt2390` included
+(#1308). Every item is at the crate root, its one public path.
 Each is implemented clean-slate from the primary source documented in
 [`references/tonemap`](../../references/tonemap/README.md); `CurveToneMapper`'s desaturation and
 max-RGB application transcribe ffmpeg's `tonemap` filter and are held to it by a golden test.
@@ -140,7 +141,7 @@ for the surface table and settled design decisions.
 ## Deferred
 
 Planned but not yet implemented: a turnkey HDR→SDR helper pairing curves with `gamut-color` transfer
-functions, curve-composition combinators, and selecting `Bt2390` through `ToneOperator`. See [STATUS.md](STATUS.md).
+functions and curve-composition combinators. See [STATUS.md](STATUS.md).
 
 ## License
 
