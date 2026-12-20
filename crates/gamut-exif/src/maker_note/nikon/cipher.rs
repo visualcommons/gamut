@@ -211,7 +211,8 @@ mod tests {
     #[test]
     fn a_decimal_serial_reads_as_istream_reads_it() {
         assert_eq!(decimal("3001234"), Some(3_001_234));
-        assert_eq!(decimal(" \t\x0b+42\r\n"), Some(42));
+        // Each of the C locale's six whitespace characters, one alternative of the trim each.
+        assert_eq!(decimal(" \t\x0b+42\r\n\x0c"), Some(42));
         assert_eq!(decimal("-1"), Some(u32::MAX));
         assert_eq!(decimal("4294967295"), Some(u32::MAX));
     }
