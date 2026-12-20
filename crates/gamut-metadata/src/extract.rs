@@ -89,10 +89,10 @@ impl MetadataExtractor {
                 iim: Some(&iim),
                 xmp: xmp.as_ref(),
             })?;
-            let graph = xmp.get_or_insert_with(XmpMeta::new);
-            for property in reconciled.to_xmp().properties {
-                graph.set(property);
-            }
+            // One hash index, not a `set` per property: the view holds every IPTC property of
+            // the packet, so a `set` loop scans the graph n²/2 times (#1280).
+            xmp.get_or_insert_with(XmpMeta::new)
+                .merge(reconciled.to_xmp().properties);
         }
 
         // Keep `Metadata::xmp.is_none()` meaningful: an empty graph is no XMP at all.
