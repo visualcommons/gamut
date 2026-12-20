@@ -2,7 +2,9 @@
 //! `dc_sign` contexts (§8.3.2), and the intra transform type it reads or derives
 //! (`transform_type` §5.11.47, `compute_tx_type` §5.11.40, `get_tx_set` §5.11.48).
 //!
-//! A `TX_SET_INTRA_1` transform type is refused here, where it is read, with a typed error.
+//! The one-dimensional transform types of `TX_SET_INTRA_1` (`V_DCT`, `H_DCT`) select their own
+//! scan (`get_scan` §5.11.41), `eob_pt` context and `coeff_base`/`coeff_br` neighbourhoods
+//! (§8.3.2); a `TX_CLASS_2D` type keeps the encoder's shared derivations.
 
 use gamut_core::{Error, Result};
 
@@ -12,7 +14,8 @@ use super::{Block, TileDecoder};
 use crate::cdf;
 use crate::geom::plane_residual_size;
 use crate::tile::{
-    CoeffCdf, SCANS, coeff_base_ctx, coeff_base_eob_ctx, coeff_br_ctx, eob_pt_class,
+    CoeffCdf, FILTER_INTRA_MODE_TO_INTRA_DIR, SCANS, coeff_base_ctx, coeff_base_eob_ctx,
+    coeff_br_ctx, eob_pt_class,
 };
 use crate::transform::{TxSize, TxType};
 
@@ -42,6 +45,16 @@ const MODE_TO_TXFM: [TxType; 14] = [
     TxType::AdstAdst,
     TxType::DctDct,
 ];
+/// `Tx_Type_Intra_Inv_Set1` (§5.11.47).
+const TX_TYPE_INTRA_INV_SET1: [TxType; 7] = [
+    TxType::Idtx,
+    TxType::DctDct,
+    TxType::VDct,
+    TxType::HDct,
+    TxType::AdstAdst,
+    TxType::AdstDct,
+    TxType::DctAdst,
+];
 /// `Tx_Type_Intra_Inv_Set2` (§5.11.47).
 const TX_TYPE_INTRA_INV_SET2: [TxType; 5] = [
     TxType::Idtx,
@@ -50,6 +63,98 @@ const TX_TYPE_INTRA_INV_SET2: [TxType; 5] = [
     TxType::AdstDct,
     TxType::DctAdst,
 ];
+/// `SIG_COEF_CONTEXTS_2D` (§3): where the one-dimensional classes' `coeff_base` contexts start.
+const SIG_COEF_CONTEXTS_2D: usize = 26;
+
+/// `get_tx_class` (§8.3.2), for the one-dimensional classes; `None` is `TX_CLASS_2D`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TxClass1d {
+    /// `TX_CLASS_HORIZ`: `H_DCT`, `H_ADST`, `H_FLIPADST` (identity down the columns).
+    Horiz,
+    /// `TX_CLASS_VERT`: `V_DCT`, `V_ADST`, `V_FLIPADST` (identity along the rows).
+    Vert,
+}
+
+impl TxClass1d {
+    /// The class of `tx_type`, `None` for `TX_CLASS_2D`.
+    fn of(tx_type: TxType) -> Option<Self> {
+        match tx_type {
+            TxType::HDct | TxType::HAdst | TxType::HFlipadst => Some(Self::Horiz),
+            TxType::VDct | TxType::VAdst | TxType::VFlipadst => Some(Self::Vert),
+            _ => None,
+        }
+    }
+
+    /// The `(row, col)` step `k` places along the class's direction: along the row for
+    /// `TX_CLASS_HORIZ`, down the column for `TX_CLASS_VERT`.
+    fn along(self, k: usize) -> (usize, usize) {
+        match self {
+            Self::Horiz => (0, k),
+            Self::Vert => (k, 0),
+        }
+    }
+
+    /// The coordinate the class's contexts are keyed by: the column for `TX_CLASS_HORIZ`, the row
+    /// for `TX_CLASS_VERT`.
+    fn position(self, (row, col): (usize, usize)) -> usize {
+        match self {
+            Self::Horiz => col,
+            Self::Vert => row,
+        }
+    }
+
+    /// The scan (`get_mcol_scan` / `get_mrow_scan`, §5.11.41) for a `w × h` coded region: a
+    /// `TX_CLASS_VERT` type walks it row by row (`Mrow_Scan`), a `TX_CLASS_HORIZ` type column by
+    /// column (`Mcol_Scan`).
+    fn scan(self, w: usize, h: usize) -> Vec<usize> {
+        match self {
+            Self::Vert => (0..w * h).collect(),
+            Self::Horiz => (0..w)
+                .flat_map(|c| (0..h).map(move |r| r * w + c))
+                .collect(),
+        }
+    }
+
+    /// `get_coeff_base_ctx` (§8.3.2) for a non-EOB coefficient: the magnitudes at
+    /// `Sig_Ref_Diff_Offset[txClass]` — the two adjacent neighbours and three more along the
+    /// class's direction — keyed by `Coeff_Base_Pos_Ctx_Offset`.
+    fn coeff_base_ctx(self, pos: usize, quant: &[i32], (w, h): (usize, usize)) -> usize {
+        let (row, col) = (pos / w, pos % w);
+        let mut mag = 0;
+        for (dr, dc) in [(0, 1), (1, 0), self.along(2), self.along(3), self.along(4)] {
+            let (rr, cc) = (row + dr, col + dc);
+            if rr < h && cc < w {
+                mag += quant[rr * w + cc].abs().min(3);
+            }
+        }
+        let ctx = ((mag + 1) >> 1).min(4) as usize;
+        ctx + SIG_COEF_CONTEXTS_2D + 5 * self.position((row, col)).min(2)
+    }
+
+    /// `get_br_ctx` (§8.3.2): the magnitudes at `Mag_Ref_Offset_With_Tx_Class[txClass]`, keyed by
+    /// whether the coefficient opens its line of the class's direction.
+    fn coeff_br_ctx(self, pos: usize, quant: &[i32], (w, h): (usize, usize)) -> usize {
+        let (row, col) = (pos / w, pos % w);
+        let mut mag = 0;
+        for (dr, dc) in [(0, 1), (1, 0), self.along(2)] {
+            let (rr, cc) = (row + dr, col + dc);
+            if rr < h && cc < w {
+                // `Min(Quant, COEFF_BASE_RANGE + NUM_BASE_LEVELS + 1)` = 15, as a literal like the
+                // 2-D `coeff_br_ctx`'s: any clamp of 11 or more saturates the `Min(.., 6)` below
+                // alike, so spelling it as the constants' sum only bred equivalent mutants.
+                mag += quant[rr * w + cc].min(15);
+            }
+        }
+        let mag = ((mag + 1) >> 1).min(6) as usize;
+        if pos == 0 {
+            mag
+        } else if self.position((row, col)) == 0 {
+            mag + 7
+        } else {
+            mag + 14
+        }
+    }
+}
 
 /// `get_tx_set` (§5.11.48) for an intra block.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -104,13 +209,23 @@ impl TileDecoder<'_, '_> {
             }
         } else {
             if plane == 0 {
-                b.luma_tx_type = self.transform_type(b, tx)?;
+                b.luma_tx_type = self.transform_type(b, tx);
             }
             plane_tx_type = self.compute_tx_type(b, plane, tx);
+            let class = TxClass1d::of(plane_tx_type);
             let bwl = code_w.trailing_zeros() as usize;
             let area = code_w * code_h;
-            let scan: &[usize] = &SCANS[bwl - 2][code_h.trailing_zeros() as usize - 2];
-            let eob_pt = self.read(|c| CoeffCdf::EobPt(eob_pt_class(tx), ptype).slot(c)) + 1;
+            let scan_1d;
+            let scan: &[usize] = match class {
+                Some(class) => {
+                    scan_1d = class.scan(code_w, code_h);
+                    &scan_1d
+                }
+                None => &SCANS[bwl - 2][code_h.trailing_zeros() as usize - 2],
+            };
+            let eob_ctx = usize::from(class.is_some());
+            let eob_pt =
+                self.read(|c| CoeffCdf::EobPt(eob_pt_class(tx), ptype, eob_ctx).slot(c)) + 1;
             eob = if eob_pt < 2 {
                 eob_pt
             } else {
@@ -143,11 +258,17 @@ impl TileDecoder<'_, '_> {
                     let ctx = coeff_base_eob_ctx(c, area);
                     self.read(|cd| CoeffCdf::BaseEob(tx_ctx, ptype, ctx).slot(cd)) as i32 + 1
                 } else {
-                    let ctx = coeff_base_ctx(pos, &quant, bwl, code_w, code_h, offset);
+                    let ctx = match class {
+                        Some(class) => class.coeff_base_ctx(pos, &quant, (code_w, code_h)),
+                        None => coeff_base_ctx(pos, &quant, bwl, code_w, code_h, offset),
+                    };
                     self.read(|cd| CoeffCdf::Base(tx_ctx, ptype, ctx).slot(cd)) as i32
                 };
                 if level > NUM_BASE_LEVELS {
-                    let ctx = coeff_br_ctx(pos, &quant, bwl, code_w, code_h);
+                    let ctx = match class {
+                        Some(class) => class.coeff_br_ctx(pos, &quant, (code_w, code_h)),
+                        None => coeff_br_ctx(pos, &quant, bwl, code_w, code_h),
+                    };
                     for _ in 0..COEFF_BASE_RANGE / (BR_CDF_SIZE - 1) {
                         let br =
                             self.read(|cd| CoeffCdf::Br(br_ctx_size, ptype, ctx).slot(cd)) as i32;
@@ -213,21 +334,25 @@ impl TileDecoder<'_, '_> {
     }
 
     /// `transform_type` (§5.11.47) for a luma transform block of an intra block.
-    fn transform_type(&mut self, b: &Block, tx: TxSize) -> Result<TxType> {
+    fn transform_type(&mut self, b: &Block, tx: TxSize) -> TxType {
         let set = tx_set(tx, self.f.reduced_tx_set);
         if set == TxSet::DctOnly || self.f.base_q_idx == 0 {
-            return Ok(TxType::DctDct);
+            return TxType::DctDct;
         }
+        let sqr = tx_size_sqr(tx);
+        // `intraDir`: a filter-intra block keys the CDF by its filter mode's direction.
+        let dir = usize::from(
+            b.filter_intra
+                .map_or(b.y_mode, |m| FILTER_INTRA_MODE_TO_INTRA_DIR[usize::from(m)]),
+        );
         if set == TxSet::Intra1 {
-            return Err(Error::unsupported(
-                ORIGIN,
-                "AV1 decode: the TX_SET_INTRA_1 transform set (reduced_tx_set = 0) is not implemented",
-            ));
+            // `get_tx_set` puts a 16-sample shorter side in TX_SET_INTRA_2, so `sqr` is 0 or 1.
+            let symbol = self.read(|c| c.intra_tx_type_set1[sqr][dir].slot());
+            TX_TYPE_INTRA_INV_SET1[symbol]
+        } else {
+            let symbol = self.read(|c| CoeffCdf::TxType(sqr, dir).slot(c));
+            TX_TYPE_INTRA_INV_SET2[symbol]
         }
-        let sqr = cdf::tx_sqr_class(tx.width().min(tx.height()));
-        let dir = usize::from(b.y_mode);
-        let symbol = self.read(|c| CoeffCdf::TxType(sqr, dir).slot(c));
-        Ok(TX_TYPE_INTRA_INV_SET2[symbol])
     }
 
     /// `compute_tx_type` (§5.11.40) for an intra block.
@@ -332,5 +457,85 @@ mod tests {
         assert_eq!(tx_set(TxSize::Tx16x8, false), TxSet::Intra1);
         assert_eq!(tx_set(TxSize::Tx16x8, true), TxSet::Intra2);
         assert_eq!(tx_set(TxSize::Tx4x4, false), TxSet::Intra1);
+    }
+
+    #[test]
+    fn one_dimensional_classes_follow_get_tx_class() {
+        assert_eq!(TxClass1d::of(TxType::VDct), Some(TxClass1d::Vert));
+        assert_eq!(TxClass1d::of(TxType::VAdst), Some(TxClass1d::Vert));
+        assert_eq!(TxClass1d::of(TxType::VFlipadst), Some(TxClass1d::Vert));
+        assert_eq!(TxClass1d::of(TxType::HDct), Some(TxClass1d::Horiz));
+        assert_eq!(TxClass1d::of(TxType::HAdst), Some(TxClass1d::Horiz));
+        assert_eq!(TxClass1d::of(TxType::HFlipadst), Some(TxClass1d::Horiz));
+        assert_eq!(TxClass1d::of(TxType::Idtx), None);
+        assert_eq!(TxClass1d::of(TxType::DctDct), None);
+    }
+
+    #[test]
+    fn one_dimensional_scans_are_the_spec_tables() {
+        // `Mrow_Scan_8x4` and `Mcol_Scan_8x4` (§9.2), an 8-wide, 4-high region.
+        assert_eq!(TxClass1d::Vert.scan(8, 4), (0..32).collect::<Vec<_>>());
+        assert_eq!(
+            TxClass1d::Horiz.scan(8, 4),
+            [
+                0, 8, 16, 24, 1, 9, 17, 25, 2, 10, 18, 26, 3, 11, 19, 27, 4, 12, 20, 28, 5, 13, 21,
+                29, 6, 14, 22, 30, 7, 15, 23, 31
+            ]
+        );
+        // `Mcol_Scan_4x8`.
+        assert_eq!(
+            TxClass1d::Horiz.scan(4, 8),
+            [
+                0, 4, 8, 12, 16, 20, 24, 28, 1, 5, 9, 13, 17, 21, 25, 29, 2, 6, 10, 14, 18, 22, 26,
+                30, 3, 7, 11, 15, 19, 23, 27, 31
+            ]
+        );
+    }
+
+    #[test]
+    fn one_dimensional_coeff_base_ctx_reads_along_the_class() {
+        // A 4×4 region with one level at each place a neighbourhood might read; Min(|q|, 3) caps
+        // the 7, and each class keys on its own coordinate.
+        let mut quant = vec![0i32; 16];
+        quant[1] = 1; // (0, 1)
+        quant[4] = 7; // (1, 0)
+        quant[2] = 2; // (0, 2): read by HORIZ only
+        quant[8] = 2; // (2, 0): read by VERT only
+        // At pos 0: HORIZ sums 1 + 3 + 2 (+ 0, 0) = 6 → ctx 3, at column 0.
+        assert_eq!(TxClass1d::Horiz.coeff_base_ctx(0, &quant, (4, 4)), 3 + 26);
+        // VERT sums 1 + 3 + 2 = 6 too, at row 0.
+        assert_eq!(TxClass1d::Vert.coeff_base_ctx(0, &quant, (4, 4)), 3 + 26);
+        // At (0, 3) on an empty row: HORIZ keys column 3 → offset 10, VERT row 0 → offset 0.
+        let empty = vec![0i32; 16];
+        assert_eq!(TxClass1d::Horiz.coeff_base_ctx(3, &empty, (4, 4)), 26 + 10);
+        assert_eq!(TxClass1d::Vert.coeff_base_ctx(3, &empty, (4, 4)), 26);
+        // At (1, 0): VERT keys row 1 → offset 5; HORIZ column 0.
+        assert_eq!(TxClass1d::Vert.coeff_base_ctx(4, &empty, (4, 4)), 26 + 5);
+        assert_eq!(TxClass1d::Horiz.coeff_base_ctx(4, &empty, (4, 4)), 26);
+        // Neighbours past the region's edge are skipped, not wrapped: (0, 3) in a 4-wide region
+        // has no (0, 4), which would alias (1, 0).
+        assert_eq!(TxClass1d::Horiz.coeff_base_ctx(3, &quant, (4, 4)), 26 + 10);
+    }
+
+    #[test]
+    fn one_dimensional_coeff_br_ctx_reads_along_the_class() {
+        let mut quant = vec![0i32; 16];
+        quant[1] = 20; // (0, 1): capped at 15
+        quant[2] = 4; // (0, 2): HORIZ only
+        quant[8] = 6; // (2, 0): VERT only
+        // pos 0 takes the bare magnitude: HORIZ (15 + 4 + 1) >> 1 = 10 → 6; VERT (15 + 6 + 1) >> 1.
+        assert_eq!(TxClass1d::Horiz.coeff_br_ctx(0, &quant, (4, 4)), 6);
+        assert_eq!(TxClass1d::Vert.coeff_br_ctx(0, &quant, (4, 4)), 6);
+        let mut one = vec![0i32; 16];
+        one[6] = 1; // (1, 2)
+        // (1, 1) reads (1, 2) for both classes: mag (1 + 1) >> 1 = 1. HORIZ: column 1 → +14.
+        assert_eq!(TxClass1d::Horiz.coeff_br_ctx(5, &one, (4, 4)), 1 + 14);
+        // (0, 1): HORIZ column 1 → +14, VERT row 0 → +7.
+        assert_eq!(TxClass1d::Horiz.coeff_br_ctx(1, &one, (4, 4)), 14);
+        assert_eq!(TxClass1d::Vert.coeff_br_ctx(1, &one, (4, 4)), 7);
+        // (1, 0): HORIZ reads (1, 2) and keys column 0 → 1 + 7; VERT reads (3, 0) instead and keys
+        // row 1 → +14.
+        assert_eq!(TxClass1d::Horiz.coeff_br_ctx(4, &one, (4, 4)), 1 + 7);
+        assert_eq!(TxClass1d::Vert.coeff_br_ctx(4, &one, (4, 4)), 14);
     }
 }

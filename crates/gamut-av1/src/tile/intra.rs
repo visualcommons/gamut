@@ -15,7 +15,7 @@ use crate::transform::TxSize;
 /// `Filter_Intra_Mode_To_Intra_Dir[INTRA_FILTER_MODES]` (§9.3): maps a filter-intra mode to the
 /// `intraDir` used to select the 16×16 transform-type CDF (§9.4). Order:
 /// `{FILTER_DC, FILTER_V, FILTER_H, FILTER_D157, FILTER_PAETH}`.
-pub(super) const FILTER_INTRA_MODE_TO_INTRA_DIR: [u8; 5] =
+pub(crate) const FILTER_INTRA_MODE_TO_INTRA_DIR: [u8; 5] =
     [DC_PRED, V_PRED, H_PRED, D157_PRED, DC_PRED];
 
 /// True for the eight directional intra modes (`V_PRED..=D67_PRED`, mode indices `1..=8`), which is
@@ -49,14 +49,14 @@ fn palette_delta_bits(bit_depth: u32, colour: u16, current: u32) -> u32 {
 }
 
 /// `CeilLog2(x)` (§4.7): the smallest `k` with `2^k >= x` (0 for `x <= 1`).
-fn ceil_log2(x: usize) -> u32 {
+pub(crate) fn ceil_log2(x: usize) -> u32 {
     if x < 2 { 0 } else { (x - 1).ilog2() + 1 }
 }
 
 /// `get_palette_color_context` (§5.11.50): from the three already-decoded neighbours of `(r, c)` in
 /// the `bw`-wide `color_map`, computes the reordered `ColorOrder` (most-likely color first) and the
 /// color context. `n` is the palette size.
-fn palette_color_context(
+pub(crate) fn palette_color_context(
     color_map: &[u8],
     bw: usize,
     r: usize,

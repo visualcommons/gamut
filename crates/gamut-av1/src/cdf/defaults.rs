@@ -146,22 +146,34 @@ pub static ANGLE_DELTA: [[u16; 7]; 8] = [
     [3605, 10428, 12459, 17676, 21244, 30655, 32768], // D67_PRED
 ];
 
-/// `Default_Filter_Intra_Cdf[BLOCK_4X4]` (§9.4): the binary `use_filter_intra` flag for a 4×4 block.
-/// Filter-intra is only signaled when the luma mode is `DC_PRED` and `Max(w, h) <= 32`.
-pub static FILTER_INTRA_4X4: [u16; 2] = [4621, 32768];
-
-/// `Default_Filter_Intra_Cdf[BLOCK_8X8]` (§9.4): the `use_filter_intra` flag for an 8×8 block, coded
-/// under the `MiSize == BLOCK_8X8` CDF. An 8×8 `DC_PRED` luma block may enable recursive filter-intra
-/// (§7.11.2.3), which at 8×8 tiles the block as `w4 = 2` by `h2 = 4` overlapping 4×2 sub-blocks.
-pub static FILTER_INTRA_8X8: [u16; 2] = [7866, 32768];
-
-/// `Default_Filter_Intra_Cdf[BLOCK_16X16]` (§9.4): the `use_filter_intra` flag for a 16×16 block.
-/// `Max(w, h) = 16 <= 32`, so a 16×16 `DC_PRED` luma block may also enable recursive filter-intra.
-pub static FILTER_INTRA_16X16: [u16; 2] = [12408, 32768];
-
-/// `Default_Filter_Intra_Cdf[BLOCK_32X32]` (§9.4): the `use_filter_intra` flag for a 32×32 block.
-/// `Max(w, h) = 32 <= 32`, the largest size where recursive filter-intra is allowed.
-pub static FILTER_INTRA_32X32: [u16; 2] = [22343, 32768];
+/// `Default_Filter_Intra_Cdf[BLOCK_SIZES]` (§9.4): the binary `use_filter_intra` flag, indexed by
+/// `MiSize` (`BLOCK_4X4 = 0` … `BLOCK_64X16 = 21`). Filter-intra is only signalled when the luma
+/// mode is `DC_PRED` and `Max(w, h) <= 32`, so the 64-sample rows (indices 10–15, 20, 21) are the
+/// spec's never-read placeholders.
+pub static FILTER_INTRA: [[u16; 2]; 22] = [
+    [4621, 32768],
+    [6743, 32768],
+    [5893, 32768],
+    [7866, 32768],
+    [12551, 32768],
+    [9394, 32768],
+    [12408, 32768],
+    [14301, 32768],
+    [12756, 32768],
+    [22343, 32768],
+    [16384, 32768],
+    [16384, 32768],
+    [16384, 32768],
+    [16384, 32768],
+    [16384, 32768],
+    [16384, 32768],
+    [12770, 32768],
+    [10368, 32768],
+    [20229, 32768],
+    [18101, 32768],
+    [16384, 32768],
+    [16384, 32768],
+];
 
 /// `Default_Filter_Intra_Mode_Cdf` (§9.4): the 5-symbol `filter_intra_mode` CDF
 /// (`{FILTER_DC, FILTER_V, FILTER_H, FILTER_D157, FILTER_PAETH}`).
@@ -3100,6 +3112,44 @@ pub static INTRA_TX_TYPE_SET2_16X16: [[u16; 5]; 13] = [
     [1968, 5556, 12023, 18547, 32768],
 ];
 
+/// `Default_Intra_Tx_Type_Set1_Cdf[Tx_Size_Sqr][intraDir]` (§9.4): the 7-symbol intra
+/// transform-type CDF under `TX_SET_INTRA_1` (`reduced_tx_set = 0`, shorter side under 16, so
+/// `Tx_Size_Sqr` is `TX_4X4` or `TX_8X8`). Symbol values index
+/// `Tx_Type_Intra_Inv_Set1 = {IDTX, DCT_DCT, V_DCT, H_DCT, ADST_ADST, ADST_DCT, DCT_ADST}`.
+#[cfg(feature = "decode")]
+pub static INTRA_TX_TYPE_SET1: [[[u16; 7]; 13]; 2] = [
+    [
+        [1535, 8035, 9461, 12751, 23467, 27825, 32768],
+        [564, 3335, 9709, 10870, 18143, 28094, 32768],
+        [672, 3247, 3676, 11982, 19415, 23127, 32768],
+        [5279, 13885, 15487, 18044, 23527, 30252, 32768],
+        [4423, 6074, 7985, 10416, 25693, 29298, 32768],
+        [1486, 4241, 9460, 10662, 16456, 27694, 32768],
+        [439, 2838, 3522, 6737, 18058, 23754, 32768],
+        [1190, 4233, 4855, 11670, 20281, 24377, 32768],
+        [1045, 4312, 8647, 10159, 18644, 29335, 32768],
+        [202, 3734, 4747, 7298, 17127, 24016, 32768],
+        [447, 4312, 6819, 8884, 16010, 23858, 32768],
+        [277, 4369, 5255, 8905, 16465, 22271, 32768],
+        [3409, 5436, 10599, 15599, 19687, 24040, 32768],
+    ],
+    [
+        [1870, 13742, 14530, 16498, 23770, 27698, 32768],
+        [326, 8796, 14632, 15079, 19272, 27486, 32768],
+        [484, 7576, 7712, 14443, 19159, 22591, 32768],
+        [1126, 15340, 15895, 17023, 20896, 30279, 32768],
+        [655, 4854, 5249, 5913, 22099, 27138, 32768],
+        [1299, 6458, 8885, 9290, 14851, 25497, 32768],
+        [311, 5295, 5552, 6885, 16107, 22672, 32768],
+        [883, 8059, 8270, 11258, 17289, 21549, 32768],
+        [741, 7580, 9318, 10345, 16688, 29046, 32768],
+        [110, 7406, 7915, 9195, 16041, 23329, 32768],
+        [363, 7974, 9357, 10673, 15629, 24474, 32768],
+        [153, 7647, 8112, 9936, 15307, 19996, 32768],
+        [3511, 6332, 11165, 15335, 19323, 23594, 32768],
+    ],
+];
+
 /// `Default_Txb_Skip_Cdf[qctx][TX_32X32][ctx]` (§9.4): the all-zero (`txb_skip`) flag for a
 /// 32×32 transform block.
 pub static TXB_SKIP_32X32: [[[u16; 2]; 13]; 4] = [
@@ -3995,6 +4045,84 @@ pub static PALETTE_SIZE_8_Y_COLOR: [[u16; 8]; 5] = [
     [5651, 23182, 25042, 26518, 27982, 29392, 30900, 32768],
     [19349, 22578, 24418, 25994, 27524, 29031, 30448, 32768],
     [31028, 31270, 31504, 31705, 31927, 32153, 32392, 32768],
+];
+
+/// `Default_Palette_Uv_Size_Cdf[PALETTE_BLOCK_SIZE_CONTEXTS]` (§9.4): the 7-symbol
+/// `palette_size_uv_minus_2` CDF, indexed by the block-size context.
+#[cfg(feature = "decode")]
+pub static PALETTE_UV_SIZE: [[u16; 7]; 7] = [
+    [8713, 19979, 27128, 29609, 31331, 32272, 32768],
+    [5839, 15573, 23581, 26947, 29848, 31700, 32768],
+    [4426, 11260, 17999, 21483, 25863, 29430, 32768],
+    [3228, 9464, 14993, 18089, 22523, 27420, 32768],
+    [3768, 8886, 13091, 17852, 22495, 27207, 32768],
+    [2464, 8451, 12861, 21632, 25525, 28555, 32768],
+    [1269, 5435, 10433, 18963, 21700, 25865, 32768],
+];
+
+/// `Default_Palette_Size_N_Uv_Color_Cdf[PALETTE_COLOR_CONTEXTS]` (§9.4): the `palette_color_idx_uv`
+/// CDF for a chroma palette of `N` colours (here `N = 2`), indexed by the colour context.
+#[cfg(feature = "decode")]
+pub static PALETTE_SIZE_2_UV_COLOR: [[u16; 2]; 5] = [
+    [29089, 32768],
+    [16384, 32768],
+    [8713, 32768],
+    [29257, 32768],
+    [31610, 32768],
+];
+/// [`PALETTE_SIZE_2_UV_COLOR`] for a 3-colour chroma palette.
+#[cfg(feature = "decode")]
+pub static PALETTE_SIZE_3_UV_COLOR: [[u16; 3]; 5] = [
+    [25257, 29145, 32768],
+    [12287, 27293, 32768],
+    [7033, 27960, 32768],
+    [20145, 25405, 32768],
+    [30608, 31639, 32768],
+];
+/// [`PALETTE_SIZE_2_UV_COLOR`] for a 4-colour chroma palette.
+#[cfg(feature = "decode")]
+pub static PALETTE_SIZE_4_UV_COLOR: [[u16; 4]; 5] = [
+    [24210, 27175, 29903, 32768],
+    [9888, 22386, 27214, 32768],
+    [5901, 26053, 29293, 32768],
+    [18318, 22152, 28333, 32768],
+    [30459, 31136, 31926, 32768],
+];
+/// [`PALETTE_SIZE_2_UV_COLOR`] for a 5-colour chroma palette.
+#[cfg(feature = "decode")]
+pub static PALETTE_SIZE_5_UV_COLOR: [[u16; 5]; 5] = [
+    [22980, 25479, 27781, 29986, 32768],
+    [8413, 21408, 24859, 28874, 32768],
+    [2257, 29449, 30594, 31598, 32768],
+    [19189, 21202, 25915, 28620, 32768],
+    [31844, 32044, 32281, 32518, 32768],
+];
+/// [`PALETTE_SIZE_2_UV_COLOR`] for a 6-colour chroma palette.
+#[cfg(feature = "decode")]
+pub static PALETTE_SIZE_6_UV_COLOR: [[u16; 6]; 5] = [
+    [22217, 24567, 26637, 28683, 30548, 32768],
+    [7307, 16406, 19636, 24632, 28424, 32768],
+    [4441, 25064, 26879, 28942, 30919, 32768],
+    [17210, 20528, 23319, 26750, 29582, 32768],
+    [30674, 30953, 31396, 31735, 32207, 32768],
+];
+/// [`PALETTE_SIZE_2_UV_COLOR`] for a 7-colour chroma palette.
+#[cfg(feature = "decode")]
+pub static PALETTE_SIZE_7_UV_COLOR: [[u16; 7]; 5] = [
+    [21239, 23168, 25044, 26962, 28705, 30506, 32768],
+    [6545, 15012, 18004, 21817, 25503, 28701, 32768],
+    [3448, 26295, 27437, 28704, 30126, 31442, 32768],
+    [15889, 18323, 21704, 24698, 26976, 29690, 32768],
+    [30988, 31204, 31479, 31734, 31983, 32325, 32768],
+];
+/// [`PALETTE_SIZE_2_UV_COLOR`] for an 8-colour chroma palette.
+#[cfg(feature = "decode")]
+pub static PALETTE_SIZE_8_UV_COLOR: [[u16; 8]; 5] = [
+    [21442, 23288, 24758, 26246, 27649, 28980, 30563, 32768],
+    [5863, 14933, 17552, 20668, 23683, 26411, 29273, 32768],
+    [3415, 25810, 26877, 27990, 29223, 30394, 31618, 32768],
+    [17965, 20084, 22232, 23974, 26274, 28402, 30390, 32768],
+    [31190, 31329, 31516, 31679, 31825, 32026, 32322, 32768],
 ];
 
 /// `Palette_Color_Context[PALETTE_MAX_COLOR_CONTEXT_HASH + 1]` (§9.3): maps the color-context hash

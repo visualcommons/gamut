@@ -96,6 +96,13 @@ pub fn tx_sqr_class(tx_size_sqr: usize) -> usize {
     }
 }
 
+/// The `BLOCK_*` index (§6.10.4: `BLOCK_4X4 = 0`, `BLOCK_8X8 = 3`, `BLOCK_16X16 = 6`, …) of a
+/// `side × side` square block, `side` a power of two from 4 to 128: the squares sit every third
+/// index, each preceded by its two half-width / half-height rectangles.
+pub fn square_block_size(side: usize) -> usize {
+    3 * (side.ilog2() as usize - 2)
+}
+
 /// Wraps each row of a default table in a [`Cdf`].
 fn rows<const N: usize, const M: usize>(src: &[[u16; N]; M]) -> [Cdf<N>; M] {
     std::array::from_fn(|i| Cdf::new(src[i]))
@@ -170,14 +177,34 @@ pub struct CdfContext {
     pub palette_size_7_y_color: [Cdf<7>; 5],
     /// `TilePaletteSize8YColorCdf`.
     pub palette_size_8_y_color: [Cdf<8>; 5],
-    /// `TileFilterIntraCdf` for a 4×4 block.
-    pub filter_intra_4x4: Cdf<2>,
-    /// `TileFilterIntraCdf` for an 8×8 block.
-    pub filter_intra_8x8: Cdf<2>,
-    /// `TileFilterIntraCdf` for a 16×16 block.
-    pub filter_intra_16x16: Cdf<2>,
-    /// `TileFilterIntraCdf` for a 32×32 block.
-    pub filter_intra_32x32: Cdf<2>,
+    /// `TilePaletteUVSizeCdf`, indexed by the block-size context. Decode-only, like the chroma
+    /// colour CDFs below: the encoder codes no chroma palette.
+    #[cfg(feature = "decode")]
+    pub palette_uv_size: [Cdf<7>; 7],
+    /// `TilePaletteSize2UVColorCdf`.
+    #[cfg(feature = "decode")]
+    pub palette_size_2_uv_color: [Cdf<2>; 5],
+    /// `TilePaletteSize3UVColorCdf`.
+    #[cfg(feature = "decode")]
+    pub palette_size_3_uv_color: [Cdf<3>; 5],
+    /// `TilePaletteSize4UVColorCdf`.
+    #[cfg(feature = "decode")]
+    pub palette_size_4_uv_color: [Cdf<4>; 5],
+    /// `TilePaletteSize5UVColorCdf`.
+    #[cfg(feature = "decode")]
+    pub palette_size_5_uv_color: [Cdf<5>; 5],
+    /// `TilePaletteSize6UVColorCdf`.
+    #[cfg(feature = "decode")]
+    pub palette_size_6_uv_color: [Cdf<6>; 5],
+    /// `TilePaletteSize7UVColorCdf`.
+    #[cfg(feature = "decode")]
+    pub palette_size_7_uv_color: [Cdf<7>; 5],
+    /// `TilePaletteSize8UVColorCdf`.
+    #[cfg(feature = "decode")]
+    pub palette_size_8_uv_color: [Cdf<8>; 5],
+    /// `TileFilterIntraCdf[MiSize]`, indexed by the `BLOCK_*` size (a square's is
+    /// [`square_block_size`]).
+    pub filter_intra: [Cdf<2>; 22],
     /// `TileFilterIntraModeCdf`.
     pub filter_intra_mode: Cdf<5>,
     /// `TileTxSizeCdf` for an 8×8 block (one depth bit).
@@ -194,6 +221,11 @@ pub struct CdfContext {
     /// The 4×4 and 8×8 *defaults* are the same uniform row for every direction, but the spec keeps
     /// one adapting context per (size, direction) pair — so they must not be collapsed here.
     pub intra_tx_type_set2: [[Cdf<5>; 13]; 3],
+    /// `TileIntraTxTypeSet1Cdf[Tx_Size_Sqr[txSz]][intraDir]`: `TX_SET_INTRA_1` is reached only by
+    /// transforms whose shorter side is 4 or 8, so the first index is `TX_4X4` or `TX_8X8`.
+    /// Decode-only: the encoder never selects that set.
+    #[cfg(feature = "decode")]
+    pub intra_tx_type_set1: [[Cdf<7>; 13]; 2],
     /// `TileTxbSkipCdf`, indexed by `[txSzCtx][ctx]`.
     pub txb_skip: [[Cdf<2>; 13]; TX_SZ_CTX],
     /// `TileEobExtraCdf`, indexed by `[txSzCtx][ptype][eobPt - 3]`.
@@ -204,19 +236,22 @@ pub struct CdfContext {
     pub coeff_base: [[[Cdf<4>; 42]; 2]; TX_SZ_CTX],
     /// `TileCoeffBrCdf`, indexed by `[Min(txSzCtx, 3)][ptype][ctx]`.
     pub coeff_br: [[[Cdf<4>; 21]; 2]; BR_TX_SZ_CTX],
-    /// `TileEobPt16Cdf`, indexed by plane type.
-    pub eob_pt_16: [Cdf<5>; 2],
-    /// `EobPt32Cdf` — the 32-coefficient transforms, reachable only with subsampled chroma.
-    pub eob_pt_32: [Cdf<6>; 2],
-    /// `TileEobPt64Cdf`, indexed by plane type.
-    pub eob_pt_64: [Cdf<7>; 2],
-    /// `TileEobPt128Cdf`, indexed by plane type.
-    pub eob_pt_128: [Cdf<8>; 2],
-    /// `TileEobPt256Cdf`, indexed by plane type.
-    pub eob_pt_256: [Cdf<9>; 2],
-    /// `TileEobPt512Cdf`, indexed by plane type.
+    /// `TileEobPt16Cdf`, indexed by `[ptype][ctx]`, `ctx` being 0 for a `TX_CLASS_2D` transform
+    /// type and 1 for a one-dimensional one (§8.3.2).
+    pub eob_pt_16: [[Cdf<5>; 2]; 2],
+    /// `TileEobPt32Cdf`, indexed as [`Self::eob_pt_16`].
+    pub eob_pt_32: [[Cdf<6>; 2]; 2],
+    /// `TileEobPt64Cdf`, indexed as [`Self::eob_pt_16`].
+    pub eob_pt_64: [[Cdf<7>; 2]; 2],
+    /// `TileEobPt128Cdf`, indexed as [`Self::eob_pt_16`].
+    pub eob_pt_128: [[Cdf<8>; 2]; 2],
+    /// `TileEobPt256Cdf`, indexed as [`Self::eob_pt_16`].
+    pub eob_pt_256: [[Cdf<9>; 2]; 2],
+    /// `TileEobPt512Cdf`, indexed by plane type: a 512-coefficient transform is 32 samples on its
+    /// longer side, which only `DCT_DCT` (`TX_CLASS_2D`) codes, so the spec gives it no class
+    /// context.
     pub eob_pt_512: [Cdf<10>; 2],
-    /// `TileEobPt1024Cdf`, indexed by plane type.
+    /// `TileEobPt1024Cdf`, indexed by plane type, as [`Self::eob_pt_512`].
     pub eob_pt_1024: [Cdf<11>; 2],
     /// `TileDcSignCdf`, indexed by `[ptype][ctx]`. It carries no quantizer-context dimension.
     pub dc_sign: [[Cdf<2>; 3]; 2],
@@ -226,9 +261,6 @@ impl CdfContext {
     /// Initialises every CDF from its §9.4 default, resolving the coefficient tables' quantizer
     /// context `qctx` (0…3, derived from `base_q_idx`) once — the `init_coeff_cdfs` step. `qctx` is
     /// frame-level, so this is not affected by the per-superblock `delta_q`.
-    ///
-    /// The `eob_pt_*` tables additionally drop their tx-class dimension: every transform this
-    /// encoder codes is `TX_CLASS_2D`, which is index 0.
     pub fn new(qctx: usize) -> Self {
         Self {
             partition_w8: rows(&PARTITION_W8),
@@ -256,10 +288,23 @@ impl CdfContext {
             palette_size_6_y_color: rows(&PALETTE_SIZE_6_Y_COLOR),
             palette_size_7_y_color: rows(&PALETTE_SIZE_7_Y_COLOR),
             palette_size_8_y_color: rows(&PALETTE_SIZE_8_Y_COLOR),
-            filter_intra_4x4: Cdf::new(FILTER_INTRA_4X4),
-            filter_intra_8x8: Cdf::new(FILTER_INTRA_8X8),
-            filter_intra_16x16: Cdf::new(FILTER_INTRA_16X16),
-            filter_intra_32x32: Cdf::new(FILTER_INTRA_32X32),
+            #[cfg(feature = "decode")]
+            palette_uv_size: rows(&PALETTE_UV_SIZE),
+            #[cfg(feature = "decode")]
+            palette_size_2_uv_color: rows(&PALETTE_SIZE_2_UV_COLOR),
+            #[cfg(feature = "decode")]
+            palette_size_3_uv_color: rows(&PALETTE_SIZE_3_UV_COLOR),
+            #[cfg(feature = "decode")]
+            palette_size_4_uv_color: rows(&PALETTE_SIZE_4_UV_COLOR),
+            #[cfg(feature = "decode")]
+            palette_size_5_uv_color: rows(&PALETTE_SIZE_5_UV_COLOR),
+            #[cfg(feature = "decode")]
+            palette_size_6_uv_color: rows(&PALETTE_SIZE_6_UV_COLOR),
+            #[cfg(feature = "decode")]
+            palette_size_7_uv_color: rows(&PALETTE_SIZE_7_UV_COLOR),
+            #[cfg(feature = "decode")]
+            palette_size_8_uv_color: rows(&PALETTE_SIZE_8_UV_COLOR),
+            filter_intra: rows(&FILTER_INTRA),
             filter_intra_mode: Cdf::new(FILTER_INTRA_MODE),
             tx_size_8x8: rows(&TX_SIZE_8X8),
             tx_size_16x16: rows(&TX_SIZE_16X16),
@@ -270,6 +315,8 @@ impl CdfContext {
                 std::array::from_fn(|_| Cdf::new(INTRA_TX_TYPE_SET2)),
                 rows(&INTRA_TX_TYPE_SET2_16X16),
             ],
+            #[cfg(feature = "decode")]
+            intra_tx_type_set1: rows2(&INTRA_TX_TYPE_SET1),
             txb_skip: [
                 rows(&TXB_SKIP[qctx]),
                 rows(&TXB_SKIP_8X8[qctx]),
@@ -304,11 +351,11 @@ impl CdfContext {
                 rows2(&COEFF_BR_16X16[qctx]),
                 rows2(&COEFF_BR_32X32[qctx]),
             ],
-            eob_pt_16: std::array::from_fn(|p| Cdf::new(EOB_PT_16[qctx][p][0])),
-            eob_pt_32: std::array::from_fn(|p| Cdf::new(EOB_PT_32[qctx][p][0])),
-            eob_pt_64: std::array::from_fn(|p| Cdf::new(EOB_PT_64[qctx][p][0])),
-            eob_pt_128: std::array::from_fn(|p| Cdf::new(EOB_PT_128[qctx][p][0])),
-            eob_pt_256: std::array::from_fn(|p| Cdf::new(EOB_PT_256[qctx][p][0])),
+            eob_pt_16: rows2(&EOB_PT_16[qctx]),
+            eob_pt_32: rows2(&EOB_PT_32[qctx]),
+            eob_pt_64: rows2(&EOB_PT_64[qctx]),
+            eob_pt_128: rows2(&EOB_PT_128[qctx]),
+            eob_pt_256: rows2(&EOB_PT_256[qctx]),
             eob_pt_512: rows(&EOB_PT_512[qctx]),
             eob_pt_1024: rows(&EOB_PT_1024[qctx]),
             dc_sign: rows2(&DC_SIGN),
@@ -345,6 +392,21 @@ impl CdfContext {
             6 => self.palette_size_6_y_color[ctx].slot(),
             7 => self.palette_size_7_y_color[ctx].slot(),
             _ => self.palette_size_8_y_color[ctx].slot(),
+        }
+    }
+
+    /// The `palette_color_idx_uv` CDF for a chroma palette of size `n` (2..=8) at color context
+    /// `ctx`.
+    #[cfg(feature = "decode")]
+    pub fn palette_color_uv(&mut self, n: usize, ctx: usize) -> CdfSlot<'_> {
+        match n {
+            2 => self.palette_size_2_uv_color[ctx].slot(),
+            3 => self.palette_size_3_uv_color[ctx].slot(),
+            4 => self.palette_size_4_uv_color[ctx].slot(),
+            5 => self.palette_size_5_uv_color[ctx].slot(),
+            6 => self.palette_size_6_uv_color[ctx].slot(),
+            7 => self.palette_size_7_uv_color[ctx].slot(),
+            _ => self.palette_size_8_uv_color[ctx].slot(),
         }
     }
 }
@@ -396,6 +458,30 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "decode")]
+    #[test]
+    fn chroma_palette_color_accessor_selects_the_size_table() {
+        let mut c = CdfContext::new(0);
+        for ctx in 0..5 {
+            let probs = [
+                PALETTE_SIZE_2_UV_COLOR[ctx].to_vec(),
+                PALETTE_SIZE_3_UV_COLOR[ctx].to_vec(),
+                PALETTE_SIZE_4_UV_COLOR[ctx].to_vec(),
+                PALETTE_SIZE_5_UV_COLOR[ctx].to_vec(),
+                PALETTE_SIZE_6_UV_COLOR[ctx].to_vec(),
+                PALETTE_SIZE_7_UV_COLOR[ctx].to_vec(),
+                PALETTE_SIZE_8_UV_COLOR[ctx].to_vec(),
+            ];
+            for (n, want) in (2..=8).zip(probs) {
+                assert_eq!(
+                    probs_of(c.palette_color_uv(n, ctx)),
+                    want,
+                    "n {n} ctx {ctx}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn partition_accessors_select_the_bsl_table() {
         // `partition` and `partition_probs` must agree on the row for every `bsl` the encoder
@@ -428,9 +514,11 @@ mod tests {
             assert_eq!(c.txb_skip[4][0].probs(), TXB_SKIP_64X64[qctx][0]);
             assert_eq!(c.coeff_base[2][1][7].probs(), COEFF_BASE_16X16[qctx][1][7]);
             assert_eq!(c.coeff_br[3][0][5].probs(), COEFF_BR_32X32[qctx][0][5]);
-            assert_eq!(c.eob_pt_16[1].probs(), EOB_PT_16[qctx][1][0]);
-            assert_eq!(c.eob_pt_32[0].probs(), EOB_PT_32[qctx][0][0]);
-            assert_eq!(c.eob_pt_32[1].probs(), EOB_PT_32[qctx][1][0]);
+            assert_eq!(c.eob_pt_16[1][0].probs(), EOB_PT_16[qctx][1][0]);
+            assert_eq!(c.eob_pt_16[1][1].probs(), EOB_PT_16[qctx][1][1]);
+            assert_eq!(c.eob_pt_32[0][0].probs(), EOB_PT_32[qctx][0][0]);
+            assert_eq!(c.eob_pt_32[1][1].probs(), EOB_PT_32[qctx][1][1]);
+            assert_eq!(c.eob_pt_256[0][1].probs(), EOB_PT_256[qctx][0][1]);
             assert_eq!(c.eob_pt_1024[0].probs(), EOB_PT_1024[qctx][0]);
         }
         // TX_64X64 shares the TX_32X32 `coeff_br` row (`Min(txSzCtx, 3)`), so the table has four
@@ -463,6 +551,23 @@ mod tests {
         assert_ne!(c.intra_tx_type_set2[0][5].probs(), INTRA_TX_TYPE_SET2);
         assert_eq!(c.intra_tx_type_set2[0][4].probs(), INTRA_TX_TYPE_SET2);
         assert_eq!(c.intra_tx_type_set2[1][5].probs(), INTRA_TX_TYPE_SET2);
+    }
+
+    #[test]
+    fn square_block_sizes_are_the_spec_indices() {
+        // BLOCK_4X4, BLOCK_8X8, BLOCK_16X16, BLOCK_32X32, BLOCK_64X64, BLOCK_128X128.
+        let got: Vec<usize> = [4, 8, 16, 32, 64, 128]
+            .into_iter()
+            .map(square_block_size)
+            .collect();
+        assert_eq!(got, [0, 3, 6, 9, 12, 15]);
+        // The filter-intra row each square reads is its own §9.4 default.
+        let c = CdfContext::new(0);
+        assert_eq!(c.filter_intra[square_block_size(8)].probs(), [7866, 32768]);
+        assert_eq!(
+            c.filter_intra[square_block_size(32)].probs(),
+            [22343, 32768]
+        );
     }
 
     #[test]

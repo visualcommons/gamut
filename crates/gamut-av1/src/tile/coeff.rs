@@ -33,8 +33,10 @@ pub(crate) enum CoeffCdf {
     TxbSkip(usize, usize),
     /// `intra_tx_type` under `TX_SET_INTRA_2`: `[Tx_Size_Sqr][intraDir]`.
     TxType(usize, usize),
-    /// `eob_pt_*`: the [`eob_pt_class`] of the coded area, then `[ptype]`.
-    EobPt(usize, usize),
+    /// `eob_pt_*`: the [`eob_pt_class`] of the coded area, then `[ptype][ctx]`, `ctx` being 1 for
+    /// a one-dimensional transform class and 0 for `TX_CLASS_2D` (the 512- and 1024-coefficient
+    /// tables have no `ctx`: only `DCT_DCT` reaches them).
+    EobPt(usize, usize, usize),
     /// `eob_extra`: `[txSzCtx][ptype][eobPt - 3]`.
     EobExtra(usize, usize, usize),
     /// `coeff_base_eob`: `[txSzCtx][ptype][ctx]`.
@@ -53,12 +55,12 @@ impl CoeffCdf {
         match self {
             Self::TxbSkip(sz, ctx) => cdfs.txb_skip[sz][ctx].slot(),
             Self::TxType(sqr, dir) => cdfs.intra_tx_type_set2[sqr][dir].slot(),
-            Self::EobPt(class, ptype) => match class {
-                0 => cdfs.eob_pt_16[ptype].slot(),
-                1 => cdfs.eob_pt_32[ptype].slot(),
-                2 => cdfs.eob_pt_64[ptype].slot(),
-                3 => cdfs.eob_pt_128[ptype].slot(),
-                4 => cdfs.eob_pt_256[ptype].slot(),
+            Self::EobPt(class, ptype, ctx) => match class {
+                0 => cdfs.eob_pt_16[ptype][ctx].slot(),
+                1 => cdfs.eob_pt_32[ptype][ctx].slot(),
+                2 => cdfs.eob_pt_64[ptype][ctx].slot(),
+                3 => cdfs.eob_pt_128[ptype][ctx].slot(),
+                4 => cdfs.eob_pt_256[ptype][ctx].slot(),
                 5 => cdfs.eob_pt_512[ptype].slot(),
                 _ => cdfs.eob_pt_1024[ptype].slot(),
             },
@@ -75,12 +77,12 @@ impl CoeffCdf {
         match self {
             Self::TxbSkip(sz, ctx) => cdfs.txb_skip[sz][ctx].probs(),
             Self::TxType(sqr, dir) => cdfs.intra_tx_type_set2[sqr][dir].probs(),
-            Self::EobPt(class, ptype) => match class {
-                0 => cdfs.eob_pt_16[ptype].probs(),
-                1 => cdfs.eob_pt_32[ptype].probs(),
-                2 => cdfs.eob_pt_64[ptype].probs(),
-                3 => cdfs.eob_pt_128[ptype].probs(),
-                4 => cdfs.eob_pt_256[ptype].probs(),
+            Self::EobPt(class, ptype, ctx) => match class {
+                0 => cdfs.eob_pt_16[ptype][ctx].probs(),
+                1 => cdfs.eob_pt_32[ptype][ctx].probs(),
+                2 => cdfs.eob_pt_64[ptype][ctx].probs(),
+                3 => cdfs.eob_pt_128[ptype][ctx].probs(),
+                4 => cdfs.eob_pt_256[ptype][ctx].probs(),
                 5 => cdfs.eob_pt_512[ptype].probs(),
                 _ => cdfs.eob_pt_1024[ptype].probs(),
             },
@@ -396,7 +398,10 @@ impl FrameEncoder<'_> {
         // (`area`): 16/32/64/128/256/512/1024. The 512 and 1024 tables have no neighbour-context
         // dimension. 32 is reachable only with subsampled chroma (TX_4X8 / TX_8X4).
         let eobpt = eobpt_from_eob(eob);
-        sink.symbol(eobpt - 1, CoeffCdf::EobPt(eob_pt_class(job.tx_size), ptype));
+        sink.symbol(
+            eobpt - 1,
+            CoeffCdf::EobPt(eob_pt_class(job.tx_size), ptype, 0),
+        );
         if eobpt >= 3 {
             let nbits = eobpt - 2;
             // §5.11.39 codes `eob - (1 << nbits) - 1` in `nbits` bits. `eob - 1` lies in
@@ -646,14 +651,17 @@ mod tests {
         let mut cdfs = cdf::CdfContext::new(0);
         for class in 0..=6 {
             for ptype in 0..2 {
-                let c = CoeffCdf::EobPt(class, ptype);
-                let priced = c.probs(&cdfs).to_vec();
-                assert_eq!(priced.len(), class + 5, "class {class}");
-                assert_eq!(
-                    priced,
-                    c.slot(&mut cdfs).probs(),
-                    "class {class}, ptype {ptype}"
-                );
+                // The 512/1024 tables take no class context.
+                for ctx in 0..if class < 5 { 2 } else { 1 } {
+                    let c = CoeffCdf::EobPt(class, ptype, ctx);
+                    let priced = c.probs(&cdfs).to_vec();
+                    assert_eq!(priced.len(), class + 5, "class {class}");
+                    assert_eq!(
+                        priced,
+                        c.slot(&mut cdfs).probs(),
+                        "class {class}, ptype {ptype}, ctx {ctx}"
+                    );
+                }
             }
         }
     }

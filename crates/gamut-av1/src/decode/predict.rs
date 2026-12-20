@@ -109,6 +109,9 @@ pub(super) struct IntraMode {
     /// `filterType` (§7.11.2.8), which the caller derives from the neighbours' modes. Read only on
     /// the directional path with the edge filter enabled.
     pub(super) smooth_neighbour: bool,
+    /// `filter_intra_mode` when the block is luma with `use_filter_intra = 1`: the recursive
+    /// process (§7.11.2.3) then replaces `mode`'s.
+    pub(super) filter_intra: Option<u8>,
 }
 
 /// The `AboveRow` / `LeftCol` arrays (§7.11.2.1), each addressable from `-2`.
@@ -261,11 +264,13 @@ fn sm_weights(log2: u32) -> &'static [i32] {
 }
 
 /// `predict_intra` (§7.11.2.1): the `w × h` prediction, row-major, for the transform block `e`
-/// describes, under `m` (never filter-intra: the caller refuses it).
+/// describes, under `m`.
 pub(super) fn predict_intra(plane: PlaneRef<'_>, e: &IntraEdges, m: &IntraMode) -> Vec<u16> {
     let (w, h) = (1usize << e.log2w, 1usize << e.log2h);
     let mut edges = Edges::gather(plane, e);
-    let pred: Vec<i32> = if is_directional(m.mode) {
+    let pred: Vec<i32> = if let Some(mode) = m.filter_intra {
+        recursive(&edges, w, h, mode, e.bit_depth)
+    } else if is_directional(m.mode) {
         directional(&mut edges, e, m)
     } else if is_smooth(m.mode) {
         smooth(&edges, m.mode, e.log2w, e.log2h)
@@ -278,6 +283,50 @@ pub(super) fn predict_intra(plane: PlaneRef<'_>, e: &IntraEdges, m: &IntraMode) 
     // Every process yields an in-range sample (each is an average, a weighted blend or a copy of
     // in-range samples), so the narrowing is exact.
     pred.into_iter().map(|v| v as u16).collect()
+}
+
+/// The recursive intra prediction process (§7.11.2.3): the block is filled in 4×2 cells, top to
+/// bottom then left to right, each cell's eight samples a `Intra_Filter_Taps[mode]` blend of the
+/// seven samples above and to its left — edge samples for the first row and column of cells,
+/// already-predicted ones inside.
+fn recursive(edges: &Edges, w: usize, h: usize, mode: u8, bit_depth: u32) -> Vec<i32> {
+    let taps = &cdf::INTRA_FILTER_TAPS[usize::from(mode)];
+    let mut pred = vec![0i32; w * h];
+    for i2 in 0..h / 2 {
+        for j4 in 0..w / 4 {
+            let (row, col) = (2 * i2, 4 * j4);
+            // p[0..5] runs along the row above the cell (from its top-left corner), p[5..7] down
+            // the column to its left.
+            let p: [i32; 7] = std::array::from_fn(|i| {
+                if i < 5 {
+                    let x = col + i;
+                    match (row, x) {
+                        (0, _) => edges.above(x as i32 - 1),
+                        (_, 0) => edges.left(row as i32 - 1),
+                        _ => pred[(row - 1) * w + x - 1],
+                    }
+                } else {
+                    let y = row + i - 5;
+                    if col == 0 {
+                        edges.left(y as i32)
+                    } else {
+                        pred[y * w + col - 1]
+                    }
+                }
+            });
+            for (k, tap_row) in taps.iter().enumerate() {
+                let pr: i32 = tap_row
+                    .iter()
+                    .zip(&p)
+                    .map(|(&t, &s)| i32::from(t) * s)
+                    .sum();
+                let (i1, j1) = (k / 4, k % 4);
+                pred[(row + i1) * w + col + j1] =
+                    i32::from(clip_pixel(round2_signed(pr, 4), bit_depth));
+            }
+        }
+    }
+    pred
 }
 
 /// The basic (Paeth) intra prediction process (§7.11.2.2).
@@ -503,7 +552,57 @@ mod tests {
             angle_delta: 0,
             edge_filter: false,
             smooth_neighbour: false,
+            filter_intra: None,
         }
+    }
+
+    #[test]
+    fn recursive_prediction_reads_the_edges_then_its_own_cells() {
+        // FILTER_DC (§7.11.2.3) over an 8×4 block with AboveRow = 100.., LeftCol = 50.., corner 80:
+        // the first cell's top-left sample is the tap row 0 blend of p = [80, 100, 101, 102, 103,
+        // 50, 51] — and each tap row sums to 16, so a flat neighbourhood would stay flat.
+        let samples = plane(32, 32, |x, y| match (x, y) {
+            (3, 3) => 80,
+            (4.., 3) => 100 + x as u16 - 4,
+            (3, 4..) => 50 + y as u16 - 4,
+            _ => 0,
+        });
+        let p = PlaneRef {
+            samples: &samples,
+            stride: 32,
+        };
+        let e = edges_at(4, 4, 3, 2);
+        let edges = Edges::gather(p, &e);
+        let pred = recursive(&edges, 8, 4, 0, 8);
+        let taps = cdf::INTRA_FILTER_TAPS[0];
+        let blend = |row: usize, p: [i32; 7]| -> i32 {
+            let s: i32 = taps[row]
+                .iter()
+                .zip(&p)
+                .map(|(&t, &v)| i32::from(t) * v)
+                .sum();
+            i32::from(clip_pixel(round2_signed(s, 4), 8))
+        };
+        let first = [80, 100, 101, 102, 103, 50, 51];
+        assert_eq!(pred[0], blend(0, first));
+        assert_eq!(pred[8 + 3], blend(7, first));
+        // The second cell along reads the first cell's right column as its left neighbours.
+        let second = [103, 104, 105, 106, 107, pred[3], pred[8 + 3]];
+        assert_eq!(pred[4], blend(0, second));
+        // The cell below reads the row the first cell predicted, and LeftCol from row 1 on.
+        let below = [51, pred[8], pred[9], pred[10], pred[11], 52, 53];
+        assert_eq!(pred[16], blend(0, below));
+        // The cell below-right reads predicted samples only.
+        let inner = [
+            pred[8 + 3],
+            pred[12],
+            pred[13],
+            pred[14],
+            pred[15],
+            pred[16 + 3],
+            pred[24 + 3],
+        ];
+        assert_eq!(pred[16 + 4], blend(0, inner));
     }
 
     #[test]

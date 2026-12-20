@@ -14,8 +14,8 @@
 //! - [`tilegroup`] — the frame OBU and tile group framing (§5.10, §5.11.1).
 //! - [`tile`] — the tile body: partition, mode info, transform size, coefficients (§5.11.2–§5.11.39)
 //!   and the per-transform-block reconstruction (§7.12.3), over the `block` size tables.
-//! - [`predict`] — intra prediction with the intra edge filter (§7.11.2) and chroma-from-luma
-//!   (§7.11.5).
+//! - [`predict`] — intra prediction with the intra edge filter and recursive filter intra
+//!   (§7.11.2) and chroma-from-luma (§7.11.5).
 //! - [`loopfilter`] — the deblocking edge loop and level selection (§7.14).
 //! - [`cdef`] — the CDEF block walk (§7.15).
 //!
@@ -252,17 +252,17 @@ impl Av1Decoder {
     ///
     /// - 8-bit 4:2:0 or 4:4:4, 64×64 superblocks, any uniform or explicit tile layout;
     /// - every partition, every intra mode with `angle_delta`, the intra edge filter and
-    ///   upsampling, chroma-from-luma, `TX_MODE_SELECT` and every intra transform size;
-    /// - the transform types of `TX_SET_INTRA_2` and `TX_SET_DCTONLY` (`reduced_tx_set = 1`, or a
-    ///   frame that never signals a type from the larger `TX_SET_INTRA_1`);
+    ///   upsampling, chroma-from-luma, recursive filter intra, luma and chroma palettes,
+    ///   `TX_MODE_SELECT` and every intra transform size;
+    /// - every intra transform type: `TX_SET_DCTONLY`, `TX_SET_INTRA_2` and, with
+    ///   `reduced_tx_set = 0`, `TX_SET_INTRA_1` and its one-dimensional `V_DCT` / `H_DCT`;
     /// - per-superblock `delta_q`, and `disable_cdf_update` either way;
     /// - the deblocking filter (§7.14) at any level and sharpness, with or without the
     ///   reference deltas, and CDEF (§7.15) with any damping and up to eight strength sets.
     ///
     /// Refused with [`ErrorKind::Unsupported`](gamut_core::ErrorKind::Unsupported), naming the
     /// tool: loop restoration, superres, segmentation,
-    /// `delta_lf`, quantizer matrices, lossless, 128×128 superblocks, filter-intra (the sequence
-    /// enabling it), palette and `TX_SET_INTRA_1` (when a block signals them), plus everything
+    /// `delta_lf`, quantizer matrices, lossless, 128×128 superblocks, plus everything
     /// [`Av1Decoder::inspect`] refuses.
     ///
     /// # Errors
@@ -452,16 +452,10 @@ impl Av1Decoder {
 /// Refuses, by name, each tool a frame signals that [`Av1Decoder::decode`] cannot yet reconstruct.
 ///
 /// Checked once the headers are parsed, before a sample is allocated, so the error names the tool
-/// rather than surfacing as a desync in the tile data. The block-level refusals (palette,
-/// `TX_SET_INTRA_1`) are raised by the tile decoder where they are read.
+/// rather than surfacing as a desync in the tile data.
 fn reject_unreconstructed_tools(seq: &SequenceHeader, frame: &FrameHeader) -> Result<()> {
     let refusal = if seq.use_128x128_superblock {
         Some("AV1 decode: 128x128 superblocks are not implemented")
-    } else if seq.enable_filter_intra {
-        // Refused for the sequence, not where a block uses it as palette is: with the flag set
-        // every eligible DC_PRED block codes a `use_filter_intra` symbol (§5.11.24), and reading
-        // past it needs the filter-intra CDF tables, which land with the predictor (#1295).
-        Some("AV1 decode: filter intra (enable_filter_intra) is not implemented")
     } else if frame.use_superres {
         Some("AV1 decode: superres is not implemented")
     } else if frame.coded_lossless {
@@ -1667,7 +1661,6 @@ mod tests {
             refused(&seq, &f)
         };
         assert!(seq_with(|s| s.use_128x128_superblock = true).contains("128x128"));
-        assert!(seq_with(|s| s.enable_filter_intra = true).contains("filter intra"));
         assert!(frame_with(|f| f.use_superres = true).contains("superres"));
         assert!(frame_with(|f| f.coded_lossless = true).contains("lossless"));
         assert!(frame_with(|f| f.segmentation.enabled = true).contains("segmentation"));
@@ -1681,6 +1674,10 @@ mod tests {
         let mut cdef = seq;
         cdef.enable_cdef = true;
         assert!(reject_unreconstructed_tools(&cdef, &filtered).is_ok());
+        // Filter intra is reconstructed, so a sequence enabling it is not refused either.
+        let mut filter_intra = seq;
+        filter_intra.enable_filter_intra = true;
+        assert!(reject_unreconstructed_tools(&filter_intra, &frame).is_ok());
     }
 
     #[test]
