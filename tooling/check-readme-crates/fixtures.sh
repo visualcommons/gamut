@@ -62,6 +62,15 @@ check() {
         failed=$((failed + 1))
         return
     }
+    # A fixture whose anchor the README no longer carries edits nothing, and then tests the
+    # unchanged README under its own name: eight fixtures once passed that way, or failed with a
+    # misleading exit code, after the rows they were cut from were rewritten (#1303). Only the
+    # deliberate `unchanged` transform may leave the file as it found it.
+    if [ "$1" != unchanged ] && cmp -s "$base" "$work/README.md"; then
+        echo "FAIL  $name -- the transform changed nothing; re-anchor it on text $base carries"
+        failed=$((failed + 1))
+        return
+    fi
 
     out="$("$guard" "$work/README.md" ${also:+"$also"} 2>&1)"
     got=$?
@@ -146,23 +155,31 @@ check "a heading whose text is Crates#, not Crates"       1 "found no crate rows
 
 # ---------------------------------------------------------------------------------------------
 # The claim forms. Each is opt-in and marker-driven; each fixture writes one claim cargo refutes,
-# and each is paired with the legal claim it must not reject.
+# and each is paired with the legal claim it must not reject. The README states no consumed-by,
+# always-on or external-dependency claim of its own, so those fixtures insert one -- the legal
+# form beside each refuted one -- at text a row does carry. The legal claims restate today's
+# graph (`gamut-riff`: consumed by `gamut` and `gamut-webp`, always-on `gamut-core`;
+# `gamut-deflate`: `gamut-core` and `miniz_oxide` both optional), so a graph change that moves
+# them fails those fixtures loudly rather than passing silently.
 # ---------------------------------------------------------------------------------------------
-check "a version token in a row"                         1 "must not write"   sedx '/^| `gamut-core` /s/stable (1.0 under/stable (v3; 1.0 under/'
+check "a version token in a row"                         1 "must not write"   sedx '/^| `gamut-core` /s/stable at its current major/stable at v3/'
 check "a minor version token in a row"                   1 "must not write"   sedx '/^| `gamut-bitstream` /s/pre-1.0,/v0.2,/'
-check "a consumed-by list one crate short"                1 "consumed by"      sedx 's/`gamut-png` and `gamut-webp`;/`gamut-png`;/'
-check "a consumed-by list naming a non-consumer"          1 "consumed by"      sedx 's/`gamut-png` and `gamut-webp`;/`gamut-png`, `gamut-riff` and `gamut-webp`;/'
-check "an always-on list naming an optional edge"         1 "always-on"        sedx 's/always-on dependency: `gamut-core`/always-on dependency: `gamut-avif`/'
-check "an always-on list naming an edge that is absent"   1 "always-on"        sedx 's/always-on dependency: `gamut-core`/always-on dependency: `gamut-jxl-sys`/'
-check "a feature no crate the row names declares"         1 "feature claims"   sedx 's/behind Cargo feature `codec-abi`/behind Cargo feature `codec-abii`/'
+check "a consumed-by list cargo agrees with (legal)"      0 "lists every"      sedx '/^| `gamut-riff` /s/stable (#186)/stable (#186); consumed by `gamut` and `gamut-webp`/'
+check "a consumed-by list one crate short"                1 "consumed by"      sedx '/^| `gamut-riff` /s/stable (#186)/stable (#186); consumed by `gamut-webp`/'
+check "a consumed-by list naming a non-consumer"          1 "consumed by"      sedx '/^| `gamut-riff` /s/stable (#186)/stable (#186); consumed by `gamut`, `gamut-png` and `gamut-webp`/'
+check "an always-on list cargo agrees with (legal)"       0 "lists every"      sedx '/^| `gamut-riff` /s/stable (#186)/stable (#186); always-on dependency: `gamut-core`/'
+check "an always-on list naming an optional edge"         1 "always-on"        sedx '/^| `gamut-deflate` /s/encoder (#195);/encoder (#195); always-on dependency: `gamut-core`;/'
+check "an always-on list naming an edge that is absent"   1 "always-on"        sedx '/^| `gamut-riff` /s/stable (#186)/stable (#186); always-on dependency: `gamut-jxl-sys`/'
+check "a feature no crate the row names declares"         1 "feature claims"   sedx 's/BigTIFF behind Cargo feature `bigtiff`/BigTIFF behind Cargo feature `bigtiffx`/'
 check "an off-by-default feature called a default one"    1 "feature claims"   sedx 's/BigTIFF behind Cargo feature `bigtiff`/BigTIFF behind default Cargo feature `bigtiff`/'
 check "a default feature owned by a crate not named here" 1 "feature claims"   sedx '/^| `gamut-riff` /s/stable (#186)/stable (#186); default Cargo feature `decode`/'
 check "another real feature of the row crate (legal)"     0 "lists every"      sedx 's/BigTIFF behind Cargo feature `bigtiff`/BigTIFF behind Cargo feature `bigtiff`, with Cargo feature `test-support` for fixtures/'
-check "a feature of another crate the row names (legal)"  0 "lists every"      sedx 's/behind Cargo feature `codec-abi`/behind Cargo feature `codec-abi` and Cargo feature `avif`/'
+check "a feature of another crate the row names (legal)"  0 "lists every"      sedx 's/built on `gamut-ifd`/built on `gamut-ifd` and its Cargo feature `bigtiff`/'
 check "a cell naming a crate that does not exist"         1 "do not exist"     sedx 's/built on `gamut-ifd`/built on `gamut-ifdd`/'
 check "a cell naming a real crate (legal)"                0 "lists every"      sedx '/^| `gamut-riff` /s/(WebP)/(WebP), read by `gamut-webp`/'
-check "an external dependency cargo does not record"      1 "external-dependency" sedx 's/external dependency `miniz_oxide`/external dependency `miniz_oxidee`/'
-check "an external dependency no crate in the row has"    1 "external-dependency" sedx 's/external dependency `miniz_oxide`/external dependency `serde`/'
+check "an external dependency cargo records (legal)"      0 "lists every"      sedx 's/feature bounds `miniz_oxide`/feature bounds external dependency `miniz_oxide`/'
+check "an external dependency cargo does not record"      1 "external-dependency" sedx 's/feature bounds `miniz_oxide`/feature bounds external dependency `miniz_oxidee`/'
+check "an external dependency no crate in the row has"    1 "external-dependency" sedx 's/feature bounds `miniz_oxide`/feature bounds external dependency `serde`/'
 
 # The two over-rejections a reviewer found after they shipped. Both are legal prose and both must
 # stay legal: bare `features` is an English verb, which is why the marker carries `Cargo`.
@@ -210,6 +227,11 @@ umbrella_check() {
         failed=$((failed + 1))
         return
     }
+    if [ "$1" != unchanged ] && cmp -s crates/gamut/README.md "$work/umbrella-README.md"; then
+        echo "FAIL  $name -- the transform changed nothing; re-anchor it on text crates/gamut/README.md carries"
+        failed=$((failed + 1))
+        return
+    fi
     also="$work/umbrella-README.md"
     check "$name" "$want" "$fragment" unchanged
     also=""
