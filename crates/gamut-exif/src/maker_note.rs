@@ -124,8 +124,9 @@ impl MakerNote {
     }
 
     /// The copy cap of a view over these bytes ([`open_note_ifd`]): the note's own length. A view
-    /// can only read bytes the note holds, and a value it cannot read — one outside the note —
-    /// costs nothing, since gamut-ifd refunds a failed read's charge. So a note whose in-note
+    /// can only read bytes the note holds, and a value outside the note costs nothing: the view's
+    /// source ([`Placed`]) denies it through [`ReadAt::readable`], so gamut-ifd refuses it before
+    /// charging or allocating it. So a note whose in-note
     /// values overlap neither each other nor its directory copies at most its own bytes and is
     /// never refused by the cap. The cap stops a file-chosen `note_at` from scaling the budget,
     /// and leaves unreadable the entries past it that re-copy shared bytes (the storage TIFF 6.0
@@ -531,6 +532,15 @@ impl ReadAt for Placed<'_> {
         // The stream is at least as long as the note's end; saturating keeps a hostile `at` from
         // wrapping the length below the note's own position.
         Ok(self.at.saturating_add(self.bytes.len() as u64))
+    }
+
+    fn readable(&mut self, offset: u64, len: u64) -> gamut_core::Result<bool> {
+        // The length admits every offset below the note, but none of them is held: denied here,
+        // a value there is refused before gamut-ifd charges or allocates it (#1277).
+        match offset.checked_sub(self.at) {
+            Some(within) => self.bytes.readable(within, len),
+            None => Ok(false),
+        }
     }
 }
 

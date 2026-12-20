@@ -481,6 +481,10 @@ mod tests {
         fn len(&mut self) -> gamut_core::Result<u64> {
             self.inner.len()
         }
+
+        fn readable(&mut self, offset: u64, len: u64) -> gamut_core::Result<bool> {
+            self.inner.readable(offset, len)
+        }
     }
 
     /// #1277: a 72 006-byte Canon note whose 1 000 `UNDEFINED` entries all name its one
@@ -527,8 +531,8 @@ mod tests {
 
     /// #1277 review: a 94-byte Canon note at 1 000 whose first entry names a 64-byte value at
     /// 900, before the note, and whose second names a 64-byte value inside it. The in-place
-    /// source's length admits the first value, so its read fails only after it is charged; that
-    /// charge is refunded (gamut-ifd), so under the note-length cap the second entry still reads.
+    /// source's length admits the first value, but its `readable` denies it, so gamut-ifd refuses
+    /// it before charging it, and under the note-length cap the second entry still reads.
     #[test]
     fn a_value_before_the_note_does_not_spend_an_in_note_value_budget() {
         let (order, note_at) = (LE, 1000_u32);
@@ -551,5 +555,39 @@ mod tests {
             Some(64),
             "the in-note value reads"
         );
+    }
+
+    /// #1277 review: a 72 006-byte Canon note at `0xF000_0000` whose 1 000 entries each name a
+    /// 60 000-byte value just before the note. Each fits the budget the directory leaves, so while
+    /// gamut-ifd refunded a failed read, every entry allocated and zeroed its value again — 60 MB
+    /// here. Denied before the charge, the decode asks the source for the directory alone.
+    #[test]
+    fn canon_values_before_the_note_allocate_nothing() {
+        let (order, note_at, repeats, value_len) = (LE, 0xF000_0000_u32, 1000_u16, 60_000_u32);
+        let ifd_len = 2 + 12 * u32::from(repeats) + 4;
+        let mut bytes = order.pack_u16(repeats).to_vec();
+        for tag in 1..=repeats {
+            bytes.extend_from_slice(&order.pack_u16(tag));
+            bytes.extend_from_slice(&order.pack_u16(FieldType::Undefined.code()));
+            bytes.extend_from_slice(&order.pack_u32(value_len));
+            bytes.extend_from_slice(&order.pack_u32(note_at - value_len));
+        }
+        bytes.extend_from_slice(&[0; 4]);
+        bytes.resize((ifd_len + value_len) as usize, 0xA5);
+        let note = maker(bytes);
+        let layout = note.layout(order).expect("Canon layout");
+        let mut source = Counting {
+            inner: super::super::Placed {
+                bytes: &note.bytes,
+                at: note_at.into(),
+            },
+            read: 0,
+        };
+        let view =
+            CanonMakerNote::read_capped(&mut source, note_at.into(), layout, note.copy_limit())
+                .expect("reads")
+                .expect("Canon");
+        assert_eq!(source.read, u64::from(ifd_len));
+        assert_eq!(view.unreadable_tags().len(), usize::from(repeats));
     }
 }
