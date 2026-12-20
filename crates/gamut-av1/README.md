@@ -118,8 +118,9 @@ println!(
 
 `Av1Decoder::decode` goes on to reconstruct the samples into a `Planar8`: the tile body (§5.11),
 intra prediction including chroma-from-luma and the intra edge filter (§7.11.2), and dequantization
-plus the inverse transforms (§7.12.3, §7.13). The in-loop filters (deblocking, CDEF, loop
-restoration) are **not implemented yet**, so a still that turns any of them on is refused, as are
+plus the inverse transforms (§7.12.3, §7.13), then the deblocking filter (§7.14) and CDEF (§7.15)
+the frame header signals. Loop restoration and superres are **not implemented yet**, so a still
+that turns either on is refused, as are
 palette, filter intra, the full intra transform set (`reduced_tx_set = 0` blocks that select
 `TX_SET_INTRA_1`), 128×128 superblocks, segmentation, delta loop filter, lossless and quantizer
 matrices. Streams are accepted at 8 bits, 4:2:0 (`seq_profile = 0`) or 4:4:4 (`seq_profile = 1`),
@@ -132,12 +133,13 @@ decoder: libaom *encodes* the stills and its own decoder says what they mean, so
 exercises tools this crate's encoder never emits. Reconstructed planes are compared sample for
 sample against libaom's decoder and, as an independent corroboration, **dav1d** on libaom-encoded
 4:2:0 and 4:4:4 stills (`tests/decode_profile0.rs`), including per-superblock `delta_q`,
-non-adapting CDFs, tile rows and explicit tile spacing.
+non-adapting CDFs, tile rows, explicit tile spacing, and deblocking plus CDEF at libaom's choices.
 
 ## Roadmap
 
 - #259: the pure-Rust decoder — headers ✅, 8-bit 4:2:0/4:4:4 reconstruction without in-loop
-  filters ✅ (#1013), then the in-loop filters, the remaining intra tools, and the 10/12-bit +
+  filters ✅ (#1013), deblocking and CDEF ✅ (#1294), then loop restoration and superres, the
+  remaining intra tools, and the 10/12-bit +
   4:2:2/monochrome pixel-format matrix.
 
 Inter coding is out of scope: gamut is image-first, so animated AVIF is not planned.

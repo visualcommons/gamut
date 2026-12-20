@@ -57,21 +57,29 @@ struct MiCell {
     tx_size: TxSize,
 }
 
-/// The frame-level decoding state: `CurrFrame` and the MI-cell arrays.
+/// The frame-level decoding state: `CurrFrame` and the MI-cell arrays, which the in-loop filters
+/// (`super::loopfilter`, `super::cdef`) read once every tile is decoded.
 pub(super) struct FrameDecoder {
     /// `CurrFrame`, one buffer per plane, padded to whole superblocks.
-    planes: [Vec<u16>; 3],
+    pub(super) planes: [Vec<u16>; 3],
     /// Row stride of each plane.
-    strides: [usize; 3],
+    pub(super) strides: [usize; 3],
     /// `NumPlanes`.
-    num_planes: usize,
+    pub(super) num_planes: usize,
     /// `(subsampling_x, subsampling_y)`.
-    ss: (u32, u32),
+    pub(super) ss: (u32, u32),
     /// `BitDepth`.
-    bit_depth: u32,
+    pub(super) bit_depth: u32,
     /// `MiRows`, `MiCols`.
-    mi_rows: usize,
-    mi_cols: usize,
+    pub(super) mi_rows: usize,
+    pub(super) mi_cols: usize,
+    /// `LoopfilterTxSizes[plane]`: one entry per 4×4 unit of the plane, `mi_stride >> subX` units
+    /// per row, written by `transform_block`.
+    lf_tx: [Vec<TxSize>; 3],
+    /// `cdef_idx` per 64×64 superblock, raster order. A superblock whose blocks all skip keeps 0
+    /// for the spec's `-1`: every one of its 8×8 blocks is then skipped by §7.15.1's own test, so
+    /// the two values filter identically.
+    cdef_idx: Vec<u8>,
     /// The MI-cell arrays, `mi_stride` cells per row, padded to whole superblocks.
     mi: Vec<MiCell>,
     mi_stride: usize,
@@ -148,6 +156,8 @@ impl FrameDecoder {
             bit_depth: u32::from(seq.color.bit_depth.bits()),
             mi_rows,
             mi_cols,
+            lf_tx: std::array::from_fn(|p| vec![TxSize::Tx4x4; (strides[p] * rows[p]) >> 4]),
+            cdef_idx: vec![0; (padded_rows / SB_MI) * (padded_cols / SB_MI)],
             mi: vec![
                 MiCell {
                     size: 0,
@@ -235,6 +245,26 @@ impl FrameDecoder {
     /// The MI cell at `(r, c)`.
     fn cell(&self, r: usize, c: usize) -> &MiCell {
         &self.mi[r * self.mi_stride + c]
+    }
+
+    /// `Skips[r][c]`.
+    pub(super) fn skip(&self, r: usize, c: usize) -> bool {
+        self.cell(r, c).skip
+    }
+
+    /// `LoopfilterTxSizes[plane][y4][x4]`, at the plane's 4×4 unit `(y4, x4)`.
+    pub(super) fn lf_tx(&self, plane: usize, y4: usize, x4: usize) -> TxSize {
+        self.lf_tx[plane][y4 * (self.strides[plane] >> 2) + x4]
+    }
+
+    /// `cdef_idx` of the superblock holding MI cell `(r, c)`.
+    pub(super) fn cdef_idx(&self, r: usize, c: usize) -> usize {
+        usize::from(self.cdef_idx[self.superblock(r, c)])
+    }
+
+    /// The raster index of the superblock holding MI cell `(r, c)`.
+    fn superblock(&self, r: usize, c: usize) -> usize {
+        (r / SB_MI) * (self.mi_stride / SB_MI) + c / SB_MI
     }
 }
 
@@ -636,14 +666,15 @@ impl<'f, 'd> TileDecoder<'f, 'd> {
         Ok(())
     }
 
-    /// `read_cdef` (§5.11.56). Only the index's presence matters here: a frame whose CDEF
-    /// strengths are not all zero is refused upstream, so the value read selects a no-op.
+    /// `read_cdef` (§5.11.56), for 64×64 superblocks: the first non-skip block reads the
+    /// superblock's `cdef_idx`.
     fn read_cdef(&mut self, b: &Block) {
         if b.skip || self.cdef_read {
             return;
         }
         if let Some(bits) = self.f.cdef_bits {
-            self.literal(bits);
+            let sb = self.f.superblock(b.r, b.c);
+            self.f.cdef_idx[sb] = self.literal(bits) as u8;
             self.cdef_read = true;
         }
     }
@@ -857,8 +888,11 @@ impl<'f, 'd> TileDecoder<'f, 'd> {
                 self.reconstruct(plane, (start_x, start_y), tx, tx_type, &quant);
             }
         }
+        let lf_stride = stride >> 2;
         for i in 0..step_y as isize {
             for j in 0..step_x as isize {
+                let unit = (start_y / 4 + i as usize) * lf_stride + start_x / 4 + j as usize;
+                self.f.lf_tx[plane][unit] = tx;
                 let (yy, xx) = (gy + i + 1, gx + j + 1);
                 if (0..BD_SIDE as isize).contains(&yy) && (0..BD_SIDE as isize).contains(&xx) {
                     self.block_decoded[plane][yy as usize][xx as usize] = true;
