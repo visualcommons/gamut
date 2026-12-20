@@ -84,7 +84,7 @@ pub(crate) use coeff::{
     CoeffCdf, SCANS, coeff_base_ctx, coeff_base_eob_ctx, coeff_br_ctx, eob_pt_class,
 };
 #[cfg(feature = "decode")]
-pub(crate) use intra::FILTER_INTRA_MODE_TO_INTRA_DIR;
+pub(crate) use intra::{FILTER_INTRA_MODE_TO_INTRA_DIR, ceil_log2, palette_color_context};
 pub(crate) use mode::SEG_ALT_Q;
 #[cfg(feature = "decode")]
 pub(crate) use partition::{split_or_horz_cdf, split_or_vert_cdf};

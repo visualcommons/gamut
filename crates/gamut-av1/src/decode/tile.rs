@@ -2,15 +2,15 @@
 //! mode-info, transform-size, residual and coefficient syntax (§5.11.4–§5.11.39), with each
 //! transform block predicted (§7.11.2, via [`super::predict`]) and reconstructed (§7.12.3) as the
 //! syntax reaches it. One transform block's coefficient syntax and transform type sit in
-//! [`coeffs`].
+//! [`coeffs`], the angle deltas, CfL alphas and filter-intra mode in [`mode_info`], and palette
+//! mode in [`palette`].
 //!
 //! [`FrameDecoder`] holds what outlives a tile: `CurrFrame` and the per-MI-cell arrays the syntax
 //! reads across tile and superblock boundaries. [`TileDecoder`] holds what a tile owns: its symbol
 //! decoder and adapting CDFs, the above/left coefficient contexts and the `BlockDecoded` flags.
 //!
-//! The tools [`FrameDecoder::new`]'s caller has not refused are implemented in full here; a
-//! tool signalled at block level that is not implemented (palette) is refused
-//! with a typed error where it is read, never approximated.
+//! The tools [`FrameDecoder::new`]'s caller has not refused are implemented in full here, never
+//! approximated.
 
 use gamut_bitstream::SymbolDecoder;
 use gamut_color::ChromaSubsampling;
@@ -24,8 +24,8 @@ use super::block::{
 use super::header::{FrameHeader, TxMode};
 use super::obu::SequenceHeader;
 use super::predict::{
-    DC_PRED, IntraEdges, IntraMode, LumaExtent, PlaneRef, UV_CFL_PRED, chroma_from_luma,
-    is_directional, is_smooth, predict_intra,
+    DC_PRED, IntraEdges, IntraMode, LumaExtent, PlaneRef, UV_CFL_PRED, chroma_from_luma, is_smooth,
+    predict_intra,
 };
 use crate::cdf::{self, CdfContext};
 use crate::geom::plane_residual_size;
@@ -34,15 +34,17 @@ use crate::tile::{chroma_tx_size, qctx_for, split_or_horz_cdf, split_or_vert_cdf
 use crate::transform::{TxSize, TxType, inverse_transform_2d};
 
 mod coeffs;
+mod mode_info;
+mod palette;
+
+use palette::{PALETTE_COLORS, predict_palette};
 
 /// The superblock side in MI units (`BLOCK_64X64`; 128×128 superblocks are refused upstream).
 const SB_MI: usize = 16;
-/// `MAX_ANGLE_DELTA` (§3).
-const MAX_ANGLE_DELTA: i32 = 3;
 /// `DELTA_Q_SMALL` (§3).
 const DELTA_Q_SMALL: usize = 3;
 /// What one MI cell remembers for the blocks decoded after it (the spec's `MiSizes`, `YModes`,
-/// `UVModes`, `Skips` and `InterTxSizes` arrays at that position).
+/// `UVModes`, `Skips`, `InterTxSizes`, `PaletteSizes` and `PaletteColors` arrays there).
 #[derive(Clone, Copy)]
 struct MiCell {
     /// `MiSizes`.
@@ -55,6 +57,10 @@ struct MiCell {
     skip: bool,
     /// `InterTxSizes`.
     tx_size: TxSize,
+    /// `PaletteSizes[0..2]` (luma, chroma).
+    palette_size: [u8; 2],
+    /// `PaletteColors[0..2]`: the luma palette and the chroma palette's U colours.
+    palette_colors: [[u16; PALETTE_COLORS]; 2],
 }
 
 /// The frame-level decoding state: `CurrFrame` and the MI-cell arrays, which the in-loop filters
@@ -115,6 +121,13 @@ struct Block {
     cfl_alpha: [i32; 2],
     /// `filter_intra_mode` when `use_filter_intra` is 1.
     filter_intra: Option<u8>,
+    /// `PaletteSizeY`, `PaletteSizeUV` (0: no palette).
+    palette_size: [usize; 2],
+    /// `palette_colors_y`, `palette_colors_u`, `palette_colors_v`.
+    palette_colors: [[u16; PALETTE_COLORS]; 3],
+    /// `ColorMapY`, `ColorMapUV`, row-major at `color_map_stride`.
+    color_map: [Vec<u8>; 2],
+    color_map_stride: [usize; 2],
     tx_size: TxSize,
     /// The luma transform type of the transform block being decoded (`TxTypes` at its position).
     luma_tx_type: TxType,
@@ -167,6 +180,8 @@ impl FrameDecoder {
                     uv_mode: DC_PRED,
                     skip: false,
                     tx_size: TxSize::Tx4x4,
+                    palette_size: [0; 2],
+                    palette_colors: [[0; PALETTE_COLORS]; 2],
                 };
                 padded_rows * padded_cols
             ],
@@ -549,11 +564,16 @@ impl<'f, 'd> TileDecoder<'f, 'd> {
             angle_uv: 0,
             cfl_alpha: [0, 0],
             filter_intra: None,
+            palette_size: [0; 2],
+            palette_colors: [[0; PALETTE_COLORS]; 3],
+            color_map: Default::default(),
+            color_map_stride: [0; 2],
             tx_size: TxSize::Tx4x4,
             luma_tx_type: TxType::DctDct,
             luma_extent: LumaExtent { max_w: 0, max_h: 0 },
         };
-        self.intra_frame_mode_info(&mut b)?;
+        self.intra_frame_mode_info(&mut b);
+        self.palette_tokens(&mut b);
         self.read_tx_size(&mut b);
         if b.skip {
             self.reset_block_context(&b);
@@ -575,6 +595,8 @@ impl<'f, 'd> TileDecoder<'f, 'd> {
                 let cell = &mut self.f.mi[y * self.f.mi_stride + x];
                 cell.size = size as u8;
                 cell.skip = b.skip;
+                cell.palette_size = b.palette_size.map(|n| n as u8);
+                cell.palette_colors = [b.palette_colors[0], b.palette_colors[1]];
             }
         }
         Ok(())
@@ -582,7 +604,7 @@ impl<'f, 'd> TileDecoder<'f, 'd> {
 
     /// `intra_frame_mode_info` (§5.11.7), with segmentation, intra block copy and delta-LF refused
     /// upstream.
-    fn intra_frame_mode_info(&mut self, b: &mut Block) -> Result<()> {
+    fn intra_frame_mode_info(&mut self, b: &mut Block) {
         let skip_ctx = usize::from(b.avail_u && self.f.cell(b.r - 1, b.c).skip)
             + usize::from(b.avail_l && self.f.cell(b.r, b.c - 1).skip);
         b.skip = self.read(|c| c.skip[skip_ctx].slot()) == 1;
@@ -624,69 +646,9 @@ impl<'f, 'd> TileDecoder<'f, 'd> {
             && h4(b.size) <= 16
             && self.f.allow_screen_content_tools
         {
-            self.palette_mode_info(b)?;
+            self.palette_mode_info(b);
         }
         self.filter_intra_mode_info(b);
-        Ok(())
-    }
-
-    /// `filter_intra_mode_info` (§5.11.24). A block reaching it codes no palette (palette blocks
-    /// are refused where they are read).
-    fn filter_intra_mode_info(&mut self, b: &mut Block) {
-        if self.f.enable_filter_intra
-            && b.y_mode == DC_PRED
-            && w4(b.size).max(h4(b.size)) <= 8
-            && self.read(|c| c.filter_intra[b.size].slot()) == 1
-        {
-            b.filter_intra = Some(self.read(|c| c.filter_intra_mode.slot()) as u8);
-        }
-    }
-
-    /// `intra_angle_info_y` / `intra_angle_info_uv` (§5.11.42/43).
-    fn read_angle_delta(&mut self, size: usize, mode: u8) -> i32 {
-        if size >= BLOCK_8X8 && is_directional(mode) {
-            let dir = usize::from(mode) - 1;
-            self.read(|c| c.angle_delta[dir].slot()) as i32 - MAX_ANGLE_DELTA
-        } else {
-            0
-        }
-    }
-
-    /// `read_cfl_alphas` (§5.11.45): `[CflAlphaU, CflAlphaV]`.
-    fn read_cfl_alphas(&mut self) -> [i32; 2] {
-        let signs = self.read(|c| c.cfl_sign.slot()) + 1;
-        let (sign_u, sign_v) = (signs / 3, signs % 3);
-        let mut alpha = [0; 2];
-        for (k, (sign, other)) in [(sign_u, sign_v), (sign_v, sign_u)].into_iter().enumerate() {
-            // CFL_SIGN_ZERO = 0, CFL_SIGN_NEG = 1, CFL_SIGN_POS = 2; the context pairs this
-            // component's sign with the other's.
-            if sign != 0 {
-                let ctx = (sign - 1) * 3 + other;
-                let magnitude = self.read(|c| c.cfl_alpha[ctx].slot()) as i32 + 1;
-                alpha[k] = if sign == 1 { -magnitude } else { magnitude };
-            }
-        }
-        alpha
-    }
-
-    /// `palette_mode_info` (§5.11.46), as far as a block that codes no palette reads it.
-    fn palette_mode_info(&mut self, b: &Block) -> Result<()> {
-        let bsize_ctx = mi_width_log2(b.size) + mi_height_log2(b.size) - 2;
-        // No block in a frame this decoder accepts carries a palette, so the neighbour context
-        // (above / left palette present) is always 0.
-        if b.y_mode == DC_PRED && self.read(|c| c.palette_y_mode[bsize_ctx][0].slot()) == 1 {
-            return Err(Error::unsupported(
-                ORIGIN,
-                "AV1 decode: palette mode is not implemented",
-            ));
-        }
-        if b.has_chroma && b.uv_mode == DC_PRED && self.read(|c| c.palette_uv_mode[0].slot()) == 1 {
-            return Err(Error::unsupported(
-                ORIGIN,
-                "AV1 decode: chroma palette mode is not implemented",
-            ));
-        }
-        Ok(())
     }
 
     /// `read_cdef` (§5.11.56), for 64×64 superblocks: the first non-skip block reads the
@@ -872,14 +834,25 @@ impl<'f, 'd> TileDecoder<'f, 'd> {
             filter_intra: if plane == 0 { b.filter_intra } else { None },
         };
         let stride = self.f.strides[plane];
-        let mut pred = predict_intra(
-            PlaneRef {
-                samples: &self.f.planes[plane],
-                stride,
-            },
-            &edges,
-            &intra,
-        );
+        let group = plane.min(1);
+        let mut pred = if b.palette_size[group] > 0 {
+            let map = (&b.color_map[group][..], b.color_map_stride[group]);
+            predict_palette(
+                &b.palette_colors[plane],
+                map,
+                (x, y),
+                (tx.width(), tx.height()),
+            )
+        } else {
+            predict_intra(
+                PlaneRef {
+                    samples: &self.f.planes[plane],
+                    stride,
+                },
+                &edges,
+                &intra,
+            )
+        };
         if is_cfl {
             chroma_from_luma(
                 &mut pred,

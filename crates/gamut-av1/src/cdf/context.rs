@@ -177,6 +177,22 @@ pub struct CdfContext {
     pub palette_size_7_y_color: [Cdf<7>; 5],
     /// `TilePaletteSize8YColorCdf`.
     pub palette_size_8_y_color: [Cdf<8>; 5],
+    /// `TilePaletteUVSizeCdf`, indexed by the block-size context.
+    pub palette_uv_size: [Cdf<7>; 7],
+    /// `TilePaletteSize2UVColorCdf`.
+    pub palette_size_2_uv_color: [Cdf<2>; 5],
+    /// `TilePaletteSize3UVColorCdf`.
+    pub palette_size_3_uv_color: [Cdf<3>; 5],
+    /// `TilePaletteSize4UVColorCdf`.
+    pub palette_size_4_uv_color: [Cdf<4>; 5],
+    /// `TilePaletteSize5UVColorCdf`.
+    pub palette_size_5_uv_color: [Cdf<5>; 5],
+    /// `TilePaletteSize6UVColorCdf`.
+    pub palette_size_6_uv_color: [Cdf<6>; 5],
+    /// `TilePaletteSize7UVColorCdf`.
+    pub palette_size_7_uv_color: [Cdf<7>; 5],
+    /// `TilePaletteSize8UVColorCdf`.
+    pub palette_size_8_uv_color: [Cdf<8>; 5],
     /// `TileFilterIntraCdf[MiSize]`, indexed by the `BLOCK_*` size (a square's is
     /// [`square_block_size`]).
     pub filter_intra: [Cdf<2>; 22],
@@ -261,6 +277,14 @@ impl CdfContext {
             palette_size_6_y_color: rows(&PALETTE_SIZE_6_Y_COLOR),
             palette_size_7_y_color: rows(&PALETTE_SIZE_7_Y_COLOR),
             palette_size_8_y_color: rows(&PALETTE_SIZE_8_Y_COLOR),
+            palette_uv_size: rows(&PALETTE_UV_SIZE),
+            palette_size_2_uv_color: rows(&PALETTE_SIZE_2_UV_COLOR),
+            palette_size_3_uv_color: rows(&PALETTE_SIZE_3_UV_COLOR),
+            palette_size_4_uv_color: rows(&PALETTE_SIZE_4_UV_COLOR),
+            palette_size_5_uv_color: rows(&PALETTE_SIZE_5_UV_COLOR),
+            palette_size_6_uv_color: rows(&PALETTE_SIZE_6_UV_COLOR),
+            palette_size_7_uv_color: rows(&PALETTE_SIZE_7_UV_COLOR),
+            palette_size_8_uv_color: rows(&PALETTE_SIZE_8_UV_COLOR),
             filter_intra: rows(&FILTER_INTRA),
             filter_intra_mode: Cdf::new(FILTER_INTRA_MODE),
             tx_size_8x8: rows(&TX_SIZE_8X8),
@@ -350,6 +374,21 @@ impl CdfContext {
             _ => self.palette_size_8_y_color[ctx].slot(),
         }
     }
+
+    /// The `palette_color_idx_uv` CDF for a chroma palette of size `n` (2..=8) at color context
+    /// `ctx`.
+    #[cfg(feature = "decode")]
+    pub fn palette_color_uv(&mut self, n: usize, ctx: usize) -> CdfSlot<'_> {
+        match n {
+            2 => self.palette_size_2_uv_color[ctx].slot(),
+            3 => self.palette_size_3_uv_color[ctx].slot(),
+            4 => self.palette_size_4_uv_color[ctx].slot(),
+            5 => self.palette_size_5_uv_color[ctx].slot(),
+            6 => self.palette_size_6_uv_color[ctx].slot(),
+            7 => self.palette_size_7_uv_color[ctx].slot(),
+            _ => self.palette_size_8_uv_color[ctx].slot(),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -396,6 +435,30 @@ mod tests {
                 probs_of(c.palette_color_y(8, ctx)),
                 PALETTE_SIZE_8_Y_COLOR[ctx]
             );
+        }
+    }
+
+    #[cfg(feature = "decode")]
+    #[test]
+    fn chroma_palette_color_accessor_selects_the_size_table() {
+        let mut c = CdfContext::new(0);
+        for ctx in 0..5 {
+            let probs = [
+                PALETTE_SIZE_2_UV_COLOR[ctx].to_vec(),
+                PALETTE_SIZE_3_UV_COLOR[ctx].to_vec(),
+                PALETTE_SIZE_4_UV_COLOR[ctx].to_vec(),
+                PALETTE_SIZE_5_UV_COLOR[ctx].to_vec(),
+                PALETTE_SIZE_6_UV_COLOR[ctx].to_vec(),
+                PALETTE_SIZE_7_UV_COLOR[ctx].to_vec(),
+                PALETTE_SIZE_8_UV_COLOR[ctx].to_vec(),
+            ];
+            for (n, want) in (2..=8).zip(probs) {
+                assert_eq!(
+                    probs_of(c.palette_color_uv(n, ctx)),
+                    want,
+                    "n {n} ctx {ctx}"
+                );
+            }
         }
     }
 

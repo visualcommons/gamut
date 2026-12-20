@@ -10,10 +10,9 @@
 //! delta, chroma-from-luma, the intra edge filter and upsampling, and every intra transform size
 //! libaom chooses. Single fixtures then turn one control each: per-superblock `delta_q`,
 //! non-adapting CDFs, tile rows, an explicit tile layout, and `reduced_tx_set = 0` (the
-//! `TX_SET_INTRA_1` transform types, on natural and on screen content), and filter intra (alone
-//! and with `reduced_tx_set = 0`). One more turns on a tool
-//! this slice refuses (palette), to pin that a block signalling it is refused by name rather than
-//! mis-decoded. The last set turns
+//! `TX_SET_INTRA_1` transform types, on natural and on screen content), filter intra (alone and
+//! with `reduced_tx_set = 0`), and palette (on screen content, at 4:4:4, past the frame edges,
+//! and beside filter intra and `TX_SET_INTRA_1`). The last set turns
 //! deblocking and CDEF back on (#1294) — at 4:2:0 and 4:4:4, with several CDEF strength sets, and
 //! at two loop-filter sharpness levels — with loop restoration and superres still off.
 //!
@@ -26,7 +25,6 @@ use std::path::PathBuf;
 use aom_oracle::{ControlId, ExplicitTiles, Layout, ctrl};
 use gamut_av1::Av1Decoder;
 use gamut_color::ChromaSubsampling;
-use gamut_core::ErrorKind;
 
 /// A fixture's tile layout.
 #[derive(Clone, Copy)]
@@ -56,19 +54,13 @@ enum Content {
     /// [`Content::Natural`] with its left half replaced by a gentle ramp, so superblocks differ
     /// in variance — what libaom's variance-boost delta-q codes a per-superblock delta for.
     SmoothLeft,
+    /// Small cells of 2 to 8 flat levels each, sharing levels with their neighbours: palettes of
+    /// every size on small blocks, and colour-cache reuse.
+    Glyphs,
 }
 
-/// What decoding a fixture must do.
-#[derive(Clone, Copy)]
-enum Expect {
-    /// Reconstruct the planes libaom and dav1d reconstruct.
-    Planes,
-    /// Refuse with `ErrorKind::Unsupported`, the message naming this tool.
-    Refused(&'static str),
-}
-
-/// One committed fixture: a synthetic frame, the quantizer it was coded at, its tile layout, the
-/// libaom controls it turns beyond [`controls`]' common set, and what decoding it must do.
+/// One committed fixture: a synthetic frame, the quantizer it was coded at, its tile layout, and
+/// the libaom controls it turns beyond [`controls`]' common set.
 struct Fixture {
     name: &'static str,
     width: u32,
@@ -91,7 +83,6 @@ struct Fixture {
     delta_q_present: bool,
     disable_cdf_update: bool,
     filters: Filters,
-    expect: Expect,
 }
 
 /// The in-loop filter signalling a fixture's frame header must carry, so a fixture built to
@@ -119,7 +110,13 @@ const DEBLOCK_CDEF: &[(ControlId, i32)] = &[
     (ctrl::AV1E_SET_ENABLE_CDEF, 1),
 ];
 
-/// A one-tile, 4:2:0, natural-content fixture with no extra controls that must decode to planes;
+/// The controls that turn palette on, with libaom's screen-content tuning that searches it.
+const PALETTE: &[(ControlId, i32)] = &[
+    (ctrl::AV1E_SET_ENABLE_PALETTE, 1),
+    (ctrl::AV1E_SET_TUNE_CONTENT, ctrl::AOM_CONTENT_SCREEN as i32),
+];
+
+/// A one-tile, 4:2:0, natural-content fixture with no extra controls;
 /// the others override fields of it.
 const fn natural(
     name: &'static str,
@@ -143,7 +140,6 @@ const fn natural(
         delta_q_present: false,
         disable_cdf_update: false,
         filters: NO_FILTERS,
-        expect: Expect::Planes,
     }
 }
 
@@ -219,14 +215,57 @@ const FIXTURES: &[Fixture] = &[
             (&[0, 12], &[0, 10]),
         )
     },
+    // Palette (§5.11.46, §7.11.4) on few-colour screen content: luma and chroma palettes, the
+    // neighbour colour cache, and the anti-diagonal colour index maps.
     Fixture {
         content: Content::Screen,
+        extra: PALETTE,
+        ..natural("q20-64x64-palette", (64, 64), 20, 12, (&[0, 16], &[0, 16]))
+    },
+    // At 4:4:4 a chroma map is the luma block's size; at an odd frame size palette blocks reach
+    // past the right and bottom edges, so their maps copy the last on-screen column and row.
+    Fixture {
+        content: Content::Glyphs,
+        layout: Layout::Yuv444,
+        extra: PALETTE,
+        ..natural(
+            "q24-60x44-palette-444",
+            (60, 44),
+            24,
+            22,
+            (&[0, 16], &[0, 12]),
+        )
+    },
+    Fixture {
+        content: Content::Glyphs,
+        extra: PALETTE,
+        ..natural(
+            "q16-90x70-palette-edges",
+            (90, 70),
+            16,
+            23,
+            (&[0, 24], &[0, 18]),
+        )
+    },
+    // Palette with filter intra and TX_SET_INTRA_1 both enabled: `use_filter_intra` is read on
+    // exactly the DC_PRED blocks that code no palette (libaom sets it on none here), and a palette
+    // block's residual keys the TX_SET_INTRA_1 CDFs by DC_PRED. Deblocking and CDEF stay off:
+    // libaom's screen-content tuning signals neither on this content anyway.
+    Fixture {
+        content: Content::Glyphs,
         extra: &[
             (ctrl::AV1E_SET_ENABLE_PALETTE, 1),
             (ctrl::AV1E_SET_TUNE_CONTENT, ctrl::AOM_CONTENT_SCREEN as i32),
+            (ctrl::AV1E_SET_ENABLE_FILTER_INTRA, 1),
+            (ctrl::AV1E_SET_REDUCED_TX_TYPE_SET, 0),
         ],
-        expect: Expect::Refused("palette"),
-        ..natural("q20-64x64-palette", (64, 64), 20, 12, (&[0, 16], &[0, 16]))
+        ..natural(
+            "q32-128x64-palette-filter-intra-intra1",
+            (128, 64),
+            32,
+            24,
+            (&[0, 32], &[0, 16]),
+        )
     },
     // `reduced_tx_set = 0`: a transform whose shorter side is under 16 codes its type from
     // TX_SET_INTRA_1, whose V_DCT / H_DCT take the one-dimensional scans and contexts.
@@ -364,6 +403,7 @@ fn source(f: &Fixture) -> [Vec<u8>; 3] {
     match f.content {
         Content::Natural => natural_source(f.width, f.height, f.layout, f.seed),
         Content::Screen => screen_source(f.width, f.height, f.layout),
+        Content::Glyphs => glyph_source(f.width, f.height, f.layout, f.seed),
         Content::SmoothLeft => {
             let mut planes = natural_source(f.width, f.height, f.layout, f.seed);
             let (cw, ch) = f.layout.chroma_dimensions(f.width, f.height);
@@ -412,6 +452,32 @@ fn screen_source(width: u32, height: u32, layout: Layout) -> [Vec<u8>; 3] {
         plane(width, height, 1, 1, Y),
         plane(cw, ch, sx, sy, U),
         plane(cw, ch, sx, sy, V),
+    ]
+}
+
+/// A frame of [`Content::Glyphs`]: 8×8 cells, each drawing a blocky pattern from 2 to 8 levels of
+/// a shared 16-level ramp. Neighbouring cells start their levels one apart, so most of a cell's
+/// colours are already in its neighbours' palettes.
+fn glyph_source(width: u32, height: u32, layout: Layout, seed: u32) -> [Vec<u8>; 3] {
+    let plane = |w: u32, h: u32, s: u32, base: u32, step: u32| -> Vec<u8> {
+        (0..h)
+            .flat_map(|y| {
+                (0..w).map(move |x| {
+                    let (cx, cy) = (x * s / 8, y * s / 8);
+                    let n = 2 + (cx * 3 + cy * 5 + seed) % 7;
+                    let (bx, by) = (x * s / 2, y * s / 2);
+                    let k = ((bx * 7 + by * 13) ^ (bx * by)) % n;
+                    (base + step * ((cx + cy + k) % 16)) as u8
+                })
+            })
+            .collect()
+    };
+    let (cw, ch) = layout.chroma_dimensions(width, height);
+    let s = width.div_ceil(cw);
+    [
+        plane(width, height, 1, 20, 14),
+        plane(cw, ch, s, 60, 9),
+        plane(cw, ch, s, 50, 11),
     ]
 }
 
@@ -607,9 +673,6 @@ fn assert_planes_equal(
 #[test]
 fn decoded_planes_equal_libaom_and_dav1d_on_libaom_8bit_stills() {
     for f in FIXTURES {
-        if !matches!(f.expect, Expect::Planes) {
-            continue;
-        }
         let obus = read_fixture(f);
         let ours = Av1Decoder::new()
             .decode(&obus)
@@ -630,23 +693,5 @@ fn decoded_planes_equal_libaom_and_dav1d_on_libaom_8bit_stills() {
             &ours,
             (dav1d.width, dav1d.height, &dav1d.planes),
         );
-    }
-}
-
-/// A block signalling palette (`palette_mode_info`) or a `TX_SET_INTRA_1` transform type
-/// (`transform_type`) is refused by name: both are read past the frame header, so only a frame
-/// whose blocks use them reaches either refusal.
-#[test]
-fn block_level_tools_are_refused_by_name() {
-    for f in FIXTURES {
-        let Expect::Refused(tool) = f.expect else {
-            continue;
-        };
-        let obus = read_fixture(f);
-        let err = Av1Decoder::new()
-            .decode(&obus)
-            .expect_err(&format!("{}: decoded a frame using {tool}", f.name));
-        assert_eq!(err.kind(), ErrorKind::Unsupported, "{}: {err}", f.name);
-        assert!(err.to_string().contains(tool), "{}: {err}", f.name);
     }
 }

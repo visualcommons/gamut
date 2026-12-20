@@ -544,7 +544,7 @@ exercise tools `gamut-av1` never emits, which its own round-trip suite cannot re
 | 128×128 superblocks | §5.11.2-.4 | ☐ | D4 |
 | Mode info: intra Y/UV modes, `angle_delta`, CfL, `skip`, `cdef_idx`, `delta_qindex` | §5.11.5-.24, §5.11.42-.50 | ✅ (#1013) | D4 |
 | Mode info: filter-intra (`use_filter_intra` per block size, `filter_intra_mode`) and the recursive predictor, rectangles included | §5.11.24, §7.11.2.3 | ✅ (#1295; planes equal libaom's and dav1d's on libaom stills using all five filter modes) | D4 |
-| Mode info: palette | §5.11.46/.49 | ☐ | D4 |
+| Mode info: palette — luma and chroma palettes of 2..8 colours, the neighbour colour cache, `palette_tokens` colour maps (off-screen extension included) and palette prediction | §5.11.46-.50, §7.11.4 | ✅ (#1295; planes equal libaom's and dav1d's on 4:2:0 and 4:4:4 screen-content stills) | D4 |
 | Mode info: segment IDs, `delta_lf` | §5.11.5-.24 | ☐ | D4 |
 | `coeffs()`: all tx sizes and classes, `transform_type` (DCT-only and `TX_SET_INTRA_2`), `read_tx_size` | §5.11.15-.17, §5.11.39/.47/.48 | ✅ (#1013) | D4 |
 | `transform_type` under `TX_SET_INTRA_1` (`reduced_tx_set = 0`, blocks whose shorter side is under 16), with the one-dimensional classes' scans, `eob_pt` context and `coeff_base`/`coeff_br` neighbourhoods | §5.11.41/.47, §8.3.2 | ✅ (#1295; planes equal libaom's and dav1d's on natural and screen-content stills) | D4 |

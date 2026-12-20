@@ -4046,6 +4046,76 @@ pub static PALETTE_SIZE_8_Y_COLOR: [[u16; 8]; 5] = [
     [31028, 31270, 31504, 31705, 31927, 32153, 32392, 32768],
 ];
 
+/// `Default_Palette_Uv_Size_Cdf[PALETTE_BLOCK_SIZE_CONTEXTS]` (§9.4): the 7-symbol
+/// `palette_size_uv_minus_2` CDF, indexed by the block-size context.
+pub static PALETTE_UV_SIZE: [[u16; 7]; 7] = [
+    [8713, 19979, 27128, 29609, 31331, 32272, 32768],
+    [5839, 15573, 23581, 26947, 29848, 31700, 32768],
+    [4426, 11260, 17999, 21483, 25863, 29430, 32768],
+    [3228, 9464, 14993, 18089, 22523, 27420, 32768],
+    [3768, 8886, 13091, 17852, 22495, 27207, 32768],
+    [2464, 8451, 12861, 21632, 25525, 28555, 32768],
+    [1269, 5435, 10433, 18963, 21700, 25865, 32768],
+];
+
+/// `Default_Palette_Size_N_Uv_Color_Cdf[PALETTE_COLOR_CONTEXTS]` (§9.4): the `palette_color_idx_uv`
+/// CDF for a chroma palette of `N` colours (here `N = 2`), indexed by the colour context.
+pub static PALETTE_SIZE_2_UV_COLOR: [[u16; 2]; 5] = [
+    [29089, 32768],
+    [16384, 32768],
+    [8713, 32768],
+    [29257, 32768],
+    [31610, 32768],
+];
+/// [`PALETTE_SIZE_2_UV_COLOR`] for a 3-colour chroma palette.
+pub static PALETTE_SIZE_3_UV_COLOR: [[u16; 3]; 5] = [
+    [25257, 29145, 32768],
+    [12287, 27293, 32768],
+    [7033, 27960, 32768],
+    [20145, 25405, 32768],
+    [30608, 31639, 32768],
+];
+/// [`PALETTE_SIZE_2_UV_COLOR`] for a 4-colour chroma palette.
+pub static PALETTE_SIZE_4_UV_COLOR: [[u16; 4]; 5] = [
+    [24210, 27175, 29903, 32768],
+    [9888, 22386, 27214, 32768],
+    [5901, 26053, 29293, 32768],
+    [18318, 22152, 28333, 32768],
+    [30459, 31136, 31926, 32768],
+];
+/// [`PALETTE_SIZE_2_UV_COLOR`] for a 5-colour chroma palette.
+pub static PALETTE_SIZE_5_UV_COLOR: [[u16; 5]; 5] = [
+    [22980, 25479, 27781, 29986, 32768],
+    [8413, 21408, 24859, 28874, 32768],
+    [2257, 29449, 30594, 31598, 32768],
+    [19189, 21202, 25915, 28620, 32768],
+    [31844, 32044, 32281, 32518, 32768],
+];
+/// [`PALETTE_SIZE_2_UV_COLOR`] for a 6-colour chroma palette.
+pub static PALETTE_SIZE_6_UV_COLOR: [[u16; 6]; 5] = [
+    [22217, 24567, 26637, 28683, 30548, 32768],
+    [7307, 16406, 19636, 24632, 28424, 32768],
+    [4441, 25064, 26879, 28942, 30919, 32768],
+    [17210, 20528, 23319, 26750, 29582, 32768],
+    [30674, 30953, 31396, 31735, 32207, 32768],
+];
+/// [`PALETTE_SIZE_2_UV_COLOR`] for a 7-colour chroma palette.
+pub static PALETTE_SIZE_7_UV_COLOR: [[u16; 7]; 5] = [
+    [21239, 23168, 25044, 26962, 28705, 30506, 32768],
+    [6545, 15012, 18004, 21817, 25503, 28701, 32768],
+    [3448, 26295, 27437, 28704, 30126, 31442, 32768],
+    [15889, 18323, 21704, 24698, 26976, 29690, 32768],
+    [30988, 31204, 31479, 31734, 31983, 32325, 32768],
+];
+/// [`PALETTE_SIZE_2_UV_COLOR`] for an 8-colour chroma palette.
+pub static PALETTE_SIZE_8_UV_COLOR: [[u16; 8]; 5] = [
+    [21442, 23288, 24758, 26246, 27649, 28980, 30563, 32768],
+    [5863, 14933, 17552, 20668, 23683, 26411, 29273, 32768],
+    [3415, 25810, 26877, 27990, 29223, 30394, 31618, 32768],
+    [17965, 20084, 22232, 23974, 26274, 28402, 30390, 32768],
+    [31190, 31329, 31516, 31679, 31825, 32026, 32322, 32768],
+];
+
 /// `Palette_Color_Context[PALETTE_MAX_COLOR_CONTEXT_HASH + 1]` (§9.3): maps the color-context hash
 /// to the palette color-index context (0..4). The `-1` entries are hashes that never occur.
 pub static PALETTE_COLOR_CONTEXT: [i8; 9] = [-1, -1, 0, -1, -1, 4, 3, 2, 1];

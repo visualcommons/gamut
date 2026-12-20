@@ -49,14 +49,14 @@ fn palette_delta_bits(bit_depth: u32, colour: u16, current: u32) -> u32 {
 }
 
 /// `CeilLog2(x)` (§4.7): the smallest `k` with `2^k >= x` (0 for `x <= 1`).
-fn ceil_log2(x: usize) -> u32 {
+pub(crate) fn ceil_log2(x: usize) -> u32 {
     if x < 2 { 0 } else { (x - 1).ilog2() + 1 }
 }
 
 /// `get_palette_color_context` (§5.11.50): from the three already-decoded neighbours of `(r, c)` in
 /// the `bw`-wide `color_map`, computes the reordered `ColorOrder` (most-likely color first) and the
 /// color context. `n` is the palette size.
-fn palette_color_context(
+pub(crate) fn palette_color_context(
     color_map: &[u8],
     bw: usize,
     r: usize,

@@ -252,8 +252,8 @@ impl Av1Decoder {
     ///
     /// - 8-bit 4:2:0 or 4:4:4, 64×64 superblocks, any uniform or explicit tile layout;
     /// - every partition, every intra mode with `angle_delta`, the intra edge filter and
-    ///   upsampling, chroma-from-luma, recursive filter intra, `TX_MODE_SELECT` and every intra
-    ///   transform size;
+    ///   upsampling, chroma-from-luma, recursive filter intra, luma and chroma palettes,
+    ///   `TX_MODE_SELECT` and every intra transform size;
     /// - every intra transform type: `TX_SET_DCTONLY`, `TX_SET_INTRA_2` and, with
     ///   `reduced_tx_set = 0`, `TX_SET_INTRA_1` and its one-dimensional `V_DCT` / `H_DCT`;
     /// - per-superblock `delta_q`, and `disable_cdf_update` either way;
@@ -262,8 +262,7 @@ impl Av1Decoder {
     ///
     /// Refused with [`ErrorKind::Unsupported`](gamut_core::ErrorKind::Unsupported), naming the
     /// tool: loop restoration, superres, segmentation,
-    /// `delta_lf`, quantizer matrices, lossless, 128×128 superblocks, palette (when a block
-    /// signals it), plus everything
+    /// `delta_lf`, quantizer matrices, lossless, 128×128 superblocks, plus everything
     /// [`Av1Decoder::inspect`] refuses.
     ///
     /// # Errors
@@ -453,8 +452,7 @@ impl Av1Decoder {
 /// Refuses, by name, each tool a frame signals that [`Av1Decoder::decode`] cannot yet reconstruct.
 ///
 /// Checked once the headers are parsed, before a sample is allocated, so the error names the tool
-/// rather than surfacing as a desync in the tile data. The block-level refusal (palette) is raised
-/// by the tile decoder where it is read.
+/// rather than surfacing as a desync in the tile data.
 fn reject_unreconstructed_tools(seq: &SequenceHeader, frame: &FrameHeader) -> Result<()> {
     let refusal = if seq.use_128x128_superblock {
         Some("AV1 decode: 128x128 superblocks are not implemented")
