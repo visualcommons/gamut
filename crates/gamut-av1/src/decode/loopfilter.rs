@@ -4,15 +4,14 @@
 //! sample filtering process (§7.14.6) is the encoder's, shared through
 //! [`filter_sample`](crate::filter::filter_sample).
 //!
-//! Every block of a frame this decoder accepts is intra, with one segment and no `delta_lf`
-//! (both refused upstream), which collapses two of the spec's per-edge derivations:
+//! Every block of a frame this decoder accepts is intra, which collapses two of the spec's
+//! per-edge derivations:
 //!
 //! - `applyFilter` is `isTxEdge`: `isIntra` is 1, so `isBlockEdge` and `skip` never matter;
-//! - `lvl` depends only on the plane and pass: `segment` is 0 with no feature active, `deltaLF` is
-//!   0 and `ref` is `INTRA_FRAME` at every MI cell, so §7.14.5 yields one level per
-//!   `(plane, pass)`, and §7.14.2's fallback to the level across the edge yields the same one.
+//! - `ref` is `INTRA_FRAME` and `modeType` 0 at every MI cell, so §7.14.5's level depends only on
+//!   the cell's segment and `DeltaLFs`, and the plane and pass.
 
-use super::header::LoopFilterParams;
+use super::header::{LoopFilterParams, SEG_LVL_ALT_LF_Y_V, SegmentationParams};
 use super::tile::FrameDecoder;
 use crate::filter::{Strength, filter_sample};
 
@@ -21,13 +20,27 @@ const MAX_LOOP_FILTER: i32 = 63;
 /// `INTRA_FRAME` (§3): the reference frame every intra block records.
 const INTRA_FRAME: usize = 0;
 
-/// The adaptive filter strength selection (§7.14.5) for an intra block with no segment feature and
-/// no `deltaLF`: the level of every edge of `plane` in `pass`.
-fn level(lf: &LoopFilterParams, plane: usize, pass: usize) -> i32 {
+/// What §7.14.5 reads beyond the frame's `loop_filter_params()`: the segmentation features and
+/// `delta_lf_multi`, frame-wide, and one MI cell's `SegmentIds` and `DeltaLFs` entries.
+#[derive(Clone, Copy)]
+struct LevelInputs<'a> {
+    segmentation: &'a SegmentationParams,
+    delta_lf_multi: bool,
+    segment: usize,
+    delta_lf: [i8; 4],
+}
+
+/// The adaptive filter strength selection (§7.14.5) for an intra block: the level of an edge of
+/// `plane` in `pass` whose MI cell carries `at`'s segment and loop-filter deltas.
+fn level(lf: &LoopFilterParams, at: LevelInputs<'_>, plane: usize, pass: usize) -> i32 {
     let i = if plane == 0 { pass } else { plane + 1 };
-    // `baseFilterLevel = Clip3(0, MAX_LOOP_FILTER, deltaLF + loop_filter_level[i])` with
-    // `deltaLF = 0`: the level is an `f(6)` (§5.9.11), already inside the clip.
-    let lvl_seg = i32::from(lf.level[i]);
+    let delta = i32::from(at.delta_lf[if at.delta_lf_multi { i } else { 0 }]);
+    let mut lvl_seg = (delta + i32::from(lf.level[i])).clamp(0, MAX_LOOP_FILTER);
+    let feature = SEG_LVL_ALT_LF_Y_V + i;
+    if at.segmentation.feature_active(at.segment, feature) {
+        let data = at.segmentation.feature_data[at.segment][feature];
+        lvl_seg = (lvl_seg + data).clamp(0, MAX_LOOP_FILTER);
+    }
     if lf.delta_enabled {
         let n_shift = lvl_seg >> 5;
         let delta = i32::from(lf.ref_deltas[INTRA_FRAME]) << n_shift;
@@ -52,11 +65,36 @@ pub(super) fn deblock(f: &mut FrameDecoder, lf: &LoopFilterParams, (frame_w, fra
         }
         let (sx, sy) = if plane == 0 { (0, 0) } else { f.ss };
         for pass in 0..2 {
-            let lvl = level(lf, plane, pass);
-            if lvl > 0 {
-                filter_pass(f, (plane, pass), (sx, sy), frame, lvl, lf.sharpness);
-            }
+            filter_pass(f, lf, (plane, pass), (sx, sy), frame);
         }
+    }
+}
+
+/// The level of the edge at the plane's 4×4 unit `(y4, x4)` (§7.14.2): §7.14.4 at the unit's MI
+/// cell `(row | subY, col | subX)`, or, where that is 0, at the cell across the edge.
+fn edge_level(
+    f: &FrameDecoder,
+    lf: &LoopFilterParams,
+    (plane, pass): (usize, usize),
+    (sx, sy): (u32, u32),
+    (y4, x4): (usize, usize),
+) -> i32 {
+    let at = |row: usize, col: usize| {
+        let (segment, delta_lf) = f.lf_inputs(row, col);
+        let inputs = LevelInputs {
+            segmentation: &f.segmentation,
+            delta_lf_multi: f.delta_lf_multi,
+            segment,
+            delta_lf,
+        };
+        level(lf, inputs, plane, pass)
+    };
+    let (row, col) = ((y4 << sy) | sy as usize, (x4 << sx) | sx as usize);
+    match at(row, col) {
+        // `prevRow = row - (dy << subY)`, `prevCol = col - (dx << subX)`.
+        0 if pass == 0 => at(row, col - (1 << sx)),
+        0 => at(row - (1 << sy), col),
+        lvl => lvl,
     }
 }
 
@@ -65,13 +103,14 @@ pub(super) fn deblock(f: &mut FrameDecoder, lf: &LoopFilterParams, (frame_w, fra
 /// edge, `prevRow >> subY` / `prevCol >> subX`, is then the adjacent unit.
 fn filter_pass(
     f: &mut FrameDecoder,
+    lf: &LoopFilterParams,
     (plane, pass): (usize, usize),
     (sx, sy): (u32, u32),
     (frame_w, frame_h): (usize, usize),
-    lvl: i32,
-    sharpness: u8,
 ) {
-    let strength = Strength::new(lvl, sharpness, f.bit_depth);
+    let strengths: Vec<Strength> = (0..=MAX_LOOP_FILTER)
+        .map(|lvl| Strength::new(lvl, lf.sharpness, f.bit_depth))
+        .collect();
     let cap = if plane == 0 { 16 } else { 8 };
     let stride = f.strides[plane];
     // `onScreen`: the unit's luma origin `((x4 << subX) * 4, (y4 << subY) * 4)` lies inside the
@@ -94,6 +133,11 @@ fn filter_pass(
             if edge % size != 0 {
                 continue;
             }
+            let lvl = edge_level(f, lf, (plane, pass), (sx, sy), (y4, x4));
+            if lvl == 0 {
+                continue;
+            }
+            let strength = strengths[lvl as usize];
             let filter_size = size.min(prev).min(cap);
             let (step, along) = if pass == 0 { (1, stride) } else { (stride, 1) };
             let base = y4 * 4 * stride + x4 * 4;
@@ -177,29 +221,117 @@ mod tests {
         }
     }
 
+    const NO_SEGMENTS: SegmentationParams = SegmentationParams::disabled();
+
+    /// §7.14.5 at an MI cell of segment 0 with no `DeltaLFs`, under no segmentation.
+    fn plain_level(lf: &LoopFilterParams, plane: usize, pass: usize) -> i32 {
+        let at = LevelInputs {
+            segmentation: &NO_SEGMENTS,
+            delta_lf_multi: false,
+            segment: 0,
+            delta_lf: [0; 4],
+        };
+        level(lf, at, plane, pass)
+    }
+
+    #[test]
+    fn the_cell_delta_lf_moves_the_level_and_clips_before_the_segment_feature() {
+        let lf = params([10, 20, 30, 40], false, 1);
+        let cell = |multi: bool, delta_lf: [i8; 4], segmentation: &SegmentationParams| {
+            let at = LevelInputs {
+                segmentation,
+                delta_lf_multi: multi,
+                segment: 3,
+                delta_lf,
+            };
+            [(0, 0), (0, 1), (1, 0), (2, 1)].map(|(plane, pass)| level(&lf, at, plane, pass))
+        };
+        // Single delta: lane 0 applies to every plane and pass.
+        assert_eq!(cell(false, [5, 9, 9, 9], &NO_SEGMENTS), [15, 25, 35, 45]);
+        // `delta_lf_multi`: lane `pass` for luma, `plane + 1` for chroma.
+        assert_eq!(cell(true, [1, 2, 3, 4], &NO_SEGMENTS), [11, 22, 33, 44]);
+        // `baseFilterLevel` clips to `0..=MAX_LOOP_FILTER` before the segment feature adds.
+        let mut seg = SegmentationParams::disabled();
+        seg.enabled = true;
+        for i in 0..4 {
+            seg.feature_enabled[3][SEG_LVL_ALT_LF_Y_V + i] = true;
+            seg.feature_data[3][SEG_LVL_ALT_LF_Y_V + i] = -10 * i as i32;
+        }
+        assert_eq!(cell(false, [-63, 0, 0, 0], &seg), [0, 0, 0, 0]);
+        assert_eq!(cell(false, [63, 0, 0, 0], &seg), [63, 53, 43, 33]);
+        // The feature's own clip.
+        seg.feature_data[3][SEG_LVL_ALT_LF_Y_V] = 60;
+        assert_eq!(cell(false, [10, 0, 0, 0], &seg)[0], 63);
+        // An inactive segment, or a disabled segmentation, ignores the feature data.
+        seg.feature_enabled[3][SEG_LVL_ALT_LF_Y_V] = false;
+        assert_eq!(cell(false, [0; 4], &seg)[0], 10);
+    }
+
+    #[test]
+    fn a_zero_level_edge_takes_the_level_across_it() {
+        // §7.14.2: an edge whose own cell yields level 0 filters at the level of the cell on the
+        // other side. Segment 1's ALT_LF features zero the luma level; a cell of segment 1 right
+        // of (or below) a segment 0 cell still filters their shared edge, and a lone segment 1
+        // frame filters nothing.
+        let still = StillBuilder::default().temporal_unit();
+        let (seq, fh, _) = Av1Decoder::new().parse_frame(&still).unwrap();
+        let lf = params([20, 20, 0, 0], false, 1);
+        let run = |zeroed: &dyn Fn(usize, usize) -> bool, vertical: bool| {
+            let mut f = FrameDecoder::new(&seq, &fh);
+            f.segmentation.enabled = true;
+            f.segmentation.feature_enabled[1][SEG_LVL_ALT_LF_Y_V] = true;
+            f.segmentation.feature_enabled[1][SEG_LVL_ALT_LF_Y_V + 1] = true;
+            f.segmentation.feature_data[1][SEG_LVL_ALT_LF_Y_V] = -20;
+            f.segmentation.feature_data[1][SEG_LVL_ALT_LF_Y_V + 1] = -20;
+            for r in 0..16 {
+                for c in 0..16 {
+                    f.set_segment(r, c, u8::from(zeroed(r, c)));
+                }
+            }
+            let stride = f.strides[0];
+            for (i, s) in f.planes[0].iter_mut().enumerate() {
+                let band = if vertical { i % stride } else { i / stride } / 4;
+                *s = 100 + 2 * (band % 2) as u16;
+            }
+            let before = f.planes[0].clone();
+            deblock(&mut f, &lf, (64, 64));
+            // The samples either side of the first interior edge, column (row) 4.
+            let edge = |k: usize| if vertical { k } else { k * stride };
+            (
+                f.planes[0][edge(3)] != before[edge(3)],
+                f.planes[0] != before,
+            )
+        };
+        // Everything zeroed: nothing filters.
+        assert_eq!(run(&|_, _| true, true), (false, false));
+        // Only column 1 (row 1) zeroed: its left (upper) edge takes column 0's (row 0's) level.
+        assert!(run(&|_, c| c == 1, true).0);
+        assert!(run(&|r, _| r == 1, false).0);
+    }
+
     #[test]
     fn each_plane_and_pass_takes_its_own_level() {
         let lf = params([10, 20, 30, 40], false, 1);
-        assert_eq!(level(&lf, 0, 0), 10);
-        assert_eq!(level(&lf, 0, 1), 20);
+        assert_eq!(plain_level(&lf, 0, 0), 10);
+        assert_eq!(plain_level(&lf, 0, 1), 20);
         // Chroma takes `loop_filter_level[plane + 1]` for both passes.
-        assert_eq!(level(&lf, 1, 0), 30);
-        assert_eq!(level(&lf, 1, 1), 30);
-        assert_eq!(level(&lf, 2, 1), 40);
+        assert_eq!(plain_level(&lf, 1, 0), 30);
+        assert_eq!(plain_level(&lf, 1, 1), 30);
+        assert_eq!(plain_level(&lf, 2, 1), 40);
     }
 
     #[test]
     fn the_intra_ref_delta_scales_with_the_level_and_clips() {
         // Below 32 the shift is 0: the delta adds as signalled.
-        assert_eq!(level(&params([31, 0, 0, 0], true, 1), 0, 0), 32);
+        assert_eq!(plain_level(&params([31, 0, 0, 0], true, 1), 0, 0), 32);
         // From 32 the delta doubles (`nShift = lvlSeg >> 5`).
-        assert_eq!(level(&params([32, 0, 0, 0], true, 3), 0, 0), 38);
+        assert_eq!(plain_level(&params([32, 0, 0, 0], true, 3), 0, 0), 38);
         // A level of 0 still gains the delta: the plane's edges filter at level 1.
-        assert_eq!(level(&params([0, 0, 0, 0], true, 1), 0, 0), 1);
+        assert_eq!(plain_level(&params([0, 0, 0, 0], true, 1), 0, 0), 1);
         // Clipped to `0..=MAX_LOOP_FILTER` on both sides.
-        assert_eq!(level(&params([62, 0, 0, 0], true, 7), 0, 0), 63);
-        assert_eq!(level(&params([5, 0, 0, 0], true, -9), 0, 0), 0);
+        assert_eq!(plain_level(&params([62, 0, 0, 0], true, 7), 0, 0), 63);
+        assert_eq!(plain_level(&params([5, 0, 0, 0], true, -9), 0, 0), 0);
         // With the deltas off, `ref_deltas` is ignored.
-        assert_eq!(level(&params([5, 0, 0, 0], false, -9), 0, 0), 5);
+        assert_eq!(plain_level(&params([5, 0, 0, 0], false, -9), 0, 0), 5);
     }
 }

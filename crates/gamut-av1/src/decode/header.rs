@@ -35,7 +35,7 @@ pub use self::loop_filter::LoopFilterParams;
 pub use self::quantization::QuantizationParams;
 pub use self::restoration::{LrParams, RestorationType};
 pub use self::segmentation::SegmentationParams;
-use self::segmentation::{MAX_SEGMENTS, get_qindex_ignoring_delta};
+pub(crate) use self::segmentation::{MAX_SEGMENTS, SEG_LVL_ALT_LF_Y_V, SEG_LVL_SKIP, get_qindex};
 pub use self::tile_info::TileInfo;
 // The decode test fixtures size a synthetic tile grid with the parser's own `tile_log2`.
 #[cfg(test)]
@@ -268,7 +268,7 @@ impl FrameHeader {
         let mut lossless_array = [false; MAX_SEGMENTS];
         let mut coded_lossless = true;
         for (segment, lossless) in lossless_array.iter_mut().enumerate() {
-            let qindex = get_qindex_ignoring_delta(&segmentation, &quant, segment);
+            let qindex = get_qindex(&segmentation, i32::from(quant.base_q_idx), segment, None);
             *lossless = qindex == 0
                 && quant.delta_q_y_dc == 0
                 && quant.delta_q_u_ac == 0

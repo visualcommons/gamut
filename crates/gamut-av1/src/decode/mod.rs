@@ -256,13 +256,16 @@ impl Av1Decoder {
     ///   `TX_MODE_SELECT` and every intra transform size;
     /// - every intra transform type: `TX_SET_DCTONLY`, `TX_SET_INTRA_2` and, with
     ///   `reduced_tx_set = 0`, `TX_SET_INTRA_1` and its one-dimensional `V_DCT` / `H_DCT`;
-    /// - per-superblock `delta_q`, and `disable_cdf_update` either way;
+    /// - per-superblock `delta_q` and `delta_lf` (single or multi), and `disable_cdf_update`
+    ///   either way;
+    /// - segmentation: the spatially predicted `segment_id`, before or after `skip`, with the
+    ///   per-segment quantizer, loop-filter level and skip features;
+    /// - lossless coding — whole-frame or per segment — through the 4×4 Walsh–Hadamard transform;
     /// - the deblocking filter (§7.14) at any level and sharpness, with or without the
     ///   reference deltas, and CDEF (§7.15) with any damping and up to eight strength sets.
     ///
     /// Refused with [`ErrorKind::Unsupported`](gamut_core::ErrorKind::Unsupported), naming the
-    /// tool: loop restoration, superres, segmentation,
-    /// `delta_lf`, quantizer matrices, lossless, 128×128 superblocks, plus everything
+    /// tool: loop restoration, superres, quantizer matrices, 128×128 superblocks, plus everything
     /// [`Av1Decoder::inspect`] refuses.
     ///
     /// # Errors
@@ -458,12 +461,6 @@ fn reject_unreconstructed_tools(seq: &SequenceHeader, frame: &FrameHeader) -> Re
         Some("AV1 decode: 128x128 superblocks are not implemented")
     } else if frame.use_superres {
         Some("AV1 decode: superres is not implemented")
-    } else if frame.coded_lossless {
-        Some("AV1 decode: lossless frames are not implemented")
-    } else if frame.segmentation.enabled {
-        Some("AV1 decode: segmentation is not implemented")
-    } else if frame.delta_lf_present {
-        Some("AV1 decode: delta_lf is not implemented")
     } else if frame.quant.using_qmatrix {
         Some("AV1 decode: quantizer matrices are not implemented")
     } else if frame.lr.uses_lr {
@@ -481,6 +478,28 @@ pub(crate) mod testutil {
 
     use crate::decode::header::tile_log2;
     use crate::headers::{Av1Color, Av1StillConfig};
+
+    /// Asserts [`super::Av1Decoder::decode`] reconstructs `obus` to `recon`, the encoder's
+    /// reconstruction — for the encoder's oracle tests, which hold `recon` to libaom and dav1d
+    /// first, so the three agree sample for sample. Returns `false`, decoding nothing, for a
+    /// frame that signals loop restoration, which the decoder refuses (#1324).
+    pub(crate) fn decodes_to(obus: &[u8], recon: &[Vec<u16>; 3], case: &str) -> bool {
+        let decoder = super::Av1Decoder::new();
+        if decoder
+            .inspect(obus)
+            .is_ok_and(|info| info.frame.lr.uses_lr)
+        {
+            return false;
+        }
+        let ours = decoder
+            .decode(obus)
+            .unwrap_or_else(|e| panic!("gamut decode, {case}: {e}"));
+        for (p, (mine, theirs)) in ours.planes().iter().zip(recon).enumerate() {
+            let mine: Vec<u16> = mine.iter().map(|&s| u16::from(s)).collect();
+            assert!(mine == *theirs, "gamut plane {p} differs, {case}");
+        }
+        true
+    }
 
     /// The `color_config()` (§5.5.2) a [`StillBuilder`] codes. Every form is 8-bit; they differ in
     /// the chroma subsampling and the plane count, which several later syntax conditions read.
@@ -1662,11 +1681,14 @@ mod tests {
         };
         assert!(seq_with(|s| s.use_128x128_superblock = true).contains("128x128"));
         assert!(frame_with(|f| f.use_superres = true).contains("superres"));
-        assert!(frame_with(|f| f.coded_lossless = true).contains("lossless"));
-        assert!(frame_with(|f| f.segmentation.enabled = true).contains("segmentation"));
-        assert!(frame_with(|f| f.delta_lf_present = true).contains("delta_lf"));
         assert!(frame_with(|f| f.quant.using_qmatrix = true).contains("quantizer matrices"));
         assert!(frame_with(|f| f.lr.uses_lr = true).contains("loop restoration"));
+        // Lossless, segmentation and `delta_lf` are reconstructed, so none is refused.
+        let mut tools = frame.clone();
+        tools.coded_lossless = true;
+        tools.segmentation.enabled = true;
+        tools.delta_lf_present = true;
+        assert!(reject_unreconstructed_tools(&seq, &tools).is_ok());
         // Deblocking and CDEF are reconstructed, so neither is refused.
         let mut filtered = frame.clone();
         filtered.loop_filter.level = [10, 20, 30, 40];

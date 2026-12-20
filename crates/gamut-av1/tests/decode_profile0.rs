@@ -14,7 +14,11 @@
 //! with `reduced_tx_set = 0`), and palette (on screen content, at 4:4:4, past the frame edges,
 //! and beside filter intra and `TX_SET_INTRA_1`). The last set turns
 //! deblocking and CDEF back on (#1294) — at 4:2:0 and 4:4:4, with several CDEF strength sets, and
-//! at two loop-filter sharpness levels — with loop restoration and superres still off.
+//! at two loop-filter sharpness levels — with loop restoration and superres still off. Then
+//! lossless stills (4:2:0 and 4:4:4) and per-superblock `delta_lf` (#1296). libaom's one-pass
+//! all-intra encoder never enables segmentation (its variance AQ runs only in the recode loop, which
+//! one pass disallows), so the segmented streams the decoder is held to are `gamut-av1`'s own
+//! syntax-exercise encodes, in `encoder::pipeline`'s tests.
 //!
 //! libaom's decoder is the definitive oracle for the planes (`references/av1/README.md`); dav1d
 //! must agree with it too, as an independent corroboration, the same pairing `tests/recon.rs`
@@ -83,7 +87,27 @@ struct Fixture {
     delta_q_present: bool,
     disable_cdf_update: bool,
     filters: Filters,
+    tools: Tools,
 }
+
+/// The segmentation, `delta_lf` and lossless signalling a fixture's frame header must carry, so a
+/// fixture built to exercise one cannot silently stop doing so.
+#[derive(Clone, Copy)]
+struct Tools {
+    /// `segmentation_enabled`.
+    segmentation: bool,
+    /// `delta_lf_present`.
+    delta_lf: bool,
+    /// How many of the eight `LosslessArray` entries are set: 8 is `CodedLossless`.
+    lossless_segments: usize,
+}
+
+/// None of [`Tools`]: what the common controls code.
+const NO_TOOLS: Tools = Tools {
+    segmentation: false,
+    delta_lf: false,
+    lossless_segments: 0,
+};
 
 /// The in-loop filter signalling a fixture's frame header must carry, so a fixture built to
 /// exercise a filter cannot silently stop doing so.
@@ -140,6 +164,7 @@ const fn natural(
         delta_q_present: false,
         disable_cdf_update: false,
         filters: NO_FILTERS,
+        tools: NO_TOOLS,
     }
 }
 
@@ -403,6 +428,60 @@ const FIXTURES: &[Fixture] = &[
         },
         ..natural("q44-48x40-sharp3", (48, 40), 44, 18, (&[0, 12], &[0, 10]))
     },
+    // Lossless (`base_q_idx = 0`, every delta 0, so `CodedLossless`): every block is TX_4X4 under
+    // the Walsh–Hadamard transform, and a chroma block allows CfL only where its residual is 4×4.
+    Fixture {
+        extra: &[(ctrl::AV1E_SET_LOSSLESS, 1)],
+        tools: Tools {
+            lossless_segments: 8,
+            ..NO_TOOLS
+        },
+        ..natural("q0-48x40-lossless", (48, 40), 0, 26, (&[0, 12], &[0, 10]))
+    },
+    // The same at 4:4:4, where every chroma residual of a 4×4 block is 4×4 too.
+    Fixture {
+        layout: Layout::Yuv444,
+        extra: &[(ctrl::AV1E_SET_LOSSLESS, 1)],
+        tools: Tools {
+            lossless_segments: 8,
+            ..NO_TOOLS
+        },
+        ..natural(
+            "q0-40x24-444-lossless",
+            (40, 24),
+            0,
+            27,
+            (&[0, 10], &[0, 6]),
+        )
+    },
+    // Per-superblock `delta_lf` beside `delta_q` (libaom's `deltalf_mode`), feeding the
+    // deblocking level of every edge.
+    Fixture {
+        content: Content::SmoothLeft,
+        extra: &[
+            (ctrl::AV1E_SET_DELTAQ_MODE, 6),
+            (ctrl::AV1E_SET_DELTALF_MODE, 1),
+            (ctrl::AV1E_SET_LOOPFILTER_CONTROL, 1),
+            (ctrl::AV1E_SET_ENABLE_CDEF, 1),
+        ],
+        delta_q_present: true,
+        filters: Filters {
+            deblock: true,
+            sharpness: 0,
+            cdef_bits: Some(0),
+        },
+        tools: Tools {
+            delta_lf: true,
+            ..NO_TOOLS
+        },
+        ..natural(
+            "q30-128x64-delta-lf",
+            (128, 64),
+            30,
+            29,
+            (&[0, 32], &[0, 16]),
+        )
+    },
 ];
 
 /// Where a fixture's temporal unit is stored.
@@ -635,6 +714,21 @@ fn read_fixture(f: &Fixture) -> Vec<u8> {
     assert_eq!(tiles.mi_row_starts, f.mi_row_starts, "{} tile rows", f.name);
     assert_eq!(frame.delta_q_present, f.delta_q_present, "{}", f.name);
     assert_eq!(frame.disable_cdf_update, f.disable_cdf_update, "{}", f.name);
+    let tools = Tools {
+        segmentation: frame.segmentation.enabled,
+        delta_lf: frame.delta_lf_present,
+        lossless_segments: frame.lossless_array.iter().filter(|&&l| l).count(),
+    };
+    assert_eq!(
+        (tools.segmentation, tools.delta_lf, tools.lossless_segments),
+        (
+            f.tools.segmentation,
+            f.tools.delta_lf,
+            f.tools.lossless_segments
+        ),
+        "{} segmentation, delta_lf, lossless segments",
+        f.name
+    );
     let lf = &frame.loop_filter;
     let deblock = lf.level[0] != 0 || lf.level[1] != 0;
     assert_eq!(deblock, f.filters.deblock, "{} deblocking", f.name);

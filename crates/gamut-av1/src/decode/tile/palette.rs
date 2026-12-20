@@ -311,7 +311,7 @@ mod tests {
 
     #[test]
     fn palette_storage_is_one_row_of_columns_and_one_superblock_of_rows() {
-        // The frame-sized MI grid carries no palette: a cell stays at its five mode bytes, so
+        // The frame-sized MI grid carries no palette: a cell stays at its six mode bytes, so
         // palette state no longer scales with the frame area.
         assert!(
             size_of::<MiCell>() <= 8,
