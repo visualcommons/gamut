@@ -11,8 +11,7 @@
 //! style, any prefix), and rejects the forms the spec prohibits (`rdf:parseType="Literal"` etc.,
 //! `rdf:_n` array items, a top-level typed node) with a typed [`XmpError`].
 
-use std::collections::hash_map::Entry;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 use self::tree::{Attr, Element, Node, build_tree};
 use crate::error::{Result, XmpError};
@@ -87,10 +86,11 @@ impl XmpPacket {
 /// Walks the parsed tree into an [`XmpMeta`].
 fn interpret(root: &Element) -> Result<XmpMeta> {
     let rdf = find_rdf(root)?;
-    let mut graph = Graph::default();
+    // Every description's properties in document order, merged once: one index, one lookup each.
+    let mut properties = Vec::new();
     for desc in rdf.children.iter().filter_map(node_element) {
         if is(desc, RDF_NAMESPACE, "Description") {
-            parse_description(desc, &mut graph)?;
+            parse_description(desc, &mut properties)?;
         } else {
             // A top-level typed node is prohibited in XMP (Part 1 §7.9.2.5).
             return Err(XmpError::Prohibited(format!(
@@ -99,35 +99,9 @@ fn interpret(root: &Element) -> Result<XmpMeta> {
             )));
         }
     }
-    Ok(graph.meta)
-}
-
-/// The graph being read, indexed by (namespace, name) so a merge costs one hash lookup, where
-/// [`XmpMeta::set`] scans every property already read: 40 000 properties took 2.5 s (#1278).
-#[derive(Default)]
-struct Graph {
-    /// The graph so far.
-    meta: XmpMeta,
-    /// Each property's position in `meta.properties`.
-    index: HashMap<(String, String), usize>,
-}
-
-impl Graph {
-    /// [`XmpMeta::set`]'s merge: a repeated property replaces the first in its place.
-    fn set(&mut self, property: XmpProperty) {
-        let key = (property.namespace.clone(), property.name.clone());
-        match self.index.entry(key) {
-            Entry::Occupied(at) => {
-                if let Some(slot) = self.meta.properties.get_mut(*at.get()) {
-                    *slot = property;
-                }
-            }
-            Entry::Vacant(at) => {
-                at.insert(self.meta.properties.len());
-                self.meta.properties.push(property);
-            }
-        }
-    }
+    let mut meta = XmpMeta::new();
+    meta.merge(properties);
+    Ok(meta)
 }
 
 /// Finds the `rdf:RDF` element, looking inside an optional `x:xmpmeta` wrapper (Part 1 §7.3.3).
@@ -147,15 +121,14 @@ fn find_rdf(root: &Element) -> Result<&Element> {
     Err(XmpError::MissingRdf)
 }
 
-/// Reads one `rdf:Description`'s properties (both attribute and element forms) into `meta`.
-fn parse_description(desc: &Element, graph: &mut Graph) -> Result<()> {
+/// Appends one `rdf:Description`'s properties (both attribute and element forms) to `properties`,
+/// in document order.
+fn parse_description(desc: &Element, properties: &mut Vec<XmpProperty>) -> Result<()> {
     // Simple unqualified properties may be written as attributes on the Description (Part 1
     // §7.9.2.2); `rdf:about`/`rdf:ID` and `xml:lang` are not data and are skipped.
-    for prop in desc.attrs.iter().filter_map(data_attr_property) {
-        graph.set(prop);
-    }
+    properties.extend(desc.attrs.iter().filter_map(data_attr_property));
     for child in desc.children.iter().filter_map(node_element) {
-        graph.set(parse_property(child)?);
+        properties.push(parse_property(child)?);
     }
     Ok(())
 }
