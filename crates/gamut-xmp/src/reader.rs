@@ -41,8 +41,9 @@ impl XmpMeta {
     /// byte-order mark — only UTF-8 packets are supported), the bytes hold more than one
     /// `<?xpacket?>` packet ([`XmpError::MultiplePackets`]: a container hands over one packet, so a
     /// catenation is refused rather than read as its first), the XML is malformed or nests more
-    /// than 256 elements ([`XmpError::NestingTooDeep`]), there is no `rdf:RDF` element, or the
-    /// RDF/XML uses a construct XMP does not permit.
+    /// than 256 elements ([`XmpError::NestingTooDeep`]), its names copy over 32 times its length in
+    /// namespace names ([`XmpError::NamespaceCopiesTooLarge`]), there is no `rdf:RDF` element, or
+    /// the RDF/XML uses a construct XMP does not permit.
     pub fn parse(bytes: &[u8]) -> Result<XmpMeta> {
         XmpPacket::scan(bytes)?.to_meta()
     }
@@ -73,8 +74,9 @@ impl XmpPacket {
     /// # Errors
     ///
     /// Returns an [`XmpError`] if the body is malformed XML, nests more than 256 elements
-    /// ([`XmpError::NestingTooDeep`]), has no `rdf:RDF` element, or uses an RDF/XML construct XMP
-    /// does not permit.
+    /// ([`XmpError::NestingTooDeep`]), copies over 32 times its length in namespace names
+    /// ([`XmpError::NamespaceCopiesTooLarge`]), has no `rdf:RDF` element, or uses an RDF/XML
+    /// construct XMP does not permit.
     pub fn to_meta(&self) -> Result<XmpMeta> {
         interpret(&build_tree(&self.body)?)
     }
@@ -134,7 +136,7 @@ fn build_tree(xml: &str) -> Result<Element> {
     // because it is significant inside a simple value (Part 1 §7.5).
     reader.config_mut().expand_empty_elements = true;
 
-    let mut scopes = Scopes::new();
+    let mut scopes = Scopes::new(xml.len());
     let mut stack: Vec<Element> = Vec::new();
     let mut root: Option<Element> = None;
 
@@ -181,13 +183,11 @@ fn build_tree(xml: &str) -> Result<Element> {
     root.ok_or(XmpError::MissingRdf)
 }
 
-/// Builds an owned [`Element`] from a start tag, resolving its name and attributes.
-///
-/// Opens the element's namespace scope first: its own declarations apply to its name and attributes.
+/// Builds an owned [`Element`] from a start tag, resolving its name and attributes in the scope it
+/// opens, since a tag's own declarations apply to them.
 fn start_element(scopes: &mut Scopes, e: &BytesStart) -> Result<Element> {
     scopes.open();
-    // XML 1.0 §3.1 "Unique Att Spec", checked through a hash set: quick-xml 0.40's own check
-    // compares each name with every earlier one, quadratic in a tag's attributes (#1278).
+    // XML 1.0 §3.1 "Unique Att Spec" by hash set: quick-xml 0.40's scan is quadratic (#1278).
     let mut seen = HashSet::new();
     let mut data = Vec::new();
     for attr in e.attributes().with_checks(false) {

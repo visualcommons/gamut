@@ -84,6 +84,38 @@ fn names_under_many_declarations_resolve_in_linear_time() {
 }
 
 #[test]
+fn one_long_namespace_named_many_times_is_refused() {
+    // A 112 KB packet naming one 100 000-byte namespace 2 000 times copied 200 MB of namespace
+    // names into its element tree, and as much again into the graph (395 MB peak); the reader now
+    // refuses it at 32 times the body's length.
+    let uri = "u".repeat(100_000);
+    let uses = "<a:q/>".repeat(2_000);
+    let xml = format!(
+        "<rdf:RDF xmlns:rdf=\"{RDF}\" xmlns:a=\"{uri}\">\
+         <rdf:Description><a:s rdf:parseType=\"Resource\">{uses}</a:s></rdf:Description></rdf:RDF>"
+    );
+    assert_eq!(
+        XmpMeta::parse(xml.as_bytes()),
+        Err(XmpError::NamespaceCopiesTooLarge(32 * xml.len()))
+    );
+}
+
+#[test]
+fn a_long_namespace_named_on_every_attribute_of_a_compact_packet_parses() {
+    // A dense shape: a 100-byte namespace on each 10-byte ` a:p000=""` attribute, 10 bytes copied
+    // per byte of the attribute run, within the budget's 32.
+    let uri = "u".repeat(100);
+    let attrs: String = (0..1_000).map(|i| format!(" a:p{i:03}=\"\"")).collect();
+    let xml = format!(
+        "<rdf:RDF xmlns:rdf=\"{RDF}\" xmlns:a=\"{uri}\"><rdf:Description{attrs}/></rdf:RDF>"
+    );
+    assert_eq!(
+        XmpMeta::parse(xml.as_bytes()).map(|m| m.properties.len()),
+        Ok(1_000)
+    );
+}
+
+#[test]
 fn a_repeated_attribute_is_refused() {
     // XML 1.0 §3.1 "Unique Att Spec", now checked by the reader rather than quick-xml.
     let xml = packet("", "<a:s a:f=\"1\" a:g=\"2\" a:f=\"3\"/>");
