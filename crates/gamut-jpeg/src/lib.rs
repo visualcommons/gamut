@@ -46,8 +46,8 @@
 //! approximation, restart intervals, and (for sequential frames) DNL-defined heights — presenting
 //! it as `Rgb8`, `Gray8`, or `Cmyk8` (with [`gamut_core::DecodeImage::decode_image_into`] reusing
 //! the destination's allocation when dimensions match), within the workspace's shared
-//! [`DecodeLimits`] ([`JpegDecoder::with_limits`]). [`JpegDecoder::info`] reads the frame header
-//! alone.
+//! [`DecodeLimits`] ([`JpegDecoder::with_limits`]), whose scan bound refuses a progressive frame
+//! of more than 500 scans by default. [`JpegDecoder::info`] reads the frame header alone.
 //!
 //! Embedded **APP-segment metadata** ships both ways: [`JpegDecoder::metadata`] reads APP1 EXIF,
 //! APP1 XMP, and multi-segment APP2 `ICC_PROFILE` payloads into the shared [`RawMetadata`]
