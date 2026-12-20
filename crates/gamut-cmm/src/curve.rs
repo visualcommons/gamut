@@ -496,6 +496,11 @@ fn samples_monotonic(samples: impl IntoIterator<Item = f64>) -> bool {
 /// `table` holds ≥ 2 forward samples in `[0, 1]` at uniform positions; entry `i` of the result
 /// is the `x ∈ [0, 1]` whose forward value is `i / (INVERSE_SAMPLES − 1)`. See
 /// [`IccCurve::inverse`] for the scan-direction, flat-run, and out-of-range conventions.
+///
+/// A `curveType` table's length is the profile's choice (up to `2³²` entries, bounded only by
+/// the element's bytes), so each target is bracketed by binary search ([`bracket`]): the
+/// reversal costs `O(len + INVERSE_SAMPLES · log len)`, not the `INVERSE_SAMPLES · len` of
+/// lcms2's linear scan.
 fn reverse_table(table: &[f64]) -> Vec<f64> {
     let last = table.len() - 1;
     let ascending = table[0] <= table[last];
@@ -503,16 +508,7 @@ fn reverse_table(table: &[f64]) -> Vec<f64> {
     let mut out = Vec::with_capacity(INVERSE_SAMPLES);
     for i in 0..INVERSE_SAMPLES {
         let y = i as f64 / (INVERSE_SAMPLES - 1) as f64;
-        // Bracket `y`: ascending tables scan from the high end downward, descending tables from
-        // the low end upward (lcms2 `GetInterval`), fixing which preimage a repeated value gets.
-        let interval = if ascending {
-            (0..last)
-                .rev()
-                .find(|&j| table[j] <= y && y <= table[j + 1])
-        } else {
-            (0..last).find(|&j| table[j + 1] <= y && y <= table[j])
-        };
-        let x = match interval {
+        let x = match bracket(table, ascending, y) {
             Some(j) => {
                 let (x1, x2) = (table[j], table[j + 1]);
                 if x1 == x2 {
@@ -540,6 +536,29 @@ fn reverse_table(table: &[f64]) -> Vec<f64> {
         out.push(x.clamp(0.0, 1.0));
     }
     out
+}
+
+/// The segment `j` of a monotonic `table` (≥ 2 entries) whose ends `table[j]`, `table[j + 1]`
+/// bracket `y`, chosen as lcms2's `GetInterval` scan chooses it: ascending tables scan from the
+/// high end downward and descending tables from the low end upward, which fixes the preimage a
+/// repeated value gets. `None` when no segment brackets `y` (it lies outside the table's range).
+///
+/// Found by binary search in `O(log len)` comparisons rather than by the scan, with the same
+/// answer for a non-decreasing (`ascending`) or non-increasing table — which
+/// [`IccCurve::inverse`] guarantees before it reverses one. On an ascending table the `j` with
+/// `table[j] ≤ y` are a prefix of `0..len − 1`, so the downward scan stops at that prefix's last
+/// element if `y ≤ table[j + 1]` there, and if not, no lower segment reaches `y` either. On a
+/// descending table the `j` with `table[j + 1] ≤ y` are a suffix, and the upward scan stops at its
+/// first element under the mirror argument. Generic only so a test can count the comparisons.
+fn bracket<T: PartialOrd + Copy>(table: &[T], ascending: bool, y: T) -> Option<usize> {
+    let last = table.len() - 1;
+    if ascending {
+        let j = table[..last].partition_point(|&v| v <= y).checked_sub(1)?;
+        (y <= table[j + 1]).then_some(j)
+    } else {
+        let j = table[1..].partition_point(|&v| v > y);
+        (j < last && y <= table[j]).then_some(j)
+    }
 }
 
 #[cfg(test)]
@@ -649,6 +668,101 @@ mod tests {
         let inv = reverse_table(&[0.75, 0.25]);
         assert_eq!(inv[0], 1.0);
         assert_eq!(inv[INVERSE_SAMPLES - 1], 0.0);
+    }
+
+    /// lcms2's `GetInterval` scan, as `reverse_table` ran it before #1281: the reference
+    /// [`bracket`]'s binary search must agree with.
+    fn scan(table: &[f64], ascending: bool, y: f64) -> Option<usize> {
+        let last = table.len() - 1;
+        if ascending {
+            (0..last)
+                .rev()
+                .find(|&j| table[j] <= y && y <= table[j + 1])
+        } else {
+            (0..last).find(|&j| table[j + 1] <= y && y <= table[j])
+        }
+    }
+
+    #[test]
+    fn bracket_picks_the_segment_the_lcms2_scan_picks() {
+        // Every non-decreasing table of 2–5 entries over five levels (flat runs, ties at both
+        // ends, a constant table), read both ways round, against targets on, between and
+        // outside the levels.
+        let levels = [0.0, 0.25, 0.5, 0.75, 1.0];
+        let targets: Vec<f64> = (-1..=9).map(|k| f64::from(k) / 8.0).collect();
+        let mut tables: Vec<Vec<f64>> = vec![vec![]];
+        let mut checked = 0;
+        for _ in 0..5 {
+            tables = tables
+                .iter()
+                .flat_map(|t| {
+                    levels
+                        .iter()
+                        .filter(|&&v| t.last().is_none_or(|&l| l <= v))
+                        .map(|&v| [t.as_slice(), &[v]].concat())
+                })
+                .collect();
+            for rising in tables.iter().filter(|t| t.len() >= 2) {
+                let falling: Vec<f64> = rising.iter().rev().copied().collect();
+                for (table, ascending) in [(rising, true), (&falling, false)] {
+                    for &y in &targets {
+                        assert_eq!(
+                            bracket(table, ascending, y),
+                            scan(table, ascending, y),
+                            "table {table:?}, y {y}"
+                        );
+                        checked += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!(checked, 2 * 11 * (15 + 35 + 70 + 126));
+    }
+
+    /// An `f64` that counts its comparisons, so a test can hold [`bracket`] to its cost.
+    #[derive(Clone, Copy)]
+    struct Counted(f64);
+
+    thread_local! {
+        static COMPARISONS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+    }
+
+    impl PartialEq for Counted {
+        fn eq(&self, other: &Self) -> bool {
+            COMPARISONS.with(|c| c.set(c.get() + 1));
+            self.0 == other.0
+        }
+    }
+
+    impl PartialOrd for Counted {
+        fn partial_cmp(&self, other: &Self) -> Option<core::cmp::Ordering> {
+            COMPARISONS.with(|c| c.set(c.get() + 1));
+            self.0.partial_cmp(&other.0)
+        }
+    }
+
+    #[test]
+    fn bracket_costs_logarithmic_comparisons_in_the_table_length() {
+        // A 2^20-entry ramp, the length a 2 MiB `curveType` declares: each of the inverse's
+        // 4096 targets costs at most ⌈log2 2^20⌉ + 1 = 21 comparisons for the search and 1 for
+        // the bracket check, where the scan cost up to 2^20 each (4.3e9 for the reversal).
+        let len = 1 << 20;
+        let rising: Vec<Counted> = (0..len)
+            .map(|i| Counted(f64::from(i) / f64::from(len - 1)))
+            .collect();
+        let falling: Vec<Counted> = rising.iter().rev().copied().collect();
+        for (table, ascending) in [(&rising, true), (&falling, false)] {
+            COMPARISONS.with(|c| c.set(0));
+            for i in 0..INVERSE_SAMPLES {
+                let y = Counted(i as f64 / (INVERSE_SAMPLES - 1) as f64);
+                assert!(bracket(table, ascending, y).is_some());
+            }
+            let comparisons = COMPARISONS.with(core::cell::Cell::get);
+            assert!(
+                comparisons <= INVERSE_SAMPLES * 22,
+                "{comparisons} comparisons (ascending: {ascending})"
+            );
+        }
     }
 
     #[test]
