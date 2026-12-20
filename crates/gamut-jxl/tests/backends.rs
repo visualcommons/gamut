@@ -19,7 +19,8 @@ use gamut_codec_abi::{
     StreamConfig,
 };
 use gamut_core::{
-    DecodeImage, Dimensions, EncodeImage, ErrorKind, Gray8, ImageBuf, ImageRef, Rgb8, Rgba8,
+    DecodeImage, DecodeLimits, Dimensions, EncodeImage, ErrorKind, Gray8, ImageBuf, ImageRef, Rgb8,
+    Rgba8,
 };
 use gamut_jxl::{
     AbiJxlDecoder, AbiJxlEncoder, BitDepth, Container, Distance, Effort, JXL_CODEC_ID,
@@ -429,6 +430,52 @@ fn a_codec_abi_decode_backend_round_trips_a_zeroed_raster() {
     let decoded: ImageBuf<Gray8> = decoder.decode_image(&stream).expect("decode");
     assert_eq!(decoded.dimensions(), Dimensions::new(16, 16).unwrap());
     assert_eq!(decoded.as_samples(), vec![0u8; 16 * 16].as_slice());
+}
+
+/// A `gamut-codec-abi` decoder that accepts every JPEG XL stream, leaves the host-zeroed raster
+/// untouched, and counts how often each entry point ran.
+struct CountingAbiDecodeFixture {
+    supports_calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    decode_calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl AbiDecoderTrait for CountingAbiDecodeFixture {
+    fn supports(&mut self, cfg: &StreamConfig) -> bool {
+        self.supports_calls
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        cfg.codec_id == JXL_CODEC_ID
+    }
+
+    fn decode(&mut self, _cfg: &StreamConfig, _stream: &[u8], _out: &mut ImageDesc) -> Status {
+        self.decode_calls
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Status::OK
+    }
+}
+
+#[test]
+fn dispatch_backends_refuses_a_declared_raster_over_the_byte_budget_before_any_backend_runs() {
+    // The fixture declares 16×16 Rgb8, 768 bytes; one byte short of that must be refused from the
+    // header alone, so no backend is asked to size or fill a buffer from an unchecked header
+    // (issue #1291). The post-decode check alone would refuse too, but only after the decode call.
+    let stream = encode_fixture(&JxlEncoder::lossless());
+    let supports_calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let decode_calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let decoder = JxlDecoder::new()
+        .with_limits(DecodeLimits::new().with_max_image_bytes(16 * 16 * 3 - 1))
+        .with_backend(AbiJxlDecoder::new(CountingAbiDecodeFixture {
+            supports_calls: std::sync::Arc::clone(&supports_calls),
+            decode_calls: std::sync::Arc::clone(&decode_calls),
+        }));
+    let result: gamut_core::Result<ImageBuf<Rgb8>> = decoder.decode_image(&stream);
+    let error = result.unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::Unsupported);
+    assert_eq!(
+        error.static_message(),
+        Some("JXL: image exceeds the size limit")
+    );
+    assert_eq!(supports_calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+    assert_eq!(decode_calls.load(std::sync::atomic::Ordering::SeqCst), 0);
 }
 
 #[test]
