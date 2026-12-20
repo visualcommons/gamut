@@ -168,13 +168,14 @@ pub use decoder::{HeifDecoder, Hevc};
 // The foreign types this crate's signatures name, so a caller needs no direct dependency to spell
 // them.
 pub use gamut_color::{ChromaSubsampling, ChromaUpsampling};
-pub use gamut_core::{Dimensions, Orientation, RawMetadata};
+// `DecodeLimits` is the workspace's one decode-limits shape, shared with every other decoder.
+pub use gamut_core::{DecodeLimits, Dimensions, Orientation, RawMetadata};
 // The shared HEIF layer: the item model `HeifContainer::image` returns and the types its accessors
 // return, the decode-surface types, and the C2PA locator and summary.
 pub use gamut_heif::{
     C2PA_NOT_VALIDATED, C2paBoxPosition, C2paManifestStore, C2paMerkleBox, C2paPresence,
-    C2paStoreSummary, C2paSummary, C2paUnreadBox, CleanAperture, ContentLightLevel, DecodeLimits,
-    DecodeOptions, DecodedFrame, HeifImage, HeifItem, ItemKind, MasteringDisplay, PixelAspectRatio,
+    C2paStoreSummary, C2paSummary, C2paUnreadBox, CleanAperture, ContentLightLevel, DecodeOptions,
+    DecodedFrame, HeifImage, HeifItem, ItemKind, MasteringDisplay, PixelAspectRatio,
     TransformativeProperty,
 };
 // The C2PA `ContentProvenanceBox` framing and the segment walk are `gamut-isobmff`'s.

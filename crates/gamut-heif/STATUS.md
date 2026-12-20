@@ -12,7 +12,7 @@ bind onto it — `gamut-avif` with `Av1` (#1085), `gamut-heic` with `Hevc` (#108
 | `irot`/`imir` composed into an EXIF `Orientation` | ISO/IEC 23008-12:2022 §6.5 (`imir` §6.5.12) | ✅ |
 | Derivation walk (`iden`, `grid`), cycle/depth guard | ISO/IEC 23008-12 §6.6.2 | ✅ |
 | `iovl` compositing (RGBA surfaces only) | ISO/IEC 23008-12 §6.6.2.4 | ✅ |
-| `DecodeLimits` size and work caps, fallible allocation | — | ✅ |
+| `gamut_core::DecodeLimits` size bounds (per side and pixel count; the byte budget and scan bound are not consulted), `DecodeOptions` work caps, fallible allocation | — | ✅ (#1292 adopted the core type) |
 | YCbCr → RGBA8 / RGBA16, matrices 0/1/2/5/6/9, monochrome | ITU-T H.273 §8.3 | ✅ |
 | `ChromaUpsampling::Interpolated` (libavif bilinear) / `Nearest` | — | ✅ |
 | `clap` crop, `irot`, `imir` on RGBA | ISO/IEC 14496-12 §12.1.4; ISO/IEC 23008-12 §6.5 | ✅ |

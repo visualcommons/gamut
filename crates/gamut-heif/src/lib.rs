@@ -9,8 +9,8 @@
 //!   metadata, derivation sources — as computed lenses; [`HeifItem`] reads one item's properties,
 //!   including its [`orientation`](HeifItem::orientation) as a [`gamut_core::Orientation`].
 //! - **The derivation walk.** [`HeifImage::decode_item_planar`] resolves `iden` and `grid`
-//!   derivations down to coded items, under a cycle and depth guard and the [`DecodeLimits`]
-//!   size and work caps.
+//!   derivations down to coded items, under a cycle and depth guard, the workspace's
+//!   [`DecodeLimits`] size bounds and the [`DecodeOptions`] work caps.
 //! - **Presentation.** [`HeifImage::decode_item_rgba8`] and
 //!   [`HeifImage::decode_item_rgba16`] add `iovl` compositing, YCbCr → RGB conversion with the
 //!   chosen [`ChromaUpsampling`](gamut_color::ChromaUpsampling), alpha, and the `clap`/`irot`/
@@ -109,6 +109,8 @@ pub use c2pa::{
 };
 pub use codestream::{AlphaChroma, BACKEND_POISONED, Codestream, NO_BACKEND};
 pub use frame::DecodedFrame;
+// The image-size bounds are the workspace's one shape, shared with every other decoder.
+pub use gamut_core::DecodeLimits;
 // The C2PA `ContentProvenanceBox` framing is `gamut-isobmff`'s.
 pub use gamut_isobmff::{C2PA_UUID, C2paBoxPurpose, C2paUnreadReason};
 pub use image::{
@@ -116,8 +118,8 @@ pub use image::{
     PixelAspectRatio, TransformativeProperty,
 };
 pub use limits::{
-    DECODED_ITEM_LIMIT, DERIVED_ITEM_LIMIT, DIMENSION_LIMIT, DecodeLimits, DecodeOptions,
-    PIXEL_LIMIT,
+    DECODED_ITEM_LIMIT, DERIVED_ITEM_LIMIT, DIMENSION_LIMIT, DecodeOptions, PIXEL_LIMIT,
+    check_dimensions,
 };
 
 // Executable laws and the stub codec binding they decode through, for the property tests and

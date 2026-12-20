@@ -41,10 +41,10 @@
 //!   `gamut-heif`'s surfaces.
 //!
 //! The whole pipeline is validated differentially against **libavif + dav1d**
-//! (`tests/conformance.rs`). Every surface decodes under [`DecodeLimits`] — libavif's default
-//! dimension and pixel caps, checked before the buffer they size is allocated, and per-call caps
-//! on AV1 decodes and derived-item evaluations — so a hostile file is refused with a typed error
-//! rather than exhausting memory or time.
+//! (`tests/conformance.rs`). Every surface decodes under the workspace's [`DecodeLimits`] —
+//! libavif's default dimension and pixel caps, checked before the buffer they size is allocated —
+//! and the [`DecodeOptions`] per-call caps on AV1 decodes and derived-item evaluations, so a
+//! hostile file is refused with a typed error rather than exhausting memory or time.
 //!
 //! # Examples
 //!
@@ -239,13 +239,13 @@ pub use gamut_color::{
     BitDepth, ChromaSubsampling, ChromaUpsampling, ColorPrimaries, ColorRange, MatrixCoefficients,
     Planar8, Planar16, TransferCharacteristics,
 };
-pub use gamut_core::{Dimensions, Orientation, RawMetadata};
+// The workspace's one decode-limits shape, shared with every other decoder.
+pub use gamut_core::{DecodeLimits, Dimensions, Orientation, RawMetadata};
 // The shared HEIF layer: the item model `AvifContainer::image` returns, the decode-surface types,
 // and the C2PA summary `AvifContainer::c2pa_summary` returns.
 pub use gamut_heif::{
     C2PA_NOT_VALIDATED, C2paBoxPosition, C2paMerkleBox, C2paPresence, C2paStoreSummary,
-    C2paSummary, C2paUnreadBox, DecodeLimits, DecodeOptions, DecodedFrame, HeifImage, HeifItem,
-    ItemKind,
+    C2paSummary, C2paUnreadBox, DecodeOptions, DecodedFrame, HeifImage, HeifItem, ItemKind,
 };
 // The C2PA `ContentProvenanceBox` framing, the HDR property values and the segment walk are
 // `gamut-isobmff`'s.

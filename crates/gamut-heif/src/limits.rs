@@ -1,35 +1,73 @@
-//! [`DecodeLimits`] and [`DecodeOptions`]: the budget a decode runs under and how it presents.
+//! The budget a decode runs under — the workspace's [`DecodeLimits`] plus the container work caps
+//! of [`DecodeOptions`] — and how it presents.
 
 use gamut_color::ChromaUpsampling;
-use gamut_core::{Error, Result};
+use gamut_core::{DecodeLimits, Error, Result};
 
-/// The message of the error [`DecodeLimits`] raises for a dimension past
-/// [`DecodeLimits::max_dimension`].
-pub const DIMENSION_LIMIT: &str = "HEIF: image dimension exceeds DecodeLimits::max_dimension";
+/// The message of the error [`check_dimensions`] raises for a width past
+/// [`DecodeLimits::max_width`] or a height past [`DecodeLimits::max_height`].
+pub const DIMENSION_LIMIT: &str =
+    "HEIF: image width or height exceeds DecodeLimits::max_width/max_height";
 
-/// The message of the error [`DecodeLimits`] raises for a sample count past
+/// The message of the error [`check_dimensions`] raises for a pixel count past
 /// [`DecodeLimits::max_pixels`].
 pub const PIXEL_LIMIT: &str = "HEIF: image pixel count exceeds DecodeLimits::max_pixels";
 
-/// The message of the error [`DecodeLimits`] raises for a coded-item decode past
-/// [`DecodeLimits::max_decoded_items`].
+/// The message of the error the decode surfaces raise for a coded-item decode past
+/// [`DecodeOptions::max_decoded_items`].
 pub const DECODED_ITEM_LIMIT: &str =
-    "HEIF: coded-item decodes exceed DecodeLimits::max_decoded_items";
+    "HEIF: coded-item decodes exceed DecodeOptions::max_decoded_items";
 
-/// The message of the error [`DecodeLimits`] raises for a derived-item evaluation past
-/// [`DecodeLimits::max_derived_items`].
+/// The message of the error the decode surfaces raise for a derived-item evaluation past
+/// [`DecodeOptions::max_derived_items`].
 pub const DERIVED_ITEM_LIMIT: &str =
-    "HEIF: derived-item evaluations exceed DecodeLimits::max_derived_items";
+    "HEIF: derived-item evaluations exceed DecodeOptions::max_derived_items";
 
-/// Resource ceilings for the decode pipeline, checked **before** every canvas or plane the
-/// pipeline sizes from the file.
+/// Refuses a `width × height` image past `limits`' dimensional bounds, under `origin` — the check
+/// the pipeline makes before every buffer it sizes from the file, for a codestream backend that
+/// sizes its own buffers from the codestream to make before it allocates them.
 ///
-/// Every buffer the decode surfaces allocate is sized by numbers in the file: a `grid` or `iovl`
-/// declares its output canvas, an `ispe` declares a coded item's size, and a codec backend returns
-/// a frame whose size the codestream chose. A hostile file can therefore ask for a 65535 × 65535
-/// overlay — 16 GiB of 8-bit RGBA — with a few dozen bytes. These caps are checked against the
-/// declared size before the buffer exists, so such a file is refused with a typed error rather
-/// than serviced.
+/// The bounds are [`DecodeLimits::admits_dimensions`]'s: each side against its own bound, and the
+/// pixel count against [`DecodeLimits::max_pixels`]. The byte budget
+/// ([`DecodeLimits::max_image_bytes`]) and the scan bound ([`DecodeLimits::max_scans`]) are not
+/// consulted: HEIF has no scan structure, and the decode surfaces size their buffers from the
+/// dimensions alone.
+///
+/// # Errors
+///
+/// An [`ErrorKind::Unsupported`](gamut_core::ErrorKind::Unsupported) error under `origin`:
+/// [`DIMENSION_LIMIT`] when `width` exceeds [`DecodeLimits::max_width`] or `height`
+/// [`DecodeLimits::max_height`], else [`PIXEL_LIMIT`] when `width × height` exceeds
+/// [`DecodeLimits::max_pixels`].
+pub fn check_dimensions(
+    limits: DecodeLimits,
+    width: u32,
+    height: u32,
+    origin: &'static str,
+) -> Result<()> {
+    if limits.admits_dimensions(width, height) {
+        return Ok(());
+    }
+    // A zero side has no pixels, so each side asked alone meets only its own bound.
+    let sides_fit = limits.admits_dimensions(width, 0) && limits.admits_dimensions(0, height);
+    let message = if sides_fit {
+        PIXEL_LIMIT
+    } else {
+        DIMENSION_LIMIT
+    };
+    Err(Error::unsupported(origin, message))
+}
+
+/// Options for the decode surfaces: the [`DecodeLimits`] and work caps the decode runs under, the
+/// [`ChromaUpsampling`] the RGBA conversion uses, and three presentation switches modelled on the
+/// reference decoders' own — libavif's `avifRGBImage` and libheif's `heif_decoding_options`.
+///
+/// **Size.** Every buffer the decode surfaces allocate is sized by numbers in the file: a `grid`
+/// or `iovl` declares its output canvas, an `ispe` declares a coded item's size, and a codec
+/// backend returns a frame whose size the codestream chose. A hostile file can therefore ask for
+/// a 65535 × 65535 overlay — 16 GiB of 8-bit RGBA — with a few dozen bytes. [`limits`](Self::limits)
+/// is checked ([`check_dimensions`]) against the declared size before the buffer exists, so such
+/// a file is refused with a typed error rather than serviced.
 ///
 /// What is checked, on all three surfaces (planar, RGBA8, RGBA16):
 ///
@@ -40,8 +78,11 @@ pub const DERIVED_ITEM_LIMIT: &str =
 ///   the first tile fixes the tile size;
 /// - an `iovl`'s output canvas, before it is allocated.
 ///
-/// The caps apply to the image *as decoded*, before `clap`/`irot`/`imir`; none of those can grow
-/// either measure (a rotation swaps the axes and both caps are axis-symmetric). Each refusal is
+/// The caps apply to the image *as decoded*, before `clap`/`irot`/`imir`. None of those can grow
+/// the pixel count; a quarter-turn `irot` swaps the axes, so under unequal
+/// [`max_width`](DecodeLimits::max_width) and [`max_height`](DecodeLimits::max_height) the
+/// presented width is held to the height bound and the presented height to the width bound — the
+/// buffers allocated are the same size either way. Each refusal is
 /// an [`ErrorKind::Unsupported`](gamut_core::ErrorKind::Unsupported) error — the file may be
 /// well-formed, it is this decoder's budget that declines it — whose message is one of
 /// [`DIMENSION_LIMIT`], [`PIXEL_LIMIT`], [`DECODED_ITEM_LIMIT`] and [`DERIVED_ITEM_LIMIT`].
@@ -69,84 +110,13 @@ pub const DERIVED_ITEM_LIMIT: &str =
 /// 256 × 256 coded tiles, the `grid` payload's 8-bit `rows_minus_one`/`columns_minus_one`
 /// (ISO/IEC 23008-12 §6.6.2.3.2) being what bounds a grid at 256 × 256. The derived default, 1024,
 /// is far above the two `grid`s libavif evaluates; what it stops accepting are files only this
-/// crate's wider derivation support reaches, such as a `grid` of more than 1023 `iden` tiles.
+/// crate's wider derivation support reaches, such as a `grid` of more than 1023 `iden` tiles. The
+/// work caps sit here rather than on [`DecodeLimits`] because they bound the container's
+/// derivation graph, not the size of any image: [`DecodeLimits`] is the one image-size shape every
+/// gamut decoder shares.
 ///
-/// Construct with [`DecodeLimits::new`] or start from [`DecodeLimits::default`]; the struct is
-/// `#[non_exhaustive]` so a further cap can be added without a breaking change.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[non_exhaustive]
-pub struct DecodeLimits {
-    /// The largest accepted width **or** height, in pixels. Default 32768.
-    pub max_dimension: u32,
-    /// The largest accepted pixel count (`width × height`), bounding the allocation independently
-    /// of the aspect ratio. Default 16384 × 16384 (268 435 456).
-    pub max_pixels: u64,
-    /// The most backend decodes one top-level call makes. Default 131072 (2 × 256 × 256: a full
-    /// `grid` and a full alpha `grid`).
-    pub max_decoded_items: u32,
-    /// The most derived-item (`grid`/`iden`/`iovl`) evaluations one top-level call makes.
-    /// Default 1024.
-    pub max_derived_items: u32,
-}
-
-impl Default for DecodeLimits {
-    fn default() -> Self {
-        Self::new(32768, 16384 * 16384)
-    }
-}
-
-impl DecodeLimits {
-    /// Limits capping each dimension at `max_dimension` and the pixel count at `max_pixels`, with
-    /// the default work caps ([`max_decoded_items`](Self::max_decoded_items) 131072,
-    /// [`max_derived_items`](Self::max_derived_items) 1024); set those with
-    /// [`with_item_limits`](Self::with_item_limits).
-    #[must_use]
-    pub const fn new(max_dimension: u32, max_pixels: u64) -> Self {
-        Self {
-            max_dimension,
-            max_pixels,
-            max_decoded_items: 2 * 256 * 256,
-            max_derived_items: 1024,
-        }
-    }
-
-    /// These limits with the work caps replaced: at most `max_decoded_items` backend decodes and
-    /// `max_derived_items` derived-item evaluations per top-level call.
-    #[must_use]
-    pub const fn with_item_limits(self, max_decoded_items: u32, max_derived_items: u32) -> Self {
-        Self {
-            max_decoded_items,
-            max_derived_items,
-            ..self
-        }
-    }
-
-    /// Refuses a `width × height` image past either cap, under `origin` — the check the pipeline
-    /// makes before every buffer it sizes from the file, for a codestream backend that sizes its
-    /// own buffers from the codestream to make before it allocates them.
-    ///
-    /// # Errors
-    ///
-    /// An [`ErrorKind::Unsupported`](gamut_core::ErrorKind::Unsupported) error under `origin`:
-    /// [`DIMENSION_LIMIT`] when `width` or `height` exceeds
-    /// [`max_dimension`](Self::max_dimension), else [`PIXEL_LIMIT`] when `width × height`
-    /// exceeds [`max_pixels`](Self::max_pixels).
-    pub fn check(self, width: u32, height: u32, origin: &'static str) -> Result<()> {
-        if width.max(height) > self.max_dimension {
-            return Err(Error::unsupported(origin, DIMENSION_LIMIT));
-        }
-        if u64::from(width) * u64::from(height) > self.max_pixels {
-            return Err(Error::unsupported(origin, PIXEL_LIMIT));
-        }
-        Ok(())
-    }
-}
-
-/// Options for the decode surfaces: the [`DecodeLimits`] the decode runs under, the
-/// [`ChromaUpsampling`] the RGBA conversion uses, and three presentation switches modelled on the
-/// reference decoders' own — libavif's `avifRGBImage` and libheif's `heif_decoding_options`.
-///
-/// [`DecodeOptions::default`] holds the default limits, [`ChromaUpsampling::Interpolated`]
+/// **Presentation.** [`DecodeOptions::default`] holds the default limits and work caps,
+/// [`ChromaUpsampling::Interpolated`]
 /// (libavif's bilinear filter), un-premultiplied colour (libavif's `alphaPremultiplied = false`),
 /// the transformative properties applied (libheif's `ignore_transformations = false`) and no
 /// narrowing of a deeper frame onto the 8-bit surface (libavif's and libheif's default). A codec
@@ -154,14 +124,21 @@ impl DecodeLimits {
 /// with [`ChromaUpsampling::Nearest`] and with `prem` colour as coded, as libheif does. The struct is `#[non_exhaustive]`; build it from
 /// the default with the `with_*` methods.
 ///
-/// The three switches act on the RGBA surfaces only: the planar surface
-/// ([`HeifImage::decode_item_planar`](crate::HeifImage::decode_item_planar)) returns the coded
-/// samples as decoded, whatever they say.
+/// The chroma upsampling and the three switches act on the RGBA surfaces only: the planar surface
+/// ([`HeifImage::decode_item_planar`](crate::HeifImage::decode_item_planar)) consults the limits
+/// and the work caps and returns the coded samples as decoded, whatever the rest say.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct DecodeOptions {
-    /// The size and work caps the decode runs under. Default [`DecodeLimits::default`].
+    /// The image-size bounds the decode runs under. Default [`DecodeLimits::default`]: libavif's
+    /// 32768 per side and 16384 × 16384 pixels.
     pub limits: DecodeLimits,
+    /// The most backend decodes one top-level call makes. Default 131072 (2 × 256 × 256: a full
+    /// `grid` and a full alpha `grid`).
+    pub max_decoded_items: u32,
+    /// The most derived-item (`grid`/`iden`/`iovl`) evaluations one top-level call makes.
+    /// Default 1024.
+    pub max_derived_items: u32,
     /// How 4:2:0 and 4:2:2 chroma is reconstructed before colour conversion. Default
     /// [`ChromaUpsampling::Interpolated`].
     pub chroma_upsampling: ChromaUpsampling,
@@ -185,7 +162,9 @@ pub struct DecodeOptions {
 impl Default for DecodeOptions {
     fn default() -> Self {
         Self {
-            limits: DecodeLimits::default(),
+            limits: DecodeLimits::new(),
+            max_decoded_items: 2 * 256 * 256,
+            max_derived_items: 1024,
             chroma_upsampling: ChromaUpsampling::Interpolated,
             unpremultiply: true,
             ignore_transformations: false,
@@ -199,6 +178,18 @@ impl DecodeOptions {
     #[must_use]
     pub const fn with_limits(self, limits: DecodeLimits) -> Self {
         Self { limits, ..self }
+    }
+
+    /// These options with the work caps replaced: at most `max_decoded_items` backend decodes
+    /// ([`max_decoded_items`](Self::max_decoded_items)) and `max_derived_items` derived-item
+    /// evaluations ([`max_derived_items`](Self::max_derived_items)) per top-level call.
+    #[must_use]
+    pub const fn with_item_limits(self, max_decoded_items: u32, max_derived_items: u32) -> Self {
+        Self {
+            max_decoded_items,
+            max_derived_items,
+            ..self
+        }
     }
 
     /// These options with the chroma upsampling replaced.
@@ -279,46 +270,53 @@ mod tests {
         (error.kind(), error.static_message())
     }
 
-    #[test]
-    fn default_limits_are_libavifs_dimension_and_size_limits() {
-        // AVIF_DEFAULT_IMAGE_DIMENSION_LIMIT and AVIF_DEFAULT_IMAGE_SIZE_LIMIT (libavif avif.h).
-        let limits = DecodeLimits::default();
-        assert_eq!(limits.max_dimension, 32768);
-        assert_eq!(limits.max_pixels, 16384 * 16384);
+    /// Limits bounding each side at `side` and the pixel count at `pixels`.
+    fn limits(side: u32, pixels: u64) -> DecodeLimits {
+        DecodeLimits::new()
+            .with_max_width(side)
+            .with_max_height(side)
+            .with_max_pixels(pixels)
     }
 
     #[test]
     fn default_work_caps_admit_a_full_grid_and_a_full_alpha_grid() {
         // A grid's rows/columns are 8-bit minus-one fields: at most 256 x 256 tiles, twice over.
-        let limits = DecodeLimits::default();
-        assert_eq!(limits.max_decoded_items, 2 * 256 * 256);
-        assert_eq!(limits.max_derived_items, 1024);
+        let options = DecodeOptions::default();
+        assert_eq!(options.max_decoded_items, 2 * 256 * 256);
+        assert_eq!(options.max_derived_items, 1024);
     }
 
     #[test]
-    fn with_item_limits_sets_the_work_caps_and_keeps_the_size_caps() {
-        let limits = DecodeLimits::new(10, 50).with_item_limits(3, 7);
+    fn with_item_limits_sets_the_work_caps_and_keeps_the_limits() {
+        let options = DecodeOptions::default()
+            .with_limits(limits(10, 50))
+            .with_item_limits(3, 7);
         assert_eq!(
             (
-                limits.max_dimension,
-                limits.max_pixels,
-                limits.max_decoded_items,
-                limits.max_derived_items
+                options.limits,
+                options.max_decoded_items,
+                options.max_derived_items
             ),
-            (10, 50, 3, 7)
+            (limits(10, 50), 3, 7)
         );
     }
 
     #[test]
     fn options_default_to_the_default_limits_and_interpolated_chroma() {
         let options = DecodeOptions::default();
+        // libavif's AVIF_DEFAULT_IMAGE_DIMENSION_LIMIT and AVIF_DEFAULT_IMAGE_SIZE_LIMIT.
         assert_eq!(options.limits, DecodeLimits::default());
         assert_eq!(options.chroma_upsampling, ChromaUpsampling::Interpolated);
         let options = options
-            .with_limits(DecodeLimits::new(1, 1))
+            .with_limits(limits(1, 1))
             .with_chroma_upsampling(ChromaUpsampling::Nearest);
-        assert_eq!(options.limits, DecodeLimits::new(1, 1));
+        assert_eq!(options.limits, limits(1, 1));
         assert_eq!(options.chroma_upsampling, ChromaUpsampling::Nearest);
+        // Neither builder touches the work caps.
+        assert_eq!(
+            (options.max_decoded_items, options.max_derived_items),
+            (2 * 256 * 256, 1024)
+        );
     }
 
     #[test]
@@ -338,7 +336,7 @@ mod tests {
 
     #[test]
     fn each_switch_builder_sets_its_own_field_only() {
-        let base = DecodeOptions::default().with_limits(DecodeLimits::new(3, 9));
+        let base = DecodeOptions::default().with_limits(limits(3, 9));
         let switches = |o: DecodeOptions| {
             (
                 o.limits,
@@ -347,7 +345,7 @@ mod tests {
                 o.narrow_to_8bit,
             )
         };
-        let limits = DecodeLimits::new(3, 9);
+        let limits = limits(3, 9);
         assert_eq!(
             switches(base.with_unpremultiply(false)),
             (limits, false, false, false)
@@ -376,36 +374,57 @@ mod tests {
     }
 
     #[test]
-    fn check_accepts_an_image_exactly_at_both_caps() {
-        let limits = DecodeLimits::new(10, 50);
-        assert!(limits.check(10, 5, ORIGIN).is_ok());
-        assert!(limits.check(5, 10, ORIGIN).is_ok());
+    fn check_dimensions_accepts_an_image_exactly_at_both_caps() {
+        let limits = limits(10, 50);
+        assert!(check_dimensions(limits, 10, 5, ORIGIN).is_ok());
+        assert!(check_dimensions(limits, 5, 10, ORIGIN).is_ok());
     }
 
     #[test]
-    fn check_refuses_a_width_or_a_height_one_past_the_dimension_cap() {
-        let limits = DecodeLimits::new(10, 1000);
+    fn check_dimensions_refuses_a_width_or_a_height_one_past_the_dimension_cap() {
+        let limits = limits(10, 1000);
         let past = (ErrorKind::Unsupported, Some(DIMENSION_LIMIT));
-        assert_eq!(refusal(limits.check(11, 1, ORIGIN)), past);
-        assert_eq!(refusal(limits.check(1, 11, ORIGIN)), past);
+        assert_eq!(refusal(check_dimensions(limits, 11, 1, ORIGIN)), past);
+        assert_eq!(refusal(check_dimensions(limits, 1, 11, ORIGIN)), past);
     }
 
     #[test]
-    fn check_refuses_a_pixel_count_past_the_cap_with_both_dimensions_inside() {
-        // 8 x 7 = 56 > 50, while each side is within 10, and 8 + 7 and 8 / 7 are not past 50.
-        let limits = DecodeLimits::new(10, 50);
+    fn check_dimensions_holds_each_side_to_its_own_bound() {
+        // A 10 x 4 bound: the width may reach 10 where the height may not, and vice versa.
+        let limits = DecodeLimits::new()
+            .with_max_width(10)
+            .with_max_height(4)
+            .with_max_pixels(1000);
+        assert!(check_dimensions(limits, 10, 4, ORIGIN).is_ok());
+        let past = (ErrorKind::Unsupported, Some(DIMENSION_LIMIT));
+        assert_eq!(refusal(check_dimensions(limits, 4, 10, ORIGIN)), past);
+        assert_eq!(refusal(check_dimensions(limits, 11, 1, ORIGIN)), past);
+    }
+
+    #[test]
+    fn check_dimensions_reports_a_side_past_its_bound_before_the_pixel_count() {
+        // 11 x 11 is past both the side bound and the pixel bound: the side is named.
         assert_eq!(
-            refusal(limits.check(8, 7, ORIGIN)),
+            refusal(check_dimensions(limits(10, 50), 11, 11, ORIGIN)),
+            (ErrorKind::Unsupported, Some(DIMENSION_LIMIT))
+        );
+    }
+
+    #[test]
+    fn check_dimensions_refuses_a_pixel_count_past_the_cap_with_both_dimensions_inside() {
+        // 8 x 7 = 56 > 50, while each side is within 10, and 8 + 7 and 8 / 7 are not past 50.
+        assert_eq!(
+            refusal(check_dimensions(limits(10, 50), 8, 7, ORIGIN)),
             (ErrorKind::Unsupported, Some(PIXEL_LIMIT))
         );
     }
 
     #[test]
-    fn check_counts_pixels_without_overflowing_u32() {
+    fn check_dimensions_counts_pixels_without_overflowing_u32() {
         // 65536 x 65536 = 2^32: a u32 product would wrap to 0 and pass.
-        let limits = DecodeLimits::new(u32::MAX, u64::from(u32::MAX));
+        let limits = limits(u32::MAX, u64::from(u32::MAX));
         assert_eq!(
-            refusal(limits.check(65536, 65536, ORIGIN)),
+            refusal(check_dimensions(limits, 65536, 65536, ORIGIN)),
             (ErrorKind::Unsupported, Some(PIXEL_LIMIT))
         );
     }

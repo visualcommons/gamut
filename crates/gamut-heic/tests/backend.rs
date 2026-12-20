@@ -573,8 +573,8 @@ fn abi_adapter_holds_the_sps_to_the_limits_before_it_copies_the_payload() {
     // #1270: the payload was converted to Annex-B — a copy up to 2.5× its size — before the SPS
     // was checked. A past-the-limits SPS beside a payload that does not split now reports the
     // limit, which it can only do if the check runs before the copy is attempted.
-    let mut adapter = AbiHevcDecoder::new(AbiProbe::new(true, AbiOutcome::Fill(1)))
-        .with_limits(DecodeLimits::new(1, 1));
+    let mut adapter =
+        AbiHevcDecoder::new(AbiProbe::new(true, AbiOutcome::Fill(1))).with_limits(limits(1, 1));
     let err = adapter
         .decode_still(&config_sized(2, 2), &[0x00, 0x00, 0x00, 0x09, 0x26, 0x01])
         .expect_err("past the limits");
@@ -594,16 +594,18 @@ fn abi_adapter_holds_the_sps_to_the_limits_it_is_given() {
             .expect_err("past the limits")
             .static_message()
     };
-    assert_eq!(
-        refusal(DecodeLimits::new(3, 100)),
-        Some(gamut_heif::DIMENSION_LIMIT)
-    );
-    assert_eq!(
-        refusal(DecodeLimits::new(4, 7)),
-        Some(gamut_heif::PIXEL_LIMIT)
-    );
-    let decoded = decode(DecodeLimits::new(4, 8)).expect("exactly at the limits");
+    assert_eq!(refusal(limits(3, 100)), Some(gamut_heif::DIMENSION_LIMIT));
+    assert_eq!(refusal(limits(4, 7)), Some(gamut_heif::PIXEL_LIMIT));
+    let decoded = decode(limits(4, 8)).expect("exactly at the limits");
     assert_eq!((decoded.width(), decoded.height()), (4, 2));
+}
+
+/// Limits bounding each side at `side` and the pixel count at `pixels`.
+fn limits(side: u32, pixels: u64) -> DecodeLimits {
+    DecodeLimits::new()
+        .with_max_width(side)
+        .with_max_height(side)
+        .with_max_pixels(pixels)
 }
 
 #[test]
