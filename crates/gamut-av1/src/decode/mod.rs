@@ -27,13 +27,12 @@
 //! [`dequant`](crate::quant::dequant), the `cdf` tables and the encoder's coefficient-context
 //! derivations.
 //!
-//! **Implemented scope.** 4:2:0 and 4:4:4 intra key frames at 8, 10 or 12 bits (`seq_profile` 0,
-//! 1, and 2 for 12 bits): [`Av1Decoder::inspect`] reads their headers, [`Av1Decoder::decode16`]
-//! reconstructs their samples at the stream's depth, and [`Av1Decoder::decode`] does so for an
-//! 8-bit stream into 8-bit planes, when the frame stays inside the tool set
-//! [`Av1Decoder::decode`] documents. The rest of the pixel-format matrix (4:2:2, monochrome),
-//! intra block copy, and film grain are refused by all three; each is a ☐ row in
-//! `gamut-avif/STATUS.md`.
+//! **Implemented scope.** Intra key frames across the whole pixel-format matrix — 8, 10 or 12
+//! bits; 4:2:0, 4:2:2, 4:4:4 or monochrome; every `seq_profile`: [`Av1Decoder::inspect`] reads
+//! their headers, [`Av1Decoder::decode16`] reconstructs their samples at the stream's depth, and
+//! [`Av1Decoder::decode`] does so for an 8-bit stream into 8-bit planes, when the frame stays
+//! inside the tool set [`Av1Decoder::decode`] documents. Intra block copy and film grain are
+//! refused by all three; each is a ☐ row in `gamut-avif/STATUS.md`.
 
 use gamut_bitstream::BitReader;
 use gamut_color::{BitDepth, Planar8, Planar16};
@@ -141,13 +140,13 @@ pub struct StreamInfo {
 ///
 /// [`Av1Decoder::inspect`] reads the framing and header layer: OBU walk (§5.3), the full sequence
 /// header (§5.5), the full uncompressed frame header (§5.9), and tile-group framing (§5.11.1).
-/// [`Av1Decoder::decode`] goes on to reconstruct the samples of an 8-bit 4:2:0 or 4:4:4 intra key
-/// frame (§5.11 tile syntax, §7.11.2 intra prediction, §7.12.3 reconstruction) and apply its
-/// deblocking (§7.14) and CDEF (§7.15); the tools it does not reconstruct yet are listed on it.
+/// [`Av1Decoder::decode`] goes on to reconstruct the samples of an 8-bit intra key frame (§5.11
+/// tile syntax, §7.11.2 intra prediction, §7.12.3 reconstruction) and apply its deblocking
+/// (§7.14) and CDEF (§7.15); the tools it does not reconstruct yet are listed on it.
 /// [`Av1Decoder::decode16`] does the same at 8, 10 or 12 bits, into planes at the stream's depth.
 ///
-/// Streams are accepted only at 4:2:0 (`seq_profile` 0, or 2 at 12 bits) or 4:4:4 (`seq_profile`
-/// 1, or 2 at 12 bits), with intra key frames. Anything else is refused with a typed
+/// Streams are accepted at every bit depth and chroma layout (4:2:0, 4:2:2, 4:4:4, monochrome)
+/// AV1 defines, with intra key frames. Anything else is refused with a typed
 /// [`ErrorKind::Unsupported`](gamut_core::ErrorKind::Unsupported) error naming the tool — never
 /// approximated. The remaining surface is tracked row by row in `gamut-avif/STATUS.md`.
 ///
@@ -253,8 +252,8 @@ impl Av1Decoder {
     /// The output is the frame after the in-loop filters it signals — the normative output for
     /// the frames accepted here, which carry no film grain. Accepted:
     ///
-    /// - 8-bit 4:2:0 or 4:4:4, 64×64 or 128×128 superblocks, any uniform or explicit tile
-    ///   layout;
+    /// - 8-bit 4:2:0, 4:2:2, 4:4:4 or monochrome, 64×64 or 128×128 superblocks, any uniform or
+    ///   explicit tile layout;
     /// - every partition, every intra mode with `angle_delta`, the intra edge filter and
     ///   upsampling, chroma-from-luma, recursive filter intra, luma and chroma palettes,
     ///   `TX_MODE_SELECT` and every intra transform size;

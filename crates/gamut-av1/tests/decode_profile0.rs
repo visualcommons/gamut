@@ -1,5 +1,7 @@
 //! `Av1Decoder::decode` against libaom and dav1d on libaom-encoded 8-bit stills: 4:2:0 (Main
-//! profile), plus one 4:4:4 (High profile) still for the unsubsampled chroma path (#1013).
+//! profile), plus one 4:4:4 (High profile) still for the unsubsampled chroma path (#1013). Every
+//! one also decodes through `Av1Decoder::decode16` to the same samples; the deeper depths, 4:2:2
+//! and monochrome are the `formats` module's (#1297).
 //!
 //! AV1 reconstruction is normative, so the decoder's planes must equal the reference decoders'
 //! sample for sample. The fixtures under `tests/data/av1-decode/` are libaom all-intra encodes of
