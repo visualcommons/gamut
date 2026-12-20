@@ -16,6 +16,11 @@
 //!   and the per-transform-block reconstruction (§7.12.3), over the `block` size tables.
 //! - [`predict`] — intra prediction with the intra edge filter (§7.11.2) and chroma-from-luma
 //!   (§7.11.5).
+//! - [`loopfilter`] — the deblocking edge loop and level selection (§7.14).
+//! - [`cdef`] — the CDEF block walk (§7.15).
+//!
+//! The in-loop filters' sample arithmetic is the encoder's `filter` module, which already
+//! transcribes §7.14.6 and §7.15.1–§7.15.3 to match a conformant decoder.
 //!
 //! Reconstruction reuses the normative machinery the encoder already carries: `transform`'s
 //! [`inverse_transform_2d`](crate::transform::inverse_transform_2d), `quant`'s
@@ -33,7 +38,9 @@ use gamut_color::{BitDepth, Planar8};
 use gamut_core::{DecodeLimits, Dimensions, Error, Result};
 
 mod block;
+mod cdef;
 pub(crate) mod header;
+mod loopfilter;
 pub(crate) mod obu;
 mod predict;
 mod tile;
@@ -133,8 +140,8 @@ pub struct StreamInfo {
 /// [`Av1Decoder::inspect`] reads the framing and header layer: OBU walk (§5.3), the full sequence
 /// header (§5.5), the full uncompressed frame header (§5.9), and tile-group framing (§5.11.1).
 /// [`Av1Decoder::decode`] goes on to reconstruct the samples of an 8-bit 4:2:0 or 4:4:4 intra key
-/// frame (§5.11 tile syntax, §7.11.2 intra prediction, §7.12.3 reconstruction) whose in-loop
-/// filters are all off; the tools it does not reconstruct yet are listed on it.
+/// frame (§5.11 tile syntax, §7.11.2 intra prediction, §7.12.3 reconstruction) and apply its
+/// deblocking (§7.14) and CDEF (§7.15); the tools it does not reconstruct yet are listed on it.
 ///
 /// Streams are accepted only at 8 bits, 4:2:0 (`seq_profile = 0`) or 4:4:4 (`seq_profile = 1`),
 /// with intra key frames. Anything else is refused with a typed
@@ -240,19 +247,20 @@ impl Av1Decoder {
 
     /// Decodes an 8-bit still into its `Y/Cb/Cr` planes, at the frame's size and chroma layout.
     ///
-    /// The output is the decoder's reconstruction before any in-loop filter, which is the
-    /// normative output for the frames accepted here: this slice of the decoder reconstructs a
-    /// frame only when none of the in-loop filters would change it. Accepted:
+    /// The output is the frame after the in-loop filters it signals — the normative output for
+    /// the frames accepted here, which carry no film grain. Accepted:
     ///
     /// - 8-bit 4:2:0 or 4:4:4, 64×64 superblocks, any uniform or explicit tile layout;
     /// - every partition, every intra mode with `angle_delta`, the intra edge filter and
     ///   upsampling, chroma-from-luma, `TX_MODE_SELECT` and every intra transform size;
     /// - the transform types of `TX_SET_INTRA_2` and `TX_SET_DCTONLY` (`reduced_tx_set = 1`, or a
     ///   frame that never signals a type from the larger `TX_SET_INTRA_1`);
-    /// - per-superblock `delta_q`, and `disable_cdf_update` either way.
+    /// - per-superblock `delta_q`, and `disable_cdf_update` either way;
+    /// - the deblocking filter (§7.14) at any level and sharpness, with or without the
+    ///   reference deltas, and CDEF (§7.15) with any damping and up to eight strength sets.
     ///
     /// Refused with [`ErrorKind::Unsupported`](gamut_core::ErrorKind::Unsupported), naming the
-    /// tool: deblocking, CDEF with a non-zero strength, loop restoration, superres, segmentation,
+    /// tool: loop restoration, superres, segmentation,
     /// `delta_lf`, quantizer matrices, lossless, 128×128 superblocks, filter-intra (the sequence
     /// enabling it), palette and `TX_SET_INTRA_1` (when a block signals them), plus everything
     /// [`Av1Decoder::inspect`] refuses.
@@ -278,6 +286,9 @@ impl Av1Decoder {
             )?;
         }
         let (width, height) = (frame.frame_width, frame.frame_height);
+        // decode_frame_wrapup (§7.4) steps 1 and 2; superres and loop restoration are refused.
+        loopfilter::deblock(&mut decoder, &frame.loop_filter, (width, height));
+        cdef::cdef(&mut decoder, &frame.cdef);
         let planes = decoder.into_planes8(width as usize, height as usize, seq.color.subsampling);
         Planar8::from_planes_subsampled(
             Dimensions::new(width, height)?,
@@ -444,13 +455,6 @@ impl Av1Decoder {
 /// rather than surfacing as a desync in the tile data. The block-level refusals (palette,
 /// `TX_SET_INTRA_1`) are raised by the tile decoder where they are read.
 fn reject_unreconstructed_tools(seq: &SequenceHeader, frame: &FrameHeader) -> Result<()> {
-    let cdef_strength = |p: &CdefParams| {
-        let n = 1usize << p.bits;
-        [&p.y_pri, &p.y_sec, &p.uv_pri, &p.uv_sec]
-            .iter()
-            .any(|s| s[..n].iter().any(|&v| v != 0))
-    };
-    let lf = &frame.loop_filter;
     let refusal = if seq.use_128x128_superblock {
         Some("AV1 decode: 128x128 superblocks are not implemented")
     } else if seq.enable_filter_intra {
@@ -468,10 +472,6 @@ fn reject_unreconstructed_tools(seq: &SequenceHeader, frame: &FrameHeader) -> Re
         Some("AV1 decode: delta_lf is not implemented")
     } else if frame.quant.using_qmatrix {
         Some("AV1 decode: quantizer matrices are not implemented")
-    } else if lf.level[0] != 0 || lf.level[1] != 0 {
-        Some("AV1 decode: the deblocking filter is not implemented")
-    } else if seq.enable_cdef && cdef_strength(&frame.cdef) {
-        Some("AV1 decode: CDEF is not implemented")
     } else if frame.lr.uses_lr {
         Some("AV1 decode: loop restoration is not implemented")
     } else {
@@ -1673,30 +1673,14 @@ mod tests {
         assert!(frame_with(|f| f.segmentation.enabled = true).contains("segmentation"));
         assert!(frame_with(|f| f.delta_lf_present = true).contains("delta_lf"));
         assert!(frame_with(|f| f.quant.using_qmatrix = true).contains("quantizer matrices"));
-        assert!(frame_with(|f| f.loop_filter.level[0] = 1).contains("deblocking"));
-        assert!(frame_with(|f| f.loop_filter.level[1] = 1).contains("deblocking"));
         assert!(frame_with(|f| f.lr.uses_lr = true).contains("loop restoration"));
-        // CDEF is refused only when a strength the frame can select is non-zero, and only when
-        // the sequence enables it at all.
+        // Deblocking and CDEF are reconstructed, so neither is refused.
+        let mut filtered = frame.clone();
+        filtered.loop_filter.level = [10, 20, 30, 40];
+        filtered.cdef.y_pri[0] = 2;
         let mut cdef = seq;
         cdef.enable_cdef = true;
-        for strength in 0..4 {
-            let mut f = frame.clone();
-            f.cdef.bits = 1;
-            [
-                &mut f.cdef.y_pri,
-                &mut f.cdef.y_sec,
-                &mut f.cdef.uv_pri,
-                &mut f.cdef.uv_sec,
-            ][strength][1] = 2;
-            assert!(refused(&cdef, &f).contains("CDEF"), "strength {strength}");
-            f.cdef.bits = 0;
-            assert!(reject_unreconstructed_tools(&cdef, &f).is_ok());
-            cdef.enable_cdef = false;
-            f.cdef.bits = 1;
-            assert!(reject_unreconstructed_tools(&cdef, &f).is_ok());
-            cdef.enable_cdef = true;
-        }
+        assert!(reject_unreconstructed_tools(&cdef, &filtered).is_ok());
     }
 
     #[test]

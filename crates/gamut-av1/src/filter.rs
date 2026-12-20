@@ -82,11 +82,12 @@ pub(crate) fn choose_deblock_level(mut sse: impl FnMut(u8) -> u64) -> u8 {
     best.1
 }
 
-/// The per-edge loop-filter strength thresholds (§7.14.4), all derived from `loop_filter_level` at
-/// `loop_filter_sharpness = 0`: `limit`/`blimit` gate whether filtering happens, `thresh` the
-/// high-edge-variance test.
+/// The per-edge loop-filter strength thresholds (§7.14.4), all derived from the edge's level and
+/// `loop_filter_sharpness`: `limit`/`blimit` gate whether filtering happens, `thresh` the
+/// high-edge-variance test. The encoder always codes `loop_filter_sharpness = 0`; the decoder
+/// takes whatever the frame header carries.
 #[derive(Clone, Copy)]
-struct Strength {
+pub(crate) struct Strength {
     limit: i32,
     blimit: i32,
     thresh: i32,
@@ -95,6 +96,33 @@ struct Strength {
     /// thresholds and the centring [`narrow_apply`] does, so one value travels with the edge
     /// instead of a second parameter alongside it.
     bit_depth: u32,
+}
+
+impl Strength {
+    /// The §7.14.4 thresholds for an edge of level `lvl` (`0..=MAX_LOOP_FILTER`), scaled to
+    /// `bit_depth` as §7.14.6.2 compares them: `shift` is 2 above sharpness 4, 1 above 0, else 0;
+    /// `limit` is `Clip3(1, 9 - sharpness, lvl >> shift)` at a non-zero sharpness and
+    /// `Max(1, lvl >> shift)` at zero; `blimit = 2 * (lvl + 2) + limit`; `thresh = lvl >> 4`.
+    pub(crate) fn new(lvl: i32, sharpness: u8, bit_depth: u32) -> Self {
+        let sharpness = i32::from(sharpness);
+        let shift = match sharpness {
+            0 => 0,
+            1..=4 => 1,
+            _ => 2,
+        };
+        let limit = if sharpness > 0 {
+            (lvl >> shift).clamp(1, 9 - sharpness)
+        } else {
+            (lvl >> shift).max(1)
+        };
+        let scale = bit_depth - 8;
+        Self {
+            limit: limit << scale,
+            blimit: (2 * (lvl + 2) + limit) << scale,
+            thresh: (lvl >> 4) << scale,
+            bit_depth,
+        }
+    }
 }
 
 /// Computes the deblock masks (§7.14.6.2) for one boundary sample and, if the filter applies,
@@ -251,7 +279,9 @@ fn wide_apply(buf: &mut [u16], base: usize, step: usize, is_luma: bool, log2_siz
 /// Filters one boundary sample: computes the masks, then applies the filter per the §7.14.6.1
 /// selection — narrow if `filterSize == 4` or `!flatMask`; else wide `log2Size == 3` if
 /// `filterSize == 8` or `!flatMask2`; else (a 16↔16 luma edge) wide `log2Size == 4`.
-fn filter_sample(
+///
+/// Shared by the encoder's [`deblock`] and the decoder's edge loop (`decode::loopfilter`).
+pub(crate) fn filter_sample(
     buf: &mut [u16],
     base: usize,
     step: usize,
@@ -302,21 +332,11 @@ pub(crate) fn deblock(
         // invoked at all, whatever `DeltaLF` a superblock carries.
         return;
     }
-    // The per-superblock loop-filter level is `Clip3(0, 63, loop_filter_level + DeltaLF)`; with
-    // `loop_filter_sharpness = 0` the strength thresholds derive from it directly (§7.14.4/.5).
-    // §7.14.6.2 compares against `limit << (BitDepth - 8)` and friends; the three thresholds are
-    // derived from the 8-bit level first and then scaled, so the derivation itself stays the
-    // spec's.
-    let shift = bit_depth - 8;
+    // The per-superblock loop-filter level is `Clip3(0, 63, loop_filter_level + DeltaLF)`; the
+    // encoder codes `loop_filter_sharpness = 0` (§7.14.4/.5).
     let strength_for = |cell: usize| -> Strength {
         let lvl = (base_lvl + i32::from(mi_dlf[cell])).clamp(0, 63);
-        let limit = lvl.max(1);
-        Strength {
-            limit: limit << shift,
-            blimit: (2 * (lvl + 2) + limit) << shift,
-            thresh: (lvl >> 4) << shift,
-            bit_depth,
-        }
+        Strength::new(lvl, 0, bit_depth)
     };
 
     for (plane_idx, plane) in planes.iter_mut().enumerate() {
@@ -605,15 +625,29 @@ fn sec_dir(dir: usize, off: i32) -> usize {
     ((dir as i32 + off) & 7) as usize
 }
 
+/// One plane of a CDEF pass: the row stride of its buffers, and the extent of the §5.11.52
+/// filter region in this plane's samples — `(MiCols * MI_SIZE) >> subX` by
+/// `(MiRows * MI_SIZE) >> subY`, the samples `cdef_get_at` finds available. The encoder's buffers
+/// are exactly the coded grid, so its stride is the region's width; the decoder's are padded to
+/// whole superblocks, so its stride is wider.
+#[derive(Clone, Copy)]
+pub(crate) struct CdefRegion {
+    /// Row stride of the plane's input and output buffers.
+    pub(crate) stride: usize,
+    /// Width of the filter region.
+    pub(crate) w: usize,
+    /// Height of the filter region.
+    pub(crate) h: usize,
+}
+
 /// CDEF filter process (§7.15.3) for one 8×8 (or sub-sampled) block of `plane`. Reads the
-/// (deblocked) `input` and writes the filtered samples into `output`; a sample read outside the coded
-/// grid is unavailable and skipped. `w`/`h` are the block extent in this plane.
+/// (deblocked) `input` and writes the filtered samples into `output`; a sample read outside
+/// `region` is unavailable and skipped. `w`/`h` are the block extent in this plane.
 #[allow(clippy::too_many_arguments)]
 fn cdef_filter_block(
     input: &[u16],
     output: &mut [u16],
-    coded_w: usize,
-    coded_h: usize,
+    region: CdefRegion,
     x0: usize,
     y0: usize,
     w: usize,
@@ -624,9 +658,10 @@ fn cdef_filter_block(
     dir: usize,
     coeff_shift: u32,
 ) {
+    let stride = region.stride;
     let at = |y: i32, x: i32| -> Option<i32> {
-        if y >= 0 && (y as usize) < coded_h && x >= 0 && (x as usize) < coded_w {
-            Some(i32::from(input[y as usize * coded_w + x as usize]))
+        if y >= 0 && (y as usize) < region.h && x >= 0 && (x as usize) < region.w {
+            Some(i32::from(input[y as usize * stride + x as usize]))
         } else {
             None
         }
@@ -638,7 +673,7 @@ fn cdef_filter_block(
     let sec_taps = &CDEF_SEC_TAPS[taps_idx];
     for i in 0..h {
         for j in 0..w {
-            let x = i32::from(input[(y0 + i) * coded_w + (x0 + j)]);
+            let x = i32::from(input[(y0 + i) * stride + (x0 + j)]);
             let (mut sum, mut mn, mut mx) = (0i32, x, x);
             for k in 0..2 {
                 for &sign in &[-1i32, 1] {
@@ -667,7 +702,7 @@ fn cdef_filter_block(
             }
             // `(8 + sum - (sum < 0)) >> 4` is `Round2Signed(sum, 4)` (round to nearest, ties toward 0).
             let v = x + gamut_dsp::math::round2_signed(sum, 4);
-            output[(y0 + i) * coded_w + (x0 + j)] = v.clamp(mn, mx) as u16;
+            output[(y0 + i) * stride + (x0 + j)] = v.clamp(mn, mx) as u16;
         }
     }
 }
@@ -748,74 +783,133 @@ pub(crate) fn cdef(
     if cdef_disabled(y_pri, y_sec, uv_pri, uv_sec) {
         return out;
     }
+    let region = |g: PlaneGeom| CdefRegion {
+        stride: g.coded_w,
+        w: g.coded_w,
+        h: g.coded_h,
+    };
+    let pass = CdefPass {
+        input: planes,
+        regions: [region(geom[0]), region(geom[1]), region(geom[2])],
+        ss: (geom[1].ss_x, geom[1].ss_y),
+        num_planes,
+        damping: CDEF_DAMPING,
+        bit_depth,
+    };
     // The sweep is over 8x8 **luma** blocks; each plane's own extent comes from its geometry.
     let (coded_w, coded_h) = (geom[0].coded_w, geom[0].coded_h);
     let mut analysed = blocks.0.iter();
     for y0 in (0..coded_h).step_by(8) {
         for x0 in (0..coded_w).step_by(8) {
             // §7.15.1: CDEF is not applied to an 8×8 block whose four 4×4 cells are all `skip`.
-            let Some(&Some((y_dir, var))) = analysed.next() else {
+            let Some(&Some(direction)) = analysed.next() else {
                 continue;
             };
-            // Luma: the primary strength is scaled by the block variance (§7.15.1 steps 4-5).
-            let dir = if y_pri == 0 { 0 } else { y_dir };
-            let var_str = if var >> 6 != 0 {
-                floor_log2(var >> 6).min(12)
-            } else {
-                0
-            };
-            let luma_pri = if var != 0 {
-                (y_pri * (4 + var_str) + 8) >> 4
-            } else {
-                0
-            };
-            cdef_filter_block(
-                &planes[0],
-                &mut out[0],
-                coded_w,
-                coded_h,
-                x0,
-                y0,
-                8,
-                8,
-                luma_pri,
-                y_sec,
-                CDEF_DAMPING + coeff_shift as i32,
-                dir,
-                coeff_shift,
-            );
-            // Chroma: no variance scaling, damping reduced by 1, direction remapped through
-            // `Cdef_Uv_Dir` (§7.15.2 step 11). Identity at 4:4:4 and 4:2:0; 4:2:2 is the one layout
-            // where the chroma direction genuinely differs from the luma one.
-            let uv = geom[1];
-            let cdir = if uv_pri == 0 {
-                0
-            } else {
-                CDEF_UV_DIR[uv.ss_x as usize][uv.ss_y as usize][y_dir]
-            };
-            for plane in 1..num_planes {
-                let g = geom[plane];
-                let (px, py) = g.scale_pos(x0, y0);
-                let (pw, ph) = g.scale_extent(8, 8);
-                cdef_filter_block(
-                    &planes[plane],
-                    &mut out[plane],
-                    g.coded_w,
-                    g.coded_h,
-                    px,
-                    py,
-                    pw,
-                    ph,
-                    uv_pri,
-                    uv_sec,
-                    CDEF_DAMPING + coeff_shift as i32 - 1,
-                    cdir,
-                    coeff_shift,
-                );
-            }
+            pass.filter_block(&mut out, (x0, y0), direction, strengths);
         }
     }
     out
+}
+
+/// One frame's CDEF pass (§7.15): the pre-CDEF planes and what every block's filter reads besides
+/// its strengths. Shared by the encoder's [`cdef`] and the decoder's `decode::cdef`.
+pub(crate) struct CdefPass<'a> {
+    /// `CurrFrame`: the deblocked planes every tap reads.
+    pub(crate) input: &'a [Vec<u16>; 3],
+    /// Each plane's stride and filter region.
+    pub(crate) regions: [CdefRegion; 3],
+    /// `(subsampling_x, subsampling_y)` of the chroma planes.
+    pub(crate) ss: (u32, u32),
+    /// `NumPlanes`.
+    pub(crate) num_planes: usize,
+    /// `CdefDamping` (§5.9.19), before the bit-depth shift.
+    pub(crate) damping: i32,
+    /// `BitDepth`.
+    pub(crate) bit_depth: u32,
+}
+
+impl CdefPass<'_> {
+    /// The CDEF direction process (§7.15.2) for the 8×8 luma block at `(x0, y0)`: `(yDir, var)`.
+    pub(crate) fn direction(&self, (x0, y0): (usize, usize)) -> (usize, i32) {
+        let stride = self.regions[0].stride;
+        cdef_direction(&self.input[0], stride, x0, y0, self.bit_depth - 8)
+    }
+
+    /// The filtering steps of the CDEF block process (§7.15.1 steps 1–14) for the 8×8 luma block
+    /// at `(x0, y0)`, whose direction search returned `(y_dir, var)`, at `strengths` (8-bit
+    /// domain, as signalled). Writes every plane's block into `out`; the caller has already decided
+    /// the block is filtered (`idx != -1` and not all four 4×4 cells `skip`).
+    pub(crate) fn filter_block(
+        &self,
+        out: &mut [Vec<u16>; 3],
+        (x0, y0): (usize, usize),
+        (y_dir, var): (usize, i32),
+        strengths: CdefStrengths,
+    ) {
+        // Every strength is signalled in the 8-bit domain and scaled to the frame's depth, and the
+        // damping grows by the same shift.
+        let coeff_shift = self.bit_depth - 8;
+        let scaled = |s: u8| i32::from(s) << coeff_shift;
+        let damping = self.damping + coeff_shift as i32;
+        // Luma: the primary strength is scaled by the block variance (steps 1-7).
+        let y_pri = scaled(strengths.y_pri);
+        let dir = if y_pri == 0 { 0 } else { y_dir };
+        let var_str = if var >> 6 != 0 {
+            floor_log2(var >> 6).min(12)
+        } else {
+            0
+        };
+        let luma_pri = if var != 0 {
+            (y_pri * (4 + var_str) + 8) >> 4
+        } else {
+            0
+        };
+        let luma = (x0, y0, 8, 8);
+        let (y_sec, uv_pri, uv_sec) = (
+            scaled(strengths.y_sec),
+            scaled(strengths.uv_pri),
+            scaled(strengths.uv_sec),
+        );
+        self.filter_plane(out, 0, luma, (luma_pri, y_sec, damping, dir));
+        // Chroma: no variance scaling, damping reduced by 1, direction remapped through
+        // `Cdef_Uv_Dir` (steps 9-14). Identity at 4:4:4 and 4:2:0; 4:2:2 is the one layout where
+        // the chroma direction genuinely differs from the luma one.
+        let (sx, sy) = self.ss;
+        let cdir = if uv_pri == 0 {
+            0
+        } else {
+            CDEF_UV_DIR[sx as usize][sy as usize][y_dir]
+        };
+        let chroma = (x0 >> sx, y0 >> sy, 8 >> sx, 8 >> sy);
+        for plane in 1..self.num_planes {
+            self.filter_plane(out, plane, chroma, (uv_pri, uv_sec, damping - 1, cdir));
+        }
+    }
+
+    /// One plane's §7.15.3 call: the block `(x, y, w, h)` in that plane's samples, filtered at
+    /// `(priStr, secStr, damping, dir)`.
+    fn filter_plane(
+        &self,
+        out: &mut [Vec<u16>; 3],
+        plane: usize,
+        (x, y, w, h): (usize, usize, usize, usize),
+        (pri, sec, damping, dir): (i32, i32, i32, usize),
+    ) {
+        cdef_filter_block(
+            &self.input[plane],
+            &mut out[plane],
+            self.regions[plane],
+            x,
+            y,
+            w,
+            h,
+            pri,
+            sec,
+            damping,
+            dir,
+            self.bit_depth - 8,
+        );
+    }
 }
 
 /// The default Wiener restoration half-taps (`Wiener_Taps_Mid`, §9.x) — also the per-unit reference

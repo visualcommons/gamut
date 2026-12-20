@@ -11,7 +11,9 @@
 //! filter and upsampling, and every intra transform size libaom chooses. Single fixtures then
 //! turn one control each: per-superblock `delta_q`, non-adapting CDFs, tile rows, and an explicit
 //! tile layout. Two more turn on a tool this slice refuses (palette, `TX_SET_INTRA_1`), to pin
-//! that a block signalling it is refused by name rather than mis-decoded.
+//! that a block signalling it is refused by name rather than mis-decoded. The last set turns
+//! deblocking and CDEF back on (#1294) — at 4:2:0 and 4:4:4, with several CDEF strength sets, and
+//! at two loop-filter sharpness levels — with loop restoration and superres still off.
 //!
 //! libaom's decoder is the definitive oracle for the planes (`references/av1/README.md`); dav1d
 //! must agree with it too, as an independent corroboration, the same pairing `tests/recon.rs`
@@ -86,8 +88,34 @@ struct Fixture {
     /// built to exercise either cannot silently stop doing so.
     delta_q_present: bool,
     disable_cdf_update: bool,
+    filters: Filters,
     expect: Expect,
 }
+
+/// The in-loop filter signalling a fixture's frame header must carry, so a fixture built to
+/// exercise a filter cannot silently stop doing so.
+#[derive(Clone, Copy)]
+struct Filters {
+    /// Whether `loop_filter_level[0]` or `[1]` is non-zero (§7.4 step 1 runs the loop filter).
+    deblock: bool,
+    /// `loop_filter_sharpness`.
+    sharpness: u8,
+    /// `cdef_bits` when some signalled CDEF strength is non-zero; `None` when all are zero.
+    cdef_bits: Option<u32>,
+}
+
+/// Every in-loop filter off: what the common controls code.
+const NO_FILTERS: Filters = Filters {
+    deblock: false,
+    sharpness: 0,
+    cdef_bits: None,
+};
+
+/// The controls that turn deblocking and CDEF back on over the common set, which turns them off.
+const DEBLOCK_CDEF: &[(ControlId, i32)] = &[
+    (ctrl::AV1E_SET_LOOPFILTER_CONTROL, 1),
+    (ctrl::AV1E_SET_ENABLE_CDEF, 1),
+];
 
 /// A one-tile, 4:2:0, natural-content fixture with no extra controls that must decode to planes;
 /// the others override fields of it.
@@ -112,6 +140,7 @@ const fn natural(
         extra: &[],
         delta_q_present: false,
         disable_cdf_update: false,
+        filters: NO_FILTERS,
         expect: Expect::Planes,
     }
 }
@@ -201,6 +230,83 @@ const FIXTURES: &[Fixture] = &[
         extra: &[(ctrl::AV1E_SET_REDUCED_TX_TYPE_SET, 0)],
         expect: Expect::Refused("TX_SET_INTRA_1"),
         ..natural("q20-32x32-intra1", (32, 32), 20, 13, (&[0, 8], &[0, 8]))
+    },
+    // Deblocking (§7.14) and CDEF (§7.15) at libaom's all-intra choices: its default
+    // `loop_filter_delta_enabled = 1` with `loop_filter_ref_deltas[INTRA_FRAME] = 1` raises every
+    // edge's level, and the frame's partitions put 4-, 8- and 16-sample transform edges side by
+    // side.
+    Fixture {
+        extra: DEBLOCK_CDEF,
+        filters: Filters {
+            deblock: true,
+            sharpness: 0,
+            cdef_bits: Some(0),
+        },
+        ..natural("q40-64x48-filters", (64, 48), 40, 14, (&[0, 16], &[0, 12]))
+    },
+    // The same at 4:4:4: chroma edges fall on the luma grid but keep the 8-sample filter cap, and
+    // the chroma CDEF block is a full 8×8.
+    Fixture {
+        layout: Layout::Yuv444,
+        extra: DEBLOCK_CDEF,
+        filters: Filters {
+            deblock: true,
+            sharpness: 0,
+            cdef_bits: Some(0),
+        },
+        ..natural(
+            "q36-40x24-444-filters",
+            (40, 24),
+            36,
+            15,
+            (&[0, 10], &[0, 6]),
+        )
+    },
+    // Two superblock rows of two: enough 64×64 units for libaom to signal four CDEF strength
+    // sets (`cdef_bits = 2`), so `cdef_idx` selects per superblock.
+    Fixture {
+        extra: DEBLOCK_CDEF,
+        filters: Filters {
+            deblock: true,
+            sharpness: 0,
+            cdef_bits: Some(2),
+        },
+        ..natural(
+            "q32-128x128-cdef-sets",
+            (128, 128),
+            32,
+            16,
+            (&[0, 32], &[0, 32]),
+        )
+    },
+    // `loop_filter_sharpness` 7 (`shift = 2`, `limit` clipped to `9 - 7`) on a frame whose odd
+    // size leaves edges that `onScreen` must drop at the right and bottom.
+    Fixture {
+        extra: &[
+            (ctrl::AV1E_SET_LOOPFILTER_CONTROL, 1),
+            (ctrl::AV1E_SET_ENABLE_CDEF, 1),
+            (ctrl::AOME_SET_SHARPNESS, 7),
+        ],
+        filters: Filters {
+            deblock: true,
+            sharpness: 7,
+            cdef_bits: Some(0),
+        },
+        ..natural("q50-37x23-sharp7", (37, 23), 50, 17, (&[0, 10], &[0, 6]))
+    },
+    // `loop_filter_sharpness` 3 (`shift = 1`, `limit` clipped to `9 - 3`).
+    Fixture {
+        extra: &[
+            (ctrl::AV1E_SET_LOOPFILTER_CONTROL, 1),
+            (ctrl::AV1E_SET_ENABLE_CDEF, 1),
+            (ctrl::AOME_SET_SHARPNESS, 3),
+        ],
+        filters: Filters {
+            deblock: true,
+            sharpness: 3,
+            cdef_bits: Some(0),
+        },
+        ..natural("q44-48x40-sharp3", (48, 40), 44, 18, (&[0, 12], &[0, 10]))
     },
 ];
 
@@ -407,6 +513,20 @@ fn read_fixture(f: &Fixture) -> Vec<u8> {
     assert_eq!(tiles.mi_row_starts, f.mi_row_starts, "{} tile rows", f.name);
     assert_eq!(frame.delta_q_present, f.delta_q_present, "{}", f.name);
     assert_eq!(frame.disable_cdf_update, f.disable_cdf_update, "{}", f.name);
+    let lf = &frame.loop_filter;
+    let deblock = lf.level[0] != 0 || lf.level[1] != 0;
+    assert_eq!(deblock, f.filters.deblock, "{} deblocking", f.name);
+    assert_eq!(lf.sharpness, f.filters.sharpness, "{} sharpness", f.name);
+    let cdef = &frame.cdef;
+    let sets = 1 << cdef.bits;
+    let strengths = [&cdef.y_pri, &cdef.y_sec, &cdef.uv_pri, &cdef.uv_sec];
+    let cdef_on = strengths.iter().any(|s| s[..sets].iter().any(|&v| v != 0));
+    assert_eq!(
+        cdef_on.then_some(cdef.bits),
+        f.filters.cdef_bits,
+        "{} CDEF",
+        f.name
+    );
     obus
 }
 

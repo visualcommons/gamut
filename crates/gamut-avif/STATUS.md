@@ -547,7 +547,8 @@ exercise tools `gamut-av1` never emits, which its own round-trip suite cannot re
 | `coeffs()`: all tx sizes and classes, `transform_type` (DCT-only and `TX_SET_INTRA_2`), `read_tx_size` | §5.11.15-.17, §5.11.39/.47/.48 | ✅ (#1013) | D4 |
 | `transform_type` under `TX_SET_INTRA_1` (`reduced_tx_set = 0`, blocks whose shorter side is under 16) | §5.11.47 | ☐ | D4 |
 | Reconstruction: dequant → inverse transform → predict → add (`Av1Decoder::decode` → `Planar8`; lossless/WHT and quantizer matrices ☐) | §7.11-§7.13 | ✅ (#1013; planes equal dav1d's on libaom 4:2:0 and 4:4:4 stills) | D5 |
-| In-loop filters driven by the parsed header (deblock, CDEF, LR incl. self-guided + chroma, superres) | §7.14-§7.17 | ☐ | D5 |
+| In-loop filters driven by the parsed header: deblocking (any level, sharpness and reference deltas) and CDEF (any damping, up to eight strength sets, per-superblock `cdef_idx`), on the encoder's `filter.rs` sample kernels | §7.14, §7.15 | ✅ (#1294; planes equal libaom's and dav1d's on libaom 4:2:0 and 4:4:4 stills) | D5 |
+| In-loop filters: loop restoration (`read_lr`, Wiener + self-guided, all planes) and superres upscaling | §5.11.57, §7.16, §7.17 | ☐ (refused by name) | D5 |
 | 8-bit 4:2:0 (profile 0) | §5.5.2, Annex A | ✅ (#1013) | D6 |
 | 10/12-bit, 4:2:2, monochrome, profile 2 | §5.5.2, Annex A | ☐ | D6 |
 | Intra block copy (`allow_intrabc`) | §7.11.x | ☐ | D6 |
