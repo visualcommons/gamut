@@ -492,3 +492,38 @@ fn a_nikon1_note_types_no_record() {
     assert_eq!(record.layout(), Some(NikonRecordLayout::LensData1));
     assert_eq!(tags.lens_data_fields(None), None);
 }
+
+/// Every entry of both substitution tables against exiv2's: one `LensData` `0204` record per
+/// serial low byte `s`, under a shutter count whose bytes XOR to `k = 167·s + 89` (a bijection, so
+/// `k` too takes all 256 values, paired differently from `s`). The record's first two enciphered
+/// bytes (`ExitPupilPosition`, `AFAperture`) are XORed with `XLAT_COUNT[k] + 0x60·XLAT_SERIAL[s]`
+/// and that plus `0x61·XLAT_SERIAL[s]`; `0x61` is odd, so exiv2 reading both as the plaintext pins
+/// `XLAT_SERIAL[s]` and then `XLAT_COUNT[k]` exactly.
+#[test]
+fn every_substitution_table_entry_agrees_with_exiv2() {
+    let order = ByteOrder::BigEndian;
+    let plain = plaintext(b"0204", 20);
+    for s in 0..=u8::MAX {
+        let k = s.wrapping_mul(167).wrapping_add(89);
+        let serial = 0x1234_5600 | u32::from(s);
+        let count = 0x3c3c_0000 | u32::from(k);
+        let key = NikonCipherKey::new(serial, count);
+        let record = enciphered(plain.clone(), Some(4), key);
+        let stream = record_stream(
+            order,
+            &serial.to_string(),
+            Some(count),
+            LENS_DATA,
+            record,
+            None,
+        );
+        for (name, at) in [("ExitPupilPosition", 4), ("AFAperture", 5)] {
+            let theirs = exif_get(&stream, &format!("Exif.NikonLd3.{name}"));
+            assert_eq!(
+                theirs,
+                Ok(plain[at].to_string()),
+                "{name} s={s:#04x} k={k:#04x}"
+            );
+        }
+    }
+}

@@ -200,8 +200,10 @@ Apache-2.0 with no GPL reach (`README.md`), so only facts are taken from it, as 
 takes tag numbers, offsets and types: the tables are a constant of Nikon's format, not exiv2's
 expression — the same 512 values are published by every reader that deciphers these records
 (dcraw, LibRaw, ExifTool's `Nikon.pm`) — and no exiv2 code is copied; the Rust implements the
-algorithm stated above. The differential test is the drift guard: a mistranscribed byte deciphers
-differently from exiv2's own table.
+algorithm stated above. The differential test is the drift guard:
+`every_substitution_table_entry_agrees_with_exiv2` enciphers one record per serial low byte and
+per shutter-count XOR, 0–255 each, so a mistranscribed byte in either table deciphers differently
+from exiv2's own table.
 
 ### The typed fields
 
