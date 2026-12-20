@@ -15,7 +15,7 @@
 //! and beside filter intra and `TX_SET_INTRA_1`). The last set turns
 //! deblocking and CDEF back on (#1294) — at 4:2:0 and 4:4:4, with several CDEF strength sets, and
 //! at two loop-filter sharpness levels — with loop restoration and superres still off. Then
-//! lossless stills (4:2:0 and 4:4:4) and per-superblock `delta_lf` (#1296). libaom's one-pass
+//! lossless stills (4:2:0 and 4:4:4), per-superblock `delta_lf` and 128×128 superblocks (#1296). libaom's one-pass
 //! all-intra encoder never enables segmentation (its variance AQ runs only in the recode loop, which
 //! one pass disallows), so the segmented streams the decoder is held to are `gamut-av1`'s own
 //! syntax-exercise encodes, in `encoder::pipeline`'s tests.
@@ -90,12 +90,12 @@ struct Fixture {
     tools: Tools,
 }
 
-/// The segmentation, `delta_lf` and lossless signalling a fixture's frame header must carry, so a
+/// The superblock size, `delta_lf` and lossless signalling a fixture's headers must carry, so a
 /// fixture built to exercise one cannot silently stop doing so.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Tools {
-    /// `segmentation_enabled`.
-    segmentation: bool,
+    /// `use_128x128_superblock`.
+    sb128: bool,
     /// `delta_lf_present`.
     delta_lf: bool,
     /// How many of the eight `LosslessArray` entries are set: 8 is `CodedLossless`.
@@ -104,7 +104,7 @@ struct Tools {
 
 /// None of [`Tools`]: what the common controls code.
 const NO_TOOLS: Tools = Tools {
-    segmentation: false,
+    sb128: false,
     delta_lf: false,
     lossless_segments: 0,
 };
@@ -482,7 +482,88 @@ const FIXTURES: &[Fixture] = &[
             (&[0, 32], &[0, 16]),
         )
     },
+    // 128×128 superblocks (`use_128x128_superblock`): the 8-symbol W128 partition CDF, its
+    // `split_or_horz` / `split_or_vert` at the frame's right and bottom edges, the 32-MI
+    // `BlockDecoded` grid and per-64×64 residual chunks, under deblocking and CDEF with one
+    // `cdef_idx` per 64×64 unit.
+    Fixture {
+        extra: &[
+            (ctrl::AV1E_SET_SUPERBLOCK_SIZE, SB_128),
+            (ctrl::AV1E_SET_LOOPFILTER_CONTROL, 1),
+            (ctrl::AV1E_SET_ENABLE_CDEF, 1),
+        ],
+        filters: Filters {
+            deblock: true,
+            sharpness: 0,
+            cdef_bits: Some(2),
+        },
+        tools: Tools {
+            sb128: true,
+            ..NO_TOOLS
+        },
+        ..natural(
+            "q24-200x136-sb128-filters",
+            (200, 136),
+            24,
+            30,
+            (&[0, 50], &[0, 34]),
+        )
+    },
+    // The same superblock size at 4:4:4 on screen content with palette, whose neighbour palettes
+    // a 128-row superblock indexes.
+    Fixture {
+        content: Content::Glyphs,
+        layout: Layout::Yuv444,
+        extra: &[
+            (ctrl::AV1E_SET_SUPERBLOCK_SIZE, SB_128),
+            (ctrl::AV1E_SET_ENABLE_PALETTE, 1),
+            (ctrl::AV1E_SET_TUNE_CONTENT, ctrl::AOM_CONTENT_SCREEN as i32),
+        ],
+        tools: Tools {
+            sb128: true,
+            ..NO_TOOLS
+        },
+        ..natural(
+            "q20-136x72-444-sb128-palette",
+            (136, 72),
+            20,
+            31,
+            (&[0, 34], &[0, 18]),
+        )
+    },
+    // Per-superblock `delta_q` and `delta_lf` under 128×128 superblocks: `ReadDeltas` once per
+    // 128×128, and a skipped 128×128 block reads neither.
+    Fixture {
+        content: Content::SmoothLeft,
+        extra: &[
+            (ctrl::AV1E_SET_SUPERBLOCK_SIZE, SB_128),
+            (ctrl::AV1E_SET_DELTAQ_MODE, 6),
+            (ctrl::AV1E_SET_DELTALF_MODE, 1),
+            (ctrl::AV1E_SET_LOOPFILTER_CONTROL, 1),
+        ],
+        delta_q_present: true,
+        filters: Filters {
+            deblock: true,
+            sharpness: 0,
+            cdef_bits: None,
+        },
+        tools: Tools {
+            sb128: true,
+            delta_lf: true,
+            ..NO_TOOLS
+        },
+        ..natural(
+            "q30-256x128-sb128-deltas",
+            (256, 128),
+            30,
+            32,
+            (&[0, 64], &[0, 32]),
+        )
+    },
 ];
+
+/// `AOM_SUPERBLOCK_SIZE_128X128` (`aom_superblock_size_t`'s second value).
+const SB_128: i32 = 1;
 
 /// Where a fixture's temporal unit is stored.
 fn fixture_path(name: &str) -> PathBuf {
@@ -715,20 +796,11 @@ fn read_fixture(f: &Fixture) -> Vec<u8> {
     assert_eq!(frame.delta_q_present, f.delta_q_present, "{}", f.name);
     assert_eq!(frame.disable_cdf_update, f.disable_cdf_update, "{}", f.name);
     let tools = Tools {
-        segmentation: frame.segmentation.enabled,
+        sb128: sequence.use_128x128_superblock,
         delta_lf: frame.delta_lf_present,
         lossless_segments: frame.lossless_array.iter().filter(|&&l| l).count(),
     };
-    assert_eq!(
-        (tools.segmentation, tools.delta_lf, tools.lossless_segments),
-        (
-            f.tools.segmentation,
-            f.tools.delta_lf,
-            f.tools.lossless_segments
-        ),
-        "{} segmentation, delta_lf, lossless segments",
-        f.name
-    );
+    assert_eq!(tools, f.tools, "{}", f.name);
     let lf = &frame.loop_filter;
     let deblock = lf.level[0] != 0 || lf.level[1] != 0;
     assert_eq!(deblock, f.filters.deblock, "{} deblocking", f.name);

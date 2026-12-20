@@ -122,8 +122,8 @@ intra edge filter (§7.11.2), every intra transform type (`TX_SET_INTRA_1` inclu
 and per-superblock `delta_q` / `delta_lf`, and dequantization plus the inverse transforms (§7.12.3,
 §7.13) — the 4×4 Walsh–Hadamard transform for lossless blocks — then the deblocking filter (§7.14)
 and CDEF (§7.15) the frame header signals. Loop restoration and superres are **not implemented
-yet**, so a still that turns either on is refused, as are 128×128 superblocks and quantizer
-matrices. Streams are accepted at 8 bits, 4:2:0 (`seq_profile = 0`) or 4:4:4 (`seq_profile = 1`),
+yet**, so a still that turns either on is refused, as are quantizer matrices. Either superblock
+size (64×64 or 128×128) is decoded. Streams are accepted at 8 bits, 4:2:0 (`seq_profile = 0`) or 4:4:4 (`seq_profile = 1`),
 with intra key frames; every other tool is refused with a typed `ErrorKind::Unsupported` error
 naming it, never approximated. `default-features = false` drops the decoder entirely and leaves the
 encoder-only crate unchanged.

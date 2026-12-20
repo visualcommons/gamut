@@ -541,7 +541,7 @@ exercise tools `gamut-av1` never emits, which its own round-trip suite cannot re
 | `Av1Decoder::inspect` → `StreamInfo` (headers without decoding samples) | (crate API) | ✅ | D3 |
 | Intra predictors, edge filter + upsample, CfL (`decode/predict.rs`, the general rectangular forms; the encoder still runs its own square-only copies) | §7.11.2, §7.11.5 | ✅ (#1013; folding the encoder onto them ☐) | D2 |
 | `decode_tile` / `decode_partition` / `decode_block`, full partition set (64×64 SB) | §5.11.2-.4 | ✅ (#1013) | D4 |
-| 128×128 superblocks | §5.11.2-.4 | ☐ | D4 |
+| 128×128 superblocks: the W128 partition CDF, `split_or_horz`/`split_or_vert` without the 4-way terms, the 32-MI `BlockDecoded` grid, per-64×64 residual chunks and `cdef_idx` | §5.11.2-.4, §5.11.34, §5.11.56 | ✅ (#1296; planes equal libaom's and dav1d's on libaom 4:2:0 and 4:4:4 stills with deblocking, CDEF, palette and `delta_q`/`delta_lf`) | D4 |
 | Mode info: intra Y/UV modes, `angle_delta`, CfL, `skip`, `cdef_idx`, `delta_qindex` | §5.11.5-.24, §5.11.42-.50 | ✅ (#1013) | D4 |
 | Mode info: filter-intra (`use_filter_intra` per block size, `filter_intra_mode`) and the recursive predictor, rectangles included | §5.11.24, §7.11.2.3 | ✅ (#1295; planes equal libaom's and dav1d's on libaom stills using all five filter modes) | D4 |
 | Mode info: palette — luma and chroma palettes of 2..8 colours, the neighbour colour cache, `palette_tokens` colour maps (off-screen extension included) and palette prediction | §5.11.46-.50, §7.11.4 | ✅ (#1295; planes equal libaom's and dav1d's on 4:2:0 and 4:4:4 screen-content stills) | D4 |

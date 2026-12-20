@@ -34,7 +34,8 @@ struct NeighbourPalette {
 pub(super) struct PaletteContext {
     /// Indexed by absolute MI column, padded to whole superblocks.
     above: Vec<NeighbourPalette>,
-    /// Indexed by MI row modulo the superblock side (a block never crosses a superblock row).
+    /// Indexed by MI row modulo the largest superblock side (a block never crosses a superblock
+    /// row, at either superblock size).
     left: [NeighbourPalette; SB_MI],
 }
 
@@ -340,8 +341,10 @@ mod tests {
         let left: Vec<_> = (17..21).map(|r| *ctx.left(r) == entry).collect();
         assert_eq!(left, [false, true, true, false]);
         assert_eq!(*ctx.left(1), empty);
-        // A row reads its superblock-relative entry: row 34 is row 2 of the next superblock row.
-        assert_eq!(*ctx.left(34), entry);
+        // A row reads its entry modulo the largest superblock's 32 rows: row 50 is row 18 of the
+        // next 128-row band, row 2 (a 64×64 superblock row away) is not.
+        assert_eq!(*ctx.left(50), entry);
+        assert_eq!(*ctx.left(2), empty);
     }
 
     /// Runs `read` against scripted `L(k)` values, returning its result and each `k` it asked for.

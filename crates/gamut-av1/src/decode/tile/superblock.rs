@@ -1,0 +1,79 @@
+//! The superblock walk of `decode_tile` (§5.11.2) at either superblock size, the
+//! `clear_block_decoded_flags` (§5.11.3) it runs before each superblock, and the per-64×64
+//! `read_cdef` (§5.11.56) a 128×128 superblock reads up to four times.
+
+use gamut_core::Result;
+
+use super::super::block::{h4, w4};
+use super::{Block, TileDecoder, UNIT64_MI};
+
+impl TileDecoder<'_, '_> {
+    /// `decode_tile` (§5.11.2).
+    pub(super) fn decode(&mut self) -> Result<()> {
+        let step = self.f.sb_mi;
+        for r in (self.rows.0..self.rows.1).step_by(step) {
+            // clear_left_context
+            for p in 0..3 {
+                self.left_level[p].fill(0);
+                self.left_dc[p].fill(0);
+            }
+            for c in (self.cols.0..self.cols.1).step_by(step) {
+                self.read_deltas = self.f.delta_q_present;
+                self.cdef_read = [false; 4];
+                self.clear_block_decoded(r, c);
+                self.decode_partition(r, c, self.f.sb_size)?;
+                // `DeltaLF` is clipped to `±MAX_LOOP_FILTER` (§5.11.13), so each lane fits, and
+                // it is constant over the superblock (`ReadDeltas`).
+                let lanes = self.delta_lf.map(|d| d as i8);
+                for y in (r..r + step).step_by(UNIT64_MI) {
+                    for x in (c..c + step).step_by(UNIT64_MI) {
+                        let unit = self.f.unit64(y, x);
+                        self.f.delta_lf[unit] = lanes;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// `clear_block_decoded_flags` (§5.11.3).
+    fn clear_block_decoded(&mut self, r: usize, c: usize) {
+        let sb4 = self.f.sb_mi;
+        for plane in 0..self.f.num_planes {
+            let (sx, sy) = self.sub(plane);
+            let sb_w4 = ((self.cols.1 - c) >> sx) as isize;
+            let sb_h4 = ((self.rows.1 - r) >> sy) as isize;
+            let grid = &mut self.block_decoded[plane];
+            for y in -1..=(sb4 >> sy) as isize {
+                for x in -1..=(sb4 >> sx) as isize {
+                    grid[(y + 1) as usize][(x + 1) as usize] =
+                        (y < 0 && x < sb_w4) || (x < 0 && y >= 0 && y < sb_h4);
+                }
+            }
+            grid[(sb4 >> sy) + 1][0] = false;
+        }
+    }
+
+    /// `read_cdef` (§5.11.56): the first non-skip block of each 64×64 unit reads its `cdef_idx`,
+    /// and a block larger than 64×64 hands the value to every unit it covers.
+    pub(super) fn read_cdef(&mut self, b: &Block) {
+        let Some(bits) = self.f.cdef_bits else {
+            return;
+        };
+        // The unit's raster position inside its superblock: always 0 under 64×64 superblocks.
+        let mask = self.f.sb_mi - 1;
+        let quadrant = |r: usize, c: usize| (r & mask) / UNIT64_MI * 2 + (c & mask) / UNIT64_MI;
+        let (r0, c0) = (b.r & !(UNIT64_MI - 1), b.c & !(UNIT64_MI - 1));
+        if b.skip || self.cdef_read[quadrant(r0, c0)] {
+            return;
+        }
+        let idx = self.literal(bits) as u8;
+        for r in (r0..r0 + h4(b.size)).step_by(UNIT64_MI) {
+            for c in (c0..c0 + w4(b.size)).step_by(UNIT64_MI) {
+                let unit = self.f.unit64(r, c);
+                self.f.cdef_idx[unit] = idx;
+                self.cdef_read[quadrant(r, c)] = true;
+            }
+        }
+    }
+}

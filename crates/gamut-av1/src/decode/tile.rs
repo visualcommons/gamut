@@ -3,7 +3,8 @@
 //! transform block predicted (§7.11.2, via [`super::predict`]) and reconstructed (§7.12.3) as the
 //! syntax reaches it. One transform block's coefficient syntax and transform type sit in
 //! [`coeffs`], the dequantization and inverse transform in [`recon`], the angle deltas, CfL alphas
-//! and filter-intra mode in [`mode_info`], the segment ID, `cdef_idx` and deltas in [`segment`],
+//! and filter-intra mode in [`mode_info`], the segment ID and deltas in [`segment`], the
+//! superblock walk and `cdef_idx` in [`superblock`],
 //! and palette mode in [`palette`].
 //!
 //! [`FrameDecoder`] holds what outlives a tile: `CurrFrame` and the per-MI-cell arrays the syntax
@@ -19,8 +20,8 @@ use gamut_core::{Error, Result};
 
 use super::ORIGIN;
 use super::block::{
-    BLOCK_4X4, BLOCK_8X8, BLOCK_64X64, Partition, h4, max_tx_depth, max_tx_size, mi_height_log2,
-    mi_width_log2, split_tx_size, w4,
+    BLOCK_4X4, BLOCK_8X8, BLOCK_64X64, BLOCK_128X128, Partition, h4, max_tx_depth, max_tx_size,
+    mi_height_log2, mi_width_log2, split_tx_size, w4,
 };
 use super::header::{FrameHeader, MAX_SEGMENTS, SEG_LVL_SKIP, SegmentationParams, TxMode};
 use super::obu::SequenceHeader;
@@ -38,11 +39,16 @@ mod mode_info;
 mod palette;
 mod recon;
 mod segment;
+mod superblock;
 
 use palette::{PALETTE_COLORS, PaletteContext, predict_palette};
 
-/// The superblock side in MI units (`BLOCK_64X64`; 128×128 superblocks are refused upstream).
-const SB_MI: usize = 16;
+/// The largest superblock side in MI units (`BLOCK_128X128`), which sizes the buffers a superblock
+/// indexes.
+const SB_MI: usize = 32;
+/// The side of a 64×64 unit in MI units, the granularity of `cdef_idx` (§5.11.56) whatever the
+/// superblock size.
+const UNIT64_MI: usize = 16;
 /// `DELTA_Q_SMALL` (§3).
 const DELTA_Q_SMALL: usize = 3;
 /// `FRAME_LF_COUNT` (§3).
@@ -84,11 +90,11 @@ pub(super) struct FrameDecoder {
     pub(super) mi_cols: usize,
     /// `LoopfilterTxSizes[plane]`, one entry per 4×4 unit of the plane (`transform_block`).
     lf_tx: [Vec<TxSize>; 3],
-    /// `cdef_idx` per 64×64 superblock, raster order. A superblock whose blocks all skip keeps 0
-    /// for the spec's `-1`: every one of its 8×8 blocks is then skipped by §7.15.1's own test, so
-    /// the two values filter identically.
+    /// `cdef_idx` per 64×64 unit, raster order. A unit whose blocks all skip keeps 0 for the
+    /// spec's `-1`: every one of its 8×8 blocks is then skipped by §7.15.1's own test, so the two
+    /// values filter identically.
     cdef_idx: Vec<u8>,
-    /// `DeltaLFs` per superblock, in the same raster as `cdef_idx`: `read_delta_lf` reads only in
+    /// `DeltaLFs` per 64×64 unit, in the same raster as `cdef_idx`: `read_delta_lf` reads only in
     /// a superblock's first block (`ReadDeltas`), so every MI cell of a superblock holds the same
     /// `DeltaLF` and one entry stands for them all. Each lane lies in `±MAX_LOOP_FILTER`
     /// (§5.11.13's clip), so fits an `i8`.
@@ -109,7 +115,8 @@ pub(super) struct FrameDecoder {
     pub(super) segmentation: SegmentationParams,
     /// `LosslessArray`.
     lossless: [bool; MAX_SEGMENTS],
-    /// `sbSize`, the superblock's `BLOCK_*` index.
+    /// `sbSize4` and `sbSize`: the superblock side in MI units and its `BLOCK_*` index.
+    sb_mi: usize,
     sb_size: usize,
     tx_mode_select: bool,
     reduced_tx_set: bool,
@@ -165,8 +172,14 @@ impl FrameDecoder {
     pub(super) fn new(seq: &SequenceHeader, fh: &FrameHeader) -> Self {
         let mi_rows = fh.mi_rows as usize;
         let mi_cols = fh.mi_cols as usize;
-        let padded_rows = mi_rows.next_multiple_of(SB_MI);
-        let padded_cols = mi_cols.next_multiple_of(SB_MI);
+        let (sb_mi, sb_size) = if seq.use_128x128_superblock {
+            (32, BLOCK_128X128)
+        } else {
+            (16, BLOCK_64X64)
+        };
+        let padded_rows = mi_rows.next_multiple_of(sb_mi);
+        let padded_cols = mi_cols.next_multiple_of(sb_mi);
+        let units64 = (padded_rows / UNIT64_MI) * (padded_cols / UNIT64_MI);
         let sub = seq.color.subsampling;
         let factors = sub.factors();
         let ss = (
@@ -194,8 +207,8 @@ impl FrameDecoder {
             mi_rows,
             mi_cols,
             lf_tx: std::array::from_fn(|p| vec![TxSize::Tx4x4; (strides[p] * rows[p]) >> 4]),
-            cdef_idx: vec![0; (padded_rows / SB_MI) * (padded_cols / SB_MI)],
-            delta_lf: vec![[0; FRAME_LF_COUNT]; (padded_rows / SB_MI) * (padded_cols / SB_MI)],
+            cdef_idx: vec![0; units64],
+            delta_lf: vec![[0; FRAME_LF_COUNT]; units64],
             mi: vec![
                 MiCell {
                     size: 0,
@@ -221,7 +234,8 @@ impl FrameDecoder {
             delta_lf_multi: fh.delta_lf_multi,
             segmentation: fh.segmentation,
             lossless: fh.lossless_array,
-            sb_size: BLOCK_64X64,
+            sb_mi,
+            sb_size,
             tx_mode_select: fh.tx_mode == TxMode::Select,
             reduced_tx_set: fh.reduced_tx_set,
             allow_screen_content_tools: fh.allow_screen_content_tools,
@@ -301,7 +315,7 @@ impl FrameDecoder {
     /// `SegmentIds[r][c]` and `DeltaLFs[r][c]`, what the loop filter's level (§7.14.4) reads.
     pub(super) fn lf_inputs(&self, r: usize, c: usize) -> (usize, [i8; FRAME_LF_COUNT]) {
         let segment = usize::from(self.cell(r, c).segment);
-        (segment, self.delta_lf[self.superblock(r, c)])
+        (segment, self.delta_lf[self.unit64(r, c)])
     }
 
     /// Sets `SegmentIds[r][c]`, for the loop filter's unit tests.
@@ -321,14 +335,14 @@ impl FrameDecoder {
         self.lf_tx[plane][y4 * (self.strides[plane] >> 2) + x4]
     }
 
-    /// `cdef_idx` of the superblock holding MI cell `(r, c)`.
+    /// `cdef_idx` of the 64×64 unit holding MI cell `(r, c)`.
     pub(super) fn cdef_idx(&self, r: usize, c: usize) -> usize {
-        usize::from(self.cdef_idx[self.superblock(r, c)])
+        usize::from(self.cdef_idx[self.unit64(r, c)])
     }
 
-    /// The raster index of the superblock holding MI cell `(r, c)`.
-    fn superblock(&self, r: usize, c: usize) -> usize {
-        (r / SB_MI) * (self.mi_stride / SB_MI) + c / SB_MI
+    /// The raster index of the 64×64 unit holding MI cell `(r, c)`.
+    fn unit64(&self, r: usize, c: usize) -> usize {
+        (r / UNIT64_MI) * (self.mi_stride / UNIT64_MI) + c / UNIT64_MI
     }
 }
 
@@ -346,12 +360,13 @@ struct TileDecoder<'f, 'd> {
     above_dc: [Vec<u8>; 3],
     left_level: [Vec<u8>; 3],
     left_dc: [Vec<u8>; 3],
-    /// `BlockDecoded[plane][y][x]` for `y, x` in `-1..=16`, stored from index 0.
+    /// `BlockDecoded[plane][y][x]` for `y, x` in `-1..=sbSize4`, stored from index 0.
     block_decoded: [[[bool; BD_SIDE]; BD_SIDE]; 3],
     /// The above and left neighbours' palettes.
     palette: PaletteContext,
-    /// Whether this superblock's `cdef_idx` has been read (`cdef_idx[][] != -1`).
-    cdef_read: bool,
+    /// Whether each 64×64 quadrant of this superblock has had its `cdef_idx` read
+    /// (`cdef_idx[][] != -1`), in raster order; a 64×64 superblock uses the first.
+    cdef_read: [bool; 4],
     /// `ReadDeltas`.
     read_deltas: bool,
     /// `CurrentQIndex`.
@@ -360,7 +375,7 @@ struct TileDecoder<'f, 'd> {
     delta_lf: [i32; FRAME_LF_COUNT],
 }
 
-/// The side of the `BlockDecoded` grid: the superblock's 16 MI cells plus one on each side.
+/// The side of the `BlockDecoded` grid: the largest superblock's MI cells plus one on each side.
 const BD_SIDE: usize = SB_MI + 2;
 
 impl<'f, 'd> TileDecoder<'f, 'd> {
@@ -394,7 +409,7 @@ impl<'f, 'd> TileDecoder<'f, 'd> {
             left_dc,
             block_decoded: [[[false; BD_SIDE]; BD_SIDE]; 3],
             palette,
-            cdef_read: false,
+            cdef_read: [false; 4],
             read_deltas: false,
             current_qindex,
             delta_lf: [0; FRAME_LF_COUNT],
@@ -423,44 +438,6 @@ impl<'f, 'd> TileDecoder<'f, 'd> {
             && r < self.rows.1 as isize
             && c >= self.cols.0 as isize
             && c < self.cols.1 as isize
-    }
-
-    /// `decode_tile` (§5.11.2).
-    fn decode(&mut self) -> Result<()> {
-        for r in (self.rows.0..self.rows.1).step_by(SB_MI) {
-            // clear_left_context
-            for p in 0..3 {
-                self.left_level[p].fill(0);
-                self.left_dc[p].fill(0);
-            }
-            for c in (self.cols.0..self.cols.1).step_by(SB_MI) {
-                self.read_deltas = self.f.delta_q_present;
-                self.cdef_read = false;
-                self.clear_block_decoded(r, c);
-                self.decode_partition(r, c, BLOCK_64X64)?;
-                // `DeltaLF` is clipped to `±MAX_LOOP_FILTER` (§5.11.13), so each lane fits.
-                let sb = self.f.superblock(r, c);
-                self.f.delta_lf[sb] = self.delta_lf.map(|d| d as i8);
-            }
-        }
-        Ok(())
-    }
-
-    /// `clear_block_decoded_flags` (§5.11.3).
-    fn clear_block_decoded(&mut self, r: usize, c: usize) {
-        for plane in 0..self.f.num_planes {
-            let (sx, sy) = self.sub(plane);
-            let sb_w4 = ((self.cols.1 - c) >> sx) as isize;
-            let sb_h4 = ((self.rows.1 - r) >> sy) as isize;
-            let grid = &mut self.block_decoded[plane];
-            for y in -1..=(SB_MI >> sy) as isize {
-                for x in -1..=(SB_MI >> sx) as isize {
-                    grid[(y + 1) as usize][(x + 1) as usize] =
-                        (y < 0 && x < sb_w4) || (x < 0 && y >= 0 && y < sb_h4);
-                }
-            }
-            grid[(SB_MI >> sy) + 1][0] = false;
-        }
     }
 
     /// `BlockDecoded[plane][y][x]`, `false` outside the grid.
@@ -839,8 +816,8 @@ impl<'f, 'd> TileDecoder<'f, 'd> {
         let (sx, sy) = self.sub(plane);
         let row = (start_y << sy) >> 2;
         let col = (start_x << sx) >> 2;
-        let sb_row = (row & (SB_MI - 1)) as isize;
-        let sb_col = (col & (SB_MI - 1)) as isize;
+        let sb_row = (row & (self.f.sb_mi - 1)) as isize;
+        let sb_col = (col & (self.f.sb_mi - 1)) as isize;
         let step_x = tx.width() >> 2;
         let step_y = tx.height() >> 2;
         let max_x = (self.f.mi_cols * 4) >> sx;

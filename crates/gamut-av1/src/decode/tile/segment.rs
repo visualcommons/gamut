@@ -1,7 +1,7 @@
-//! The per-block segmentation and superblock syntax `intra_frame_mode_info` (§5.11.7) reads
-//! around `skip`: `intra_segment_id` / `read_segment_id` (§5.11.8/§5.11.9) with its spatial
-//! prediction, then the superblock's `read_cdef` (§5.11.56) and `read_delta_qindex` /
-//! `read_delta_lf` (§5.11.12/§5.11.13), which only its first blocks read.
+//! The per-block segmentation and delta syntax `intra_frame_mode_info` (§5.11.7) reads around
+//! `skip`: `intra_segment_id` / `read_segment_id` (§5.11.8/§5.11.9) with its spatial prediction,
+//! and the superblock's `read_delta_qindex` / `read_delta_lf` (§5.11.12/§5.11.13), which only its
+//! first block reads.
 
 use gamut_core::{Error, Result};
 
@@ -99,19 +99,6 @@ impl TileDecoder<'_, '_> {
             ));
         }
         Ok(segment as usize)
-    }
-
-    /// `read_cdef` (§5.11.56), for 64×64 superblocks: the first non-skip block reads the
-    /// superblock's `cdef_idx`.
-    pub(super) fn read_cdef(&mut self, b: &Block) {
-        if b.skip || self.cdef_read {
-            return;
-        }
-        if let Some(bits) = self.f.cdef_bits {
-            let sb = self.f.superblock(b.r, b.c);
-            self.f.cdef_idx[sb] = self.literal(bits) as u8;
-            self.cdef_read = true;
-        }
     }
 
     /// Whether this block reads the superblock's deltas: §5.11.12/§5.11.13 skip a skipped block

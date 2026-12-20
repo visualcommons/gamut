@@ -250,7 +250,8 @@ impl Av1Decoder {
     /// The output is the frame after the in-loop filters it signals — the normative output for
     /// the frames accepted here, which carry no film grain. Accepted:
     ///
-    /// - 8-bit 4:2:0 or 4:4:4, 64×64 superblocks, any uniform or explicit tile layout;
+    /// - 8-bit 4:2:0 or 4:4:4, 64×64 or 128×128 superblocks, any uniform or explicit tile
+    ///   layout;
     /// - every partition, every intra mode with `angle_delta`, the intra edge filter and
     ///   upsampling, chroma-from-luma, recursive filter intra, luma and chroma palettes,
     ///   `TX_MODE_SELECT` and every intra transform size;
@@ -265,7 +266,7 @@ impl Av1Decoder {
     ///   reference deltas, and CDEF (§7.15) with any damping and up to eight strength sets.
     ///
     /// Refused with [`ErrorKind::Unsupported`](gamut_core::ErrorKind::Unsupported), naming the
-    /// tool: loop restoration, superres, quantizer matrices, 128×128 superblocks, plus everything
+    /// tool: loop restoration, superres and quantizer matrices, plus everything
     /// [`Av1Decoder::inspect`] refuses.
     ///
     /// # Errors
@@ -276,7 +277,7 @@ impl Av1Decoder {
     /// decoder's limits or uses a coding tool that is not implemented.
     pub fn decode(&self, temporal_unit: &[u8]) -> Result<Planar8> {
         let (seq, frame, tiles) = self.parse_frame(temporal_unit)?;
-        reject_unreconstructed_tools(&seq, &frame)?;
+        reject_unreconstructed_tools(&frame)?;
         let info = &frame.tile_info;
         let mut decoder = tile::FrameDecoder::new(&seq, &frame);
         for (n, data) in tiles.iter().enumerate() {
@@ -456,10 +457,8 @@ impl Av1Decoder {
 ///
 /// Checked once the headers are parsed, before a sample is allocated, so the error names the tool
 /// rather than surfacing as a desync in the tile data.
-fn reject_unreconstructed_tools(seq: &SequenceHeader, frame: &FrameHeader) -> Result<()> {
-    let refusal = if seq.use_128x128_superblock {
-        Some("AV1 decode: 128x128 superblocks are not implemented")
-    } else if frame.use_superres {
+fn reject_unreconstructed_tools(frame: &FrameHeader) -> Result<()> {
+    let refusal = if frame.use_superres {
         Some("AV1 decode: superres is not implemented")
     } else if frame.quant.using_qmatrix {
         Some("AV1 decode: quantizer matrices are not implemented")
@@ -1661,45 +1660,29 @@ mod tests {
 
     #[test]
     fn decode_refuses_each_tool_it_cannot_reconstruct_by_name() {
-        let (seq, frame, _) = Av1Decoder::new().parse_frame(PROFILE0_STILL).unwrap();
-        assert!(reject_unreconstructed_tools(&seq, &frame).is_ok());
-        let refused = |seq: &SequenceHeader, frame: &FrameHeader| {
-            reject_unreconstructed_tools(seq, frame)
+        let (_, frame, _) = Av1Decoder::new().parse_frame(PROFILE0_STILL).unwrap();
+        assert!(reject_unreconstructed_tools(&frame).is_ok());
+        let frame_with = |edit: fn(&mut FrameHeader)| {
+            let mut f = frame.clone();
+            edit(&mut f);
+            reject_unreconstructed_tools(&f)
                 .unwrap_err()
                 .static_message()
                 .unwrap_or_default()
         };
-        let seq_with = |edit: fn(&mut SequenceHeader)| {
-            let mut s = seq;
-            edit(&mut s);
-            refused(&s, &frame)
-        };
-        let frame_with = |edit: fn(&mut FrameHeader)| {
-            let mut f = frame.clone();
-            edit(&mut f);
-            refused(&seq, &f)
-        };
-        assert!(seq_with(|s| s.use_128x128_superblock = true).contains("128x128"));
         assert!(frame_with(|f| f.use_superres = true).contains("superres"));
         assert!(frame_with(|f| f.quant.using_qmatrix = true).contains("quantizer matrices"));
         assert!(frame_with(|f| f.lr.uses_lr = true).contains("loop restoration"));
-        // Lossless, segmentation and `delta_lf` are reconstructed, so none is refused.
+        // Lossless, segmentation, `delta_lf`, deblocking and CDEF are reconstructed, so none is
+        // refused; neither is a sequence tool (128×128 superblocks, filter intra, CDEF), which the
+        // refusal no longer reads.
         let mut tools = frame.clone();
         tools.coded_lossless = true;
         tools.segmentation.enabled = true;
         tools.delta_lf_present = true;
-        assert!(reject_unreconstructed_tools(&seq, &tools).is_ok());
-        // Deblocking and CDEF are reconstructed, so neither is refused.
-        let mut filtered = frame.clone();
-        filtered.loop_filter.level = [10, 20, 30, 40];
-        filtered.cdef.y_pri[0] = 2;
-        let mut cdef = seq;
-        cdef.enable_cdef = true;
-        assert!(reject_unreconstructed_tools(&cdef, &filtered).is_ok());
-        // Filter intra is reconstructed, so a sequence enabling it is not refused either.
-        let mut filter_intra = seq;
-        filter_intra.enable_filter_intra = true;
-        assert!(reject_unreconstructed_tools(&filter_intra, &frame).is_ok());
+        tools.loop_filter.level = [10, 20, 30, 40];
+        tools.cdef.y_pri[0] = 2;
+        assert!(reject_unreconstructed_tools(&tools).is_ok());
     }
 
     #[test]
