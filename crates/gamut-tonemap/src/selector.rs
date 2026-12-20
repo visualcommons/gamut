@@ -11,7 +11,7 @@
 //! [`Bt2390`], whose direct construction is [`Bt2390::mapper`]: its selection builds that mapper.
 
 use gamut_core::Result;
-use gamut_core::luminance::BT709_LUMA_WEIGHTS;
+use gamut_core::luminance::{BT709_LUMA_WEIGHTS, SDR_REFERENCE_WHITE_NITS};
 
 use crate::{
     Aces, ApplyMode, Bt2390, Clamp, CurveToneMapper, DEFAULT_DESAT, DEFAULT_DRAGO_BIAS, Drago,
@@ -19,9 +19,8 @@ use crate::{
 };
 
 /// [`ToneParams::new`]'s target white for [`ToneOperator::Bt2390`]: the SDR reference white,
-/// [`SDR_REFERENCE_WHITE_NITS`](gamut_core::luminance::SDR_REFERENCE_WHITE_NITS) (`100` cd/m²),
-/// held as the `f32` the record stores.
-const DEFAULT_BT2390_TARGET_WHITE: f32 = 100.0;
+/// [`SDR_REFERENCE_WHITE_NITS`] (`100` cd/m²), held as the `f32` the record stores.
+const DEFAULT_BT2390_TARGET_WHITE: f32 = SDR_REFERENCE_WHITE_NITS as f32;
 
 /// Which built-in tone curve a [`ToneParams`] selects.
 ///
@@ -185,6 +184,9 @@ impl ToneParams {
     /// `Bt2390` blacks of `0` and a target white of `100` cd/m² (the SDR reference white,
     /// [`SDR_REFERENCE_WHITE_NITS`](gamut_core::luminance::SDR_REFERENCE_WHITE_NITS)).
     ///
+    /// `source_peak` is unused by `Bt2390`, whose mapper takes its peaks from the EETF
+    /// ([`Bt2390::mapper`]).
+    ///
     /// Nothing is validated here; [`mapper`](Self::mapper) does it.
     #[must_use]
     pub fn new(operator: ToneOperator, parameter: f32, source_peak: f32) -> Self {
@@ -234,7 +236,8 @@ impl ToneParams {
         self
     }
 
-    /// Set the peak the source peak maps to ([`CurveToneMapper::with_target_peak`]).
+    /// Set the peak the source peak maps to ([`CurveToneMapper::with_target_peak`]); unused by
+    /// `Bt2390`, whose mapper takes its peaks from the EETF ([`Bt2390::mapper`]).
     #[must_use]
     pub fn with_target_peak(mut self, target_peak: f32) -> Self {
         self.target_peak = target_peak;
@@ -248,14 +251,16 @@ impl ToneParams {
         self
     }
 
-    /// Set the desaturation threshold, `0.0` to disable it ([`CurveToneMapper::with_desat`]).
+    /// Set the desaturation threshold, `0.0` to disable it ([`CurveToneMapper::with_desat`]);
+    /// unused by `Bt2390`, whose mapper keeps [`Bt2390::mapper`]'s.
     #[must_use]
     pub fn with_desat(mut self, desat: f32) -> Self {
         self.desat = desat;
         self
     }
 
-    /// Set the fixed-point luma weights ([`CurveToneMapper::with_luma_weights`]).
+    /// Set the fixed-point luma weights ([`CurveToneMapper::with_luma_weights`]); unused by
+    /// `Bt2390`, whose mapper keeps [`Bt2390::mapper`]'s.
     #[must_use]
     pub fn with_luma_weights(mut self, luma_weights: [u32; 3]) -> Self {
         self.luma_weights = luma_weights;
@@ -369,7 +374,9 @@ impl ToneParams {
     ///
     /// Returns an [`ErrorKind::InvalidInput`](gamut_core::ErrorKind::InvalidInput) error from
     /// [`curve`](Self::curve), or from whichever [`CurveToneMapper`] builder rejects a setting —
-    /// the same error the direct construction returns.
+    /// the same error the direct construction returns. For `Bt2390` only the curve's luminances
+    /// are validated: the record's source peak, target peak, desaturation and luma weights are
+    /// not applied, so an out-of-range one is not rejected.
     pub fn mapper(self) -> Result<CurveToneMapper<BuiltinCurve>> {
         let curve = self.curve()?;
         if let BuiltinCurve::Bt2390(eetf) = curve {

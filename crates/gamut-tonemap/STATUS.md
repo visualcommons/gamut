@@ -189,8 +189,8 @@ any of the above would not.
     operator's and the mapper's rules; the one validation point is the build, which is also the
     shape a C caller has (fill a struct, call, read a status).
   - **One curve parameter plus named extras, not a per-operator `repr(C)` union or an `[f32; N]`
-    array.** Five of the nine operators take one value, Drago a second and `Bt2390` three more,
-    so a named `parameter`, `bias` and the EETF's `target_white` / `source_black` /
+    array.** Six of the nine operators take a curve parameter — four exactly one, Drago a second
+    and `Bt2390` three more — so a named `parameter`, `bias` and the EETF's `target_white` / `source_black` /
     `target_black` cover every operator with no slot whose meaning shifts twice. `Exposure` is
     selected by its linear gain; stops convert with `2^stops` on the caller's side.
   - **`#[repr(u8)]` where `ApplyMode` is `#[repr(u32)]`.** The selector is a byte-sized C tag;
