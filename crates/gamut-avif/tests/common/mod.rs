@@ -269,7 +269,16 @@ pub trait Decode {
         d: &mut D,
         limits: DecodeLimits,
     ) -> Result<DecodedFrame> {
-        with_backend(d, |b| self.heif().decode_item_planar::<Av1>(id, b, limits))
+        self.planar_with_options(id, d, DecodeOptions::default().with_limits(limits))
+    }
+
+    fn planar_with_options<D: Av1CodestreamDecoder + Send + Default + 'static>(
+        &self,
+        id: u32,
+        d: &mut D,
+        options: DecodeOptions,
+    ) -> Result<DecodedFrame> {
+        with_backend(d, |b| self.heif().decode_item_planar::<Av1>(id, b, options))
     }
 
     fn rgba8<D: Av1CodestreamDecoder + Send + Default + 'static>(

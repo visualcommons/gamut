@@ -69,7 +69,7 @@
 //! `supports` and `decode_still` over a `Blank` backend under 1024-a-side, 2¹⁶-pixel limits and
 //! checks the law: **no backend is lent planes past the limits**, and a frame that comes back is
 //! the size its planes were lent. Injection, reported by the committed seeds alone: delete the
-//! `self.limits.check(..)` line in `AbiHevcDecoder::decode_still` — *"planes of (2048, 2048) were
+//! `check_dimensions(self.limits, ..)` line in `AbiHevcDecoder::decode_still` — *"planes of (2048, 2048) were
 //! lent past the limits"*, on `corpus/heic_hvcc/sps-past-limits-2048x2048.bin`. That seed and
 //! `sps-420-64x48-window.bin` (a 4:2:0 SPS with a conformance window) and
 //! `sps-inband-400-40x24.bin` (no SPS in the record, one in the payload) are why the walk starts
@@ -99,7 +99,10 @@ const SCRATCH: [u8; 3] = [0xEE; 3];
 
 /// The adapter's limits: small enough that a run allocates at most 384 KiB of planes, and that
 /// an SPS the engine inflates crosses them in a few mutations.
-const LIMITS: DecodeLimits = DecodeLimits::new(1024, 1 << 16);
+const LIMITS: DecodeLimits = DecodeLimits::new()
+    .with_max_width(1024)
+    .with_max_height(1024)
+    .with_max_pixels(1 << 16);
 
 /// A codec-abi backend that accepts every job, records the plane size it was lent, and leaves
 /// the planes as the adapter zeroed them.
@@ -121,8 +124,9 @@ impl Decoder for Blank {
 
 /// Whether a `width` × `height` picture is inside [`LIMITS`].
 fn within_limits((width, height): (u32, u32)) -> bool {
-    width.max(height) <= LIMITS.max_dimension
-        && u64::from(width) * u64::from(height) <= LIMITS.max_pixels
+    width <= LIMITS.max_width()
+        && height <= LIMITS.max_height()
+        && u64::from(width) * u64::from(height) <= LIMITS.max_pixels()
 }
 
 fuzz_target!(|data: &[u8]| {

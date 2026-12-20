@@ -2494,6 +2494,14 @@ fn limit_refusal<T>(result: Result<T>) -> (ErrorKind, Option<&'static str>) {
     }
 }
 
+/// Limits bounding each side at `side` and the pixel count at `pixels`.
+fn limits(side: u32, pixels: u64) -> DecodeLimits {
+    DecodeLimits::new()
+        .with_max_width(side)
+        .with_max_height(side)
+        .with_max_pixels(pixels)
+}
+
 // The refusal messages are gamut-heif's; the origin stays this crate's.
 const DIMENSION_REFUSAL: (ErrorKind, Option<&str>) =
     (ErrorKind::Unsupported, Some(gamut_heif::DIMENSION_LIMIT));
@@ -2541,11 +2549,11 @@ fn an_overlay_canvas_past_the_pixel_cap_is_refused_and_one_at_it_composites() {
     let bytes = overlay_file(4, 3);
     let image = AvifContainer::parse(&bytes).unwrap().image().clone();
     assert_eq!(
-        limit_refusal(image.rgba8_with_limits(1, &mut NeverCalled, DecodeLimits::new(4, 11))),
+        limit_refusal(image.rgba8_with_limits(1, &mut NeverCalled, limits(4, 11))),
         PIXEL_REFUSAL
     );
     let rgba = image
-        .rgba16_with_limits(1, &mut Mock::default(), DecodeLimits::new(4, 12))
+        .rgba16_with_limits(1, &mut Mock::default(), limits(4, 12))
         .unwrap();
     assert_eq!((rgba.width(), rgba.height()), (4, 3));
 }
@@ -2562,11 +2570,11 @@ fn a_grid_output_past_the_limits_is_refused_before_any_tile_is_decoded() {
     );
     let image = AvifContainer::parse(&bytes).unwrap().image().clone();
     assert_eq!(
-        limit_refusal(image.planar_with_limits(1, &mut NeverCalled, DecodeLimits::new(3, 100))),
+        limit_refusal(image.planar_with_limits(1, &mut NeverCalled, limits(3, 100))),
         DIMENSION_REFUSAL
     );
     let frame = image
-        .planar_with_limits(1, &mut Mock::default(), DecodeLimits::new(4, 8))
+        .planar_with_limits(1, &mut Mock::default(), limits(4, 8))
         .unwrap();
     assert_eq!((frame.width(), frame.height()), (4, 2));
 }
@@ -2586,7 +2594,7 @@ fn a_grid_whose_tiles_overhang_past_the_limits_stops_after_its_first_tile() {
     let image = AvifContainer::parse(&bytes).unwrap().image().clone();
     let mut mock = Mock::default();
     assert_eq!(
-        limit_refusal(image.planar_with_limits(1, &mut mock, DecodeLimits::new(3, 100))),
+        limit_refusal(image.planar_with_limits(1, &mut mock, limits(3, 100))),
         DIMENSION_REFUSAL
     );
     assert_eq!(mock.calls.len(), 1);
@@ -2604,11 +2612,11 @@ fn a_coded_item_whose_ispe_is_past_the_limits_never_reaches_the_decoder() {
     let bytes = file(1, vec![coded_item(1, 1, 8, 20, 4, 4, vec![ispe])]);
     let container = AvifContainer::parse(&bytes).unwrap();
     assert_eq!(
-        limit_refusal(container.image().planar_with_limits(
-            1,
-            &mut NeverCalled,
-            DecodeLimits::new(4, 15)
-        )),
+        limit_refusal(
+            container
+                .image()
+                .planar_with_limits(1, &mut NeverCalled, limits(4, 15))
+        ),
         PIXEL_REFUSAL
     );
 }
@@ -2619,19 +2627,15 @@ fn a_decoded_frame_past_the_limits_is_refused() {
     let bytes = file(1, vec![coded_item(1, 1, 8, 20, 4, 4, vec![])]);
     let image = AvifContainer::parse(&bytes).unwrap().image().clone();
     assert_eq!(
-        limit_refusal(
-            image.primary_rgba8_with_limits(&mut Mock::default(), DecodeLimits::new(3, 100))
-        ),
+        limit_refusal(image.primary_rgba8_with_limits(&mut Mock::default(), limits(3, 100))),
         DIMENSION_REFUSAL
     );
     assert_eq!(
-        limit_refusal(
-            image.primary_rgba16_with_limits(&mut Mock::default(), DecodeLimits::new(4, 15))
-        ),
+        limit_refusal(image.primary_rgba16_with_limits(&mut Mock::default(), limits(4, 15))),
         PIXEL_REFUSAL
     );
     let rgba = image
-        .primary_rgba8_with_limits(&mut Mock::default(), DecodeLimits::new(4, 16))
+        .primary_rgba8_with_limits(&mut Mock::default(), limits(4, 16))
         .unwrap();
     assert_eq!((rgba.width(), rgba.height()), (4, 4));
 }
@@ -2645,9 +2649,9 @@ const DECODED_REFUSAL: (ErrorKind, Option<&str>) =
 const DERIVED_REFUSAL: (ErrorKind, Option<&str>) =
     (ErrorKind::Unsupported, Some(gamut_heif::DERIVED_ITEM_LIMIT));
 
-/// Limits whose size caps admit every fixture here, with the given work caps.
-fn work_caps(decoded: u32, derived: u32) -> DecodeLimits {
-    DecodeLimits::default().with_item_limits(decoded, derived)
+/// Options whose size limits admit every fixture here, with the given work caps.
+fn work_caps(decoded: u32, derived: u32) -> DecodeOptions {
+    DecodeOptions::default().with_item_limits(decoded, derived)
 }
 
 /// A decoder that only counts its calls and returns a 1x1 monochrome frame: the nested-grid
@@ -2710,12 +2714,12 @@ fn two_tile_grid(tiles: &[u32]) -> HeifImage {
 fn the_decode_cap_admits_exactly_its_count_of_decoder_calls() {
     let image = two_tile_grid(&[2, 3]);
     let frame = image
-        .planar_with_limits(1, &mut Mock::default(), work_caps(2, 1))
+        .planar_with_options(1, &mut Mock::default(), work_caps(2, 1))
         .unwrap();
     assert_eq!((frame.width(), frame.height()), (4, 2));
     let mut mock = Mock::default();
     assert_eq!(
-        limit_refusal(image.planar_with_limits(1, &mut mock, work_caps(1, 1))),
+        limit_refusal(image.planar_with_options(1, &mut mock, work_caps(1, 1))),
         DECODED_REFUSAL
     );
     assert_eq!(mock.calls.len(), 1);
@@ -2726,7 +2730,7 @@ fn a_repeated_tile_reference_is_charged_once_per_use() {
     // Tiles [2, 2]: one distinct coded item, two decodes.
     let image = two_tile_grid(&[2, 2]);
     assert_eq!(
-        limit_refusal(image.planar_with_limits(1, &mut Mock::default(), work_caps(1, 1))),
+        limit_refusal(image.planar_with_options(1, &mut Mock::default(), work_caps(1, 1))),
         DECODED_REFUSAL
     );
 }
@@ -2738,13 +2742,13 @@ fn an_alpha_auxiliary_draws_on_its_masters_decode_cap() {
     let image = AvifContainer::parse(&bytes).unwrap().image().clone();
     let mut mock = Mock::default();
     assert_eq!(
-        limit_refusal(image.rgba8_with_limits(1, &mut mock, work_caps(1, 0))),
+        limit_refusal(image.rgba8_with_options(1, &mut mock, work_caps(1, 0))),
         DECODED_REFUSAL
     );
     assert_eq!(mock.calls.len(), 1);
     assert!(
         image
-            .rgba8_with_limits(1, &mut Mock::default(), work_caps(2, 0))
+            .rgba8_with_options(1, &mut Mock::default(), work_caps(2, 0))
             .is_ok()
     );
 }
@@ -2753,7 +2757,7 @@ fn an_alpha_auxiliary_draws_on_its_masters_decode_cap() {
 fn a_grid_evaluation_is_charged_to_the_derived_cap_before_any_tile_is_decoded() {
     let image = two_tile_grid(&[2, 3]);
     assert_eq!(
-        limit_refusal(image.planar_with_limits(1, &mut NeverCalled, work_caps(2, 0))),
+        limit_refusal(image.planar_with_options(1, &mut NeverCalled, work_caps(2, 0))),
         DERIVED_REFUSAL
     );
 }
@@ -2765,12 +2769,12 @@ fn an_iden_evaluation_is_charged_to_the_derived_cap_before_its_source_is_decoded
     let bytes = file(1, vec![iden, source]);
     let image = AvifContainer::parse(&bytes).unwrap().image().clone();
     assert_eq!(
-        limit_refusal(image.planar_with_limits(1, &mut NeverCalled, work_caps(1, 0))),
+        limit_refusal(image.planar_with_options(1, &mut NeverCalled, work_caps(1, 0))),
         DERIVED_REFUSAL
     );
     assert!(
         image
-            .planar_with_limits(1, &mut Mock::default(), work_caps(1, 1))
+            .planar_with_options(1, &mut Mock::default(), work_caps(1, 1))
             .is_ok()
     );
 }
@@ -2780,12 +2784,12 @@ fn an_overlay_evaluation_is_charged_to_the_derived_cap_before_its_canvas_is_buil
     let bytes = overlay_file(4, 3);
     let image = AvifContainer::parse(&bytes).unwrap().image().clone();
     assert_eq!(
-        limit_refusal(image.rgba16_with_limits(1, &mut NeverCalled, work_caps(1, 0))),
+        limit_refusal(image.rgba16_with_options(1, &mut NeverCalled, work_caps(1, 0))),
         DERIVED_REFUSAL
     );
     assert!(
         image
-            .rgba16_with_limits(1, &mut Mock::default(), work_caps(1, 1))
+            .rgba16_with_options(1, &mut Mock::default(), work_caps(1, 1))
             .is_ok()
     );
 }

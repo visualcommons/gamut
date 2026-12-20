@@ -2,7 +2,7 @@
 //! [`HeifDecoder`], the [`DecodeImage`] entry point that runs a file's primary item through it.
 //!
 //! Everything around the coded picture — the item model, the `grid`/`iden`/`iovl` derivations,
-//! the [`DecodeLimits`] size and work caps, YCbCr → RGB, alpha and the `clap`/`irot`/`imir`
+//! the [`DecodeLimits`] size bounds and the work caps, YCbCr → RGB, alpha and the `clap`/`irot`/`imir`
 //! transforms — is `gamut-heif`'s. What is HEIC's is the coded `hvc1`/`hev1` item: its `hvcC`
 //! configuration ([`HevcConfig`]), the still-image IRAP constraint
 //! ([`HevcConfig::validate_still_payload`]), and the [`HevcCodestreamDecoder`] backends that decode
@@ -49,7 +49,7 @@ const UNSIGNALLED_COLOUR: Cicp = Cicp {
 /// use gamut_codec_abi::Registry;
 /// use gamut_color::ChromaSubsampling;
 /// use gamut_core::{Dimensions, Result};
-/// use gamut_heic::{DecodeLimits, DecodedFrame, HeifContainer, Hevc, HevcCodestreamDecoder, HevcConfig};
+/// use gamut_heic::{DecodeOptions, DecodedFrame, HeifContainer, Hevc, HevcCodestreamDecoder, HevcConfig};
 /// use gamut_isobmff::{IsoBmffImage, Item, Property, PropertyKind};
 ///
 /// /// A stand-in for a real HEVC decoder: a mid-grey monochrome frame.
@@ -82,7 +82,7 @@ const UNSIGNALLED_COLOUR: Cicp = Cicp {
 ///
 /// let mut backends: Registry<dyn HevcCodestreamDecoder + Send> = Registry::new();
 /// backends.push(Arc::new(Mutex::new(Grey)));
-/// let frame = image.decode_item_planar::<Hevc>(image.primary_item().id(), &backends, DecodeLimits::default())?;
+/// let frame = image.decode_item_planar::<Hevc>(image.primary_item().id(), &backends, DecodeOptions::default())?;
 /// assert_eq!((frame.width(), frame.height(), frame.chroma()), (2, 2, ChromaSubsampling::Cs400));
 /// # Ok::<(), gamut_core::Error>(())
 /// ```
@@ -155,8 +155,8 @@ impl Codestream for Hevc {
 /// Every surface decodes under [`DecodeLimits`] ([`with_limits`](Self::with_limits)), checked
 /// against each `grid`/`iovl` canvas and `ispe` before the buffer it sizes is allocated, and
 /// against each frame a backend returns before anything is derived from it, plus per-call caps
-/// on backend decodes and derived-item evaluations — so a hostile file is refused with a typed
-/// error rather than exhausting memory or time.
+/// on backend decodes and derived-item evaluations ([`with_item_limits`](Self::with_item_limits))
+/// — so a hostile file is refused with a typed error rather than exhausting memory or time.
 ///
 /// A backend allocates its frame itself, before these limits see it, and is not passed them
 /// (#1312): an [`AbiHevcDecoder`](crate::AbiHevcDecoder) holds the codestream's picture size to
@@ -221,17 +221,31 @@ impl HeifDecoder {
         self
     }
 
-    /// Replaces the size and work caps every decode runs under. An [`AbiHevcDecoder`] backend
-    /// checks the codestream's own picture size against limits of its own before it allocates
-    /// (see its [Resource limits](crate::AbiHevcDecoder#resource-limits)), which these do not
-    /// reach (#1312): set both to the same limits, whether raising or lowering them. An adapter
-    /// left at [`DecodeLimits::default`] allocates a frame up to those defaults before these
-    /// limits refuse it.
+    /// Replaces the image-size limits every decode runs under. Of [`DecodeLimits`], the side and
+    /// pixel-count bounds and the byte budget apply — each output buffer held to the budget on
+    /// its own, its bytes counted as [`DecodeOptions`](gamut_heif::DecodeOptions) documents — and
+    /// the scan bound is not consulted. An
+    /// [`AbiHevcDecoder`] backend checks the codestream's own picture size against limits of its
+    /// own before it allocates (see its [Resource limits](crate::AbiHevcDecoder#resource-limits)),
+    /// which these do not reach (#1312): set both to the same limits, whether raising or lowering
+    /// them. An adapter left at [`DecodeLimits::default`] allocates a frame up to those defaults
+    /// before these limits refuse it.
     ///
     /// [`AbiHevcDecoder`]: crate::AbiHevcDecoder
     #[must_use]
     pub fn with_limits(mut self, limits: DecodeLimits) -> Self {
         self.options = self.options.with_limits(limits);
+        self
+    }
+
+    /// Replaces the work caps every decode runs under: at most `max_decoded_items` backend
+    /// decodes and `max_derived_items` `grid`/`iden`/`iovl` evaluations per call
+    /// ([`DecodeOptions::with_item_limits`]; defaults 131072 and 1024).
+    #[must_use]
+    pub fn with_item_limits(mut self, max_decoded_items: u32, max_derived_items: u32) -> Self {
+        self.options = self
+            .options
+            .with_item_limits(max_decoded_items, max_derived_items);
         self
     }
 
@@ -284,15 +298,12 @@ impl HeifDecoder {
     ///
     /// Any error [`HeifContainer::parse`] would return for `data`; [`gamut_heif::NO_BACKEND`] when
     /// no backend accepts a coded item; an accepting backend's error unchanged; and the pipeline's
-    /// refusals — derivation cycles, a limit from [`with_limits`](Self::with_limits), a malformed
-    /// `hvcC` or a payload with a non-IRAP picture.
+    /// refusals — derivation cycles, a limit from [`with_limits`](Self::with_limits) or
+    /// [`with_item_limits`](Self::with_item_limits), a malformed `hvcC` or a payload with a
+    /// non-IRAP picture.
     pub fn decode_planar(&self, data: &[u8]) -> Result<DecodedFrame> {
         let image = Self::parse(data)?;
-        image.decode_item_planar::<Hevc>(
-            image.primary_item().id(),
-            &self.backends,
-            self.options.limits,
-        )
+        image.decode_item_planar::<Hevc>(image.primary_item().id(), &self.backends, self.options)
     }
 
     /// The EXIF, XMP and ICC payloads the file carries for its primary item, verbatim: the `Exif`
@@ -514,14 +525,18 @@ mod tests {
             ChromaUpsampling::Nearest
         );
         assert_eq!(HeifDecoder::new().options.limits, DecodeLimits::default());
+        let limits = DecodeLimits::new()
+            .with_max_width(2)
+            .with_max_height(2)
+            .with_max_pixels(100);
         let decoder = HeifDecoder::new()
             .with_backend(Flat {
                 level: 1,
                 accept: true,
             })
-            .with_limits(DecodeLimits::new(2, 100))
+            .with_limits(limits)
             .with_chroma_upsampling(ChromaUpsampling::Interpolated);
-        assert_eq!(decoder.options.limits, DecodeLimits::new(2, 100));
+        assert_eq!(decoder.options.limits, limits);
         assert_eq!(
             decoder.options.chroma_upsampling,
             ChromaUpsampling::Interpolated
@@ -538,6 +553,25 @@ mod tests {
             rgba16.unwrap_err().static_message(),
             Some(gamut_heif::DIMENSION_LIMIT)
         );
+    }
+
+    #[test]
+    fn the_work_caps_reach_the_pipeline() {
+        let decoder = HeifDecoder::new()
+            .with_backend(Flat {
+                level: 1,
+                accept: true,
+            })
+            .with_item_limits(0, 7);
+        assert_eq!(
+            (
+                decoder.options.max_decoded_items,
+                decoder.options.max_derived_items
+            ),
+            (0, 7)
+        );
+        let err = decoder.decode_planar(&file()).unwrap_err();
+        assert_eq!(err.static_message(), Some(gamut_heif::DECODED_ITEM_LIMIT));
     }
 
     #[test]

@@ -233,7 +233,7 @@ check spans several bodies that each carry the contract on their own.
 | every borrowed slice lies inside `data()` | `heic_container` | 2 — `data()` returns a copy; `boxes()` yields copies |
 | the emitters append on the success path | `heic_hvcc` | 2 — `annex_b_parameter_sets` begins `out.clear()`; `annex_b`'s own body begins `out.clear()` |
 | the emitters append on the error path | `heic_hvcc` | 1 — `annex_b_payload` clears before returning `Err` |
-| no backend is lent planes past the limits | `heic_hvcc` | 1 — `AbiHevcDecoder::decode_still` skips its `limits.check` |
+| no backend is lent planes past the limits | `heic_hvcc` | 1 — `AbiHevcDecoder::decode_still` skips its `check_dimensions` |
 
 Each injection's message and the command that reproduces it are in the target's own module docs;
 this table only accounts for *coverage*, so a row with no injection is visible without reading six
