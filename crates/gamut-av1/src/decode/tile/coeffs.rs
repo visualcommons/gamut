@@ -359,8 +359,12 @@ impl TileDecoder<'_, '_> {
     }
 
     /// `compute_tx_type` (§5.11.40) for an intra block.
+    ///
+    /// The spec's `txSzSqrUp > TX_32X32` early return is left to [`tx_set`]: a 64-sample side is
+    /// `TX_SET_DCTONLY`, which yields `DCT_DCT` for chroma below and for luma through
+    /// `transform_type`, so the guard had no input on which it decided anything.
     fn compute_tx_type(&self, b: &Block, plane: usize, tx: TxSize) -> TxType {
-        if b.lossless || tx_size_sqr_up(tx) > 3 {
+        if b.lossless {
             return TxType::DctDct;
         }
         if plane == 0 {

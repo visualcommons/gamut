@@ -77,3 +77,37 @@ impl TileDecoder<'_, '_> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::super::FrameDecoder;
+    use super::*;
+    use crate::decode::Av1Decoder;
+    use crate::decode::testutil::{BuilderColour, StillBuilder};
+
+    #[test]
+    fn block_decoded_marks_the_row_above_and_column_left_up_to_the_tile_edge() {
+        // §5.11.3: above the superblock at MI (16, 16) of a tile ending at MI column 26 and row
+        // 28, `sbWidth4 = (26 - 16) >> subX` cells are decoded, and left of it
+        // `sbHeight4 = (28 - 16) >> subY`; past those the neighbours lie outside the tile.
+        let still = StillBuilder {
+            colour: BuilderColour::Yuv420,
+            ..StillBuilder::default()
+        }
+        .temporal_unit();
+        let (seq, fh, _) = Av1Decoder::new().parse_frame(&still).unwrap();
+        let mut f = FrameDecoder::new(&seq, &fh);
+        let mut t = TileDecoder::new(&mut f, &[], (0, 28), (0, 26));
+        t.clear_block_decoded(16, 16);
+        // (plane, last decoded above x, last decoded left y)
+        for (plane, w4, h4) in [(0, 10, 12), (1, 5, 6)] {
+            let above: Vec<_> = (w4 - 1..=w4).map(|x| t.decoded(plane, -1, x)).collect();
+            let left: Vec<_> = (h4 - 1..=h4).map(|y| t.decoded(plane, y, -1)).collect();
+            assert_eq!(
+                (above, left),
+                (vec![true, false], vec![true, false]),
+                "plane {plane}"
+            );
+        }
+    }
+}

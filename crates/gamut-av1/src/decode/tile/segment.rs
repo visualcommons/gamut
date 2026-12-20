@@ -17,13 +17,11 @@ const MAX_LOOP_FILTER: i32 = 63;
 ///
 /// The result can fall outside `0..max` for a `diff` no conformant encoder codes; the caller
 /// refuses it.
+///
+/// The spec's two early returns, `ref == 0` and `ref >= max - 1`, are the general form at a window
+/// of 0 (`diff == 0` names `ref`; past it IDs run upward from 0 or downward from `max - 1`), so
+/// they are not written out: as branches their mutants had no input to tell them apart.
 fn neg_deinterleave(diff: i32, reference: i32, max: i32) -> i32 {
-    if reference == 0 {
-        return diff;
-    }
-    if reference >= max - 1 {
-        return max - diff - 1;
-    }
     // Inside the window around `reference` the IDs alternate either side of it; past the window
     // they run on from its far edge, upward when `reference` sits in the lower half of `0..max`.
     let window = 2 * reference.min(max - reference - 1);
@@ -101,11 +99,9 @@ impl TileDecoder<'_, '_> {
         Ok(segment as usize)
     }
 
-    /// Whether this block reads the superblock's deltas: §5.11.12/§5.11.13 skip a skipped block
-    /// that fills the whole superblock, and every block after the superblock's first
-    /// (`ReadDeltas`).
+    /// Whether this block reads the superblock's deltas.
     fn reads_deltas(&self, b: &Block) -> bool {
-        self.read_deltas && !(b.size == self.f.sb_size && b.skip)
+        reads_deltas(self.read_deltas, self.f.sb_size, (b.size, b.skip))
     }
 
     /// One signed delta in the shape `delta_q_abs` and `delta_lf_abs` share (§5.11.12/§5.11.13):
@@ -146,12 +142,7 @@ impl TileDecoder<'_, '_> {
         if !self.f.delta_lf_present || !self.reads_deltas(b) {
             return;
         }
-        let count = match (self.f.delta_lf_multi, self.f.num_planes > 1) {
-            (false, _) => 1,
-            (true, true) => FRAME_LF_COUNT,
-            (true, false) => FRAME_LF_COUNT - 2,
-        };
-        for i in 0..count {
+        for i in 0..delta_lf_count(self.f.delta_lf_multi, self.f.num_planes) {
             let reduced = if self.f.delta_lf_multi {
                 self.read_delta(|c| c.delta_lf_multi[i].slot())
             } else {
@@ -160,6 +151,25 @@ impl TileDecoder<'_, '_> {
             self.delta_lf[i] = (self.delta_lf[i] + (reduced << self.f.delta_lf_res))
                 .clamp(-MAX_LOOP_FILTER, MAX_LOOP_FILTER);
         }
+    }
+}
+
+/// §5.11.12/§5.11.13's read condition: the superblock's first block reads the deltas
+/// (`ReadDeltas`) unless it is a skipped block filling the whole superblock.
+fn reads_deltas(read_deltas: bool, sb_size: usize, (size, skip): (usize, bool)) -> bool {
+    read_deltas && !(size == sb_size && skip)
+}
+
+/// How many `DeltaLF` lanes `read_delta_lf` reads (§5.11.13): one shared lane, or with
+/// `delta_lf_multi` one per lane — `FRAME_LF_COUNT`, less the two chroma lanes for a single plane.
+fn delta_lf_count(multi: bool, num_planes: usize) -> usize {
+    if !multi {
+        1
+    } else if num_planes > 1 {
+        FRAME_LF_COUNT
+    } else {
+        // `FRAME_LF_COUNT - 2`, written as the value: `4 / 2` equals it.
+        2
     }
 }
 
@@ -269,6 +279,22 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn only_a_skipped_whole_superblock_block_skips_the_deltas() {
+        use super::super::super::block::{BLOCK_64X64, BLOCK_128X128};
+        assert!(!reads_deltas(true, BLOCK_64X64, (BLOCK_64X64, true)));
+        assert!(reads_deltas(true, BLOCK_64X64, (BLOCK_64X64, false)));
+        assert!(reads_deltas(true, BLOCK_128X128, (BLOCK_64X64, true)));
+        assert!(!reads_deltas(false, BLOCK_64X64, (BLOCK_64X64, false)));
+    }
+
+    #[test]
+    fn multi_delta_lf_reads_a_lane_per_loop_filter_level_of_each_plane() {
+        assert_eq!(delta_lf_count(false, 3), 1);
+        assert_eq!(delta_lf_count(true, 3), 4);
+        assert_eq!(delta_lf_count(true, 1), 2);
     }
 
     #[test]

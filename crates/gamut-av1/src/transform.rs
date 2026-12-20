@@ -9,9 +9,9 @@
 //! the same inverse the decoder runs), so its only job is to produce good coefficients. The forward
 //! pairs with the inverse up to a per-size power-of-two gain that is divided out.
 //!
-//! FLIPADST is not distinguished here — its 1-D transform is the inverse ADST; the up/down and
-//! left/right flips are applied at reconstruction (AV1 §7.12.3), exposed via [`TxType::flip_ud`] /
-//! [`TxType::flip_lr`].
+//! FLIPADST is not distinguished here — its 1-D transform is the inverse ADST, and the up/down and
+//! left/right flips of §7.12.3 belong to reconstruction. No intra transform set holds a FLIPADST
+//! type, so neither this intra-only encoder nor its decoder ever applies them.
 
 use gamut_dsp::av1::{
     forward_adst, forward_dct, forward_identity, inverse_adst, inverse_dct, inverse_identity,
@@ -151,34 +151,6 @@ impl TxType {
             Idtx | HDct | HAdst | HFlipadst => Tx1d::Identity,
         }
     }
-
-    /// Whether reconstruction flips this block vertically (AV1 §7.12.3 `flipUD`).
-    #[must_use]
-    #[cfg_attr(
-        not(any(test, feature = "decode")),
-        expect(dead_code, reason = "read only by the sample decoder")
-    )]
-    pub fn flip_ud(self) -> bool {
-        use TxType::*;
-        matches!(
-            self,
-            FlipadstDct | FlipadstAdst | VFlipadst | FlipadstFlipadst
-        )
-    }
-
-    /// Whether reconstruction flips this block horizontally (AV1 §7.12.3 `flipLR`).
-    #[must_use]
-    #[cfg_attr(
-        not(any(test, feature = "decode")),
-        expect(dead_code, reason = "read only by the sample decoder")
-    )]
-    pub fn flip_lr(self) -> bool {
-        use TxType::*;
-        matches!(
-            self,
-            DctFlipadst | AdstFlipadst | HFlipadst | FlipadstFlipadst
-        )
-    }
 }
 
 /// Apply the 1-D inverse transform of `kind` over `t[..1<<n]` (clamp range `r`).
@@ -266,7 +238,7 @@ pub fn inverse_transform_2d(dequant: &[i32], tx: TxSize, ty: TxType, bit_depth: 
 /// recovers `x` up to quantization. Reconstruction correctness does not depend on this function.
 ///
 /// `residual` is the row-major `h × w` residual; the result is the row-major `h × w` coefficient
-/// array. FLIPADST flips are not applied here (see [`TxType::flip_ud`]/[`TxType::flip_lr`]).
+/// array. FLIPADST flips are not applied here (see the module docs).
 ///
 /// # Panics
 /// Panics if `residual.len() < width * height`.
@@ -461,14 +433,6 @@ mod tests {
                 "{tx:?}/{ty:?}: round-trip error {max_err} > {bound}"
             );
         }
-    }
-
-    #[test]
-    fn flip_flags_match_spec() {
-        assert!(TxType::FlipadstDct.flip_ud() && !TxType::FlipadstDct.flip_lr());
-        assert!(TxType::DctFlipadst.flip_lr() && !TxType::DctFlipadst.flip_ud());
-        assert!(TxType::FlipadstFlipadst.flip_ud() && TxType::FlipadstFlipadst.flip_lr());
-        assert!(!TxType::DctDct.flip_ud() && !TxType::DctDct.flip_lr());
     }
 
     #[test]

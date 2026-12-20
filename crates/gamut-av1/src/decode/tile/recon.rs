@@ -69,11 +69,12 @@ impl TileDecoder<'_, '_> {
         };
         let stride = self.f.strides[plane];
         let max = (1i32 << bd) - 1;
+        // §7.13.3's `FlipUD` / `FlipLR` never apply: no intra transform set holds a FLIPADST type
+        // (`TX_SET_INTRA_1`/`_2` are DCT, ADST and identity combinations), so the residual adds
+        // in raster order.
         for i in 0..h {
-            let yy = if tx_type.flip_ud() { h - 1 - i } else { i };
             for j in 0..w {
-                let xx = if tx_type.flip_lr() { w - 1 - j } else { j };
-                let at = (y + yy) * stride + x + xx;
+                let at = (y + i) * stride + x + j;
                 let v = i32::from(self.f.planes[plane][at]) + residual[i * w + j];
                 self.f.planes[plane][at] = v.clamp(0, max) as u16;
             }

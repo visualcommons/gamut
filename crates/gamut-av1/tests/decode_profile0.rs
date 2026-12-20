@@ -100,6 +100,8 @@ struct Tools {
     delta_lf: bool,
     /// How many of the eight `LosslessArray` entries are set: 8 is `CodedLossless`.
     lossless_segments: usize,
+    /// Whether any `delta_q_{y_dc,u_dc,u_ac,v_dc,v_ac}` is non-zero.
+    plane_delta_q: bool,
 }
 
 /// None of [`Tools`]: what the common controls code.
@@ -107,6 +109,7 @@ const NO_TOOLS: Tools = Tools {
     sb128: false,
     delta_lf: false,
     lossless_segments: 0,
+    plane_delta_q: false,
 };
 
 /// The in-loop filter signalling a fixture's frame header must carry, so a fixture built to
@@ -560,6 +563,34 @@ const FIXTURES: &[Fixture] = &[
             (&[0, 64], &[0, 32]),
         )
     },
+    // Per-plane DC/AC quantizer deltas (`delta_q_u_dc`, `delta_q_u_ac`, ...): libaom's still-image
+    // tune codes a chroma delta_q at 4:2:0 (`enable-chroma-deltaq`), here with its quantizer
+    // matrices, variance-boost delta-q and CDEF turned back off.
+    Fixture {
+        extra: &[
+            (ctrl::AOME_SET_TUNING, ctrl::AOM_TUNE_IQ as i32),
+            (ctrl::AV1E_SET_ENABLE_QM, 0),
+            (ctrl::AV1E_SET_DELTAQ_MODE, 0),
+            (ctrl::AV1E_SET_ENABLE_CDEF, 0),
+        ],
+        // The tune's adaptive sharpness is coded although deblocking stays off.
+        filters: Filters {
+            deblock: false,
+            sharpness: 1,
+            cdef_bits: None,
+        },
+        tools: Tools {
+            plane_delta_q: true,
+            ..NO_TOOLS
+        },
+        ..natural(
+            "q40-64x48-chroma-deltaq",
+            (64, 48),
+            40,
+            33,
+            (&[0, 16], &[0, 12]),
+        )
+    },
 ];
 
 /// `AOM_SUPERBLOCK_SIZE_128X128` (`aom_superblock_size_t`'s second value).
@@ -799,6 +830,18 @@ fn read_fixture(f: &Fixture) -> Vec<u8> {
         sb128: sequence.use_128x128_superblock,
         delta_lf: frame.delta_lf_present,
         lossless_segments: frame.lossless_array.iter().filter(|&&l| l).count(),
+        plane_delta_q: {
+            let q = &frame.quant;
+            [
+                q.delta_q_y_dc,
+                q.delta_q_u_dc,
+                q.delta_q_u_ac,
+                q.delta_q_v_dc,
+                q.delta_q_v_ac,
+            ]
+            .iter()
+            .any(|&d| d != 0)
+        },
     };
     assert_eq!(tools, f.tools, "{}", f.name);
     let lf = &frame.loop_filter;
@@ -874,4 +917,42 @@ fn decoded_planes_equal_libaom_and_dav1d_on_libaom_8bit_stills() {
             (dav1d.width, dav1d.height, &dav1d.planes),
         );
     }
+}
+
+#[test]
+fn decoded_planes_equal_libaom_and_dav1d_on_gamut_encoded_skip_blocks() {
+    // libaom's all-intra encoder codes `skip = 0` on every block of every fixture above, so the
+    // `skip` context (§8.3.2: the above and left `Skips`) is held here instead, on a `gamut-av1`
+    // encode — which codes `skip = 1` on a flat, DC-predicted block — of a frame whose flat left
+    // half meets a textured right half and a flat bottom band: skipped blocks beside skipped,
+    // beside coded, and on the frame's top row and left column.
+    let (w, h) = (128u32, 96u32);
+    let mut rgb = Vec::with_capacity((w * h * 3) as usize);
+    for y in 0..h {
+        for x in 0..w {
+            let textured = x >= 64 && y < 64;
+            let v = if textured {
+                ((x * 37 + y * 91) ^ (x * y)) as u8
+            } else {
+                128
+            };
+            rgb.extend_from_slice(&[v, v / 2 + 40, 255 - v]);
+        }
+    }
+    let dims = gamut_core::Dimensions::new(w, h).unwrap();
+    let planes = gamut_color::Planar8::from_rgb8_identity(&rgb, dims).unwrap();
+    let obus = gamut_av1::encode_still(&planes, &gamut_av1::Av1EncodeConfig::new(60))
+        .unwrap()
+        .obus;
+    let ours = Av1Decoder::new().decode(&obus).unwrap();
+    let aom = aom_oracle::decode_av1(&obus).unwrap();
+    let name = "gamut-encoded skip blocks";
+    assert_planes_equal(name, "libaom", &ours, (aom.width, aom.height, &aom.planes));
+    let dav1d = dav1d_oracle::decode_obu(&obus).unwrap();
+    assert_planes_equal(
+        name,
+        "dav1d",
+        &ours,
+        (dav1d.width, dav1d.height, &dav1d.planes),
+    );
 }

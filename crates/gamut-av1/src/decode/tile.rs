@@ -905,7 +905,9 @@ impl<'f, 'd> TileDecoder<'f, 'd> {
         }
         if !b.skip {
             let (eob, quant, tx_type) = self.coeffs(b, plane, (start_x, start_y), tx)?;
-            if eob > 0 {
+            // An all-zero block would add a zero residual; `!=` rather than `>` leaves no
+            // equivalent `>=` mutant behind.
+            if eob != 0 {
                 self.reconstruct(b, plane, (start_x, start_y), (tx, tx_type), &quant);
             }
         }

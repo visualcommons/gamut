@@ -89,7 +89,9 @@ fn edge_level(
         };
         level(lf, inputs, plane, pass)
     };
-    let (row, col) = ((y4 << sy) | sy as usize, (x4 << sx) | sx as usize);
+    // The spec's `| subY` sets a bit `<< subY` has just cleared, so it is the sum written as `+`,
+    // which leaves the `^` mutant no equivalent twin.
+    let (row, col) = ((y4 << sy) + sy as usize, (x4 << sx) + sx as usize);
     match at(row, col) {
         // `prevRow = row - (dy << subY)`, `prevCol = col - (dx << subX)`.
         0 if pass == 0 => at(row, col - (1 << sx)),
@@ -307,6 +309,30 @@ mod tests {
         // Only column 1 (row 1) zeroed: its left (upper) edge takes column 0's (row 0's) level.
         assert!(run(&|_, c| c == 1, true).0);
         assert!(run(&|r, _| r == 1, false).0);
+    }
+
+    #[test]
+    fn a_subsampled_edge_reads_the_odd_mi_cell_and_falls_back_one_chroma_unit() {
+        // §7.14.2 at 4:2:0: the chroma unit (1, 1) reads MI cell (3, 3); where that cell's level
+        // is 0 the vertical edge takes cell (3, 1) and the horizontal edge cell (1, 3). Each of
+        // those cells is given its own Cb level so a wrong cell shows as a wrong level.
+        let still = StillBuilder::default().temporal_unit();
+        let (seq, fh, _) = Av1Decoder::new().parse_frame(&still).unwrap();
+        let lf = params([20, 20, 30, 30], false, 1);
+        let mut f = FrameDecoder::new(&seq, &fh);
+        f.segmentation.enabled = true;
+        let cb = SEG_LVL_ALT_LF_Y_V + 2;
+        for (segment, delta) in [(1, -30), (2, -5), (3, -7)] {
+            f.segmentation.feature_enabled[segment][cb] = true;
+            f.segmentation.feature_data[segment][cb] = delta;
+        }
+        f.set_segment(3, 3, 1);
+        f.set_segment(3, 1, 2);
+        f.set_segment(1, 3, 3);
+        let level = |pass: usize| edge_level(&f, &lf, (1, pass), (1, 1), (1, 1));
+        assert_eq!((level(0), level(1)), (25, 23));
+        // Unsubsampled, unit (3, 3) is the zeroed cell itself and falls back one MI cell.
+        assert_eq!(edge_level(&f, &lf, (1, 0), (0, 0), (3, 3)), 30);
     }
 
     #[test]
