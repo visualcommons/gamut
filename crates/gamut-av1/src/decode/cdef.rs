@@ -62,7 +62,7 @@ mod tests {
     /// A 64×64 4:4:4 frame of noise around mid-grey, which strong CDEF strengths visibly smooth.
     fn noisy() -> FrameDecoder {
         let still = StillBuilder::default().temporal_unit();
-        let (seq, fh, _) = Av1Decoder::new().parse_frame(&still).unwrap();
+        let (seq, fh, _) = Av1Decoder::new().parse_frame(&still, 1).unwrap();
         let mut f = FrameDecoder::new(&seq, &fh);
         let mut state = 0x1234_5678u32;
         for plane in &mut f.planes {

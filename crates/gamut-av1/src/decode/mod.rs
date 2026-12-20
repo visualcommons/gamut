@@ -56,9 +56,12 @@ pub use header::{
 };
 pub use obu::{ColorConfig, Obu, ObuIter, SequenceHeader};
 
-/// The decoded size in bytes of a `width × height` frame of `color`'s layout: every plane it
-/// carries, one byte per sample at 8 bits and two above.
-fn decoded_bytes(color: &ColorConfig, width: u32, height: u32) -> u64 {
+/// The decoded size in bytes of a `width × height` frame of `color`'s layout, as the call that
+/// asks returns it: every plane it carries, at `output_sample_bytes` per sample — one for
+/// [`Av1Decoder::decode`]'s `u8` planes, two for [`Av1Decoder::decode16`]'s `u16` ones — and never
+/// fewer than the stream's own depth needs (one byte at 8 bits, two above), so
+/// [`Av1Decoder::inspect`] passing one counts what the narrowest call accepting the stream returns.
+fn decoded_bytes(color: &ColorConfig, width: u32, height: u32, output_sample_bytes: u64) -> u64 {
     let luma = u64::from(width) * u64::from(height);
     let (cw, ch) = color.subsampling.chroma_dimensions(width, height);
     let chroma = if color.subsampling.num_planes() == 1 {
@@ -66,12 +69,12 @@ fn decoded_bytes(color: &ColorConfig, width: u32, height: u32) -> u64 {
     } else {
         2 * u64::from(cw) * u64::from(ch)
     };
-    let sample_bytes = if color.bit_depth == BitDepth::Eight {
+    let stream_sample_bytes = if color.bit_depth == BitDepth::Eight {
         1
     } else {
         2
     };
-    (luma + chroma) * sample_bytes
+    (luma + chroma) * stream_sample_bytes.max(output_sample_bytes)
 }
 
 /// Checks a frame's declared geometry against `limits` and the tile cap.
@@ -200,6 +203,12 @@ impl Av1Decoder {
     }
 
     /// This decoder with caller-chosen resource ceilings.
+    ///
+    /// The [`max_image_bytes`](DecodeLimits::max_image_bytes) budget counts the bytes the call
+    /// returns, over every plane: one per sample for [`Av1Decoder::decode`]'s 8-bit planes and two
+    /// for [`Av1Decoder::decode16`]'s 16-bit ones — whatever the stream's depth, so an 8-bit still
+    /// that fits the budget under `decode` can exceed it under `decode16`.
+    /// [`Av1Decoder::inspect`] counts the stream's own sample width: one byte at 8 bits, two above.
     #[must_use]
     pub const fn with_limits(mut self, limits: DecodeLimits) -> Self {
         self.limits = limits;
@@ -239,7 +248,7 @@ impl Av1Decoder {
     /// [`ErrorKind::Unsupported`](gamut_core::ErrorKind::Unsupported) error if it exceeds this
     /// decoder's limits or uses a coding tool that is not implemented.
     pub fn inspect(&self, temporal_unit: &[u8]) -> Result<StreamInfo> {
-        let (sequence, frame, tiles) = self.parse_frame(temporal_unit)?;
+        let (sequence, frame, tiles) = self.parse_frame(temporal_unit, 1)?;
         Ok(StreamInfo {
             sequence,
             frame,
@@ -279,7 +288,7 @@ impl Av1Decoder {
     /// [`ErrorKind::Unsupported`](gamut_core::ErrorKind::Unsupported) error if it exceeds this
     /// decoder's limits, is deeper than 8 bits, or uses a coding tool that is not implemented.
     pub fn decode(&self, temporal_unit: &[u8]) -> Result<Planar8> {
-        let (seq, frame, tiles) = self.parse_frame(temporal_unit)?;
+        let (seq, frame, tiles) = self.parse_frame(temporal_unit, 1)?;
         // Refused before a sample is allocated: narrowing a deeper frame would discard its low
         // bits, which is the caller's decision to make, not this decoder's.
         if seq.color.bit_depth != BitDepth::Eight {
@@ -324,7 +333,8 @@ impl Av1Decoder {
     ///
     /// As [`Av1Decoder::decode`], less its refusal of a 10- or 12-bit stream.
     pub fn decode16(&self, temporal_unit: &[u8]) -> Result<Planar16> {
-        let (seq, frame, tiles) = self.parse_frame(temporal_unit)?;
+        // Two bytes per sample at every depth: `Planar16` holds even an 8-bit still in `u16`s.
+        let (seq, frame, tiles) = self.parse_frame(temporal_unit, 2)?;
         let (dims, decoder) = reconstruct(&seq, &frame, &tiles)?;
         let size = (dims.width() as usize, dims.height() as usize);
         let sub = seq.color.subsampling;
@@ -335,10 +345,12 @@ impl Av1Decoder {
     /// Walks the temporal unit and parses everything up to (but not including) the tile bodies.
     ///
     /// Backs [`Av1Decoder::inspect`] and [`Av1Decoder::decode`], which consumes the per-tile byte
-    /// slices it produces.
+    /// slices it produces. `output_sample_bytes` is the caller's bytes per returned sample, which
+    /// the byte budget counts (see [`decoded_bytes`]).
     fn parse_frame<'a>(
         &self,
         temporal_unit: &'a [u8],
+        output_sample_bytes: u64,
     ) -> Result<(SequenceHeader, FrameHeader, Vec<&'a [u8]>)> {
         let mut seq: Option<SequenceHeader> = None;
         let mut frame: Option<(FrameHeader, Vec<&'a [u8]>)> = None;
@@ -393,7 +405,7 @@ impl Av1Decoder {
                     let mut r = BitReader::new(obu.payload);
                     let fh = FrameHeader::parse(&mut r, sh)?;
                     r.align()?;
-                    self.validate(sh, &fh)?;
+                    self.validate(sh, &fh, output_sample_bytes)?;
                     let tiles = tilegroup::split_tiles(r.remaining_bytes(), &fh.tile_info)?;
                     frame = Some((fh, tiles));
                 }
@@ -419,7 +431,7 @@ impl Av1Decoder {
                     // §5.3.1: the frame header OBU ends in trailing bits spanning the rest of the
                     // payload, so a header parsed at the wrong bit positions is refused here.
                     obu::obu_trailing_bits(&mut r)?;
-                    self.validate(sh, &fh)?;
+                    self.validate(sh, &fh, output_sample_bytes)?;
                     // The tiles arrive in a separate OBU_TILE_GROUP; record the header and wait.
                     frame = Some((fh, Vec::new()));
                 }
@@ -471,13 +483,18 @@ impl Av1Decoder {
     }
 
     /// Applies the resource ceilings and the unsupported-tool refusals to a parsed header.
-    fn validate(&self, seq: &SequenceHeader, frame: &FrameHeader) -> Result<()> {
+    fn validate(
+        &self,
+        seq: &SequenceHeader,
+        frame: &FrameHeader,
+        output_sample_bytes: u64,
+    ) -> Result<()> {
         let size = (frame.upscaled_width, frame.frame_height);
         check_limits(
             self.limits,
             self.max_tiles,
             size,
-            decoded_bytes(&seq.color, size.0, size.1),
+            decoded_bytes(&seq.color, size.0, size.1, output_sample_bytes),
             frame.tile_info.tile_cols * frame.tile_info.tile_rows,
         )?;
         frame.reject_unsupported_tools()
@@ -1398,20 +1415,40 @@ mod tests {
             separate_uv_delta_q: false,
         };
         use gamut_color::ChromaSubsampling::{Cs400, Cs420, Cs422, Cs444};
-        for (depth, ss, want) in [
-            (BitDepth::Eight, Cs444, 45),
-            (BitDepth::Eight, Cs420, 15 + 2 * 6),
-            (BitDepth::Eight, Cs422, 15 + 2 * 9),
-            (BitDepth::Eight, Cs400, 15),
-            (BitDepth::Ten, Cs444, 90),
-            (BitDepth::Twelve, Cs400, 30),
+        // A one-byte output counts the stream's own width; a two-byte output (`decode16`) counts
+        // two bytes even for an 8-bit stream, whose samples it returns as `u16`.
+        for (depth, ss, output, want) in [
+            (BitDepth::Eight, Cs444, 1, 45),
+            (BitDepth::Eight, Cs420, 1, 15 + 2 * 6),
+            (BitDepth::Eight, Cs422, 1, 15 + 2 * 9),
+            (BitDepth::Eight, Cs400, 1, 15),
+            (BitDepth::Ten, Cs444, 1, 90),
+            (BitDepth::Twelve, Cs400, 1, 30),
+            (BitDepth::Eight, Cs444, 2, 90),
+            (BitDepth::Ten, Cs444, 2, 90),
         ] {
             assert_eq!(
-                decoded_bytes(&color(depth, ss), 5, 3),
+                decoded_bytes(&color(depth, ss), 5, 3, output),
                 want,
-                "{depth:?} {ss:?}"
+                "{depth:?} {ss:?} {output}"
             );
         }
+    }
+
+    #[test]
+    fn decode16_counts_two_bytes_per_sample_against_the_byte_cap() {
+        // PROFILE0_STILL is 16x16 8-bit 4:2:0: 256 + 2 * 64 = 384 samples. `decode` returns them
+        // as 384 bytes; `decode16` returns the same samples as 768, and the budget sees that.
+        let at = |bytes: usize| {
+            Av1Decoder::new().with_limits(DecodeLimits::new().with_max_image_bytes(bytes))
+        };
+        at(384).decode(PROFILE0_STILL).unwrap();
+        let err = at(384).decode16(PROFILE0_STILL).unwrap_err();
+        assert_eq!(
+            err.static_message(),
+            Some("AV1 decode: decoded frame size exceeds the configured limit")
+        );
+        at(768).decode16(PROFILE0_STILL).unwrap();
     }
 
     #[test]
@@ -1718,7 +1755,7 @@ mod tests {
 
     #[test]
     fn decode_refuses_each_tool_it_cannot_reconstruct_by_name() {
-        let (_, frame, _) = Av1Decoder::new().parse_frame(PROFILE0_STILL).unwrap();
+        let (_, frame, _) = Av1Decoder::new().parse_frame(PROFILE0_STILL, 1).unwrap();
         assert!(reject_unreconstructed_tools(&frame).is_ok());
         let frame_with = |edit: fn(&mut FrameHeader)| {
             let mut f = frame.clone();

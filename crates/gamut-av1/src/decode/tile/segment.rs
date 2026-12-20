@@ -189,7 +189,7 @@ mod tests {
         edit: impl Fn(&mut super::super::SegmentationParams),
     ) -> std::result::Result<bool, Option<&'static str>> {
         let still = StillBuilder::default().temporal_unit();
-        let (seq, mut fh, _) = Av1Decoder::new().parse_frame(&still).unwrap();
+        let (seq, mut fh, _) = Av1Decoder::new().parse_frame(&still, 1).unwrap();
         fh.segmentation.enabled = true;
         edit(&mut fh.segmentation);
         let mut f = FrameDecoder::new(&seq, &fh);

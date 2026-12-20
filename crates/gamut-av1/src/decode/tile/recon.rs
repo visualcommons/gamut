@@ -165,7 +165,7 @@ mod tests {
         use crate::decode::testutil::StillBuilder;
 
         let still = StillBuilder::default().temporal_unit();
-        let (seq, fh, _) = Av1Decoder::new().parse_frame(&still).unwrap();
+        let (seq, fh, _) = Av1Decoder::new().parse_frame(&still, 1).unwrap();
         // `SEG_LVL_ALT_Q` is feature 0 (§3); the header keeps the constant private.
         const SEG_LVL_ALT_Q: usize = 0;
         let mut f = FrameDecoder::new(&seq, &fh);
