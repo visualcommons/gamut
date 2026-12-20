@@ -665,13 +665,15 @@ exclude_re = [
     #   `sampled_monotonicity_is_judged_on_entries_not_probes`.)
     '^crates/gamut-cmm/src/curve\.rs:185:13: delete match arm Repr::SampledInverse\{table\} \| Repr::Table\{table\} in IccCurve::is_monotonic$',
     #   reverse_table's no-interval arm (the only bare `<`/`>` in the function): reached only
-    #   when the interval scan fails, and for the monotonic tables reverse_table receives, a
-    #   target exactly equal to table[0] is always bracketed by segment 0 (`table[0] <= y &&
-    #   y <= table[1]` holds at equality in both scan directions), so the boundary the mutation
-    #   changes (y == table[0]) never reaches these comparisons. Equivalent both times; the
-    #   strict sides ARE killed by `reverse_table_out_of_range_targets_clamp_to_domain_ends`.
-    '^crates/gamut-cmm/src/curve\.rs:532:26: replace < with <= in reverse_table$',
-    '^crates/gamut-cmm/src/curve\.rs:533:29: replace > with >= in reverse_table$',
+    #   when `bracket` finds no segment, and for the monotonic tables reverse_table receives, a
+    #   target exactly equal to table[0] is always bracketed (ascending: table[0] <= y puts a
+    #   segment in the searched prefix, and the last one's upper end is >= y; descending:
+    #   table[1] <= table[0] = y makes segment 0 the first of the suffix, and y <= table[0]),
+    #   so the boundary the mutation changes (y == table[0]) never reaches these comparisons.
+    #   Equivalent both times; the strict sides ARE killed by
+    #   `reverse_table_out_of_range_targets_clamp_to_domain_ends`.
+    '^crates/gamut-cmm/src/curve\.rs:528:26: replace < with <= in reverse_table$',
+    '^crates/gamut-cmm/src/curve\.rs:529:29: replace > with >= in reverse_table$',
     # gamut-cmm bpc.rs — float-boundary twins of transcribed lcms2 thresholds (#329). Each
     # threshold comparison is isolated in a tiny named helper precisely so these
     # boundary-equality mutants can be excluded without shadowing the killable mutants that
