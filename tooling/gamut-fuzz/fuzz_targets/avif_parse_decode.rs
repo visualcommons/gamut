@@ -8,7 +8,7 @@
 //! input offset off the canvas, an `ispe` that disagrees with the frame — are sparse.
 //!
 //! The law decodes each item twice: under limits taken from the input and under a fixed
-//! [`CEILING`]. Every image the tighter run returns must be within its limits and equal to the
+//! [`ceiling()`]. Every image the tighter run returns must be within its limits and equal to the
 //! looser run's, and every refusal the tighter limits add must be a limit refusal. Beyond that,
 //! the engine's own oracles apply: `gamut-avif` is `#![forbid(unsafe_code)]` and promises a typed
 //! error on hostile input, so a panic, a hang or an allocation past libFuzzer's limit is a defect —
