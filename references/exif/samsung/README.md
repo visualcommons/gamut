@@ -38,8 +38,8 @@ vendor.
 ## What the view decodes
 
 The view reads one dialect, `Samsung`: a genuine Samsung body's note. A Samsung note under a
-Pentax header (`AOC\0`, or `PENTAX \0` as `../README.md` records) is a Pentax note, read by the
-Pentax view.
+Pentax header (`AOC\0`, `PENTAX \0` as `../README.md` records, or the `SAMSUNG\0` header below)
+is a Pentax note, read by the Pentax view.
 
 The view keeps every entry of the note's IFD as a `gamut_ifd::Value` (`SamsungMakerNote::ifd`),
 so any tag is reachable by number. These thirty of exiv2's thirty-one tags have typed accessors,
@@ -116,3 +116,46 @@ millimetres; the view returns the number), the preview image itself (its bytes a
 through the preview IFD's offset and length), the tags ExifTool adds beyond exiv2's table
 (`DeviceType`, `SamsungModelID`, `FaceDetect`, …; reachable through `ifd()`), and Samsung's
 Pentax-format notes, which are the Pentax view's.
+
+## The Pentax-format note under `SAMSUNG\0` (issue #1306)
+
+The Pentax-built Samsung bodies (GX10, GX20) write their Pentax-format MakerNote straight into a
+DNG's `DNGPrivateData` (`0xC634`) under a `SAMSUNG\0` header instead of `PENTAX \0`. This section
+stakes that header shape, which `gamut_exif::MakerNoteLayout::detect` resolves as the
+`SamsungDng` dialect. Its tags are Pentax's ([`../pentax/README.md`](../pentax/README.md)), read
+by `PentaxMakerNote`; this view does not read it.
+
+### Sources
+
+- **Adobe's DNG SDK 1.7.1**, vendored as
+  [`../../dng/dng_sdk_1_7_1_2611_20260609.zip`](../../dng/): `dng_sdk/source/dng_info.cpp`
+  (SHA-256 `300a7f5b…30e8`), `dng_info::ParseDNGPrivateData`. Lines 1972–1973 send a block whose
+  NUL-terminated name starts `PENTAX` or `SAMSUNG` down one branch. Lines 1988–2023 require at
+  least 10 bytes, read a byte-order mark at byte 8 (`MM` big-endian, `II` little-endian, anything
+  else keeps the DNG's own order) and parse the IFD at byte 10 as a `tcPentaxMakerNote`, with a
+  value offset `o` reading byte `o` of the private data and every value held inside it.
+- **ExifTool** — `lib/Image/ExifTool/Exif.pm` (module version 4.68; not vendored), tag `0xc634`'s
+  `MakerNotePentax` and `MakerNotePentax5` entries, both with the condition
+  `$$valPt =~ /^(PENTAX |SAMSUNG)\0/`, the table `Image::ExifTool::Pentax::Main`,
+  `Start => '$valuePtr + 10'` and `Base => '$start - 10'` (offsets from the note's own start).
+  `MakerNotePentax`'s model list names `GX(10|20)`.
+- **exiv2** (`third_party/exiv2` at `2cd987a731236037b6b78cbff897d08685a8ef49`) has no reader for
+  it: a `SAMSUNG` `Make` reaches `newSamsungMn` (`src/makernote_int.cpp`, line 782), which
+  checks only `AOC\0` and reads any other block, this one included, as a genuine Samsung note
+  (a bare IFD at byte 0). exiv2 is therefore no oracle for this shape, and it is held by unit
+  tests against the bytes above.
+
+### Layout
+
+| Bytes | Field |
+| --- | --- |
+| 0–7 | `SAMSUNG\0` |
+| 8–9 | `II` or `MM`, the note's byte order; anything else inherits the DNG's |
+| 10– | the note's IFD (Pentax's tags), with a next-IFD pointer; value offsets count from byte 0 |
+
+The shape is `PentaxDng`'s with another name, and it is resolved the same way: under any `Make`
+naming Pentax, Ricoh or Samsung, wherever the note sits, and as a DNG's whole `DNGPrivateData`
+through `MakerNote::from_dng_private_data` and `Exif::dng_maker_note`. Where this reader differs
+from the SDK: it requires the NUL at byte 7 (ExifTool's `SAMSUNG\0`), where the SDK takes any name
+starting `SAMSUNG`; a block such as `SAMSUNGX…` has no layout here. No in-camera Samsung DNG is in
+`third_party/gamut-dng-samples`.
