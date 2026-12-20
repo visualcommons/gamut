@@ -336,7 +336,10 @@ pub enum WebpMode {
 /// of libwebp's `WebPCleanupTransparentArea` on the YUV planes (each fully transparent 8×8 block is
 /// flattened, and the transparent samples of a partly visible block take the mean luma of its
 /// visible ones); a lossless encode sets every `alpha = 0` pixel to transparent black
-/// (`WebPReplaceTransparentPixels(pic, 0x000000)`). No pixel with `alpha > 0` is ever rewritten.
+/// (`WebPReplaceTransparentPixels(pic, 0x000000)`) and then, as libwebp's VP8L predictor does,
+/// codes a zero colour residual for each such pixel wherever the spatial predictor runs, so it
+/// decodes to its prediction's colour — not necessarily black — under `alpha = 0`. No pixel with
+/// `alpha > 0` is ever rewritten.
 /// **Preserving** codes the colour as given, so a lossless decode returns it bit-exactly.
 ///
 /// The default, [`Exact::ByMode`], resolves per [`WebpMode`] (see [`preserves`](Self::preserves)):
@@ -345,12 +348,10 @@ pub enum WebpMode {
 /// including the colour an `Rgba8` decode exposes under `alpha = 0`. That lossless default departs
 /// from libwebp, whose `exact = 0` default cleans lossless input too.
 ///
-/// Two consequences worth knowing. Cleaning changes only invisible samples, but VP8's transform and
+/// One consequence worth knowing: cleaning changes only invisible samples, but VP8's transform and
 /// loop filter mix neighbours, so a cleaned lossy file's visible pixels may decode marginally
-/// differently from an uncleaned one, exactly as libwebp's do. And with `exact` off libwebp's
-/// lossless encoder additionally zeroes the predictor residual of transparent pixels inside VP8L,
-/// which gamut does not yet do (issue #1282), so a cleaned lossless file can still be larger
-/// than libwebp's.
+/// differently from an uncleaned one, exactly as libwebp's do. A pushed lossless backend receives
+/// the host-side clear only; the predictor's residual zeroing is the built-in coder's.
 ///
 /// The discriminants are permanent and append-only, so the setting crosses a C or FFI boundary as
 /// its `u8`.

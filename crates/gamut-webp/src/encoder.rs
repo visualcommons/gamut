@@ -515,6 +515,10 @@ impl WebpEncoder {
                 self.config.effort,
                 self.config.quality,
                 self.config.threads,
+                // Cleaning also zeroes the predictor's colour residual under `alpha = 0`, as
+                // libwebp's `exact = 0` does on top of its host-side clear. A pushed backend gets
+                // only the host-side clear, already applied to `argb`.
+                self.config.exact.preserves(self.config.mode),
             ),
         }
     }

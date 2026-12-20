@@ -107,8 +107,9 @@
 //! — libwebp's `exact` — chooses whether it is preserved or cleaned before coding. The default,
 //! [`Exact::ByMode`], **cleans a lossy encode** (libwebp's default, by a port of its
 //! `WebPCleanupTransparentArea`) and **preserves a lossless one**, so lossless stays bit-exact
-//! including the invisible colour; [`Exact::Clean`] clears it to transparent black in lossless too,
-//! and [`Exact::Preserve`] keeps it in lossy. Pixels with `alpha > 0` are never touched.
+//! including the invisible colour; [`Exact::Clean`] cleans lossless too (transparent black, then a
+//! zero predictor residual, as libwebp does), and [`Exact::Preserve`] keeps it in lossy. Pixels
+//! with `alpha > 0` are never touched.
 //!
 //! # Embedded metadata
 //!
