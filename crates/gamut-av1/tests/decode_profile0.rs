@@ -10,7 +10,8 @@
 //! delta, chroma-from-luma, the intra edge filter and upsampling, and every intra transform size
 //! libaom chooses. Single fixtures then turn one control each: per-superblock `delta_q`,
 //! non-adapting CDFs, tile rows, an explicit tile layout, and `reduced_tx_set = 0` (the
-//! `TX_SET_INTRA_1` transform types, on natural and on screen content). One more turns on a tool
+//! `TX_SET_INTRA_1` transform types, on natural and on screen content), and filter intra (alone
+//! and with `reduced_tx_set = 0`). One more turns on a tool
 //! this slice refuses (palette), to pin that a block signalling it is refused by name rather than
 //! mis-decoded. The last set turns
 //! deblocking and CDEF back on (#1294) — at 4:2:0 and 4:4:4, with several CDEF strength sets, and
@@ -244,6 +245,32 @@ const FIXTURES: &[Fixture] = &[
             8,
             19,
             (&[0, 16], &[0, 16]),
+        )
+    },
+    // Recursive filter intra (§7.11.2.3) on DC_PRED luma blocks up to 32×32, rectangles included;
+    // a filter-intra block's transform type CDF is keyed by its filter mode's direction.
+    Fixture {
+        extra: &[(ctrl::AV1E_SET_ENABLE_FILTER_INTRA, 1)],
+        ..natural(
+            "q12-128x96-filter-intra",
+            (128, 96),
+            12,
+            20,
+            (&[0, 32], &[0, 24]),
+        )
+    },
+    // The same with `reduced_tx_set = 0`, so filter-intra blocks also key the TX_SET_INTRA_1 CDFs.
+    Fixture {
+        extra: &[
+            (ctrl::AV1E_SET_ENABLE_FILTER_INTRA, 1),
+            (ctrl::AV1E_SET_REDUCED_TX_TYPE_SET, 0),
+        ],
+        ..natural(
+            "q28-48x40-filter-intra-intra1",
+            (48, 40),
+            28,
+            21,
+            (&[0, 12], &[0, 10]),
         )
     },
     // Deblocking (§7.14) and CDEF (§7.15) at libaom's all-intra choices: its default

@@ -15,7 +15,7 @@ use crate::transform::TxSize;
 /// `Filter_Intra_Mode_To_Intra_Dir[INTRA_FILTER_MODES]` (§9.3): maps a filter-intra mode to the
 /// `intraDir` used to select the 16×16 transform-type CDF (§9.4). Order:
 /// `{FILTER_DC, FILTER_V, FILTER_H, FILTER_D157, FILTER_PAETH}`.
-pub(super) const FILTER_INTRA_MODE_TO_INTRA_DIR: [u8; 5] =
+pub(crate) const FILTER_INTRA_MODE_TO_INTRA_DIR: [u8; 5] =
     [DC_PRED, V_PRED, H_PRED, D157_PRED, DC_PRED];
 
 /// True for the eight directional intra modes (`V_PRED..=D67_PRED`, mode indices `1..=8`), which is

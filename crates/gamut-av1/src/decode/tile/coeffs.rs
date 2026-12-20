@@ -14,7 +14,8 @@ use super::{Block, TileDecoder};
 use crate::cdf;
 use crate::geom::plane_residual_size;
 use crate::tile::{
-    CoeffCdf, SCANS, coeff_base_ctx, coeff_base_eob_ctx, coeff_br_ctx, eob_pt_class,
+    CoeffCdf, FILTER_INTRA_MODE_TO_INTRA_DIR, SCANS, coeff_base_ctx, coeff_base_eob_ctx,
+    coeff_br_ctx, eob_pt_class,
 };
 use crate::transform::{TxSize, TxType};
 
@@ -336,7 +337,11 @@ impl TileDecoder<'_, '_> {
             return TxType::DctDct;
         }
         let sqr = tx_size_sqr(tx);
-        let dir = usize::from(b.y_mode);
+        // `intraDir`: a filter-intra block keys the CDF by its filter mode's direction.
+        let dir = usize::from(
+            b.filter_intra
+                .map_or(b.y_mode, |m| FILTER_INTRA_MODE_TO_INTRA_DIR[usize::from(m)]),
+        );
         if set == TxSet::Intra1 {
             // `get_tx_set` puts a 16-sample shorter side in TX_SET_INTRA_2, so `sqr` is 0 or 1.
             let symbol = self.read(|c| c.intra_tx_type_set1[sqr][dir].slot());

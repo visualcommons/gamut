@@ -96,6 +96,13 @@ pub fn tx_sqr_class(tx_size_sqr: usize) -> usize {
     }
 }
 
+/// The `BLOCK_*` index (§6.10.4: `BLOCK_4X4 = 0`, `BLOCK_8X8 = 3`, `BLOCK_16X16 = 6`, …) of a
+/// `side × side` square block, `side` a power of two from 4 to 128: the squares sit every third
+/// index, each preceded by its two half-width / half-height rectangles.
+pub fn square_block_size(side: usize) -> usize {
+    3 * (side.ilog2() as usize - 2)
+}
+
 /// Wraps each row of a default table in a [`Cdf`].
 fn rows<const N: usize, const M: usize>(src: &[[u16; N]; M]) -> [Cdf<N>; M] {
     std::array::from_fn(|i| Cdf::new(src[i]))
@@ -170,14 +177,9 @@ pub struct CdfContext {
     pub palette_size_7_y_color: [Cdf<7>; 5],
     /// `TilePaletteSize8YColorCdf`.
     pub palette_size_8_y_color: [Cdf<8>; 5],
-    /// `TileFilterIntraCdf` for a 4×4 block.
-    pub filter_intra_4x4: Cdf<2>,
-    /// `TileFilterIntraCdf` for an 8×8 block.
-    pub filter_intra_8x8: Cdf<2>,
-    /// `TileFilterIntraCdf` for a 16×16 block.
-    pub filter_intra_16x16: Cdf<2>,
-    /// `TileFilterIntraCdf` for a 32×32 block.
-    pub filter_intra_32x32: Cdf<2>,
+    /// `TileFilterIntraCdf[MiSize]`, indexed by the `BLOCK_*` size (a square's is
+    /// [`square_block_size`]).
+    pub filter_intra: [Cdf<2>; 22],
     /// `TileFilterIntraModeCdf`.
     pub filter_intra_mode: Cdf<5>,
     /// `TileTxSizeCdf` for an 8×8 block (one depth bit).
@@ -259,10 +261,7 @@ impl CdfContext {
             palette_size_6_y_color: rows(&PALETTE_SIZE_6_Y_COLOR),
             palette_size_7_y_color: rows(&PALETTE_SIZE_7_Y_COLOR),
             palette_size_8_y_color: rows(&PALETTE_SIZE_8_Y_COLOR),
-            filter_intra_4x4: Cdf::new(FILTER_INTRA_4X4),
-            filter_intra_8x8: Cdf::new(FILTER_INTRA_8X8),
-            filter_intra_16x16: Cdf::new(FILTER_INTRA_16X16),
-            filter_intra_32x32: Cdf::new(FILTER_INTRA_32X32),
+            filter_intra: rows(&FILTER_INTRA),
             filter_intra_mode: Cdf::new(FILTER_INTRA_MODE),
             tx_size_8x8: rows(&TX_SIZE_8X8),
             tx_size_16x16: rows(&TX_SIZE_16X16),
@@ -469,6 +468,23 @@ mod tests {
         assert_ne!(c.intra_tx_type_set2[0][5].probs(), INTRA_TX_TYPE_SET2);
         assert_eq!(c.intra_tx_type_set2[0][4].probs(), INTRA_TX_TYPE_SET2);
         assert_eq!(c.intra_tx_type_set2[1][5].probs(), INTRA_TX_TYPE_SET2);
+    }
+
+    #[test]
+    fn square_block_sizes_are_the_spec_indices() {
+        // BLOCK_4X4, BLOCK_8X8, BLOCK_16X16, BLOCK_32X32, BLOCK_64X64, BLOCK_128X128.
+        let got: Vec<usize> = [4, 8, 16, 32, 64, 128]
+            .into_iter()
+            .map(square_block_size)
+            .collect();
+        assert_eq!(got, [0, 3, 6, 9, 12, 15]);
+        // The filter-intra row each square reads is its own §9.4 default.
+        let c = CdfContext::new(0);
+        assert_eq!(c.filter_intra[square_block_size(8)].probs(), [7866, 32768]);
+        assert_eq!(
+            c.filter_intra[square_block_size(32)].probs(),
+            [22343, 32768]
+        );
     }
 
     #[test]

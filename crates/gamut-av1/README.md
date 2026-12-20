@@ -117,11 +117,12 @@ println!(
 ```
 
 `Av1Decoder::decode` goes on to reconstruct the samples into a `Planar8`: the tile body (§5.11),
-intra prediction including chroma-from-luma and the intra edge filter (§7.11.2), and dequantization
+intra prediction including chroma-from-luma, recursive filter intra and the intra edge filter
+(§7.11.2), every intra transform type (`TX_SET_INTRA_1` included), and dequantization
 plus the inverse transforms (§7.12.3, §7.13), then the deblocking filter (§7.14) and CDEF (§7.15)
 the frame header signals. Loop restoration and superres are **not implemented yet**, so a still
 that turns either on is refused, as are
-palette, filter intra, 128×128 superblocks, segmentation, delta loop filter, lossless and quantizer
+palette, 128×128 superblocks, segmentation, delta loop filter, lossless and quantizer
 matrices. Streams are accepted at 8 bits, 4:2:0 (`seq_profile = 0`) or 4:4:4 (`seq_profile = 1`),
 with intra key frames; every other tool is refused with a typed `ErrorKind::Unsupported` error
 naming it, never approximated. `default-features = false` drops the decoder entirely and leaves the

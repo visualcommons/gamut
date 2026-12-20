@@ -531,12 +531,7 @@ impl FrameEncoder<'_> {
         // (`PaletteSizeY == 0`) signals use_filter_intra, under the block-size CDF row. A 64×64 block
         // (`Max(w, h) > 32`) does not signal it.
         if self.qindex > 0 && y_mode == DC_PRED && palette.is_none() && bw <= 32 && bh <= 32 {
-            let fi_cdf = match bw {
-                4 => &mut self.cdfs.filter_intra_4x4,
-                8 => &mut self.cdfs.filter_intra_8x8,
-                16 => &mut self.cdfs.filter_intra_16x16,
-                _ => &mut self.cdfs.filter_intra_32x32,
-            };
+            let fi_cdf = &mut self.cdfs.filter_intra[cdf::square_block_size(bw)];
             self.sym
                 .encode(usize::from(filter_intra.is_some()), fi_cdf.slot());
             if let Some(fi) = filter_intra {
@@ -744,12 +739,7 @@ impl FrameEncoder<'_> {
             rate += symbol_rate(self.cdfs.palette_y_mode[bctx][pctx].probs(), 0);
         }
         if bw <= 32 && bh <= 32 {
-            let flag = match bw {
-                4 => &self.cdfs.filter_intra_4x4,
-                8 => &self.cdfs.filter_intra_8x8,
-                16 => &self.cdfs.filter_intra_16x16,
-                _ => &self.cdfs.filter_intra_32x32,
-            };
+            let flag = &self.cdfs.filter_intra[cdf::square_block_size(bw)];
             rate += symbol_rate(flag.probs(), usize::from(cand.filter_intra.is_some()));
             if let Some(fi) = cand.filter_intra {
                 rate += symbol_rate(self.cdfs.filter_intra_mode.probs(), usize::from(fi));
@@ -1321,7 +1311,7 @@ mod tests {
             )
         };
         let no_palette = |bctx: usize| symbol_rate(e.cdfs.palette_y_mode[bctx][0].probs(), 0);
-        let fi_flag = |set: bool| symbol_rate(e.cdfs.filter_intra_8x8.probs(), usize::from(set));
+        let fi_flag = |set: bool| symbol_rate(e.cdfs.filter_intra[3].probs(), usize::from(set));
         // A 4x4 codes no angle delta and no palette flag; a rectangle no filter-intra flag.
         assert_eq!(e.luma_mode_rate(0, 0, 4, 4, plain(D67_PRED)), y(D67_PRED));
         assert_eq!(
@@ -1356,7 +1346,7 @@ mod tests {
         // Each filter-intra size row is its own CDF: 16x16 does not borrow the 32x32 row.
         assert_eq!(
             e.luma_mode_rate(0, 0, 16, 16, DC_LUMA),
-            y(DC_PRED) + no_palette(2) + symbol_rate(e.cdfs.filter_intra_16x16.probs(), 0)
+            y(DC_PRED) + no_palette(2) + symbol_rate(e.cdfs.filter_intra[6].probs(), 0)
         );
         // `DC_PRED` at 64x64 has a palette flag but no filter-intra flag, and neither does a
         // 64x32: §5.11.24 asks `Max(w, h) <= 32`, so one long side is enough to drop it.

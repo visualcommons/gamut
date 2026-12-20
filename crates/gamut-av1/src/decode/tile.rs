@@ -90,6 +90,7 @@ pub(super) struct FrameDecoder {
     tx_mode_select: bool,
     reduced_tx_set: bool,
     allow_screen_content_tools: bool,
+    enable_filter_intra: bool,
     adapt_cdfs: bool,
     /// `cdef_bits` when `read_cdef` reads an index (`enable_cdef` and not coded-lossless).
     cdef_bits: Option<u32>,
@@ -112,6 +113,8 @@ struct Block {
     angle_y: i32,
     angle_uv: i32,
     cfl_alpha: [i32; 2],
+    /// `filter_intra_mode` when `use_filter_intra` is 1.
+    filter_intra: Option<u8>,
     tx_size: TxSize,
     /// The luma transform type of the transform block being decoded (`TxTypes` at its position).
     luma_tx_type: TxType,
@@ -179,6 +182,7 @@ impl FrameDecoder {
             tx_mode_select: fh.tx_mode == TxMode::Select,
             reduced_tx_set: fh.reduced_tx_set,
             allow_screen_content_tools: fh.allow_screen_content_tools,
+            enable_filter_intra: seq.enable_filter_intra,
             adapt_cdfs: !fh.disable_cdf_update,
             cdef_bits: (seq.enable_cdef && !fh.coded_lossless).then_some(fh.cdef.bits),
             edge_filter: seq.enable_intra_edge_filter,
@@ -544,6 +548,7 @@ impl<'f, 'd> TileDecoder<'f, 'd> {
             angle_y: 0,
             angle_uv: 0,
             cfl_alpha: [0, 0],
+            filter_intra: None,
             tx_size: TxSize::Tx4x4,
             luma_tx_type: TxType::DctDct,
             luma_extent: LumaExtent { max_w: 0, max_h: 0 },
@@ -575,8 +580,8 @@ impl<'f, 'd> TileDecoder<'f, 'd> {
         Ok(())
     }
 
-    /// `intra_frame_mode_info` (§5.11.7), with segmentation, intra block copy, delta-LF and
-    /// filter-intra refused upstream.
+    /// `intra_frame_mode_info` (§5.11.7), with segmentation, intra block copy and delta-LF refused
+    /// upstream.
     fn intra_frame_mode_info(&mut self, b: &mut Block) -> Result<()> {
         let skip_ctx = usize::from(b.avail_u && self.f.cell(b.r - 1, b.c).skip)
             + usize::from(b.avail_l && self.f.cell(b.r, b.c - 1).skip);
@@ -621,7 +626,20 @@ impl<'f, 'd> TileDecoder<'f, 'd> {
         {
             self.palette_mode_info(b)?;
         }
+        self.filter_intra_mode_info(b);
         Ok(())
+    }
+
+    /// `filter_intra_mode_info` (§5.11.24). A block reaching it codes no palette (palette blocks
+    /// are refused where they are read).
+    fn filter_intra_mode_info(&mut self, b: &mut Block) {
+        if self.f.enable_filter_intra
+            && b.y_mode == DC_PRED
+            && w4(b.size).max(h4(b.size)) <= 8
+            && self.read(|c| c.filter_intra[b.size].slot()) == 1
+        {
+            b.filter_intra = Some(self.read(|c| c.filter_intra_mode.slot()) as u8);
+        }
     }
 
     /// `intra_angle_info_y` / `intra_angle_info_uv` (§5.11.42/43).
@@ -851,6 +869,7 @@ impl<'f, 'd> TileDecoder<'f, 'd> {
             angle_delta: if plane == 0 { b.angle_y } else { b.angle_uv },
             edge_filter: self.f.edge_filter,
             smooth_neighbour: self.filter_type(b, plane),
+            filter_intra: if plane == 0 { b.filter_intra } else { None },
         };
         let stride = self.f.strides[plane];
         let mut pred = predict_intra(

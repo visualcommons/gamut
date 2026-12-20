@@ -146,22 +146,34 @@ pub static ANGLE_DELTA: [[u16; 7]; 8] = [
     [3605, 10428, 12459, 17676, 21244, 30655, 32768], // D67_PRED
 ];
 
-/// `Default_Filter_Intra_Cdf[BLOCK_4X4]` (§9.4): the binary `use_filter_intra` flag for a 4×4 block.
-/// Filter-intra is only signaled when the luma mode is `DC_PRED` and `Max(w, h) <= 32`.
-pub static FILTER_INTRA_4X4: [u16; 2] = [4621, 32768];
-
-/// `Default_Filter_Intra_Cdf[BLOCK_8X8]` (§9.4): the `use_filter_intra` flag for an 8×8 block, coded
-/// under the `MiSize == BLOCK_8X8` CDF. An 8×8 `DC_PRED` luma block may enable recursive filter-intra
-/// (§7.11.2.3), which at 8×8 tiles the block as `w4 = 2` by `h2 = 4` overlapping 4×2 sub-blocks.
-pub static FILTER_INTRA_8X8: [u16; 2] = [7866, 32768];
-
-/// `Default_Filter_Intra_Cdf[BLOCK_16X16]` (§9.4): the `use_filter_intra` flag for a 16×16 block.
-/// `Max(w, h) = 16 <= 32`, so a 16×16 `DC_PRED` luma block may also enable recursive filter-intra.
-pub static FILTER_INTRA_16X16: [u16; 2] = [12408, 32768];
-
-/// `Default_Filter_Intra_Cdf[BLOCK_32X32]` (§9.4): the `use_filter_intra` flag for a 32×32 block.
-/// `Max(w, h) = 32 <= 32`, the largest size where recursive filter-intra is allowed.
-pub static FILTER_INTRA_32X32: [u16; 2] = [22343, 32768];
+/// `Default_Filter_Intra_Cdf[BLOCK_SIZES]` (§9.4): the binary `use_filter_intra` flag, indexed by
+/// `MiSize` (`BLOCK_4X4 = 0` … `BLOCK_64X16 = 21`). Filter-intra is only signalled when the luma
+/// mode is `DC_PRED` and `Max(w, h) <= 32`, so the 64-sample rows (indices 10–15, 20, 21) are the
+/// spec's never-read placeholders.
+pub static FILTER_INTRA: [[u16; 2]; 22] = [
+    [4621, 32768],
+    [6743, 32768],
+    [5893, 32768],
+    [7866, 32768],
+    [12551, 32768],
+    [9394, 32768],
+    [12408, 32768],
+    [14301, 32768],
+    [12756, 32768],
+    [22343, 32768],
+    [16384, 32768],
+    [16384, 32768],
+    [16384, 32768],
+    [16384, 32768],
+    [16384, 32768],
+    [16384, 32768],
+    [12770, 32768],
+    [10368, 32768],
+    [20229, 32768],
+    [18101, 32768],
+    [16384, 32768],
+    [16384, 32768],
+];
 
 /// `Default_Filter_Intra_Mode_Cdf` (§9.4): the 5-symbol `filter_intra_mode` CDF
 /// (`{FILTER_DC, FILTER_V, FILTER_H, FILTER_D157, FILTER_PAETH}`).
