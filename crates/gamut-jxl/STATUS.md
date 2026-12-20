@@ -143,7 +143,8 @@ on a hand-written golden bitstream.
   #1080 made the default the workspace's 64 MiB of decoded samples, where it was unbounded; #1226
   replaced it with the workspace's 32768-per-side and 16384²-pixel caps, the byte budget opt-in) are
   checked against the parsed header before any pixel buffer is sized, on both `DecodeImage` and
-  `decode_partial`, and against the raster an added backend returns. Over a cap → `Unsupported`. The header-only
+  `decode_partial`; with a backend added, against the declared header before any backend runs
+  (issue #1291) and again against the raster the accepting backend returns. Over a cap → `Unsupported`. The header-only
   accessors `info` / `embedded_icc_profile` / `metadata` do not apply them, since they allocate
   nothing proportional to the dimensions; truncated → `InvalidInput` on the
   default `DecodeImage` path (`decode_partial` above is the opt-in relaxation, and relaxes
