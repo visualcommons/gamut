@@ -564,7 +564,7 @@ mod tests {
         assert_eq!(
             format!("{decoder:?}"),
             "WebpDecoder { backends: 0, limits: DecodeLimits { max_width: 3, max_height: 5, \
-             max_pixels: 6, max_image_bytes: 7 }, upsampling: Nearest, premultiplied: true, \
+             max_pixels: 6, max_image_bytes: 7, max_scans: 500 }, upsampling: Nearest, premultiplied: true, \
              scaled: Some(ScaledSize { width: 2, height: 1 }), .. }"
         );
         assert!(
