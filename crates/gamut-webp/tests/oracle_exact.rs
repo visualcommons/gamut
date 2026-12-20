@@ -100,11 +100,14 @@ fn cleaned_lossless_keeps_visible_pixels_exact_in_both_decoders_and_shrinks() {
 }
 
 #[test]
-fn cleaned_lossless_is_no_larger_than_the_host_side_clear_alone() {
+fn cleaned_lossless_is_smaller_than_the_host_side_clear_alone() {
     // Issue #1282: cleaning zeroes the predictor's colour residual under `alpha = 0` on top of
     // libwebp's host-side `WebPReplaceTransparentPixels(pic, 0)`. The clear alone is reproduced by
     // clearing the source by hand and preserving it, so the two files differ only in the predictor.
     // When this landed the fixture coded 2784 bytes cleaned against 2860 for the clear alone.
+    // The bound is strict: were `Exact::Clean` never to reach the VP8L predictor, both encodes
+    // would code the same pixels and the files would be identical, so `<=` would still pass. The
+    // fixture and encoder are deterministic, so the strict gap is reproducible run to run.
     let (rgba, w, h) = noisy_transparent_rgba();
     let cleared: Vec<u8> = rgba
         .as_chunks::<4>()
@@ -120,8 +123,8 @@ fn cleaned_lossless_is_no_larger_than_the_host_side_clear_alone() {
         h,
     );
     assert!(
-        clean.len() <= clear_only.len(),
-        "cleaned lossless {} bytes must not exceed the clear alone, {}",
+        clean.len() < clear_only.len(),
+        "cleaned lossless {} bytes must be below the clear alone, {}",
         clean.len(),
         clear_only.len()
     );
