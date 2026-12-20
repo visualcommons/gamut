@@ -40,8 +40,10 @@ pub(super) struct Scopes {
 /// times, so a 112 KB packet naming one 100 000-byte namespace 2 000 times peaked at 395 MB, and
 /// the copies grow with the product of the two. XMP Part 1 §6.2 makes every name a namespace URI
 /// and a local name and sets no length on the URI or on how often it is named; this bound is
-/// gamut's. A packet that names each
-/// namespace once copies at most its own declarations' bytes, so it is never refused. Real names
+/// gamut's. A packet that names each declared namespace once copies at most its own declarations'
+/// bytes, plus 36 bytes per `xml:` name, since the pre-bound `xml` namespace is never declared; an
+/// `xml:` name takes at least 5 bytes of the body (`xml:` and one character) and 36 < 32 × 5, so
+/// such a packet is never refused. Real names
 /// cost a few times their namespace's length at most: `crs:Tint="0"`, 13 bytes, names a 44-byte
 /// namespace, and even a 6-byte `a:b=""` against a 100-byte namespace is 17 times. **What the bound
 /// stops accepting:** a packet whose resolved names copy more than 32 times its body's length in

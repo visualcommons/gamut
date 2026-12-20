@@ -159,8 +159,10 @@ placement, and array/struct nesting so output is stable, diffable, and round-tri
   reader charges each copy against 32 times the body's length and refuses the one past it with
   `XmpError::NamespaceCopiesTooLarge`. XMP Part 1 §6.2 sets no length on a namespace URI or on how
   often it is named, so this narrows the reader. **What it stops accepting:** a packet whose names
-  copy more than 32 times its body's length in namespace names. A packet naming each namespace once
-  copies at most its own declarations and is never refused; real names cost a few times their
+  copy more than 32 times its body's length in namespace names. A packet naming each declared
+  namespace once copies at most its own declarations, plus 36 bytes per `xml:` name (the pre-bound
+  `xml` namespace is never declared, and an `xml:` name takes at least 5 bytes of the body, so
+  36 < 32 × 5), and is never refused; real names cost a few times their
   namespace at most (`crs:Tint="0"`, 13 bytes, names a 44-byte namespace), so only a namespace of
   hundreds of bytes named on most of a packet's names reaches it. A fixed bound, like the nesting
   cap, while the limits convention stays open. Sharing the namespace strings in the graph would
