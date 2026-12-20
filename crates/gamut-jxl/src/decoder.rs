@@ -488,8 +488,10 @@ impl JxlDecoder {
 
     /// The stream's dimensions when the built-in header parser can determine them, else `None`.
     ///
-    /// Used only to populate [`JxlStreamInfo::dimensions`](crate::JxlStreamInfo::dimensions), and
-    /// only when a backend has actually been added, so the default decode path never pays for it.
+    /// Used for two things: the pre-dispatch `check_limits` call, which refuses an over-limit header
+    /// before any backend runs, and populating
+    /// [`JxlStreamInfo::dimensions`](crate::JxlStreamInfo::dimensions). Both happen only when a
+    /// backend has actually been added, so the default decode path never pays for it.
     fn probe_dimensions(&self, data: &[u8]) -> Option<gamut_core::Dimensions> {
         #[cfg(feature = "decode")]
         {
