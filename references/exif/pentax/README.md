@@ -147,8 +147,7 @@ bodies the SDK and ExifTool name (Pentax, the Pentax-built Samsung GX10/GX20, th
 write it. It is kept narrow because the same names are matched by `MakerNoteLayout::detect` under
 `0x927C`, where a looser prefix or case match would also claim notes that are not Pentax-format
 (Ricoh's own pre-Pentax notes open `Ricoh`/`RICOH` in either case), and because no sample shows a
-body writing any other spelling. A real-sample check that would show one is tracked separately
-(see `crates/gamut-exif/STATUS.md`, P31).
+body writing any other spelling. A real-sample check that would show one is tracked in issue #1325.
 
 `MakerNote::from_dng_private_data` takes the whole private data as the note when it opens one of
 those names, takes the note's vendor from the name (the DNG specification's rule that the block's
@@ -165,4 +164,5 @@ builds it in exiv2's `PentaxDng` group (`tags_int.cpp` line 146), so its keys ar
 holds a synthetic in-camera DNG's `PENTAX \0` block, read through `Exif::dng_maker_note`, to those
 keys. The `SAMSUNG\0` and `RICOH\0` shapes have no exiv2 reader (see their files) and are held by
 unit tests. No Pentax, Samsung or Ricoh DNG is in `third_party/gamut-dng-samples`; the fixtures are
-synthetic, and a CC0 in-camera sample would let the shapes be checked against a body's own bytes.
+synthetic, and a CC0 in-camera sample would let the shapes be checked against a body's own bytes
+(issue #1325).
