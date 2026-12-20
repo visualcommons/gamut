@@ -154,9 +154,10 @@ impl JpegEncoder {
     /// [`Self::with_standard_tables`] (`jpegli_use_standard_quant_tables`) and
     /// [`Self::with_input_transfer`] (`jpegli_set_cicp_transfer_function`).
     ///
-    /// Only the tables are jpegli's. Coefficients are still chosen by this encoder's own
-    /// quantizer ([`Self::with_rd_optimization`]): jpegli's adaptive quantization is not
-    /// reproduced, so the coded bytes differ from `cjpegli`'s. The tables are computed in `f32`
+    /// By default only the tables are jpegli's: coefficients are chosen by this encoder's own
+    /// integer quantizer (or [`Self::with_rd_optimization`]), so the coded bytes differ from
+    /// `cjpegli`'s. [`Self::with_adaptive_quantization`] opts into jpegli's own coefficient
+    /// pipeline, adaptive quantization included. The tables are computed in `f32`
     /// with the platform's `powf`, as jpegli's are, so — unlike the frozen quality contract —
     /// they are not guaranteed byte-stable across platforms.
     ///
