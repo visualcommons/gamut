@@ -68,6 +68,8 @@ dialects:
 | Panasonic | `Panasonic` | 12, no next pointer | outer | TIFF header |
 | Pentax (also Ricoh, Samsung) | `AOC\0` | 6 | mark at 4, else outer | TIFF header |
 | Pentax DNG (also Ricoh, Samsung) | `PENTAX \0` | 10 | mark at 8, else outer | note start |
+| Samsung DNG (also Pentax, Ricoh) | `SAMSUNG\0` | 10 | mark at 8, else outer | note start |
+| Ricoh DNG (also Pentax, Samsung) | `RICOH\0` + `II`/`MM` | 8 | the mark | note start |
 | Sigma | `SIGMA\0\0\0` or `FOVEON\0\0` | 10 | outer | TIFF header |
 | Casio 2 | `QVC\0\0\0` | 6 | big-endian | TIFF header |
 | Apple | `Apple iOS\0` | 14 | mark at 12, else outer | note start |
@@ -124,7 +126,12 @@ A note that Adobe DNG Converter moved out of `0x927C` into the DNG's `DNGPrivate
 SDK and ExifTool, since exiv2 has no reader for it. The record keeps the raw file's byte order
 and the note's original offset. These stand in for the outer order and the note's position, so
 the dialects above apply to it unchanged. The note a Pentax, Samsung or Ricoh body puts straight
-into `DNGPrivateData`, with no `MakN` wrapper, is issue #1306.
+into `DNGPrivateData`, with no `MakN` wrapper (issue #1306), is the whole block in the Pentax DNG,
+Samsung DNG or Ricoh DNG shape above, staked after the same SDK and ExifTool in
+[`pentax/`](pentax/README.md#the-note-in-a-dngs-dngprivatedata-issue-1306),
+[`samsung/`](samsung/README.md#the-pentax-format-note-under-samsung0-issue-1306) and
+[`ricoh/`](ricoh/README.md). The Samsung DNG and Ricoh DNG rows are not exiv2's, which reads
+neither shape.
 
 ## Conformance
 

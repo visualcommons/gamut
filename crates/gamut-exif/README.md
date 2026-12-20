@@ -187,7 +187,7 @@ the catalogue and vendor enums are `#[non_exhaustive]`):
   in `references/exif/olympus/`), and Panasonic's into a `PanasonicMakerNote` view
   (`MakerNote::panasonic`, issue #983; Leica's Panasonic-format D-Lux 7 note included, staked in
   `references/exif/panasonic/`), Pentax's into a `PentaxMakerNote` view (`MakerNote::pentax`,
-  issue #984; both Pentax dialects, Ricoh's and Pentax-built Samsung bodies' notes included,
+  issue #984; all four Pentax-format dialects, Ricoh's and Pentax-built Samsung bodies' notes included,
   staked in `references/exif/pentax/`),
   Samsung's into a `SamsungMakerNote` view (`MakerNote::samsung`, issue #985; genuine Samsung
   bodies' notes and their preview IFD, staked in `references/exif/samsung/`),
@@ -200,8 +200,11 @@ the catalogue and vendor enums are `#[non_exhaustive]`):
   A note Adobe DNG Converter moved into a DNG's `DNGPrivateData` as an `Adobe\0MakN` record is
   read by `MakerNote::from_adobe_makn` / `Exif::dng_maker_note` (issue #989, staked in
   `references/exif/dng-makn/`), with the raw file's byte order and the note's original offset,
-  which the views above take unchanged; the note a Pentax, Samsung or Ricoh body writes there
-  directly is issue #1306. Every other
+  which the views above take unchanged; the note a Pentax, Pentax-built Samsung or Ricoh body
+  writes there directly (`PENTAX \0`, `SAMSUNG\0`, `RICOH\0` + mark) is read by
+  `MakerNote::from_dng_private_data`, which `Exif::dng_maker_note` calls, and decoded by the
+  Pentax view (issue #1306, staked in `references/exif/pentax/`, `samsung/` and `ricoh/`).
+  Every other
   vendor's are not yet — that is the rest of the per-vendor
   work of issue #418. Since issue #263 a parsed model records the
   note's absolute source offset and the writer **pins** the byte range there on a rewrite, so

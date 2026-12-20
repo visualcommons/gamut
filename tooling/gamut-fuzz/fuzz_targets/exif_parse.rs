@@ -27,7 +27,9 @@
 //! The same views run over a DNG's `Adobe\0MakN` record too (`Exif::dng_maker_note`): that record
 //! states the note's *original* offset itself, so it is the one path where the `note_at` a view
 //! reads at is file-chosen outright, and the in-place views' copy cap (#1277, over gamut-ifd's
-//! `with_copy_limit`, #1319) is what keeps a small note at a huge offset bounded there.
+//! `with_copy_limit`, #1319) is what keeps a small note at a huge offset bounded there. The same
+//! accessor also returns the note a Pentax, Samsung or Ricoh body writes into `DNGPrivateData`
+//! itself (#1306), at original offset 0, so those headers reach the Pentax view here too.
 //!
 //! The seeds in `corpus/exif_parse/` start the search inside those views: `fujifilm_le.bin`,
 //! `leica4_le.bin`, `sony2_le.bin` and `apple_be.bin` are bare streams whose Exif sub-IFD carries

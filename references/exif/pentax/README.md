@@ -22,7 +22,7 @@ format.
   `baseOffset` returning the note's own offset) and one opening `AOC\0` as `PentaxMnHeader`
   (lines 485–514: IFD at byte 6, offsets from the outer TIFF header). Under the Exif `MakerNote` tag
   both are the `Pentax` group (only a note in DNG's `DNGPrivateData`, tag `0xc634`, is
-  `PentaxDng`), so every key here is `Exif.Pentax.*`. Both IFDs carry a next-IFD pointer, which
+  `PentaxDng`; see the last section), so every key in the table below is `Exif.Pentax.*`. Both IFDs carry a next-IFD pointer, which
   exiv2 ignores (`tiffimage_int.cpp` lines 1814 and 1820). These are the two Pentax rows of the
   parent table, which `MakerNoteLayout::detect` resolves (the `Pentax` and `PentaxDng` dialects).
 - **ExifTool** — `lib/Image/ExifTool/Pentax.pm` (not vendored; the tag tables are published at
@@ -32,10 +32,10 @@ format.
 
 ## What the view decodes
 
-The view reads two dialects: `Pentax` (`AOC\0` + a byte-order mark, IFD at byte 6, offsets from the
-TIFF header) and `PentaxDng` (`PENTAX \0` + a byte-order mark, IFD at byte 10, offsets from the
-note's start). Each reads in the order its mark names, falling back to the outer order when the
-mark is neither `II` nor `MM`; exiv2 ignores the mark and always inherits the outer order (the
+The view reads four dialects: `Pentax` (`AOC\0` + a byte-order mark, IFD at byte 6, offsets from
+the TIFF header), `PentaxDng` (`PENTAX \0` + a byte-order mark, IFD at byte 10, offsets from the
+note's start), and the two in-camera DNG shapes of the last section, `SamsungDng` and `RicohDng`. Each reads in the order its mark names, falling back to the outer
+order when the mark is neither `II` nor `MM` (a `RICOH\0` header without one has no layout); exiv2 ignores the mark and always inherits the outer order (the
 divergence the parent table records), so the differential check uses notes whose mark agrees with
 the outer stream.
 
@@ -111,6 +111,58 @@ Not decoded, and not promised: the interpretation of any value (exiv2's `exif_pr
 `ModelID` codes and lens IDs; the view returns the numbers), `PreviewLength`/`PreviewOffset`
 (`0x0003`/`0x0004`, which exiv2 reads as a thumbnail's size and data rather than as plain
 values), the binary records exiv2 leaves undecoded (`ShotInfo`, `AEInfo`, `LensInfo`, `FlashInfo`,
-`CameraInfo`, `AFInfo`, … `0x0205`–`0x0222`), the Pentax note a DNG carries in `DNGPrivateData`
-(issue #1306), and Ricoh's own pre-Pentax notes (`Ricoh\0\0\0`, `RICOH\0II`, …), which exiv2 has no
-reader for and which have no layout here, so they stay opaque.
+`CameraInfo`, `AFInfo`, … `0x0205`–`0x0222`), and Ricoh's own pre-Pentax notes (`Ricoh\0\0\0`, a
+`RICOH\0` header not followed by `II` or `MM`, …), which exiv2 has no reader for and which have no
+layout here, so they stay opaque.
+
+## The note in a DNG's `DNGPrivateData` (issue #1306)
+
+A Pentax, Ricoh or Pentax-built Samsung body writing a DNG puts its note straight into the 0th
+IFD's `DNGPrivateData` (`0xC634`), with no `Adobe\0MakN` wrapper
+([`../dng-makn/README.md`](../dng-makn/README.md)). Adobe's DNG SDK 1.7.1 reads three shapes
+there (`dng_sdk/source/dng_info.cpp`, `dng_info::ParseDNGPrivateData`, lines 1972–2065), each
+with offsets counted from the private data's own start. The SDK first reads the block's leading
+bytes up to the first NUL as its name (lines 1955–1966) and tests that name with
+`dng_string::StartsWith` (`dng_string.h` lines 125–126, `dng_string.cpp` line 1388), whose
+`case_sensitive` argument defaults to `false` and which no call here overrides:
+
+| This reader matches | The SDK matches (any case) | Byte order | IFD at | Dialect | Staked in |
+| --- | --- | --- | --- | --- | --- |
+| `PENTAX \0` | a name starting `PENTAX` | mark at 8, else the DNG's | 10 | `PentaxDng` | this file (above) |
+| `SAMSUNG\0` | a name starting `SAMSUNG` | mark at 8, else the DNG's | 10 | `SamsungDng` | [`../samsung/README.md`](../samsung/README.md#the-pentax-format-note-under-samsung0-issue-1306) |
+| `RICOH\0` + `II`/`MM` | a name starting `RICOH` | the mark (the SDK: always little-endian) | 8 | `RicohDng` | [`../ricoh/README.md`](../ricoh/README.md) |
+
+This reader's match is narrower than the SDK's in two ways, both ExifTool's (`Exif.pm` tag
+`0xc634`: `/^(PENTAX |SAMSUNG)\0/` and `/^RICOH\0(II|MM)/`, case-sensitive):
+
+- **Case.** The names are matched byte for byte, so a block opening `pentax \0`, `Samsung\0` or
+  `Ricoh\0II` has no layout here, where the SDK reads it as the upper-case shape.
+- **The rest of the name.** The SDK accepts any name that merely starts with the vendor's, so
+  `PENTAXII`, `PENTAX\0`, `SAMSUNGX` or `RICOHX` take its Pentax-format branch; this reader
+  requires the exact name and its NUL (`PENTAX ` + NUL, `SAMSUNG` + NUL, `RICOH` + NUL and a
+  mark), and refuses each of those.
+
+What the narrower match stops accepting is a block whose name is spelled otherwise than the
+bodies the SDK and ExifTool name (Pentax, the Pentax-built Samsung GX10/GX20, the Ricoh GR III)
+write it. It is kept narrow because the same names are matched by `MakerNoteLayout::detect` under
+`0x927C`, where a looser prefix or case match would also claim notes that are not Pentax-format
+(Ricoh's own pre-Pentax notes open `Ricoh`/`RICOH` in either case), and because no sample shows a
+body writing any other spelling. A real-sample check that would show one is tracked in issue #1325.
+
+`MakerNote::from_dng_private_data` takes the whole private data as the note when it opens one of
+those names, takes the note's vendor from the name (the DNG specification's rule that the block's
+identifying string starts with the manufacturer's name) rather than from `Make`, and returns it
+with the DNG's own byte order, which a `PENTAX \0`/`SAMSUNG\0` note without a mark inherits, and
+an `original_offset` of 0, which changes nothing for a note whose offsets count from its own
+start. `Exif::dng_maker_note` calls it on the 0th IFD's tag. The `Pentax` view then reads all
+three dialects unchanged.
+
+exiv2 reads the `PENTAX \0` block in `0xC634` too: `src/tiffimage_int.cpp` line 1442 routes the
+tag to the make-keyed MakerNote factory, and `newPentaxMn` (`src/makernote_int.cpp`, line 763)
+builds it in exiv2's `PentaxDng` group (`tags_int.cpp` line 146), so its keys are
+`Exif.PentaxDng.*` and it reads the same `tagInfo_[]` table. `crates/gamut-exif/tests/oracle_pentax.rs`
+holds a synthetic in-camera DNG's `PENTAX \0` block, read through `Exif::dng_maker_note`, to those
+keys. The `SAMSUNG\0` and `RICOH\0` shapes have no exiv2 reader (see their files) and are held by
+unit tests. No Pentax, Samsung or Ricoh DNG is in `third_party/gamut-dng-samples`; the fixtures are
+synthetic, and a CC0 in-camera sample would let the shapes be checked against a body's own bytes
+(issue #1325).

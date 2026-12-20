@@ -95,8 +95,9 @@ pub struct SamsungPictureWizard {
 ///
 /// A Samsung note is a bare IFD at the note's first byte, in the outer stream's byte order, whose
 /// value offsets count from the note's own start ([`MakerNoteDialect::Samsung`]). A Samsung note
-/// under a Pentax header is a [`MakerNoteDialect::Pentax`] or
-/// [`PentaxDng`](MakerNoteDialect::PentaxDng) note, which this view does not read. It decodes the
+/// under a Pentax-format header is a [`MakerNoteDialect::Pentax`],
+/// [`PentaxDng`](MakerNoteDialect::PentaxDng) or [`SamsungDng`](MakerNoteDialect::SamsungDng)
+/// (`SAMSUNG\0`) note, which this view does not read. It decodes the
 /// IFD through [`gamut_ifd`] at the layout [`MakerNoteLayout::detect`] resolves, keeps every entry
 /// as a [`Value`] ([`SamsungMakerNote::ifd`]), follows the `Preview` (`0x0035`) pointer to its IFD
 /// ([`SamsungMakerNote::preview`]), and adds typed accessors for the tags of exiv2's
