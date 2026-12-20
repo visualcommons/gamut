@@ -48,7 +48,9 @@ pub trait ReadAt {
     /// source's end. Override it where the length admits bytes the source cannot read: a maker
     /// note placed at its offset in the enclosing file's address space reports a length of that
     /// offset plus the note, but holds nothing before the note. A wrapper forwards it, so the
-    /// inner source's answer survives the wrapping. It is a pre-check only, never a promise:
+    /// inner source's answer survives the wrapping. An override can only narrow the span check,
+    /// never widen it: a reader still refuses a span that ends past [`len`](Self::len), whatever
+    /// this answers. It is a pre-check only, never a promise:
     /// [`read_exact_at`](Self::read_exact_at) keeps every one of its own errors.
     ///
     /// # Errors

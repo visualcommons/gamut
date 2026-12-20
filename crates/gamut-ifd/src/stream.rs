@@ -842,9 +842,12 @@ impl<S: ReadAt> IfdReader<S> {
                 "TIFF: value offset out of bounds",
             ));
         }
-        // The source decides the span, before the charge and the allocation: a placed source's
-        // length admits bytes it cannot read, and a value there must cost nothing (#1277).
-        if !self.source.readable(voff, byte_len as u64)? {
+        // The span must end within the source's length *and* be one the source admits, both
+        // before the charge and the allocation: a placed source's length admits bytes it cannot
+        // read, and a value there must cost nothing (#1277). The length check stays beside
+        // `readable` so an override can only narrow the span, never widen it past `len`.
+        let end = voff.checked_add(byte_len as u64);
+        if end.is_none_or(|end| end > len) || !self.source.readable(voff, byte_len as u64)? {
             return Err(Error::invalid_input(
                 env!("CARGO_PKG_NAME"),
                 "TIFF: field value out of bounds",
@@ -1903,6 +1906,56 @@ mod tests {
         assert_eq!(decoded.findings.len(), usize::from(ENTRIES));
         assert_eq!(r.spent(), budget, "the failed read stayed charged");
         assert_eq!(r.source.asked, budget, "one value was allocated in all");
+    }
+
+    /// A source whose `readable` override admits every span, even past its own length, counting
+    /// the bytes every read asks for.
+    struct AdmitsPastLen<'a> {
+        bytes: &'a [u8],
+        asked: u64,
+    }
+
+    impl ReadAt for AdmitsPastLen<'_> {
+        fn read_exact_at(&mut self, offset: u64, buf: &mut [u8]) -> Result<()> {
+            self.asked += buf.len() as u64;
+            let mut bytes = self.bytes;
+            bytes.read_exact_at(offset, buf)
+        }
+
+        fn len(&mut self) -> Result<u64> {
+            Ok(self.bytes.len() as u64)
+        }
+
+        fn readable(&mut self, _offset: u64, _len: u64) -> Result<bool> {
+            Ok(true)
+        }
+    }
+
+    /// #1277 review: `readable` can only narrow the span check. A source admitting a 1 MiB value
+    /// that runs past its length still has it refused by the uncharged `value` path before
+    /// anything is allocated for it — the only bytes asked of the source are the directory's.
+    #[test]
+    fn a_readable_override_past_len_is_refused_before_allocating() {
+        let mut data = 1u16.to_le_bytes().to_vec();
+        data.extend_from_slice(&le_entry(0x8000, 7, 1 << 20, 18u32.to_le_bytes()));
+        data.extend_from_slice(&[0, 0, 0, 0]);
+        let mut r = IfdReader::with_layout(
+            AdmitsPastLen {
+                bytes: &data,
+                asked: 0,
+            },
+            ByteOrder::LittleEndian,
+            Variant::Classic,
+        );
+        let raw = r.read_ifd(0).expect("read");
+        let body = r.source.asked;
+        let error = r.value(&raw.entries[0]).expect_err("runs past the source");
+        assert_eq!(error.kind(), ErrorKind::InvalidInput);
+        assert_eq!(
+            error.static_message(),
+            Some("TIFF: field value out of bounds")
+        );
+        assert_eq!(r.source.asked, body, "nothing was allocated for the value");
     }
 
     /// The cap lowers the budget and never raises it: a cap past the source's length leaves the
