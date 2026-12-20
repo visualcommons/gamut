@@ -14,10 +14,16 @@
 //! jpegli evaluates these kernels in Highway vectors of eight `float` lanes. Each lane is an
 //! independent scalar computation, so this module evaluates it as one: highway's `MulAdd` is a
 //! fused multiply-add (`f32::mul_add`), every other operation is a separately rounded IEEE `f32`
-//! one, `Round` rounds half to even and `std::round` half away from zero. The two horizontal
-//! reductions (`SumOfLanes`) are evaluated in Highway's 256-bit order ([`sum_of_lanes`]). Literals
-//! jpegli writes as `double` and narrows to `float` are written as `f64` here and narrowed with
-//! `as f32` where they are used, so each rounds as jpegli's does.
+//! one, `Round` rounds half to even and `std::round` half away from zero. That is jpegli's source
+//! semantics, not every build of it: a compiler may contract a separate multiply and add into an
+//! FMA, and the x86-64 AVX2 jpegli object `tooling/jpegli-oracle` links does so in the luma
+//! conversion, the DCT's odd half, the zero-bias threshold and `FastPow2f(..) * mul + add`. Those
+//! sites round once there and twice here; the coefficients still agree with that oracle's (on a
+//! 512×384 fixture, none of 1.77 million differs), so this module follows the source. The two
+//! horizontal reductions (`SumOfLanes`) are evaluated in Highway's 256-bit order
+//! ([`sum_of_lanes`]). Literals jpegli writes as `double` and narrows to `float` are written as
+//! `f64` here and narrowed with `as f32` where they are used, so each rounds as jpegli's does;
+//! those it writes as `float` (`kSGmul2`'s quotient among them) are `f32` throughout.
 //!
 //! Every edge rule jpegli applies — the right and bottom padding to whole iMCUs (`PadInputBuffer`),
 //! the one-sample border the adaptive-quantization field reads around the luma plane, and the
@@ -204,9 +210,11 @@ fn fast_pow2f(x: f32) -> f32 {
 const SG_MUL: f32 = 226.048_044_670_588_3;
 /// `kLog2`, jpegli's `0.693147181f`.
 const LOG2: f32 = 0.693_147_181;
-/// `kSGRetMul`, `kSGmul2 · 18.6580932135f · kLog2` with `kSGmul2 = 1.0f / 73.377132366608819`
-/// (a `double` quotient narrowed).
-const SG_RET_MUL: f32 = (1.0 / 73.377_132_366_608_819_f64) as f32 * 18.658_093_213_5 * LOG2;
+/// `kSGmul2`, jpegli's `1.0f / 73.377132366608819f`: an `f32` division of the narrowed literal,
+/// one ulp from the narrowed `double` quotient.
+const SG_MUL2: f32 = 1.0 / 73.377_132_366_608_819;
+/// `kSGRetMul`, `kSGmul2 · 18.6580932135f · kLog2`.
+const SG_RET_MUL: f32 = SG_MUL2 * 18.658_093_213_5 * LOG2;
 /// `kSGVOffset`.
 const SG_V_OFFSET: f32 = 7.146_724_700_03;
 /// `RatioOfDerivativesOfCubicRootToSimpleGamma`'s `kEpsilon` (`1e-2`, a `double` narrowed).
@@ -373,11 +381,11 @@ fn quant_field(luma: &FloatPlane, width_in_blocks: usize, y_quant_01: u16) -> Ve
     };
     let eroded = fuzzy_erosion(&pre);
     let q01 = f32::from(y_quant_01);
-    let dampen = if q01 >= DAMPEN_START {
-        (1.0 - (q01 - DAMPEN_START) / (DAMPEN_END - DAMPEN_START)).max(0.0)
-    } else {
-        1.0
-    };
+    // jpegli's `q01 >= kDampenRampStart ? max(0, 1 - (q01 - start) / (end - start)) : 1`, clamped
+    // instead of branched: below the start the ramp exceeds 1 and the clamp returns exactly 1.0,
+    // and at the start both forms give exactly 1.0, so the branch's comparison had an equivalent
+    // `>` twin no input could tell apart (its killable siblings go with it).
+    let dampen = (1.0 - (q01 - DAMPEN_START) / (DAMPEN_END - DAMPEN_START)).clamp(0.0, 1.0);
     let mul = AC_QUANT * dampen;
     let add = (1.0 - dampen) * (0.48 * AC_QUANT);
     eroded
