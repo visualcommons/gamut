@@ -6,8 +6,8 @@ use gamut_ifd::{ByteOrder, Ifd, ReadAt};
 pub use record::{NikonRecord, NikonRecordKind};
 
 use super::{
-    MakerNote, MakerNoteDialect, MakerNoteLayout, Placed, byte, rational, rationals, read_note_ifd,
-    short, shorts, srational, sshort, sshorts, text, undefined,
+    MakerNote, MakerNoteDialect, MakerNoteLayout, NO_COPY_CAP, Placed, byte, rational, rationals,
+    read_note_ifd, short, shorts, srational, sshort, sshorts, text, undefined,
 };
 use crate::error::Result;
 use crate::value::{Rational, SRational};
@@ -125,7 +125,7 @@ impl MakerNote {
             bytes: &self.bytes,
             at: note_at,
         };
-        NikonMakerNote::read(placed, note_at, layout)
+        NikonMakerNote::read_capped(placed, note_at, layout, self.copy_limit())
     }
 }
 
@@ -179,11 +179,22 @@ impl NikonMakerNote {
         note_at: u64,
         layout: MakerNoteLayout,
     ) -> Result<Option<Self>> {
+        Self::read_capped(stream, note_at, layout, NO_COPY_CAP)
+    }
+
+    /// [`read`](Self::read) with the reader's copy budget capped at `copy_limit` bytes, as the
+    /// view over the note's own bytes reads it (`open_note_ifd`).
+    pub(crate) fn read_capped<S: ReadAt>(
+        stream: S,
+        note_at: u64,
+        layout: MakerNoteLayout,
+        copy_limit: u64,
+    ) -> Result<Option<Self>> {
         use MakerNoteDialect as D;
         if !matches!(layout.dialect, D::Nikon1 | D::Nikon2 | D::Nikon3) {
             return Ok(None);
         }
-        let (ifd, unreadable) = read_note_ifd(stream, note_at, layout)?;
+        let (ifd, unreadable) = read_note_ifd(stream, note_at, layout, copy_limit)?;
         Ok(Some(Self {
             dialect: layout.dialect,
             ifd,

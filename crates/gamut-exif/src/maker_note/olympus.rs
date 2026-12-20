@@ -5,9 +5,9 @@ use std::collections::{BTreeMap, btree_map};
 use gamut_ifd::{ByteOrder, Ifd, ReadAt, Value};
 
 use super::{
-    MakerNote, MakerNoteDialect, MakerNoteLayout, Placed, bytes, decode_lenient, longs,
-    open_note_ifd, rational, read_subdirectory_at, short, shorts, srational, sshort, sshorts, text,
-    undefined,
+    MakerNote, MakerNoteDialect, MakerNoteLayout, NO_COPY_CAP, Placed, bytes, decode_lenient,
+    longs, open_note_ifd, rational, read_subdirectory_at, short, shorts, srational, sshort,
+    sshorts, text, undefined,
 };
 use crate::error::Result;
 use crate::value::{Rational, SRational};
@@ -51,7 +51,7 @@ impl MakerNote {
             bytes: &self.bytes,
             at: note_at,
         };
-        OlympusMakerNote::read(placed, note_at, layout)
+        OlympusMakerNote::read_capped(placed, note_at, layout, self.copy_limit())
     }
 }
 
@@ -134,12 +134,23 @@ impl OlympusMakerNote {
         note_at: u64,
         layout: MakerNoteLayout,
     ) -> Result<Option<Self>> {
+        Self::read_capped(stream, note_at, layout, NO_COPY_CAP)
+    }
+
+    /// [`read`](Self::read) with the reader's copy budget capped at `copy_limit` bytes, as the
+    /// view over the note's own bytes reads it (`open_note_ifd`).
+    pub(crate) fn read_capped<S: ReadAt>(
+        stream: S,
+        note_at: u64,
+        layout: MakerNoteLayout,
+        copy_limit: u64,
+    ) -> Result<Option<Self>> {
         use MakerNoteDialect as D;
         let dialect = layout.dialect;
         if !matches!(dialect, D::Olympus1 | D::Olympus2 | D::OmSystem) {
             return Ok(None);
         }
-        let (mut reader, raw) = open_note_ifd(stream, note_at, layout)?;
+        let (mut reader, raw) = open_note_ifd(stream, note_at, layout, copy_limit)?;
         let (ifd, mut unreadable) = decode_lenient(&mut reader, &raw)?;
         let mut subdirectories = [None; 16];
         let mut directories = Vec::new();

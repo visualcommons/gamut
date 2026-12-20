@@ -125,6 +125,10 @@ shape. P9 adds the streaming layer **additively** — the frozen v1 slice surfac
   `StreamSource<R: Read + Seek>`, and `Rebased<S>` (the offset-shifting adapter maker-note
   mini-IFDs and embedded TIFF blocks need). Transport failures surface as the new
   `gamut_core::ErrorKind::Io`; a stream that ends early stays `InvalidInput`, like a short slice.
+  Since #1277 a defaulted `readable(offset, len)` lets a source deny a span its length admits
+  (a maker note placed at its file offset holds nothing before itself), asked before a value is
+  charged or allocated; the default is the span check `len` implies, and `&mut S`, `Rebased` and
+  `Tracked` forward it.
 - [`IfdReader`](src/stream.rs) — lazy walker: `read_ifd` fetches one directory body into raw
   entries (value/offset words verbatim, in file byte order); `value` fetches/decodes one value
   on demand, span-checked against the source length *before* allocating; `ifds()` iterates the
@@ -298,7 +302,10 @@ The #311 checklist's verdicts and their evidence are gamut-ifd's row of
 - **The copy budget (#1316). A reader bound narrowed.** An `IfdReader` copies at most its
   source's length in directory bodies (charged once per offset) and out-of-line values (charged
   once per directory, by the first decode that keeps every entry: a failed decode, or a lenient
-  one that skipped an entry, leaves the next decode of that offset charged in full);
+  one that skipped an entry, leaves the next decode of that offset charged in full; since #1277
+  a value the source denies through `ReadAt::readable` is refused before it is charged or
+  allocated, and one whose read fails after the source admitted it stays charged, so failed
+  reads allocate at most the budget in total);
   [`IfdReader::value`](src/stream.rs) stays per call. Before, entries
   naming one blob copied it once each, and directories at distinct but overlapping offsets
   re-parsed one run of records, so the copies were bounded by the entry count times the input.

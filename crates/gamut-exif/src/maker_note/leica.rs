@@ -5,8 +5,8 @@ use std::collections::{BTreeMap, btree_map};
 use gamut_ifd::{Ifd, IfdReader, ReadAt, Value};
 
 use super::{
-    MakerNoteDialect, MakerNoteLayout, decode_lenient, open_note_ifd, read_subdirectory_at, single,
-    slong, text,
+    MakerNoteDialect, MakerNoteLayout, NO_COPY_CAP, decode_lenient, open_note_ifd,
+    read_subdirectory_at, single, slong, text,
 };
 use crate::error::Result;
 use crate::value::{Rational, SRational};
@@ -71,6 +71,18 @@ impl LeicaMakerNote {
         note_at: u64,
         layout: MakerNoteLayout,
     ) -> Result<Option<Self>> {
+        Self::read_capped(stream, note_at, layout, NO_COPY_CAP)
+    }
+
+    /// [`read`](Self::read) with the reader's copy budget capped at `copy_limit` bytes, as the
+    /// view over the note's own bytes reads it (`open_note_ifd`). A `Leica4` note's subdirectory
+    /// reader carries the same cap, so such a note copies at most twice `copy_limit`.
+    pub(crate) fn read_capped<S: ReadAt>(
+        stream: S,
+        note_at: u64,
+        layout: MakerNoteLayout,
+        copy_limit: u64,
+    ) -> Result<Option<Self>> {
         use MakerNoteDialect as D;
         let dialect = layout.dialect;
         if !matches!(
@@ -79,7 +91,7 @@ impl LeicaMakerNote {
         ) {
             return Ok(None);
         }
-        let (mut reader, raw) = open_note_ifd(stream, note_at, layout)?;
+        let (mut reader, raw) = open_note_ifd(stream, note_at, layout, copy_limit)?;
         let (ifd, mut unreadable) = decode_lenient(&mut reader, &raw)?;
         let mut subdirectories = [None, None, None, None];
         if dialect == D::Leica4 {
@@ -90,9 +102,14 @@ impl LeicaMakerNote {
             // copy budget — the note's length again — they share. That reader charges each offset
             // once and decodes it again free, so each distinct offset is read here once: an entry
             // repeating one reuses its result, and repeated subdirectory tags cannot multiply the
-            // copies (gamut-ifd #1316). The note reads at most twice its length.
+            // copies (gamut-ifd #1316). This reader carries the note's cap too (#1277), so its
+            // budget rests on the note's bytes, never on what the source's length counts: the
+            // note reads at most twice its length. (`Leica4` offsets are note-relative, so the
+            // rebased source's length is already the note's; the cap keeps that a stated bound
+            // rather than a consequence of the dialect.)
             let (order, variant) = (reader.order(), reader.variant());
-            let mut sub_reader = IfdReader::with_layout(reader.source_mut(), order, variant);
+            let mut sub_reader = IfdReader::with_layout(reader.source_mut(), order, variant)
+                .with_copy_limit(copy_limit);
             let mut read_at: BTreeMap<u64, Option<Ifd>> = BTreeMap::new();
             // The offset of the last readable subdirectory each slot's tag names.
             let mut chosen: [Option<u64>; 4] = [None; 4];

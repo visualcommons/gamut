@@ -3,8 +3,8 @@
 use gamut_ifd::{Ifd, ReadAt};
 
 use super::{
-    MakerNoteDialect, MakerNoteLayout, bytes, longs, read_note_ifd, short, single, sshort, text,
-    undefined,
+    MakerNoteDialect, MakerNoteLayout, NO_COPY_CAP, bytes, longs, read_note_ifd, short, single,
+    sshort, text, undefined,
 };
 use crate::error::Result;
 
@@ -108,6 +108,17 @@ impl PanasonicMakerNote {
         note_at: u64,
         layout: MakerNoteLayout,
     ) -> Result<Option<Self>> {
+        Self::read_capped(stream, note_at, layout, NO_COPY_CAP)
+    }
+
+    /// [`read`](Self::read) with the reader's copy budget capped at `copy_limit` bytes, as the
+    /// view over the note's own bytes reads it (`open_note_ifd`).
+    pub(crate) fn read_capped<S: ReadAt>(
+        stream: S,
+        note_at: u64,
+        layout: MakerNoteLayout,
+        copy_limit: u64,
+    ) -> Result<Option<Self>> {
         let dialect = layout.dialect;
         if !matches!(
             dialect,
@@ -115,7 +126,7 @@ impl PanasonicMakerNote {
         ) {
             return Ok(None);
         }
-        let (ifd, unreadable) = read_note_ifd(stream, note_at, layout)?;
+        let (ifd, unreadable) = read_note_ifd(stream, note_at, layout, copy_limit)?;
         Ok(Some(Self {
             dialect,
             ifd,

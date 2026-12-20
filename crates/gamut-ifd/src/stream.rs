@@ -47,9 +47,12 @@ use crate::{ByteOrder, Field, FieldType, Ifd, ReadAt, TiffFile, Value, Variant};
 /// length, and the read that would pass it fails with
 /// [`ErrorKind::InvalidInput`](gamut_core::ErrorKind::InvalidInput) before it allocates. A
 /// directory is charged once per offset, its body when first read and its values when first
-/// decoded whole, so reading or decoding it again is free. A decode that fails, or a
-/// [lenient](Self::decode_ifd_lenient) one that skipped an entry, paid for only part of its
-/// values, so the next decode of that offset — in any mode — is charged in full again.
+/// decoded whole, so reading or decoding it again is free. A value its source denies
+/// ([`ReadAt::readable`]) is refused before it is charged or allocated, so it never spends budget
+/// a readable value needs. A value whose read fails after that check stays charged, so the
+/// buffers a reader allocates for values, read or not, total at most the budget. A decode that
+/// fails, or a [lenient](Self::decode_ifd_lenient) one that skipped an entry, paid for only part
+/// of its values, so the next decode of that offset — in any mode — is charged in full again.
 /// [`value`](Self::value) is not charged: each call is the caller's own on-demand fetch, bounded
 /// by the source's length.
 ///
@@ -806,7 +809,8 @@ impl<S: ReadAt> IfdReader<S> {
     /// Fetches and decodes one entry's value: inline straight from the raw word, out of line
     /// via a bounds-checked positioned read. With a map, the out-of-line on-disk span
     /// (`count * type size`, padding included) is claimed after a successful decode. With
-    /// `charge`, an out-of-line value is charged to the copy budget before it is allocated.
+    /// `charge`, an out-of-line value the source does not deny ([`ReadAt::readable`]) is charged
+    /// to the copy budget before it is allocated, and stays charged when the read then fails.
     fn fetch_value(
         &mut self,
         entry: &RawEntry,
@@ -838,15 +842,20 @@ impl<S: ReadAt> IfdReader<S> {
                 "TIFF: value offset out of bounds",
             ));
         }
-        if voff
-            .checked_add(byte_len as u64)
-            .is_none_or(|end| end > len)
-        {
+        // The span must end within the source's length *and* be one the source admits, both
+        // before the charge and the allocation: a placed source's length admits bytes it cannot
+        // read, and a value there must cost nothing (#1277). The length check stays beside
+        // `readable` so an override can only narrow the span, never widen it past `len`.
+        let end = voff.checked_add(byte_len as u64);
+        if end.is_none_or(|end| end > len) || !self.source.readable(voff, byte_len as u64)? {
             return Err(Error::invalid_input(
                 env!("CARGO_PKG_NAME"),
                 "TIFF: field value out of bounds",
             ));
         }
+        // Charged before it is allocated, and kept when the read then fails: every buffer a
+        // decode allocates is charged, so failed reads cannot allocate past the budget either
+        // (#1277). A source that knows it cannot read a span denies it above, before the charge.
         if charge {
             self.charge(byte_len as u64)?;
         }
@@ -1679,6 +1688,16 @@ mod tests {
         fn len(&mut self) -> Result<u64> {
             Ok(self.at + self.bytes.len() as u64)
         }
+
+        fn readable(&mut self, offset: u64, len: u64) -> Result<bool> {
+            match offset.checked_sub(self.at) {
+                Some(start) => {
+                    let mut bytes = self.bytes;
+                    bytes.readable(start, len)
+                }
+                None => Ok(false),
+            }
+        }
     }
 
     /// A bare directory (no header) placed at `at`, whose two `UNDEFINED` entries both name one
@@ -1727,6 +1746,216 @@ mod tests {
         assert_eq!(error.kind(), ErrorKind::InvalidInput);
         assert_eq!(error.static_message(), Some(OVER_BUDGET));
         assert_eq!(capped.spent(), held, "it copied exactly the cap");
+    }
+
+    /// A value the source denies ([`ReadAt::readable`]) is refused before its charge (#1277):
+    /// here the source's length admits a 64-byte value placed below the bytes it holds, and its
+    /// charge would fit the cap of exactly the bytes held. Charged, it would leave no room for
+    /// the readable 64-byte value after it.
+    #[test]
+    fn a_value_the_source_denies_is_refused_before_its_charge() {
+        const AT: u32 = 1000;
+        let blob_at = AT + 2 + 2 * 12 + 4;
+        let mut note = 2u16.to_le_bytes().to_vec();
+        note.extend_from_slice(&le_entry(0x8000, 7, 64, (AT - 100).to_le_bytes()));
+        note.extend_from_slice(&le_entry(0x8001, 7, 64, blob_at.to_le_bytes()));
+        note.extend_from_slice(&[0, 0, 0, 0]);
+        note.extend([0xA5; 64]);
+        let held = note.len() as u64;
+        let mut r = IfdReader::with_layout(
+            Placed {
+                at: u64::from(AT),
+                bytes: &note,
+            },
+            ByteOrder::LittleEndian,
+            Variant::Classic,
+        )
+        .with_copy_limit(held);
+        let raw = r.read_ifd(u64::from(AT)).expect("read");
+        let body = r.spent();
+
+        let error = r
+            .decode_ifd(&raw)
+            .expect_err("the first value is unreadable");
+        assert_eq!(error.kind(), ErrorKind::InvalidInput);
+        assert_eq!(
+            error.static_message(),
+            Some("TIFF: field value out of bounds")
+        );
+        assert_eq!(r.spent(), body, "the denied value was not charged");
+
+        let decoded = r.decode_ifd_lenient(&raw).expect("lenient");
+        assert!(matches!(
+            decoded.findings.as_slice(),
+            [AuditFinding::UnreadableEntry { tag: 0x8000, .. }]
+        ));
+        assert_eq!(decoded.ifd.fields().len(), 1, "the in-note value reads");
+        assert_eq!(r.spent(), held, "only the readable value was charged");
+    }
+
+    /// A [`Placed`] source that counts the bytes every read asks for: each is a buffer the reader
+    /// allocated first.
+    struct Counting<'a> {
+        inner: Placed<'a>,
+        asked: u64,
+    }
+
+    impl ReadAt for Counting<'_> {
+        fn read_exact_at(&mut self, offset: u64, buf: &mut [u8]) -> Result<()> {
+            self.asked += buf.len() as u64;
+            self.inner.read_exact_at(offset, buf)
+        }
+
+        fn len(&mut self) -> Result<u64> {
+            self.inner.len()
+        }
+
+        fn readable(&mut self, offset: u64, len: u64) -> Result<bool> {
+            self.inner.readable(offset, len)
+        }
+    }
+
+    /// #1277 review: 65 535 entries each naming a 4 096-byte value below a placed directory. Each
+    /// fits the budget left after the body, so before the source was asked first, a lenient
+    /// decode allocated, zeroed and refunded each one — 268 MB here, and 1.83 s at the review's
+    /// 4 MiB values. Denied before the charge, the decode allocates nothing for them: every byte
+    /// asked of the source is the directory body's.
+    #[test]
+    fn a_lenient_decode_of_denied_values_allocates_nothing_for_them() {
+        const AT: u32 = 1 << 20;
+        const ENTRIES: u16 = u16::MAX;
+        let mut note = ENTRIES.to_le_bytes().to_vec();
+        for tag in 0..ENTRIES {
+            note.extend_from_slice(&le_entry(tag, 7, 4096, (AT - 4096).to_le_bytes()));
+        }
+        note.extend_from_slice(&[0, 0, 0, 0]);
+        let held = note.len() as u64;
+        let mut r = IfdReader::with_layout(
+            Counting {
+                inner: Placed {
+                    at: u64::from(AT),
+                    bytes: &note,
+                },
+                asked: 0,
+            },
+            ByteOrder::LittleEndian,
+            Variant::Classic,
+        )
+        .with_copy_limit(2 * held);
+        let raw = r.read_ifd(u64::from(AT)).expect("read");
+        let decoded = r.decode_ifd_lenient(&raw).expect("lenient");
+        assert!(decoded.ifd.fields().is_empty());
+        assert_eq!(decoded.findings.len(), usize::from(ENTRIES));
+        assert_eq!(r.spent(), held, "no value was charged");
+        assert_eq!(r.source.asked, held, "no value was allocated");
+    }
+
+    /// A source that admits every span but fails each read at or past `fail_from` as malformed
+    /// input, counting the bytes every read asks for.
+    struct FailsFrom<'a> {
+        bytes: &'a [u8],
+        fail_from: u64,
+        asked: u64,
+    }
+
+    impl ReadAt for FailsFrom<'_> {
+        fn read_exact_at(&mut self, offset: u64, buf: &mut [u8]) -> Result<()> {
+            self.asked += buf.len() as u64;
+            if offset >= self.fail_from {
+                return Err(Error::invalid_input("test", "unreadable"));
+            }
+            let mut bytes = self.bytes;
+            bytes.read_exact_at(offset, buf)
+        }
+
+        fn len(&mut self) -> Result<u64> {
+            Ok(self.bytes.len() as u64)
+        }
+    }
+
+    /// #1277 review: a failed read stays charged, so the buffers failed reads allocate total at
+    /// most the budget. 65 535 entries each name a 4 096-byte value whose read fails after the
+    /// source admitted it; the first fills the budget the body leaves and every later one is
+    /// refused before it allocates. Refunded, each entry allocated its 4 096 bytes again: 268 MB
+    /// against a 790 KB budget.
+    #[test]
+    fn failed_value_reads_allocate_at_most_the_budget_in_total() {
+        const ENTRIES: u16 = u16::MAX;
+        const VALUE: u32 = 4096;
+        let body = 2 + 12 * u64::from(ENTRIES) + 4;
+        let value_at = u32::try_from(body).expect("fits");
+        let mut data = ENTRIES.to_le_bytes().to_vec();
+        for tag in 0..ENTRIES {
+            data.extend_from_slice(&le_entry(tag, 7, VALUE, value_at.to_le_bytes()));
+        }
+        data.extend_from_slice(&[0, 0, 0, 0]);
+        data.extend([0xA5; VALUE as usize]);
+        let budget = data.len() as u64;
+        let mut r = IfdReader::with_layout(
+            FailsFrom {
+                bytes: &data,
+                fail_from: body,
+                asked: 0,
+            },
+            ByteOrder::LittleEndian,
+            Variant::Classic,
+        );
+        let raw = r.read_ifd(0).expect("read");
+        let decoded = r.decode_ifd_lenient(&raw).expect("lenient");
+        assert!(decoded.ifd.fields().is_empty());
+        assert_eq!(decoded.findings.len(), usize::from(ENTRIES));
+        assert_eq!(r.spent(), budget, "the failed read stayed charged");
+        assert_eq!(r.source.asked, budget, "one value was allocated in all");
+    }
+
+    /// A source whose `readable` override admits every span, even past its own length, counting
+    /// the bytes every read asks for.
+    struct AdmitsPastLen<'a> {
+        bytes: &'a [u8],
+        asked: u64,
+    }
+
+    impl ReadAt for AdmitsPastLen<'_> {
+        fn read_exact_at(&mut self, offset: u64, buf: &mut [u8]) -> Result<()> {
+            self.asked += buf.len() as u64;
+            let mut bytes = self.bytes;
+            bytes.read_exact_at(offset, buf)
+        }
+
+        fn len(&mut self) -> Result<u64> {
+            Ok(self.bytes.len() as u64)
+        }
+
+        fn readable(&mut self, _offset: u64, _len: u64) -> Result<bool> {
+            Ok(true)
+        }
+    }
+
+    /// #1277 review: `readable` can only narrow the span check. A source admitting a 1 MiB value
+    /// that runs past its length still has it refused by the uncharged `value` path before
+    /// anything is allocated for it — the only bytes asked of the source are the directory's.
+    #[test]
+    fn a_readable_override_past_len_is_refused_before_allocating() {
+        let mut data = 1u16.to_le_bytes().to_vec();
+        data.extend_from_slice(&le_entry(0x8000, 7, 1 << 20, 18u32.to_le_bytes()));
+        data.extend_from_slice(&[0, 0, 0, 0]);
+        let mut r = IfdReader::with_layout(
+            AdmitsPastLen {
+                bytes: &data,
+                asked: 0,
+            },
+            ByteOrder::LittleEndian,
+            Variant::Classic,
+        );
+        let raw = r.read_ifd(0).expect("read");
+        let body = r.source.asked;
+        let error = r.value(&raw.entries[0]).expect_err("runs past the source");
+        assert_eq!(error.kind(), ErrorKind::InvalidInput);
+        assert_eq!(
+            error.static_message(),
+            Some("TIFF: field value out of bounds")
+        );
+        assert_eq!(r.source.asked, body, "nothing was allocated for the value");
     }
 
     /// The cap lowers the budget and never raises it: a cap past the source's length leaves the
