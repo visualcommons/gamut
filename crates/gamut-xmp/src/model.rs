@@ -315,7 +315,8 @@ impl XmpMeta {
     }
 
     /// [`merge`](Self::merge), calling `probe` once per index operation — each name of the graph
-    /// indexed, and each merged property looked up — so a test can count them.
+    /// indexed, and each merged property looked up — so a test can count them. The count covers
+    /// those index operations only, not any other work the loop might do.
     fn merge_probing(
         &mut self,
         properties: impl IntoIterator<Item = XmpProperty>,
@@ -453,7 +454,8 @@ mod tests {
 
     #[test]
     fn merge_index_operations_are_linear() {
-        // E names indexed plus n lookups, never a scan per property: doubling both doubles it.
+        // E names indexed plus n lookups, so doubling both doubles the count. This counts only the
+        // index inserts and lookups `merge_probing` probes; it cannot see any other scan.
         for (existing, n) in [(1_000, 2_000), (2_000, 4_000)] {
             let mut meta = XmpMeta {
                 properties: numbered(0, existing, "old"),
