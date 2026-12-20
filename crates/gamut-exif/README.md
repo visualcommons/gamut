@@ -180,7 +180,8 @@ the catalogue and vendor enums are `#[non_exhaustive]`):
   `references/exif/fujifilm/`), and Apple's into an `AppleMakerNote` view (`MakerNote::apple`,
   issue #976; after ExifTool's `Apple.pm`, staked in `references/exif/apple/`), and Nikon's into a
   `NikonMakerNote` view (`MakerNote::nikon`, issue #979; all three Nikon dialects, the enciphered
-  `ShotInfo`/`ColorBalance`/`LensData` records kept opaque, staked in `references/exif/nikon/`),
+  `ShotInfo`/`ColorBalance`/`LensData` records deciphered and typed since issue #1283, staked in
+  `references/exif/nikon/`),
   and Olympus's and OM System's into an `OlympusMakerNote` view (`MakerNote::olympus`, issue
   #982; all three Olympus dialects and the `Equipment`/`CameraSettings`/… subdirectories, staked
   in `references/exif/olympus/`), and Panasonic's into a `PanasonicMakerNote` view
