@@ -84,12 +84,12 @@ Each accessor is checked against exiv2 tag by tag in `crates/gamut-exif/tests/or
 | `0x0089` | `ShootingMode` | `unsignedShort` (line 454) | `shooting_mode` |
 | `0x008f` | `SceneMode` | `asciiString` (line 464) | `scene_mode` |
 | `0x0090` | `LightSource` | `asciiString` (line 466) | `light_source` |
-| `0x0091` | `ShotInfo` | `undefined` (line 468) | `shot_info` (a `NikonRecord`) |
+| `0x0091` | `ShotInfo` | `undefined` (line 468) | `shot_info` (a `NikonRecord`), `shot_info_fields` |
 | `0x0092` | `HueAdjustment` | `signedShort` (line 470) | `hue_adjustment` |
 | `0x0093` | `NEFCompression` | `unsignedShort` (line 472) | `nef_compression` |
 | `0x0095` | `NoiseReduction` | `asciiString` (line 476) | `noise_reduction` |
-| `0x0097` | `ColorBalance` | `undefined` (line 480) | `color_balance` (a `NikonRecord`) |
-| `0x0098` | `LensData` | `undefined` (line 482) | `lens_data` (a `NikonRecord`) |
+| `0x0097` | `ColorBalance` | `undefined` (line 480) | `color_balance` (a `NikonRecord`), `color_balance_fields` |
+| `0x0098` | `LensData` | `undefined` (line 482) | `lens_data` (a `NikonRecord`), `lens_data_fields` |
 | `0x00a5` | `ImageCount` | `unsignedLong` (line 499) | `image_count` |
 | `0x00a7` | `ShutterCount` | `unsignedLong` (line 503) | `shutter_count` |
 | `0x00ac` | `ImageStabilization` | `asciiString` (line 513) | `image_stabilization` |
@@ -125,42 +125,167 @@ Notes on reading them:
   are file-absolute: a view built from the note's bytes alone can read only values that lie inside
   the note itself, while `NikonMakerNote::read` reads through the whole TIFF stream, as exiv2 does.
 
-## The enciphered records (decision)
+## The version-gated records (issues #979, #1283)
 
 `ShotInfo`, `ColorBalance` and `LensData` are `UNDEFINED` records whose first four bytes are an
 ASCII version (`0100`, `0204`, …). Which layout the rest follows, and whether it is enciphered, is
-gated on that version (and, for `ShotInfo` `0210`, on the record's length). exiv2's
-`nikonArrayIdx` enciphers, from the byte it names, every record of these versions:
+gated on that version (and, for `ShotInfo` `0210`, on the record's length).
 
-| Record | Enciphered versions (from byte) | Plain versions |
-| --- | --- | --- |
-| `ShotInfo` | `02*` (4) | `01*` |
-| `ColorBalance` | `0205` (4); `0209`, `0212`, `0214` and other `02*` (284) | `0100`, `0102`, `0103` |
-| `LensData` | `0201`–`0204`, `0800`–`0802` (4) | `0100`, `0101` |
+Each accessor (`shot_info`, `color_balance`, `lens_data`) returns a `NikonRecord`: the record
+(`NikonRecordKind`), its four version bytes, the whole value verbatim, version included, and the
+layout and cipher start its version selects (`layout`, `cipher_start`). A value shorter than its
+four version bytes is no record: the accessor returns `None`, as exiv2's `nikonSelector` refuses
+it, and the bytes stay in `ifd()`. A record stored in a type other than `UNDEFINED` is also no
+record — gamut's own choice, not exiv2's: `nikonSelector` checks only the length and reads the raw
+bytes of any type, while the view keeps a record only where its value is the stored bytes as such
+(exiv2's table types all three `undefined`), so such an entry stays in `ifd()` only.
 
-**Decision (issue #979): the view keeps these records opaque.** Each accessor (`shot_info`,
-`color_balance`, `lens_data`) returns a `NikonRecord` — a typed marker naming the record
-(`NikonRecordKind`), its four version bytes, and the whole value verbatim, version included —
-and deciphers nothing. Deciphering is only useful together with the per-version field layouts
-(exiv2 carries sixteen, ExifTool more), which is a separate body of work: issue #1283. A value shorter than its four version bytes is no record:
-the accessor returns `None`, as exiv2's `nikonSelector` refuses it, and the bytes stay in `ifd()`.
-A record stored in a type other than `UNDEFINED` is also no record — gamut's own choice, not
-exiv2's: `nikonSelector` checks only the length and reads the raw bytes of any type, while the view
-keeps a record only where its value is the stored bytes as such (exiv2's table types all three
-`undefined`), so such an entry stays in `ifd()` only.
+`Nikon3Tags::shot_info_fields`, `color_balance_fields` and `lens_data_fields` decipher the record
+and type its fields (`NikonShotInfo`, `NikonColorBalance`, `NikonLensData`). They read only; the
+stored bytes are never changed, and the record re-emits byte-identically when unmodified: the view
+never writes, and the `Exif` model keeps the note's bytes verbatim (`tests/oracle_nikon.rs` checks
+a stream carrying enciphered records re-emits byte for byte).
 
-The record always re-emits byte-identically when unmodified: the view never writes, and the
-`Exif` model keeps the note's bytes verbatim (`tests/oracle_nikon.rs` checks a stream carrying
-enciphered records re-emits byte for byte).
+### Layout selection
 
-The oracle test checks each record's version against exiv2's own reading of the same record:
-`Exif.NikonSi02xx.Version`, `Exif.NikonCb1.Version` and `Exif.NikonLd3.Version` for the versions
-it writes (`0221`, `0100`, `0204`), which exiv2 reaches only after selecting, and for the
-enciphered ones deciphering, the record.
+exiv2's `nikonArrayIdx` (`third_party/exiv2/src/makernote_int.cpp` lines 874–900) picks the
+first row whose version is a prefix of the record's and whose size, where it gives one, is the
+record's whole length. `NikonRecordLayout` names the exiv2 configuration and its group
+(`tags_int.cpp` lines 111–126):
+
+| Record | Version (length) | Layout / exiv2 group | Enciphered from byte |
+| --- | --- | --- | --- |
+| `ShotInfo` | `0208` | `ShotInfoD80` / `NikonSiD80` | 4 |
+| `ShotInfo` | `0209` | `ShotInfoD40` / `NikonSiD40` | 4 |
+| `ShotInfo` | `0210` (5291) | `ShotInfoD300a` / `NikonSiD300a` | 4 |
+| `ShotInfo` | `0210` (5303) | `ShotInfoD300b` / `NikonSiD300b` | 4 |
+| `ShotInfo` | any other `02*` | `ShotInfo02xx` / `NikonSi02xx` | 4 |
+| `ShotInfo` | `01*` | `ShotInfo01xx` / `NikonSi01xx` | plain |
+| `ColorBalance` | `0100` | `ColorBalance1` / `NikonCb1` | plain |
+| `ColorBalance` | `0102` | `ColorBalance2` / `NikonCb2` | plain |
+| `ColorBalance` | `0103` | `ColorBalance3` / `NikonCb3` | plain |
+| `ColorBalance` | `0205` | `ColorBalance2a` / `NikonCb2a` | 4 |
+| `ColorBalance` | `0209`, `0212`, `0214` | `ColorBalance4` / `NikonCb4` | 284 |
+| `ColorBalance` | any other `02*` | `ColorBalance2b` / `NikonCb2b` | 284 |
+| `LensData` | `0100` | `LensData1` / `NikonLd1` | plain |
+| `LensData` | `0101` | `LensData2` / `NikonLd2` | plain |
+| `LensData` | `0201`, `0202`, `0203` | `LensData2` / `NikonLd2` | 4 |
+| `LensData` | `0204` | `LensData3` / `NikonLd3` | 4 |
+| `LensData` | `0800`, `0801`, `0802` | `LensData4` / `NikonLd4` | 4 |
+
+Any other version selects no layout: `layout()` is `None` and nothing is typed. The cipher runs
+from its start byte to the record's end; a record that ends at or before it holds nothing
+enciphered and types without a key (exiv2's `size <= start_` check, line 932).
+
+### The record cipher
+
+exiv2's `ncrypt` (`makernote_int.cpp` lines 1069–1110) XORs a keystream over the enciphered
+bytes, so the same operation enciphers and deciphers (`NikonCipherKey::apply`). With `serial` and
+`count` the key's two numbers: `ci = xlat[0][serial & 0xff]`, `cj = xlat[1][b0 ^ b1 ^ b2 ^ b3]`
+for `count`'s four bytes, `ck = 0x60`; then for each byte `cj += ci · ck++` (all modulo 256) and
+the byte is XORed with `cj`.
+
+The key is `nikonCrypt`'s (lines 926–965): `count` is `ShutterCount` (`0x00a7`); `serial` is
+`SerialNumber` (`0x001d`, the text before its first NUL) read as `stringTo<uint32_t>` reads it — a
+C++ `istream`: optional whitespace, an optional sign, decimal digits that fit 32 bits, optional
+whitespace, nothing else, a minus sign negating modulo 2³². When it is not such a number, the
+body's IFD0 `Model` decides: `0x22` when it contains `D50` (so a D5000 too), `0x60` when it is any
+other non-empty text, and no key when it is absent or empty (`Nikon3Tags::cipher_key` takes the
+model as an argument, since it lies outside the note).
+
+**Provenance of the substitution tables.** `xlat[0]` and `xlat[1]` (lines 1070–1098) are two
+fixed 256-byte tables of Nikon's firmware cipher, transcribed into `cipher.rs` as
+`XLAT_SERIAL` / `XLAT_COUNT`. exiv2 is GPL-2.0-or-later, and gamut ships under MIT OR
+Apache-2.0 with no GPL reach (`README.md`), so only facts are taken from it, as this directory
+takes tag numbers, offsets and types: the tables are a constant of Nikon's format, not exiv2's
+expression — the same 512 values are published by every reader that deciphers these records
+(dcraw, LibRaw, ExifTool's `Nikon.pm`) — and no exiv2 code is copied; the Rust implements the
+algorithm stated above. The differential test is the drift guard:
+`every_substitution_table_entry_agrees_with_exiv2` enciphers one record per serial low byte and
+per shutter-count XOR, 0–255 each, so a mistranscribed byte in either table deciphers differently
+from exiv2's own table.
+
+### The typed fields
+
+Each field is the exiv2 element `Exif.<group>.<Name>` its binary-array definition decodes
+(`tiffimage_int.cpp` lines 608–893, `nikonSi*Def`, `nikonCb*Def`, `nikonLd4Def`) under the name
+its tag table gives (`nikonmn_int.cpp` lines 1273–1636). `ShotInfo` is read big-endian (its
+configurations fix `bigEndian`); `ColorBalance` and `LensData` in the note's own order
+(`invalidByteOrder`, inherited from the note).
+
+`NikonShotInfo` (byte offsets):
+
+| Field (accessor) | Type | D80 | D40 | D300a | D300b | `02xx` / `01xx` |
+| --- | --- | --- | --- | --- | --- | --- |
+| `ShutterCount` (`shutter_count`) | `LONG` | 586 | 582 | 633 | 644 | 630 |
+| `FlashLevel` (`flash_level`) | `BYTE` | — | 738 | — | — | — |
+| `ISO` (`iso`) | `BYTE` | — | — | 604 | — | 598 |
+| `AFFineTuneAdj` (`af_fine_tune_adj`) | `SHORT` | — | — | 721 | 732 | — |
+| `ShutterCount1` (`shutter_count1`) | `LONG` | — | — | — | — | 106 |
+| `DeletedImageCount` (`deleted_image_count`) | `LONG` | — | — | — | — | 110 |
+| `VibrationReduction` (`vibration_reduction`) | `BYTE` | — | — | — | — | 117 |
+| `VibrationReduction1` (`vibration_reduction1`) | `BYTE` | — | — | — | — | 130 |
+| `ShutterCount2` (`shutter_count2`) | 2 × `UNDEFINED` | — | — | — | — | 343 |
+| `VibrationReduction2` (`vibration_reduction2`) | `BYTE` | — | — | — | — | 430 |
+
+exiv2's `NikonSiD300b` table names an `ISO` at 613, but `nikonSi4Def` defines no element there and
+the array concatenates gaps, so exiv2 decodes none and neither does the view.
+
+`NikonColorBalance`: one field, the four `SHORT` white-balance levels, keyed
+`WB_<order>Levels` with the order `levels_order` returns: `ColorBalance1` at byte 72 (`RBGG`),
+`ColorBalance2` at 10, `ColorBalance2a` at 18 and `ColorBalance2b` at 290 (all `RGGB`),
+`ColorBalance3` at 20 (`RGBG`), `ColorBalance4` at 294 (`GRBG`). The arrays' unnamed elements
+(`Cb2b`/`Cb4`'s 140 unknown `SHORT`s and their enciphered triplet/quintet) stay in `deciphered()`.
+
+`NikonLensData` (byte offsets; the `LensData` arrays do not concatenate gaps, so every named byte
+decodes):
+
+| Field (accessor) | Type | `LensData1` | `LensData2` | `LensData3` | `LensData4` |
+| --- | --- | --- | --- | --- | --- |
+| `ExitPupilPosition` (`exit_pupil_position`) | `BYTE` | — | 4 | 4 | 4 |
+| `AFAperture` (`af_aperture`) | `BYTE` | — | 5 | 5 | 5 |
+| `FocusPosition` (`focus_position`) | `BYTE` | — | 8 | 8 | 9 |
+| `FocusDistance` (`focus_distance`) | `BYTE` | — | 9 | 10 | 11 |
+| `FocalLength` (`focal_length`) | `BYTE` | — | 10 | 11 | 12 |
+| `LensIDNumber` (`lens_id_number`) | `BYTE` | 6 | 11 | 12 | 13 |
+| `LensFStops` (`lens_f_stops`) | `BYTE` | 7 | 12 | 13 | 14 |
+| `MinFocalLength` (`min_focal_length`) | `BYTE` | 8 | 13 | 14 | 15 |
+| `MaxFocalLength` (`max_focal_length`) | `BYTE` | 9 | 14 | 15 | 16 |
+| `MaxApertureAtMinFocal` (`max_aperture_at_min_focal`) | `BYTE` | 10 | 15 | 16 | 17 |
+| `MaxApertureAtMaxFocal` (`max_aperture_at_max_focal`) | `BYTE` | 11 | 16 | 17 | 18 |
+| `MCUVersion` (`mcu_version`) | `BYTE` | 12 | 17 | 18 | 19 |
+| `EffectiveMaxAperture` (`effective_max_aperture`) | `BYTE` | — | 18 | 19 | 20 |
+| `LensID` (`lens_id`) | `SHORT` | — | — | — | 48 |
+| `MaxAperture` (`max_aperture`) | `SHORT` | — | — | — | 54 |
+| `FNumber` (`f_number`) | `SHORT` | — | — | — | 56 |
+| `FocalLength2` (`focal_length2`) | `SHORT` | — | — | — | 60 |
+| `FocusDistance2` (`focus_distance2`) | `SHORT` | — | — | — | 78 |
+
+Values are raw codes; exiv2's `exif_print` renderings (focal lengths, apertures, lens names) are
+not reproduced.
+
+### Where the view refuses and exiv2 does not
+
+Each is a named test in `crates/gamut-exif/tests/nikon_records.rs` or beside the code:
+
+- **No key.** With enciphered bytes and no key (no `ShutterCount`, no `SerialNumber`, or a
+  non-numeric serial with no model), exiv2's `nikonCrypt` returns nothing and exiv2 decodes the
+  *enciphered* bytes as if plain; the view types nothing (`None`).
+- **A truncated field.** exiv2 clips an element at the record's end and decodes the prefix; the
+  view returns `None` for any field whose last byte the record lacks.
+- **A key field of another shape.** exiv2 takes `ShutterCount`'s first value of any numeric type
+  and `SerialNumber`'s text in any type; the view takes them as `shutter_count` and
+  `serial_number` read them (a single unsigned integer; ASCII), and otherwise has no key.
+- **A `Nikon1` note.** It shares the tag numbers, but exiv2 splits records only out of a `Nikon3`
+  note, so a `Nikon1` note's `*_fields` are `None` (its `NikonRecord` still reads).
+
+`tests/nikon_records.rs` holds every layout-selecting version, in both note orders and under two
+keys, to exiv2: the layout's `Version` key, and every typed field of the record kind against
+exiv2's key of that name — present where exiv2 decodes it, absent where it does not.
 
 Not decoded, and not promised: the interpretation of any value (exiv2's `exif_print` names
-`LensType` bits and `ColorSpace` codes; the view returns the numbers), the record contents and
-their deciphering, the other binary arrays exiv2 splits (`VRInfo` `0x001f`, `PictureControl`
+`LensType` bits and `ColorSpace` codes; the view returns the numbers), writing or re-enciphering a
+record, the other binary arrays exiv2 splits (`VRInfo` `0x001f`, `PictureControl`
 `0x0023`, `WorldTime` `0x0024`, `ISOInfo` `0x0025`, `AFInfo` `0x0088`, `FlashInfo` `0x00a8`,
 `MultiExposure` `0x00b0`, `AFInfo2` `0x00b7`, `FileInfo` `0x00b8`, `AFTune` `0x00b9`; reachable as
 raw bytes through `ifd()`), the `Preview` subdirectory (`0x0011`), and the Nikon Capture tags

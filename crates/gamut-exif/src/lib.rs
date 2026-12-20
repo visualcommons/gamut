@@ -112,7 +112,10 @@ pub use maker_note::casio::{Casio1Tags, Casio2Tags, CasioMakerNote};
 pub use maker_note::fujifilm::FujifilmMakerNote;
 pub use maker_note::leica::{Leica4Tags, Leica9Tags, LeicaMakerNote};
 pub use maker_note::minolta::MinoltaMakerNote;
-pub use maker_note::nikon::{Nikon2Tags, Nikon3Tags, NikonMakerNote, NikonRecord, NikonRecordKind};
+pub use maker_note::nikon::{
+    Nikon2Tags, Nikon3Tags, NikonCipherKey, NikonColorBalance, NikonLensData, NikonMakerNote,
+    NikonRecord, NikonRecordKind, NikonRecordLayout, NikonShotInfo,
+};
 pub use maker_note::olympus::{
     OlympusCameraSettingsTags, OlympusEquipmentTags, OlympusMakerNote, OlympusTags,
 };
