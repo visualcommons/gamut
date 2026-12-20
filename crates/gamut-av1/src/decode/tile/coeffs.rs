@@ -139,7 +139,10 @@ impl TxClass1d {
         for (dr, dc) in [(0, 1), (1, 0), self.along(2)] {
             let (rr, cc) = (row + dr, col + dc);
             if rr < h && cc < w {
-                mag += quant[rr * w + cc].min(COEFF_BASE_RANGE + NUM_BASE_LEVELS + 1);
+                // `Min(Quant, COEFF_BASE_RANGE + NUM_BASE_LEVELS + 1)` = 15, as a literal like the
+                // 2-D `coeff_br_ctx`'s: any clamp of 11 or more saturates the `Min(.., 6)` below
+                // alike, so spelling it as the constants' sum only bred equivalent mutants.
+                mag += quant[rr * w + cc].min(15);
             }
         }
         let mag = ((mag + 1) >> 1).min(6) as usize;

@@ -60,132 +60,170 @@ impl TileDecoder<'_, '_> {
         cache
     }
 
-    /// The `palette_colors_y` (`step = 1`) or `palette_colors_u` (`step = 0`) syntax: cache
-    /// reuse flags, a literal first new colour, then ascending deltas whose width narrows to the
-    /// range left above each colour; sorted. The two planes differ only in that a luma delta is
-    /// coded less one (`palette_delta_y++`) and so its range stops one short.
+    /// `palette_colors_y` (`step = 1`) or `palette_colors_u` (`step = 0`), read by
+    /// [`palette_colors`].
     fn palette_colors(&mut self, n: usize, cache: &[u16], step: u32) -> [u16; PALETTE_COLORS] {
         let bd = self.f.bit_depth;
-        let mut colors = [0u16; PALETTE_COLORS];
-        let mut idx = 0;
-        for &cached in cache {
-            if idx == n {
-                break;
-            }
-            if self.literal(1) == 1 {
-                colors[idx] = cached;
-                idx += 1;
-            }
-        }
-        if idx < n {
-            colors[idx] = self.literal(bd) as u16;
-            idx += 1;
-        }
-        if idx < n {
-            let mut bits = bd - 3 + self.literal(2);
-            for i in idx..n {
-                let delta = self.literal(bits) + step;
-                colors[i] = self.clip1(u32::from(colors[i - 1]) + delta);
-                let range = (1usize << bd) - usize::from(colors[i]) - step as usize;
-                bits = bits.min(ceil_log2(range));
-            }
-        }
-        colors[..n].sort_unstable();
-        colors
+        palette_colors(|k| self.literal(k), (n, bd), cache, step)
     }
 
-    /// The `palette_colors_v` syntax: literal colours, or a literal first colour and signed
-    /// deltas that wrap around the sample range.
+    /// `palette_colors_v`, read by [`palette_colors_v`].
     fn palette_colors_v(&mut self, n: usize) -> [u16; PALETTE_COLORS] {
         let bd = self.f.bit_depth;
-        let mut colors = [0u16; PALETTE_COLORS];
-        if self.literal(1) == 1 {
-            let max = 1i32 << bd;
-            let bits = bd - 4 + self.literal(2);
-            colors[0] = self.literal(bd) as u16;
-            for i in 1..n {
-                let mut delta = self.literal(bits) as i32;
-                if delta != 0 && self.literal(1) == 1 {
-                    delta = -delta;
-                }
-                // One wrap suffices: |delta| < 2^(BitDepth - 1), so the sum stays in -max..2 * max.
-                let val = (i32::from(colors[i - 1]) + delta).rem_euclid(max);
-                colors[i] = val as u16;
-            }
-        } else {
-            for color in &mut colors[..n] {
-                *color = self.literal(bd) as u16;
-            }
-        }
-        colors
-    }
-
-    /// `Clip1` (§4.7) for a non-negative value.
-    fn clip1(&self, v: u32) -> u16 {
-        v.min((1 << self.f.bit_depth) - 1) as u16
+        palette_colors_v(|k| self.literal(k), (n, bd))
     }
 
     /// `palette_tokens` (§5.11.49): the colour index maps of the planes `b` codes a palette for.
     pub(super) fn palette_tokens(&mut self, b: &mut Block) {
-        let block = (4 * w4(b.size), 4 * h4(b.size));
-        let onscreen = (
-            block.0.min((self.f.mi_cols - b.c) * 4),
-            block.1.min((self.f.mi_rows - b.r) * 4),
-        );
-        if b.palette_size[0] > 0 {
-            b.color_map[0] = self.color_map(b.palette_size[0], block, onscreen, false);
-            b.color_map_stride[0] = block.0;
-        }
-        if b.palette_size[1] > 0 {
-            let (sx, sy) = self.f.ss;
-            // A 4-sample-wide luma block's subsampled map is widened to 4 by the spec's `+= 2`.
-            let widen = |n: usize, s: u32| {
-                let m = n >> s;
-                if m < 4 { m + 2 } else { m }
-            };
-            let (bw, bh) = (block.0 >> sx, block.1 >> sy);
-            let block_uv = (widen(block.0, sx), widen(block.1, sy));
-            let onscreen_uv = (
-                (onscreen.0 >> sx) + block_uv.0 - bw,
-                (onscreen.1 >> sy) + block_uv.1 - bh,
-            );
-            b.color_map[1] = self.color_map(b.palette_size[1], block_uv, onscreen_uv, true);
-            b.color_map_stride[1] = block_uv.0;
+        let left = (self.f.mi_cols - b.c, self.f.mi_rows - b.r);
+        for plane in 0..2 {
+            if b.palette_size[plane] > 0 {
+                let ss = if plane == 0 { (0, 0) } else { self.f.ss };
+                let (block, onscreen) = map_extents(b.size, left, ss);
+                b.color_map[plane] = self.color_map(b.palette_size[plane], block, onscreen, plane);
+                b.color_map_stride[plane] = block.0;
+            }
         }
     }
 
     /// One plane's `ColorMapY` / `ColorMapUV`: `color_index_map` then each further on-screen
-    /// index in anti-diagonal order, as a position in the neighbour-derived `ColorOrder`; the
-    /// off-screen part copies the last on-screen column, then the last on-screen row.
+    /// index in anti-diagonal order, as a position in the neighbour-derived `ColorOrder`; then the
+    /// off-screen part ([`extend_offscreen`]).
     fn color_map(
         &mut self,
         n: usize,
         (bw, bh): (usize, usize),
-        (ow, oh): (usize, usize),
-        chroma: bool,
+        onscreen: (usize, usize),
+        plane: usize,
     ) -> Vec<u8> {
         let mut map = vec![0u8; bw * bh];
         map[0] = self.sym.decode_ns(n as u32) as u8;
-        for i in 1..ow + oh - 1 {
-            for j in ((i + 1).saturating_sub(oh)..=i.min(ow - 1)).rev() {
-                let (order, ctx) = palette_color_context(&map, bw, i - j, j, n);
-                let symbol = if chroma {
-                    self.read(|c| c.palette_color_uv(n, ctx))
-                } else {
-                    self.read(|c| c.palette_color_y(n, ctx))
-                };
-                map[(i - j) * bw + j] = order[symbol] as u8;
-            }
+        for (r, c) in diagonal_order(onscreen).into_iter().skip(1) {
+            let (order, ctx) = palette_color_context(&map, bw, r, c, n);
+            let symbol = if plane == 0 {
+                self.read(|cd| cd.palette_color_y(n, ctx))
+            } else {
+                self.read(|cd| cd.palette_color_uv(n, ctx))
+            };
+            map[r * bw + c] = order[symbol] as u8;
         }
-        for row in map.chunks_exact_mut(bw).take(oh) {
-            let last = row[ow - 1];
-            row[ow..].fill(last);
-        }
-        let (on, off) = map.split_at_mut(oh * bw);
-        for row in off.chunks_exact_mut(bw) {
-            row.copy_from_slice(&on[(oh - 1) * bw..]);
-        }
+        extend_offscreen(&mut map, bw, onscreen);
         map
+    }
+}
+
+/// The `palette_colors_y` (`step = 1`) or `palette_colors_u` (`step = 0`) syntax over a source of
+/// `L(k)` reads, for an `n`-colour palette at `BitDepth` `bd`: cache reuse flags, a literal first
+/// new colour, then ascending deltas whose width narrows to the range left above each colour;
+/// sorted. The two planes differ only in that a luma delta is coded less one
+/// (`palette_delta_y++`) and so its range stops one short.
+fn palette_colors(
+    mut literal: impl FnMut(u32) -> u32,
+    (n, bd): (usize, u32),
+    cache: &[u16],
+    step: u32,
+) -> [u16; PALETTE_COLORS] {
+    let mut colors = [0u16; PALETTE_COLORS];
+    let mut idx = 0;
+    for &cached in cache {
+        if idx == n {
+            break;
+        }
+        if literal(1) == 1 {
+            colors[idx] = cached;
+            idx += 1;
+        }
+    }
+    if idx < n {
+        colors[idx] = literal(bd) as u16;
+        idx += 1;
+    }
+    if idx < n {
+        let mut bits = bd - 3 + literal(2);
+        for i in idx..n {
+            let delta = literal(bits) + step;
+            colors[i] = clip1(u32::from(colors[i - 1]) + delta, bd);
+            let range = (1usize << bd) - usize::from(colors[i]) - step as usize;
+            bits = bits.min(ceil_log2(range));
+        }
+    }
+    colors[..n].sort_unstable();
+    colors
+}
+
+/// The `palette_colors_v` syntax over a source of `L(k)` reads: literal colours, or a literal first
+/// colour and signed deltas that wrap around the sample range.
+fn palette_colors_v(
+    mut literal: impl FnMut(u32) -> u32,
+    (n, bd): (usize, u32),
+) -> [u16; PALETTE_COLORS] {
+    let mut colors = [0u16; PALETTE_COLORS];
+    if literal(1) == 1 {
+        let max = 1i32 << bd;
+        let bits = bd - 4 + literal(2);
+        colors[0] = literal(bd) as u16;
+        for i in 1..n {
+            let mut delta = literal(bits) as i32;
+            if delta != 0 && literal(1) == 1 {
+                delta = -delta;
+            }
+            // One wrap suffices: |delta| < 2^(BitDepth - 1), so the sum stays in -max..2 * max.
+            let val = (i32::from(colors[i - 1]) + delta).rem_euclid(max);
+            colors[i] = val as u16;
+        }
+    } else {
+        for color in &mut colors[..n] {
+            *color = literal(bd) as u16;
+        }
+    }
+    colors
+}
+
+/// `Clip1` (§4.7) for a non-negative value at `BitDepth` `bd`.
+fn clip1(v: u32, bd: u32) -> u16 {
+    v.min((1 << bd) - 1) as u16
+}
+
+/// `palette_tokens`' `(blockWidth, blockHeight)` and `(onscreenWidth, onscreenHeight)` for a block
+/// of `size` with `left = (MiCols - MiCol, MiRows - MiRow)` MI columns and rows left in the frame,
+/// on a plane subsampled by `(sx, sy)`. A chroma side under 4 is widened by the spec's `+= 2`.
+fn map_extents(
+    size: usize,
+    (cols, rows): (usize, usize),
+    (sx, sy): (u32, u32),
+) -> ((usize, usize), (usize, usize)) {
+    let side = |luma: usize, left: usize, s: u32| {
+        let (block, onscreen) = (luma >> s, luma.min(4 * left) >> s);
+        if block < 4 {
+            (block + 2, onscreen + 2)
+        } else {
+            (block, onscreen)
+        }
+    };
+    let (bw, ow) = side(4 * w4(size), cols, sx);
+    let (bh, oh) = side(4 * h4(size), rows, sy);
+    ((bw, bh), (ow, oh))
+}
+
+/// The on-screen `(row, column)` positions of a colour map in `palette_tokens`' order: by
+/// anti-diagonal, and down each one from its top-right end.
+fn diagonal_order((ow, oh): (usize, usize)) -> Vec<(usize, usize)> {
+    let mut order: Vec<_> = (0..oh).flat_map(|r| (0..ow).map(move |c| (r, c))).collect();
+    order.sort_unstable_by_key(|&(r, c)| (r + c, r));
+    order
+}
+
+/// The off-screen part of a `bw`-wide colour map whose top-left `(ow, oh)` is decoded: each
+/// on-screen row copies its last on-screen index rightwards, then each row below copies the last
+/// on-screen row.
+fn extend_offscreen(map: &mut [u8], bw: usize, (ow, oh): (usize, usize)) {
+    for row in map.chunks_exact_mut(bw).take(oh) {
+        let last = row[ow - 1];
+        row[ow..].fill(last);
+    }
+    let (on, off) = map.split_at_mut(oh * bw);
+    for row in off.chunks_exact_mut(bw) {
+        row.copy_from_slice(&on[(oh - 1) * bw..]);
     }
 }
 
@@ -207,7 +245,92 @@ pub(super) fn predict_palette(
 
 #[cfg(test)]
 mod tests {
+    use super::super::super::block::{BLOCK_8X8, BLOCK_64X64};
     use super::*;
+
+    /// Runs `read` against scripted `L(k)` values, returning its result and each `k` it asked for.
+    fn scripted<T>(
+        values: &[u32],
+        read: impl FnOnce(&mut dyn FnMut(u32) -> u32) -> T,
+    ) -> (T, Vec<u32>) {
+        let mut widths = Vec::new();
+        let mut values = values.iter();
+        let out = read(&mut |k| {
+            widths.push(k);
+            *values.next().expect("the script ran out of L(k) values")
+        });
+        (out, widths)
+    }
+
+    #[test]
+    fn luma_palette_delta_width_narrows_to_the_range_left_above_a_colour() {
+        // L(8) = 100; L(2) = 3 → 8-bit deltas; 26 + 1 → 127, leaving 256 - 127 - 1 = 128
+        // values above it, so the next delta is CeilLog2(128) = 7 bits wide: 4 + 1 → 132.
+        let (colors, widths) = scripted(&[100, 3, 26, 4], |l| palette_colors(l, (3, 8), &[], 1));
+        assert_eq!(&colors[..3], &[100, 127, 132]);
+        assert_eq!(widths, [8, 2, 8, 7]);
+    }
+
+    #[test]
+    fn luma_palette_reuses_flagged_cache_colours_then_sorts() {
+        // Flags take 10 and 90 of the cache, then L(8) = 30 and one 5-bit delta 4 + 1 → 35.
+        let read = |l: &mut dyn FnMut(u32) -> u32| palette_colors(l, (4, 8), &[10, 50, 90], 1);
+        let (colors, widths) = scripted(&[1, 0, 1, 30, 0, 4], read);
+        assert_eq!(&colors[..4], &[10, 30, 35, 90]);
+        assert_eq!(widths, [1, 1, 1, 8, 2, 5]);
+    }
+
+    #[test]
+    fn palette_colour_past_the_sample_range_clips_to_its_top() {
+        // 250 + (20 + 1) = 271, which Clip1 brings to 255 at 8 bits.
+        let (colors, _) = scripted(&[250, 0, 20], |l| palette_colors(l, (2, 8), &[], 1));
+        assert_eq!(&colors[..2], &[250, 255]);
+    }
+
+    #[test]
+    fn delta_coded_v_palette_reads_signed_deltas_that_wrap() {
+        // delta_encode = 1; L(2) = 1 → 5-bit deltas; L(8) = 10; then 0 (no sign read), -20
+        // (10 - 20 wraps to 246) and +15 (246 + 15 wraps to 5).
+        let read = |l: &mut dyn FnMut(u32) -> u32| palette_colors_v(l, (4, 8));
+        let (colors, widths) = scripted(&[1, 1, 10, 0, 20, 1, 15, 0], read);
+        assert_eq!(&colors[..4], &[10, 10, 246, 5]);
+        assert_eq!(widths, [1, 2, 8, 5, 5, 1, 5, 1]);
+    }
+
+    #[test]
+    fn map_extents_clip_to_the_frame_and_subsample() {
+        // A 64×64 block with 10 MI columns and 6 MI rows left: 40×24 of it is on screen.
+        assert_eq!(
+            map_extents(BLOCK_64X64, (10, 6), (0, 0)),
+            ((64, 64), (40, 24))
+        );
+        assert_eq!(
+            map_extents(BLOCK_64X64, (10, 6), (1, 1)),
+            ((32, 32), (20, 12))
+        );
+        assert_eq!(map_extents(BLOCK_8X8, (16, 16), (0, 0)), ((8, 8), (8, 8)));
+    }
+
+    #[test]
+    fn map_extents_widen_a_chroma_side_under_four_by_two() {
+        // BLOCK_4X16 (16) at 4:2:0: 2 chroma columns widen to 4; 8 rows stay. An 8×8's 4 stay 4.
+        assert_eq!(map_extents(16, (16, 16), (1, 1)), ((4, 8), (4, 8)));
+        assert_eq!(map_extents(BLOCK_8X8, (16, 16), (1, 1)), ((4, 4), (4, 4)));
+    }
+
+    #[test]
+    fn colour_map_order_walks_anti_diagonals_from_their_top_right() {
+        let order = diagonal_order((3, 2));
+        assert_eq!(order, [(0, 0), (0, 1), (1, 0), (0, 2), (1, 1), (1, 2)]);
+    }
+
+    #[test]
+    fn offscreen_map_copies_the_last_onscreen_column_then_row() {
+        // A 4×3 map whose top-left 2×2 is decoded.
+        let mut map = vec![1, 2, 0, 0, 3, 4, 0, 0, 0, 0, 0, 0];
+        extend_offscreen(&mut map, 4, (2, 2));
+        assert_eq!(map, [1, 2, 2, 2, 3, 4, 4, 4, 3, 4, 4, 4]);
+    }
 
     #[test]
     fn palette_prediction_indexes_the_map_from_the_transform_block() {

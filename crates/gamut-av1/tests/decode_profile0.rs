@@ -222,8 +222,8 @@ const FIXTURES: &[Fixture] = &[
         extra: PALETTE,
         ..natural("q20-64x64-palette", (64, 64), 20, 12, (&[0, 16], &[0, 16]))
     },
-    // At 4:4:4 a chroma map is the luma block's size; at an odd frame size palette blocks reach
-    // past the right and bottom edges, so their maps copy the last on-screen column and row.
+    // Glyph cells code palettes of every size from 2 to 8 on blocks down to 8×8, 4×16 and 16×4,
+    // mostly from the neighbours' colour cache; at 4:4:4 a chroma map is the luma block's size.
     Fixture {
         content: Content::Glyphs,
         layout: Layout::Yuv444,
@@ -240,11 +240,25 @@ const FIXTURES: &[Fixture] = &[
         content: Content::Glyphs,
         extra: PALETTE,
         ..natural(
-            "q16-90x70-palette-edges",
+            "q16-90x70-palette-glyphs",
             (90, 70),
             16,
             23,
             (&[0, 24], &[0, 18]),
+        )
+    },
+    // 104 samples leave 26 MI columns and rows, so a block in the last superblock may be wider
+    // or taller than what is left of the frame: luma and chroma palette blocks there decode only
+    // their on-screen indices and copy the last on-screen column and row past the edge.
+    Fixture {
+        content: Content::Screen,
+        extra: PALETTE,
+        ..natural(
+            "q20-104x104-palette-offscreen",
+            (104, 104),
+            20,
+            25,
+            (&[0, 26], &[0, 26]),
         )
     },
     // Palette with filter intra and TX_SET_INTRA_1 both enabled: `use_filter_intra` is read on
