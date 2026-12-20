@@ -150,9 +150,13 @@ placement, and array/struct nesting so output is stable, diffable, and round-tri
   a tag's attribute names, and its own namespace scopes (`reader/scope.rs`), which keep quick-xml
   0.40's resolution exactly (raw namespace names, `xmlns:p=""` unbinding, `xmlns:` declaring the
   default namespace) so the swap changes no graph. Two messages changed: a duplicate attribute's
-  now reads ``duplicate attribute `name` ``, and a reserved binding's (`xmlns:xml` to another
-  name, `xmlns:xmlns` at all, or another prefix to either's name) reads ``xmlns:prefix cannot be
-  bound to `name` `` where quick-xml's read "the namespace prefix 'xml' cannot be bound to '…'".
+  now reads ``duplicate attribute `name` ``, and a reserved binding's now reads ``xmlns:prefix
+  cannot be bound to `name` `` in every case, where quick-xml's wording varied by case:
+  `xmlns:xml` to another name read "the namespace prefix 'xml' cannot be bound to 'name'",
+  `xmlns:xmlns` to any name "the namespace prefix 'xmlns' cannot be bound to 'name'", another
+  prefix to the `xml` name "the namespace prefix 'prefix' cannot be bound to
+  'http://www.w3.org/XML/1998/namespace'", and another prefix to the `xmlns` name "the namespace
+  prefix 'prefix' cannot be bound to 'http://www.w3.org/2000/xmlns/'".
   Nothing is refused that was accepted before, except the namespace-qualified duplicate below.
   Pinned by `tests/amplification.rs` at 200 000 names each, under a ten-second bound.
 - **Two attributes with one expanded name are refused (issue #1278).** Namespaces in XML 1.0 §6.3
