@@ -72,10 +72,14 @@ const SERIAL_NUMBER: u16 = 0x0229;
 /// staked in `references/exif/pentax/README.md` (issue #984).
 ///
 /// Pentax, Ricoh (Ricoh Imaging's Pentax-made bodies) and Pentax-built Samsung bodies write the
-/// same note in two dialects. [`MakerNoteDialect::Pentax`] is `AOC\0` and a byte-order mark, then
-/// the IFD at byte 6, whose value offsets count from the outer TIFF header;
+/// same note, chiefly in two dialects. [`MakerNoteDialect::Pentax`] is `AOC\0` and a byte-order
+/// mark, then the IFD at byte 6, whose value offsets count from the outer TIFF header;
 /// [`MakerNoteDialect::PentaxDng`] is `PENTAX \0` and a mark, then the IFD at byte 10, whose
-/// offsets count from the note's own start. The view decodes that IFD through [`gamut_ifd`] at
+/// offsets count from the note's own start. Two more headers carry the same note with
+/// note-relative offsets, mostly in a DNG's `DNGPrivateData` (issue #1306,
+/// `references/exif/pentax/README.md`): [`SamsungDng`](MakerNoteDialect::SamsungDng),
+/// `SAMSUNG\0` and a mark with the IFD at byte 10, and [`RicohDng`](MakerNoteDialect::RicohDng),
+/// `RICOH\0` and a mark with the IFD at byte 8. The view decodes that IFD through [`gamut_ifd`] at
 /// the layout [`MakerNoteLayout::detect`] resolves, keeps every entry as a [`Value`]
 /// ([`PentaxMakerNote::ifd`]), and adds typed accessors for those tags, after exiv2's
 /// `PentaxMakerNote::tagInfo_[]` (`third_party/exiv2/src/pentaxmn_int.cpp`), which is also the
@@ -104,8 +108,9 @@ impl PentaxMakerNote {
     /// the TIFF stream the note sits in (the bytes after any `Exif\0\0` marker), or any [`ReadAt`]
     /// in that stream's offset space.
     ///
-    /// `Ok(None)` unless `layout` is [`MakerNoteDialect::Pentax`] or
-    /// [`PentaxDng`](MakerNoteDialect::PentaxDng). An entry whose value cannot be read is left out
+    /// `Ok(None)` unless `layout` is [`MakerNoteDialect::Pentax`],
+    /// [`PentaxDng`](MakerNoteDialect::PentaxDng), [`SamsungDng`](MakerNoteDialect::SamsungDng)
+    /// or [`RicohDng`](MakerNoteDialect::RicohDng). An entry whose value cannot be read is left out
     /// of [`ifd`](Self::ifd) and named by [`unreadable_tags`](Self::unreadable_tags), as exiv2 skips
     /// it too.
     ///
@@ -134,7 +139,10 @@ impl PentaxMakerNote {
         let dialect = layout.dialect;
         if !matches!(
             dialect,
-            MakerNoteDialect::Pentax | MakerNoteDialect::PentaxDng
+            MakerNoteDialect::Pentax
+                | MakerNoteDialect::PentaxDng
+                | MakerNoteDialect::SamsungDng
+                | MakerNoteDialect::RicohDng
         ) {
             return Ok(None);
         }
@@ -146,8 +154,9 @@ impl PentaxMakerNote {
         }))
     }
 
-    /// The dialect the note was read as: [`MakerNoteDialect::Pentax`] or
-    /// [`PentaxDng`](MakerNoteDialect::PentaxDng).
+    /// The dialect the note was read as: [`MakerNoteDialect::Pentax`],
+    /// [`PentaxDng`](MakerNoteDialect::PentaxDng), [`SamsungDng`](MakerNoteDialect::SamsungDng)
+    /// or [`RicohDng`](MakerNoteDialect::RicohDng).
     #[must_use]
     pub fn dialect(&self) -> MakerNoteDialect {
         self.dialect
@@ -419,6 +428,16 @@ mod tests {
         [b"PENTAX \0".as_slice(), mark(order)].concat()
     }
 
+    /// The `SAMSUNG\0` header with its byte-order mark (issue #1306).
+    fn samsung_dng(order: ByteOrder) -> Vec<u8> {
+        [b"SAMSUNG\0".as_slice(), mark(order)].concat()
+    }
+
+    /// The `RICOH\0` header with its byte-order mark (issue #1306).
+    fn ricoh_dng(order: ByteOrder) -> Vec<u8> {
+        [b"RICOH\0".as_slice(), mark(order)].concat()
+    }
+
     fn mark(order: ByteOrder) -> &'static [u8] {
         match order {
             LE => b"II",
@@ -553,10 +572,36 @@ mod tests {
         }
     }
 
+    /// The two in-camera DNG headers carry the same note, with offsets from its own start, so it
+    /// reads completely wherever it stands.
+    #[test]
+    fn every_accessor_reads_its_own_tag_in_a_samsung_or_ricoh_dng_note() {
+        for dialect in [MakerNoteDialect::SamsungDng, MakerNoteDialect::RicohDng] {
+            for order in [LE, BE] {
+                let header = match dialect {
+                    MakerNoteDialect::SamsungDng => samsung_dng(order),
+                    _ => ricoh_dng(order),
+                };
+                let note = pentax(note(&header, &every_tag(order), order, 0));
+                for at in [0, 4_000] {
+                    let view = note.pentax(order, at).expect("reads").expect("a view");
+                    assert_eq!(view.dialect(), dialect);
+                    assert_every_accessor(&view);
+                }
+            }
+        }
+    }
+
     /// The note's own mark decides its byte order, whatever the outer stream's is.
     #[test]
     fn the_mark_decides_the_byte_order() {
-        for (header, base) in [(aoc(BE), 200), (pentax_dng(BE), 0)] {
+        let headers = [
+            (aoc(BE), 200),
+            (pentax_dng(BE), 0),
+            (samsung_dng(BE), 0),
+            (ricoh_dng(BE), 0),
+        ];
+        for (header, base) in headers {
             let note = pentax(note(&header, &every_tag(BE), BE, base));
             let view = note.pentax(LE, 200).expect("reads").expect("a view");
             assert_every_accessor(&view);

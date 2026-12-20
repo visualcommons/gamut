@@ -6,13 +6,18 @@
 //! writer; exiv2 then has to find it through `Make` and the Exif sub-IFD exactly as it does in a
 //! camera file. Each note's byte-order mark agrees with the outer stream, because exiv2 ignores
 //! the mark (`references/exif/README.md`). The corpus holds no Pentax or Ricoh file, so the note is
-//! synthetic. Requires the `third_party/exiv2` + `third_party/expat` submodules and a C++
+//! synthetic. A `PENTAX \0` note placed as an in-camera DNG's whole `DNGPrivateData` (issue #1306)
+//! is held to exiv2's `PentaxDng` group the same way. Requires the `third_party/exiv2` + `third_party/expat` submodules and a C++
 //! toolchain.
 
 use exiv2_oracle::exif_get;
 use gamut_exif::{
-    ByteOrder, Exif, ExifTag, ExifWriter, FieldType, MakerNoteDialect, PentaxMakerNote, Value,
+    ByteOrder, Exif, ExifTag, ExifWriter, FieldType, IfdKind, MakerNoteDialect, PentaxMakerNote,
+    Value,
 };
+
+/// `DNGPrivateData` (DNG 1.7.1 Chapter 4), the 0th-IFD tag an in-camera DNG's note fills.
+const DNG_PRIVATE_DATA: u16 = 0xc634;
 
 /// One IFD entry: tag, field type, count, and the value's bytes in the note's order.
 struct Entry {
@@ -226,79 +231,147 @@ fn joined<T: ToString>(values: &[T]) -> String {
         .join(" ")
 }
 
-/// Each accessor against exiv2's key of the staked name, so the names in
-/// `references/exif/pentax/README.md` are checked too.
+/// Each typed accessor's value as exiv2 writes it, beside the staked name of its key.
+fn typed(view: &PentaxMakerNote) -> [(&'static str, Option<String>); 29] {
+    let number = |n: Option<u32>| n.map(|n| n.to_string());
+    [
+        ("Version", view.version().map(joined)),
+        ("Mode", number(view.mode())),
+        ("ModelID", number(view.model_id())),
+        ("Date", view.date().map(joined)),
+        ("Time", view.time().map(joined)),
+        ("Quality", number(view.quality())),
+        ("Size", number(view.size())),
+        ("Focus", number(view.focus())),
+        ("AFPoint", number(view.af_point())),
+        ("ExposureTime", number(view.exposure_time())),
+        ("FNumber", number(view.f_number())),
+        ("ISO", number(view.iso())),
+        ("ExposureCompensation", number(view.exposure_compensation())),
+        ("MeteringMode", number(view.metering_mode())),
+        ("WhiteBalance", number(view.white_balance())),
+        ("WhiteBalanceMode", number(view.white_balance_mode())),
+        ("FocalLength", number(view.focal_length())),
+        ("Saturation", number(view.saturation())),
+        ("Contrast", number(view.contrast())),
+        ("Sharpness", number(view.sharpness())),
+        ("FrameNumber", number(view.frame_number())),
+        ("ColorSpace", number(view.color_space())),
+        ("LensType", view.lens_type().map(joined)),
+        // exiv2 keeps every 8-bit value as an unsigned byte, so its `exif_get` reports the
+        // stored byte; the view's sign is held by the unit tests and checked here as the byte.
+        (
+            "Temperature",
+            view.temperature().map(|n| n.cast_unsigned().to_string()),
+        ),
+        (
+            "FlashExposureCompensation",
+            view.flash_exposure_compensation().map(|n| n.to_string()),
+        ),
+        ("ImageTone", number(view.image_tone())),
+        ("ColorTemperature", number(view.color_temperature())),
+        ("ShutterCount", view.shutter_count().map(joined)),
+        ("SerialNumber", view.serial_number().map(str::to_owned)),
+    ]
+}
+
+/// Asserts each typed accessor of `view` against exiv2's key of the staked name in `group`, so
+/// the names in `references/exif/pentax/README.md` are checked too.
+fn assert_typed_agree(view: &PentaxMakerNote, stream: &[u8], group: &str, label: &str) {
+    for (name, ours) in typed(view) {
+        let key = format!("Exif.{group}.{name}");
+        assert_eq!(Some(exiv2(stream, &key)), ours, "{key} {label}");
+    }
+}
+
+/// Asserts that every entry `view` holds is one exiv2 reads in `group` with the same value, and
+/// that none was unreadable.
+fn assert_entries_agree(view: &PentaxMakerNote, stream: &[u8], group: &str, label: &str) {
+    assert!(view.unreadable_tags().is_empty(), "{label}");
+    assert_eq!(view.ifd().fields().len(), 29, "{label}");
+    for field in view.ifd().fields() {
+        let ours = match &field.value {
+            Value::Byte(values) | Value::Undefined(values) => joined(values),
+            Value::Short(values) => joined(values),
+            Value::Long(values) => joined(values),
+            Value::SLong(values) => joined(values),
+            Value::Ascii(text) => text.split('\0').next().unwrap_or_default().to_owned(),
+            other => panic!("unexpected value {other:?}"),
+        };
+        let key = format!("Exif.{group}.0x{:04x}", field.tag);
+        assert_eq!(exiv2(stream, &key), ours, "{key} {label}");
+    }
+}
+
 #[test]
 fn every_typed_accessor_agrees_with_exiv2() {
     for (label, header, stream, _) in streams() {
         let view = view(&stream);
         assert_eq!(view.dialect(), header.dialect(), "{label}");
-        let number = |n: Option<u32>| n.map(|n| n.to_string());
-        let ours = [
-            ("Version", view.version().map(joined)),
-            ("Mode", number(view.mode())),
-            ("ModelID", number(view.model_id())),
-            ("Date", view.date().map(joined)),
-            ("Time", view.time().map(joined)),
-            ("Quality", number(view.quality())),
-            ("Size", number(view.size())),
-            ("Focus", number(view.focus())),
-            ("AFPoint", number(view.af_point())),
-            ("ExposureTime", number(view.exposure_time())),
-            ("FNumber", number(view.f_number())),
-            ("ISO", number(view.iso())),
-            ("ExposureCompensation", number(view.exposure_compensation())),
-            ("MeteringMode", number(view.metering_mode())),
-            ("WhiteBalance", number(view.white_balance())),
-            ("WhiteBalanceMode", number(view.white_balance_mode())),
-            ("FocalLength", number(view.focal_length())),
-            ("Saturation", number(view.saturation())),
-            ("Contrast", number(view.contrast())),
-            ("Sharpness", number(view.sharpness())),
-            ("FrameNumber", number(view.frame_number())),
-            ("ColorSpace", number(view.color_space())),
-            ("LensType", view.lens_type().map(joined)),
-            // exiv2 keeps every 8-bit value as an unsigned byte, so its `exif_get` reports the
-            // stored byte; the view's sign is held by the unit tests and checked here as the byte.
-            (
-                "Temperature",
-                view.temperature().map(|n| n.cast_unsigned().to_string()),
-            ),
-            (
-                "FlashExposureCompensation",
-                view.flash_exposure_compensation().map(|n| n.to_string()),
-            ),
-            ("ImageTone", number(view.image_tone())),
-            ("ColorTemperature", number(view.color_temperature())),
-            ("ShutterCount", view.shutter_count().map(joined)),
-            ("SerialNumber", view.serial_number().map(str::to_owned)),
-        ];
-        for (name, ours) in ours {
-            let key = format!("Exif.Pentax.{name}");
-            assert_eq!(Some(exiv2(&stream, &key)), ours, "{key} {label}");
-        }
+        assert_typed_agree(&view, &stream, "Pentax", &label);
     }
 }
 
-/// Every entry the view holds is one exiv2 reads with the same value, and none was unreadable.
 #[test]
 fn every_entry_agrees_with_exiv2() {
     for (label, _, stream, _) in streams() {
-        let view = view(&stream);
-        assert!(view.unreadable_tags().is_empty(), "{label}");
-        assert_eq!(view.ifd().fields().len(), 29, "{label}");
-        for field in view.ifd().fields() {
-            let ours = match &field.value {
-                Value::Byte(values) | Value::Undefined(values) => joined(values),
-                Value::Short(values) => joined(values),
-                Value::Long(values) => joined(values),
-                Value::SLong(values) => joined(values),
-                Value::Ascii(text) => text.split('\0').next().unwrap_or_default().to_owned(),
-                other => panic!("unexpected value {other:?}"),
-            };
-            let key = format!("Exif.Pentax.0x{:04x}", field.tag);
-            assert_eq!(exiv2(&stream, &key), ours, "{key} {label}");
+        assert_entries_agree(&view(&stream), &stream, "Pentax", &label);
+    }
+}
+
+/// A bare TIFF stream standing for an in-camera DNG (issue #1306): no `0x927C`, and the
+/// `PENTAX \0` note as the 0th IFD's whole `DNGPrivateData` (`0xC634`), its offsets counted from
+/// its own start, under `make`.
+fn dng_stream(order: ByteOrder, make: &str) -> Vec<u8> {
+    let mut exif = Exif::new(order);
+    exif.set_tag(ExifTag::Make, Value::Ascii(make.into()));
+    exif.set_tag(ExifTag::Model, Value::Ascii("K-3 Mark III".into()));
+    let note = pentax_note(Header::PentaxDng, order, 0);
+    exif.set(IfdKind::Image, DNG_PRIVATE_DATA, Value::Byte(note));
+    ExifWriter::new()
+        .with_marker(false)
+        .write(&exif)
+        .expect("write")
+}
+
+/// Every in-camera DNG stream the checks run on: both outer byte orders, under a Pentax and a
+/// Ricoh `Make`.
+fn dng_streams() -> Vec<(String, Vec<u8>)> {
+    let mut streams = Vec::new();
+    for order in [ByteOrder::LittleEndian, ByteOrder::BigEndian] {
+        for make in ["PENTAX", "RICOH IMAGING COMPANY, LTD."] {
+            streams.push((format!("DNG {order:?} {make}"), dng_stream(order, make)));
         }
+    }
+    streams
+}
+
+/// The view `Exif::dng_maker_note` hands the Pentax view, from the parsed model.
+fn dng_view(stream: &[u8]) -> PentaxMakerNote {
+    let exif = Exif::parse(stream).expect("parse");
+    assert_eq!(exif.maker_note(), None, "no 0x927C note");
+    let note = exif.dng_maker_note().expect("an in-camera note");
+    note.note
+        .pentax(note.byte_order, note.original_offset)
+        .expect("reads")
+        .expect("a Pentax note")
+}
+
+/// exiv2 reads a `PENTAX \0` block in `0xC634` into its `PentaxDng` group, through the same tag
+/// table, so the in-camera note reached through `Exif::dng_maker_note` is held to those keys.
+#[test]
+fn dng_private_data_typed_accessors_agree_with_exiv2() {
+    for (label, stream) in dng_streams() {
+        let view = dng_view(&stream);
+        assert_eq!(view.dialect(), MakerNoteDialect::PentaxDng, "{label}");
+        assert_typed_agree(&view, &stream, "PentaxDng", &label);
+    }
+}
+
+#[test]
+fn dng_private_data_entries_agree_with_exiv2() {
+    for (label, stream) in dng_streams() {
+        assert_entries_agree(&dng_view(&stream), &stream, "PentaxDng", &label);
     }
 }
 

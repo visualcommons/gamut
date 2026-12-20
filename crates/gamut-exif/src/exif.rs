@@ -16,7 +16,8 @@ pub(crate) const EXIF_IFD_POINTER: u16 = gamut_ifd::tags::EXIF_IFD;
 pub(crate) const GPS_IFD_POINTER: u16 = gamut_ifd::tags::GPS_INFO;
 /// `Interoperability` pointer (Exif sub-IFD → Interop sub-IFD).
 pub(crate) const INTEROP_IFD_POINTER: u16 = gamut_ifd::tags::INTEROPERABILITY_IFD;
-/// `DNGPrivateData` (DNG 1.7.1 Chapter 4), the 0th-IFD tag an Adobe `MakN` record lives in.
+/// `DNGPrivateData` (DNG 1.7.1 Chapter 4), the 0th-IFD tag an Adobe `MakN` record, or a note a
+/// Pentax, Samsung or Ricoh body wrote itself, lives in.
 const DNG_PRIVATE_DATA: u16 = gamut_ifd::tags::DNG_PRIVATE_DATA;
 
 /// A parsed EXIF blob — the directories of the TIFF stream that follows the optional `Exif\0\0`
@@ -341,17 +342,22 @@ impl Exif {
         self.maker_note()?.layout(self.order)
     }
 
-    /// The MakerNote Adobe DNG Converter moved into this DNG's `DNGPrivateData` (0th-IFD tag
-    /// `0xC634`) as an `Adobe\0MakN` record, with its vendor detected from `Make`. `None` when the
-    /// tag is absent, not `BYTE` or `UNDEFINED`, or holds no such record; see
-    /// [`MakerNote::from_adobe_makn`].
+    /// The MakerNote this DNG's `DNGPrivateData` (0th-IFD tag `0xC634`) carries: one Adobe DNG
+    /// Converter moved there as an `Adobe\0MakN` record, with its vendor detected from `Make`, or
+    /// one a Pentax, Pentax-built Samsung or Ricoh body wrote there itself, read against this
+    /// stream's [`byte_order`](Self::byte_order). `None` when the tag is absent, not `BYTE` or
+    /// `UNDEFINED`, or holds no such note; see [`MakerNote::from_dng_private_data`].
     ///
     /// [`maker_note`](Self::maker_note) still reads only tag `0x927C`. The tag's bytes stay as
-    /// they are in this model, so a rewrite carries the record verbatim.
+    /// they are in this model, so a rewrite carries the block verbatim.
     #[must_use]
     pub fn dng_maker_note(&self) -> Option<AdobeMakerNote> {
         let private_data = crate::maker_note::octets(&self.image, DNG_PRIVATE_DATA)?;
-        MakerNote::from_adobe_makn(private_data, MakerNoteVendor::detect(self.make()))
+        MakerNote::from_dng_private_data(
+            private_data,
+            MakerNoteVendor::detect(self.make()),
+            self.order,
+        )
     }
 
     /// The directory for `kind`, if present.
@@ -568,6 +574,26 @@ mod tests {
                 Some(&wrap(record.clone()))
             );
             assert_eq!(parsed.to_bytes().expect("re-serialise"), bytes);
+        }
+    }
+
+    /// A note a Pentax body wrote straight into `DNGPrivateData` (issue #1306) is the whole
+    /// block, and one without a byte-order mark reads in this stream's own order.
+    #[test]
+    fn dng_maker_note_reads_an_in_camera_note_in_the_streams_order() {
+        let mut block = b"PENTAX \0  ".to_vec();
+        block.extend_from_slice(&[0; 18]);
+        for order in [ByteOrder::LittleEndian, ByteOrder::BigEndian] {
+            let mut exif = Exif::new(order);
+            exif.set_tag(ExifTag::Make, Value::Ascii("RICOH IMAGING".into()));
+            exif.set(IfdKind::Image, DNG_PRIVATE_DATA, Value::Byte(block.clone()));
+            let parsed = Exif::parse(&exif.to_bytes().expect("serialise")).expect("parse");
+
+            let note = parsed.dng_maker_note().expect("an in-camera note");
+            assert_eq!(note.note.vendor, MakerNoteVendor::Pentax);
+            assert_eq!(note.note.bytes, block);
+            assert_eq!(note.byte_order, order);
+            assert_eq!(note.layout().map(|layout| layout.byte_order), Some(order));
         }
     }
 

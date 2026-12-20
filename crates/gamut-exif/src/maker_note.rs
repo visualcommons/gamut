@@ -1,5 +1,6 @@
-//! The vendor-specific `MakerNote` block (Exif tag `0x927C`), and the copy of it Adobe DNG
-//! Converter moves into a DNG's `DNGPrivateData` (an `Adobe\0MakN` record).
+//! The vendor-specific `MakerNote` block (Exif tag `0x927C`), the copy of it Adobe DNG Converter
+//! moves into a DNG's `DNGPrivateData` (an `Adobe\0MakN` record), and the note a Pentax, Samsung
+//! or Ricoh body writes there itself.
 
 pub mod apple;
 pub mod canon;
@@ -58,7 +59,8 @@ const ONE_ENTRY_IFD: usize = 14;
 /// - **Pentax / Ricoh** — [`PentaxMakerNote`](pentax::PentaxMakerNote), through
 ///   [`MakerNote::pentax`] (issue #984), for the [`Pentax`](MakerNoteDialect::Pentax) and
 ///   [`PentaxDng`](MakerNoteDialect::PentaxDng) dialects, which Ricoh and Pentax-built Samsung
-///   bodies write too.
+///   bodies write too, and their [`SamsungDng`](MakerNoteDialect::SamsungDng) and
+///   [`RicohDng`](MakerNoteDialect::RicohDng) headers (issue #1306).
 /// - **Samsung** — [`SamsungMakerNote`](samsung::SamsungMakerNote), through
 ///   [`MakerNote::samsung`] (issue #985), for the [`Samsung`](MakerNoteDialect::Samsung) dialect
 ///   of genuine Samsung bodies.
@@ -78,7 +80,9 @@ const ONE_ENTRY_IFD: usize = 14;
 /// A DNG that Adobe DNG Converter wrote has no `0x927C` tag: the converter moves the raw file's
 /// note into `DNGPrivateData` as an `Adobe\0MakN` record (issue #989).
 /// [`MakerNote::from_adobe_makn`] reads it back, with the original file's byte order and the
-/// note's original offset, which every view above then takes as `outer` and `note_at`.
+/// note's original offset, which every view above then takes as `outer` and `note_at`. A Pentax,
+/// Pentax-built Samsung or Ricoh body writing a DNG puts its note there itself, as the whole
+/// block (issue #1306); [`MakerNote::from_dng_private_data`] reads either kind.
 ///
 /// # Dispatch
 ///
@@ -279,15 +283,16 @@ impl MakerNote {
     /// The block decoded as a Pentax-format note (Pentax, Ricoh, or a Pentax-built Samsung body),
     /// given `outer` and `note_at` as for [`canon`](Self::canon). A
     /// [`Pentax`](MakerNoteDialect::Pentax) note's value offsets count from the TIFF header, a
-    /// [`PentaxDng`](MakerNoteDialect::PentaxDng) note's from its own start.
+    /// [`PentaxDng`](MakerNoteDialect::PentaxDng), [`SamsungDng`](MakerNoteDialect::SamsungDng)
+    /// or [`RicohDng`](MakerNoteDialect::RicohDng) note's from its own start.
     ///
     /// Reads only these bytes, so a value whose offset points outside the note is unreadable here
     /// and named by [`PentaxMakerNote::unreadable_tags`](pentax::PentaxMakerNote::unreadable_tags);
     /// [`PentaxMakerNote::read`](pentax::PentaxMakerNote::read) reads through the whole stream
-    /// instead. A well-formed `PentaxDng` note reads completely from these bytes alone.
+    /// instead. A well-formed note of the three note-relative dialects reads completely from
+    /// these bytes alone.
     ///
-    /// `Ok(None)` when the block has neither a [`MakerNoteDialect::Pentax`] layout nor a
-    /// [`PentaxDng`](MakerNoteDialect::PentaxDng) one.
+    /// `Ok(None)` when the block has none of those four layouts.
     ///
     /// # Errors
     ///
@@ -449,25 +454,81 @@ impl MakerNote {
             original_offset: u64::from(u32::from_be_bytes([o0, o1, o2, o3])),
         })
     }
+
+    /// The MakerNote a DNG's `DNGPrivateData` tag (`50740`, `0xC634`) carries, in any of the four
+    /// shapes Adobe's DNG SDK 1.7.1 reads there (`dng_info::ParseDNGPrivateData`).
+    /// `private_data` is that tag's whole value, `vendor` the vendor detected from the DNG's own
+    /// `Make` ([`MakerNoteVendor::detect`]), and `outer` the DNG's byte order
+    /// ([`Exif::byte_order`](crate::Exif::byte_order)).
+    ///
+    /// - An `Adobe\0` block is read as [`from_adobe_makn`](Self::from_adobe_makn) reads it, with
+    ///   `vendor`; `outer` is not used.
+    /// - A block opening `PENTAX \0`, `SAMSUNG\0`, or `RICOH\0` and a byte-order mark is a note a
+    ///   Pentax, Pentax-built Samsung or Ricoh body wrote there itself: the whole block is the
+    ///   note, in the [`PentaxDng`](MakerNoteDialect::PentaxDng),
+    ///   [`SamsungDng`](MakerNoteDialect::SamsungDng) or [`RicohDng`](MakerNoteDialect::RicohDng)
+    ///   dialect, read by [`pentax`](Self::pentax). Its vendor is the one the block's identifying
+    ///   string names (the DNG specification has that string start with the manufacturer's name),
+    ///   not `vendor`. The returned [`byte_order`](AdobeMakerNote::byte_order) is `outer`, which
+    ///   a note whose mark is neither `II` nor `MM` inherits, and its
+    ///   [`original_offset`](AdobeMakerNote::original_offset) is 0: the note's offsets count from
+    ///   its own start, so where it stands changes nothing. The shapes are staked in
+    ///   `references/exif/pentax/README.md`.
+    ///
+    /// `None` when the block opens none of those strings, when an `Adobe\0` block holds no note,
+    /// or when an in-camera note has no layout (a `RICOH\0` header without its mark, or a block
+    /// too short to hold its header and a one-entry IFD). Reads only `private_data` and changes
+    /// none of it.
+    #[must_use]
+    pub fn from_dng_private_data(
+        private_data: &[u8],
+        vendor: MakerNoteVendor,
+        outer: ByteOrder,
+    ) -> Option<AdobeMakerNote> {
+        let named = if private_data.starts_with(b"Adobe\0") {
+            return Self::from_adobe_makn(private_data, vendor);
+        } else if private_data.starts_with(b"PENTAX \0") {
+            MakerNoteVendor::Pentax
+        } else if private_data.starts_with(b"SAMSUNG\0") {
+            MakerNoteVendor::Samsung
+        } else if private_data.starts_with(b"RICOH\0") {
+            MakerNoteVendor::Ricoh
+        } else {
+            return None;
+        };
+        let note = MakerNote {
+            vendor: named,
+            bytes: private_data.to_vec(),
+        };
+        note.layout(outer)?;
+        Some(AdobeMakerNote {
+            note,
+            byte_order: outer,
+            original_offset: 0,
+        })
+    }
 }
 
-/// A MakerNote read out of an `Adobe\0MakN` record ([`MakerNote::from_adobe_makn`]), with the two
-/// facts the record keeps about where the note came from.
+/// A MakerNote read out of a DNG's `DNGPrivateData`: from an `Adobe\0MakN` record
+/// ([`MakerNote::from_adobe_makn`]), with the two facts the record keeps about where the note came
+/// from, or written there by the camera itself ([`MakerNote::from_dng_private_data`]).
 ///
 /// Reading a vendor view needs nothing else: `note.canon(byte_order, original_offset)` (or any
 /// other view) places the note where its offsets expect it. The record's own bytes stay in
-/// `DNGPrivateData`, which a rewrite carries verbatim: its offsets name positions in the original
-/// raw file, not in the DNG, so moving the record within the DNG invalidates none of them.
+/// `DNGPrivateData`, which a rewrite carries verbatim: an `Adobe\0MakN` record's offsets name
+/// positions in the original raw file, and an in-camera note's count from the note's own start,
+/// so moving the block within the DNG invalidates none of them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct AdobeMakerNote {
     /// The note itself: its vendor and its verbatim bytes, without the record's header.
     pub note: MakerNote,
     /// The byte order of the raw file the note came from, which the note's dialect inherits in
-    /// place of the DNG's own.
+    /// place of the DNG's own; for a note the camera wrote into the DNG itself, the DNG's own.
     pub byte_order: ByteOrder,
     /// Where the note stood in its original raw file, counted from that file's TIFF header: the
-    /// base its file-absolute ([`OffsetBase::TiffHeader`]) value offsets count from.
+    /// base its file-absolute ([`OffsetBase::TiffHeader`]) value offsets count from. 0 for a note
+    /// the camera wrote into the DNG itself, whose offsets count from the note's own start.
     pub original_offset: u64,
 }
 
@@ -931,6 +992,12 @@ pub enum MakerNoteDialect {
     /// Leica D-Lux 7 (`MakerNoteLeica10`): `LEICA CAMERA AG\0`, a Panasonic-format IFD at byte 18
     /// with no next-IFD pointer, offsets from the TIFF header.
     Leica10 = 24,
+    /// Pentax-format note of a Pentax-built Samsung body in DNG `DNGPrivateData`: `SAMSUNG\0` + a
+    /// byte-order mark, IFD at byte 10, offsets from the note's start (`PentaxDng`'s shape).
+    SamsungDng = 25,
+    /// Ricoh's Pentax-format note (GR III on), in `DNGPrivateData` or under `0x927C`: `RICOH\0` +
+    /// a required `II`/`MM` mark, IFD at byte 8, offsets from the note's start.
+    RicohDng = 26,
 }
 
 impl MakerNoteDialect {
@@ -1156,16 +1223,32 @@ fn olympus(note: &[u8], outer: ByteOrder) -> Option<MakerNoteLayout> {
     }
 }
 
-/// Pentax-format notes (Pentax, Ricoh, and Pentax-built Samsung bodies): `PENTAX \0` in DNG,
-/// `AOC\0` elsewhere, each followed by a byte-order mark the note's IFD follows when it is one.
+/// Pentax-format notes (Pentax, Ricoh, and Pentax-built Samsung bodies): `PENTAX \0` or
+/// `SAMSUNG\0` in DNG, `AOC\0` elsewhere, each followed by a byte-order mark the note's IFD follows
+/// when it is one; or `RICOH\0`, whose mark is required (`references/exif/ricoh/README.md`).
 fn pentax(note: &[u8], outer: ByteOrder) -> Option<MakerNoteLayout> {
     use MakerNoteDialect as D;
+    let note_start = OffsetBase::MakerNote { at: 0 };
     if note.starts_with(b"PENTAX \0") {
         Some(MakerNoteLayout::new(
             D::PentaxDng,
             mark(note, 8).unwrap_or(outer),
             10,
-            OffsetBase::MakerNote { at: 0 },
+            note_start,
+        ))
+    } else if note.starts_with(b"SAMSUNG\0") {
+        Some(MakerNoteLayout::new(
+            D::SamsungDng,
+            mark(note, 8).unwrap_or(outer),
+            10,
+            note_start,
+        ))
+    } else if note.starts_with(b"RICOH\0") {
+        Some(MakerNoteLayout::new(
+            D::RicohDng,
+            mark(note, 6)?,
+            8,
+            note_start,
         ))
     } else if note.starts_with(b"AOC\0") {
         Some(MakerNoteLayout::new(
@@ -1417,9 +1500,45 @@ mod tests {
             assert_layout(vendor, &bytes, D::PentaxDng, Some(BE), 10, RELATIVE);
             let bytes = note(b"PENTAX \0II");
             assert_layout(vendor, &bytes, D::PentaxDng, Some(LE), 10, RELATIVE);
+            let bytes = note(b"PENTAX \0  ");
+            assert_layout(vendor, &bytes, D::PentaxDng, None, 10, RELATIVE);
         }
         for vendor in [V::Pentax, V::Ricoh] {
             assert_eq!(both(vendor, &note(b"Ricoh\0\0\0")), [None, None]);
+        }
+    }
+
+    /// The two in-camera DNG headers of `references/exif/pentax/README.md` (issue #1306), under
+    /// every vendor whose notes are Pentax-format.
+    #[test]
+    fn samsung_dng_follows_its_mark_or_inherits() {
+        for vendor in [V::Pentax, V::Ricoh, V::Samsung] {
+            let bytes = note(b"SAMSUNG\0MM");
+            assert_layout(vendor, &bytes, D::SamsungDng, Some(BE), 10, RELATIVE);
+            let bytes = note(b"SAMSUNG\0II");
+            assert_layout(vendor, &bytes, D::SamsungDng, Some(LE), 10, RELATIVE);
+            let bytes = note(b"SAMSUNG\0  ");
+            assert_layout(vendor, &bytes, D::SamsungDng, None, 10, RELATIVE);
+        }
+    }
+
+    #[test]
+    fn ricoh_dng_follows_its_mark() {
+        for vendor in [V::Pentax, V::Ricoh, V::Samsung] {
+            let bytes = note(b"RICOH\0MM");
+            assert_layout(vendor, &bytes, D::RicohDng, Some(BE), 8, RELATIVE);
+            let bytes = note(b"RICOH\0II");
+            assert_layout(vendor, &bytes, D::RicohDng, Some(LE), 8, RELATIVE);
+        }
+    }
+
+    /// A `RICOH\0` header without `II`/`MM` is Ricoh's own pre-Pentax note (ExifTool's
+    /// `MakerNoteRicoh`), which has no layout, where the SDK would read it as little-endian.
+    #[test]
+    fn ricoh_dng_without_its_mark_has_no_layout() {
+        for vendor in [V::Pentax, V::Ricoh] {
+            assert_eq!(both(vendor, &note(b"RICOH\0\0\0")), [None, None]);
+            assert_eq!(both(vendor, &note(b"RICOH\0  ")), [None, None]);
         }
     }
 
@@ -1656,6 +1775,73 @@ mod tests {
         refuse(&adobe(&[section(b"MakN", &makn(b"XX", 1, &[3; 4]))]));
         // A section that is not `MakN`, however much it holds.
         refuse(&adobe(&[section(b"MakX", &makn(b"II", 1, &[3; 4]))]));
+    }
+
+    /// The private data's identifying string, not `Make`, names an in-camera note's vendor; the
+    /// whole block is the note, in the DNG's byte order and at original offset 0.
+    #[test]
+    fn dng_private_data_in_camera_note_is_the_whole_block() {
+        let shapes: [(&[u8], V, D); 3] = [
+            (b"PENTAX \0II", V::Pentax, D::PentaxDng),
+            (b"SAMSUNG\0II", V::Samsung, D::SamsungDng),
+            (b"RICOH\0II", V::Ricoh, D::RicohDng),
+        ];
+        for (header, named, dialect) in shapes {
+            let block = note(header);
+            for outer in [LE, BE] {
+                let got = MakerNote::from_dng_private_data(&block, V::Canon, outer)
+                    .expect("an in-camera note");
+                assert_eq!(got.note.vendor, named, "{dialect:?}");
+                assert_eq!(got.note.bytes, block, "{dialect:?}");
+                assert_eq!(got.byte_order, outer, "{dialect:?}");
+                assert_eq!(got.original_offset, 0, "{dialect:?}");
+                let layout = got.layout().expect("a layout");
+                assert_eq!(layout.dialect, dialect);
+                assert_eq!(layout.byte_order, LE, "the mark decides, {dialect:?}");
+            }
+        }
+    }
+
+    /// A `PENTAX \0` note without a mark inherits the DNG's order, as the SDK's does.
+    #[test]
+    fn dng_private_data_unmarked_pentax_note_inherits_the_dng_order() {
+        for outer in [LE, BE] {
+            let got = MakerNote::from_dng_private_data(&note(b"PENTAX \0  "), V::Unknown, outer)
+                .expect("an in-camera note");
+            assert_eq!(got.layout().map(|layout| layout.byte_order), Some(outer));
+        }
+    }
+
+    /// An `Adobe\0` block is read as `from_adobe_makn` reads it, with the vendor given.
+    #[test]
+    fn dng_private_data_adobe_block_reads_as_makn() {
+        let record = adobe(&[section(b"MakN", &makn(b"MM", 996, &note(&[])))]);
+        let got = MakerNote::from_dng_private_data(&record, V::Canon, LE);
+        assert_eq!(got, MakerNote::from_adobe_makn(&record, V::Canon));
+        assert_eq!(got.map(|got| got.byte_order), Some(BE));
+    }
+
+    #[test]
+    fn dng_private_data_refuses_what_holds_no_note() {
+        let refuse = |bytes: &[u8]| {
+            for outer in [LE, BE] {
+                let got = MakerNote::from_dng_private_data(bytes, V::Pentax, outer);
+                assert_eq!(got, None, "{bytes:?}");
+            }
+        };
+        // Another manufacturer's block, and the names without the NUL ExifTool requires.
+        refuse(&note(b"NIKON\0\0\0II"));
+        refuse(&note(b"PENTAXII"));
+        refuse(&note(b"SAMSUNGXII"));
+        refuse(b"");
+        // A `RICOH\0` header without its mark.
+        refuse(&note(b"RICOH\0\0\0"));
+        // One byte short of the header plus a one-entry IFD.
+        refuse(&[b"PENTAX \0II".as_slice(), &[0; ONE_ENTRY_IFD - 1]].concat());
+        refuse(&[b"SAMSUNG\0II".as_slice(), &[0; ONE_ENTRY_IFD - 1]].concat());
+        refuse(&[b"RICOH\0II".as_slice(), &[0; ONE_ENTRY_IFD - 1]].concat());
+        // An `Adobe\0` block with no `MakN` note.
+        refuse(b"Adobe\0");
     }
 
     /// #1277: an `Adobe\0MakN` record states the note's original offset itself, so a hostile
