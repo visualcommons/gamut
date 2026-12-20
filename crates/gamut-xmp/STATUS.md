@@ -14,7 +14,8 @@ placement, and array/struct nesting so output is stable, diffable, and round-tri
 - **XML reader — `quick-xml`.** RDF/XML lexing uses `quick-xml` (a `[workspace.dependencies]` entry),
   kept an internal detail: no quick-xml type appears in the public API (parse failures surface as
   `XmpError`), so the backend can change without a breaking change. The serializer is hand-written to
-  pin the canonical byte form.
+  pin the canonical byte form. Since #1278 the reader lexes with quick-xml's plain `Reader` and
+  resolves namespaces and checks attribute uniqueness itself (see the linear-cost decision below).
 - **Encoding — UTF-8, no BOM.** Packets are read and written as UTF-8; a leading BOM is tolerated on
   read but never emitted. Part 1 §7.1 also allows UTF-16/32, reported as `XmpError::Encoding`.
 - **Conformance oracle — exiv2.** exiv2 bundles Adobe's XMPCore, so it backs both the "Adobe-SDK"
@@ -128,7 +129,8 @@ placement, and array/struct nesting so output is stable, diffable, and round-tri
   `rdf:parseType="Resource"` structures aborted the process with a stack overflow (an abort, which
   no caller can catch — not the typed error this `forbid(unsafe_code)` crate promises on hostile
   input); and `quick-xml`'s `u16` nesting counter, which a packet with more than 65 535 open
-  elements overflows (a panic under overflow checks, silently wrong namespace scoping without).
+  elements overflowed (a panic under overflow checks, silently wrong namespace scoping without)
+  until #1278 replaced quick-xml's namespace resolver, the counter's owner.
   **Why 256:** the deepest structures the registered schemas define stay near a dozen levels — an
   MWG region's `stArea:x` sits at nine with `rdf:parseType="Resource"` and about twelve with
   explicit `rdf:Description` nodes — so 256 leaves twentyfold headroom while staying far inside
@@ -139,6 +141,17 @@ placement, and array/struct nesting so output is stable, diffable, and round-tri
   built in code more than 256 levels deep serializes to bytes this reader refuses; no standard
   schema comes near it. Pinned by `tests/depth.rs` at the bound and one past it. `XmpError` is
   `#[non_exhaustive]`, so the variant is additive.
+- **The reader's cost is linear in the packet (issue #1278).** Four reader paths compared each new
+  name with every earlier one, so a packet of `n` names cost `n²`: merging top-level properties
+  (`XmpMeta::set`'s scan), checking an `rdf:Alt`'s languages unique, quick-xml 0.40's duplicate-
+  attribute check, and its namespace resolver, which scans every binding in scope per name. At
+  40 000 names (0.4–1.1 MB) they took 2.5 s, 1.1 s, 3.8 s (with the merge) and 2.2 s. The reader
+  now hashes each: an indexed merge with `XmpMeta::set`'s semantics, a set of languages, a set of
+  a tag's attribute names, and its own namespace scopes (`reader/scope.rs`), which keep quick-xml
+  0.40's resolution exactly (raw namespace names, `xmlns:p=""` unbinding, `xmlns:` declaring the
+  default namespace) so the swap changes no graph. Nothing is refused that was accepted before; a
+  duplicate attribute's message now reads ``duplicate attribute `name` ``. Pinned by
+  `tests/amplification.rs` at 200 000 names each, under a ten-second bound.
 
 ## Phases
 

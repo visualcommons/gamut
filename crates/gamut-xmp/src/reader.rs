@@ -11,14 +11,19 @@
 //! style, any prefix), and rejects the forms the spec prohibits (`rdf:parseType="Literal"` etc.,
 //! `rdf:_n` array items, a top-level typed node) with a typed [`XmpError`].
 
-use quick_xml::NsReader;
-use quick_xml::events::{BytesRef, BytesStart, Event};
-use quick_xml::name::{LocalName, QName, ResolveResult};
+use std::collections::hash_map::Entry;
+use std::collections::{HashMap, HashSet};
 
+use quick_xml::Reader;
+use quick_xml::events::{BytesRef, BytesStart, Event};
+
+use self::scope::Scopes;
 use crate::error::{Result, XmpError};
 use crate::model::{XmpArray, XmpItem, XmpMeta, XmpProperty, XmpValue};
 use crate::namespace::{RDF_NAMESPACE, XML_NAMESPACE, XMPMETA_NAMESPACE};
 use crate::packet::XmpPacket;
+
+mod scope;
 
 impl XmpMeta {
     /// Parses an XMP packet into a property graph.
@@ -112,11 +117,11 @@ struct Attr {
 /// The most elements [`build_tree`] lets be open at once, the outermost counting as one; the
 /// 257th nested start tag is refused with [`XmpError::NestingTooDeep`] (issue #1260).
 ///
-/// XMP Part 1 sets no depth limit, so this narrows what the reader accepts. It bounds two things the
-/// input otherwise controls: the native stack the recursive phase-2 walk (and the drop of the
-/// [`Element`] tree) uses, one frame set per level — a 5 000-level packet aborted the process with
-/// a stack overflow — and `quick-xml`'s `u16` nesting counter, which overflows past 65 535 open
-/// elements. **What it stops accepting:** a packet with more than 256 elements open at once, which
+/// XMP Part 1 sets no depth limit, so this narrows what the reader accepts. It bounds the native
+/// stack the recursive phase-2 walk (and the drop of the [`Element`] tree) uses, one frame set per
+/// level — a 5 000-level packet aborted the process with a stack overflow. (It also kept
+/// `quick-xml`'s `u16` namespace nesting counter from overflowing past 65 535 open elements, until
+/// #1278 replaced that resolver with [`Scopes`].) **What it stops accepting:** a packet with more than 256 elements open at once, which
 /// previously parsed (up to the stack's limit). Standard-schema XMP stays near a dozen levels — an
 /// MWG region's `stArea:x` sits at nine with `rdf:parseType="Resource"`, about twelve with explicit
 /// `rdf:Description` nodes — so the bound leaves twentyfold headroom for real files.
@@ -124,11 +129,12 @@ const MAX_ELEMENT_DEPTH: usize = 256;
 
 /// Lexes `xml` into the top-level [`Element`] (`x:xmpmeta` or `rdf:RDF`).
 fn build_tree(xml: &str) -> Result<Element> {
-    let mut reader = NsReader::from_str(xml);
+    let mut reader = Reader::from_str(xml);
     // `<x/>` and `<x></x>` then look the same to phase 2; whitespace is preserved (default config)
     // because it is significant inside a simple value (Part 1 §7.5).
     reader.config_mut().expand_empty_elements = true;
 
+    let mut scopes = Scopes::new();
     let mut stack: Vec<Element> = Vec::new();
     let mut root: Option<Element> = None;
 
@@ -143,11 +149,12 @@ fn build_tree(xml: &str) -> Result<Element> {
             Event::Start(_) if stack.len() == MAX_ELEMENT_DEPTH => {
                 return Err(XmpError::NestingTooDeep(MAX_ELEMENT_DEPTH));
             }
-            Event::Start(e) => stack.push(start_element(&reader, &e)?),
+            Event::Start(e) => stack.push(start_element(&mut scopes, &e)?),
             Event::End(_) => {
                 let done = stack
                     .pop()
                     .ok_or_else(|| XmpError::Xml("unbalanced end tag".into()))?;
+                scopes.close();
                 match stack.last_mut() {
                     Some(parent) => parent.children.push(Node::Element(done)),
                     None if root.is_some() => {
@@ -175,16 +182,32 @@ fn build_tree(xml: &str) -> Result<Element> {
 }
 
 /// Builds an owned [`Element`] from a start tag, resolving its name and attributes.
-fn start_element<R>(reader: &NsReader<R>, e: &BytesStart) -> Result<Element> {
-    let (ns, local) = resolve_element(reader, e.name())?;
-    let mut attrs = Vec::new();
-    for attr in e.attributes() {
+///
+/// Opens the element's namespace scope first: its own declarations apply to its name and attributes.
+fn start_element(scopes: &mut Scopes, e: &BytesStart) -> Result<Element> {
+    scopes.open();
+    // XML 1.0 §3.1 "Unique Att Spec", checked through a hash set: quick-xml 0.40's own check
+    // compares each name with every earlier one, quadratic in a tag's attributes (#1278).
+    let mut seen = HashSet::new();
+    let mut data = Vec::new();
+    for attr in e.attributes().with_checks(false) {
         let attr = attr.map_err(|err| XmpError::Xml(err.to_string()))?;
-        // `xmlns`/`xmlns:*` are namespace declarations, not data; the resolver already consumed them.
-        if attr.key.0 == b"xmlns" || attr.key.0.starts_with(b"xmlns:") {
-            continue;
+        if !seen.insert(attr.key.0) {
+            return Err(XmpError::Xml(format!(
+                "duplicate attribute `{}`",
+                decode(attr.key.0)
+            )));
         }
-        let (ans, alocal) = resolve_attribute(reader, attr.key)?;
+        // `xmlns`/`xmlns:*` are namespace declarations, not data.
+        match attr.key.as_namespace_binding() {
+            Some(declaration) => scopes.declare(declaration, &attr.value)?,
+            None => data.push(attr),
+        }
+    }
+    let (ns, local) = scopes.resolve(e.name(), true)?;
+    let mut attrs = Vec::new();
+    for attr in data {
+        let (ans, alocal) = scopes.resolve(attr.key, false)?;
         // XML normalizes attribute values (entities resolved, tab/CR/LF → space); XMP packets are
         // XML 1.0 with no explicit declaration.
         let value = attr
@@ -203,29 +226,6 @@ fn start_element<R>(reader: &NsReader<R>, e: &BytesStart) -> Result<Element> {
         attrs,
         children: Vec::new(),
     })
-}
-
-/// Resolves an element's qualified name to `(namespace URI, local name)`.
-fn resolve_element<R>(reader: &NsReader<R>, name: QName) -> Result<(Option<String>, String)> {
-    let (resolved, local) = reader.resolver().resolve_element(name);
-    finish_resolve(resolved, local)
-}
-
-/// Resolves an attribute's qualified name. Unlike elements, an unprefixed attribute is in no
-/// namespace (the default namespace does not apply to attributes).
-fn resolve_attribute<R>(reader: &NsReader<R>, name: QName) -> Result<(Option<String>, String)> {
-    let (resolved, local) = reader.resolver().resolve_attribute(name);
-    finish_resolve(resolved, local)
-}
-
-/// Turns a resolution result into owned strings, surfacing an undeclared prefix as a typed error.
-fn finish_resolve(resolved: ResolveResult, local: LocalName) -> Result<(Option<String>, String)> {
-    let ns = match resolved {
-        ResolveResult::Bound(ns) => Some(decode(ns.as_ref())),
-        ResolveResult::Unbound => None,
-        ResolveResult::Unknown(prefix) => return Err(XmpError::UnknownPrefix(decode(&prefix))),
-    };
-    Ok((ns, decode(local.as_ref())))
 }
 
 /// Resolves a general/character entity reference (`&amp;`, `&#x41;`, …) to its text.
@@ -266,10 +266,10 @@ fn xml_error(err: quick_xml::Error) -> XmpError {
 /// Walks the parsed tree into an [`XmpMeta`].
 fn interpret(root: &Element) -> Result<XmpMeta> {
     let rdf = find_rdf(root)?;
-    let mut meta = XmpMeta::new();
+    let mut graph = Graph::default();
     for desc in rdf.children.iter().filter_map(node_element) {
         if is(desc, RDF_NAMESPACE, "Description") {
-            parse_description(desc, &mut meta)?;
+            parse_description(desc, &mut graph)?;
         } else {
             // A top-level typed node is prohibited in XMP (Part 1 §7.9.2.5).
             return Err(XmpError::Prohibited(format!(
@@ -278,7 +278,35 @@ fn interpret(root: &Element) -> Result<XmpMeta> {
             )));
         }
     }
-    Ok(meta)
+    Ok(graph.meta)
+}
+
+/// The graph being read, indexed by (namespace, name) so a merge costs one hash lookup, where
+/// [`XmpMeta::set`] scans every property already read: 40 000 properties took 2.5 s (#1278).
+#[derive(Default)]
+struct Graph {
+    /// The graph so far.
+    meta: XmpMeta,
+    /// Each property's position in `meta.properties`.
+    index: HashMap<(String, String), usize>,
+}
+
+impl Graph {
+    /// [`XmpMeta::set`]'s merge: a repeated property replaces the first in its place.
+    fn set(&mut self, property: XmpProperty) {
+        let key = (property.namespace.clone(), property.name.clone());
+        match self.index.entry(key) {
+            Entry::Occupied(at) => {
+                if let Some(slot) = self.meta.properties.get_mut(*at.get()) {
+                    *slot = property;
+                }
+            }
+            Entry::Vacant(at) => {
+                at.insert(self.meta.properties.len());
+                self.meta.properties.push(property);
+            }
+        }
+    }
 }
 
 /// Finds the `rdf:RDF` element, looking inside an optional `x:xmpmeta` wrapper (Part 1 §7.3.3).
@@ -299,15 +327,14 @@ fn find_rdf(root: &Element) -> Result<&Element> {
 }
 
 /// Reads one `rdf:Description`'s properties (both attribute and element forms) into `meta`.
-fn parse_description(desc: &Element, meta: &mut XmpMeta) -> Result<()> {
+fn parse_description(desc: &Element, graph: &mut Graph) -> Result<()> {
     // Simple unqualified properties may be written as attributes on the Description (Part 1
     // §7.9.2.2); `rdf:about`/`rdf:ID` and `xml:lang` are not data and are skipped.
     for prop in desc.attrs.iter().filter_map(data_attr_property) {
-        meta.set(prop);
+        graph.set(prop);
     }
     for child in desc.children.iter().filter_map(node_element) {
-        let property = parse_property(child)?;
-        meta.set(property);
+        graph.set(parse_property(child)?);
     }
     Ok(())
 }
@@ -510,15 +537,16 @@ fn data_attr_property(attr: &Attr) -> Option<XmpProperty> {
 }
 
 /// Rejects an `rdf:Alt` with two items sharing an `xml:lang` (Part 1 §8.2.2.4 requires uniqueness).
+///
+/// The languages seen are a hash set: scanning a list of them was quadratic in the items, and
+/// 40 000 took 1.1 s (#1278).
 fn check_unique_langs(items: &[XmpItem]) -> Result<()> {
-    let mut seen: Vec<String> = Vec::new();
+    let mut seen = HashSet::new();
     for item in items {
-        if let Some(lang) = item.lang() {
-            let normalized = lang.to_ascii_lowercase();
-            if seen.contains(&normalized) {
-                return Err(XmpError::DuplicateLang(lang.to_owned()));
-            }
-            seen.push(normalized);
+        if let Some(lang) = item.lang()
+            && !seen.insert(lang.to_ascii_lowercase())
+        {
+            return Err(XmpError::DuplicateLang(lang.to_owned()));
         }
     }
     Ok(())
