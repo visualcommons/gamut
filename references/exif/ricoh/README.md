@@ -14,7 +14,9 @@ and read by the same `PentaxMakerNote` view.
   [`../../dng/dng_sdk_1_7_1_2611_20260609.zip`](../../dng/): `dng_sdk/source/dng_info.cpp`
   (SHA-256 `300a7f5b…30e8`), `dng_info::ParseDNGPrivateData`. Lines 1955–1966 read the block's
   leading bytes as a NUL-terminated name; line 2029 takes the `RICOH` branch when that name starts
-  `RICOH`. Lines 2044–2065 then require at least 8 bytes, fix the byte order to little-endian
+  `RICOH` in any case (`dng_string::StartsWith`, whose `case_sensitive` defaults to `false`:
+  `dng_string.h` lines 125–126, `dng_string.cpp` line 1388), so `Ricoh`, `RICOHX` or a `RICOH`
+  with no NUL after it take it too. Lines 2044–2065 then require at least 8 bytes, fix the byte order to little-endian
   (`TempBigEndian temp_endian (stream, false)`, line 2056) and parse the IFD at byte 8 as a
   `tcPentaxMakerNote`, with `offsetDelta`, `minOffset` and `maxOffset` set so that a value offset
   `o` reads byte `o` of the private data and every value must lie inside it
@@ -59,6 +61,12 @@ well-formed note holds, whatever `note_at` it is given.
   without a mark at byte 6 has no layout here, where the SDK reads it as a little-endian Pentax
   IFD: that is ExifTool's rule, and it keeps Ricoh's own pre-Pentax notes, which also open
   `RICOH`, from being read with Pentax's table.
+- **The name is matched exactly.** Here the block must open `RICOH\0` byte for byte (ExifTool's
+  case-sensitive rule); the SDK's case-insensitive prefix match also takes `Ricoh\0II`,
+  `RICOHX…` or a `RICOH` followed by anything, none of which has a layout here. It is kept
+  narrow because `MakerNoteLayout::detect` matches the same name under `0x927C`, where Ricoh's
+  own pre-Pentax notes open `Ricoh` in either case
+  ([`../pentax/README.md`](../pentax/README.md#the-note-in-a-dngs-dngprivatedata-issue-1306)).
 - **A one-entry IFD is required**, as for every dialect (`../README.md`): 8 + 14 bytes. The SDK
   asks for 8 bytes before the branch and 14 for the IFD in `ParseMakerNoteIFD`, the same bound.
 

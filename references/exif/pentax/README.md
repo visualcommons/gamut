@@ -121,13 +121,34 @@ A Pentax, Ricoh or Pentax-built Samsung body writing a DNG puts its note straigh
 IFD's `DNGPrivateData` (`0xC634`), with no `Adobe\0MakN` wrapper
 ([`../dng-makn/README.md`](../dng-makn/README.md)). Adobe's DNG SDK 1.7.1 reads three shapes
 there (`dng_sdk/source/dng_info.cpp`, `dng_info::ParseDNGPrivateData`, lines 1972–2065), each
-with offsets counted from the private data's own start:
+with offsets counted from the private data's own start. The SDK first reads the block's leading
+bytes up to the first NUL as its name (lines 1955–1966) and tests that name with
+`dng_string::StartsWith` (`dng_string.h` lines 125–126, `dng_string.cpp` line 1388), whose
+`case_sensitive` argument defaults to `false` and which no call here overrides:
 
-| Opens | Byte order | IFD at | Dialect | Staked in |
-| --- | --- | --- | --- | --- |
-| `PENTAX \0` | mark at 8, else the DNG's | 10 | `PentaxDng` | this file (above) |
-| `SAMSUNG\0` | mark at 8, else the DNG's | 10 | `SamsungDng` | [`../samsung/README.md`](../samsung/README.md#the-pentax-format-note-under-samsung0-issue-1306) |
-| `RICOH\0` + `II`/`MM` | the mark (the SDK: always little-endian) | 8 | `RicohDng` | [`../ricoh/README.md`](../ricoh/README.md) |
+| This reader matches | The SDK matches (any case) | Byte order | IFD at | Dialect | Staked in |
+| --- | --- | --- | --- | --- | --- |
+| `PENTAX \0` | a name starting `PENTAX` | mark at 8, else the DNG's | 10 | `PentaxDng` | this file (above) |
+| `SAMSUNG\0` | a name starting `SAMSUNG` | mark at 8, else the DNG's | 10 | `SamsungDng` | [`../samsung/README.md`](../samsung/README.md#the-pentax-format-note-under-samsung0-issue-1306) |
+| `RICOH\0` + `II`/`MM` | a name starting `RICOH` | the mark (the SDK: always little-endian) | 8 | `RicohDng` | [`../ricoh/README.md`](../ricoh/README.md) |
+
+This reader's match is narrower than the SDK's in two ways, both ExifTool's (`Exif.pm` tag
+`0xc634`: `/^(PENTAX |SAMSUNG)\0/` and `/^RICOH\0(II|MM)/`, case-sensitive):
+
+- **Case.** The names are matched byte for byte, so a block opening `pentax \0`, `Samsung\0` or
+  `Ricoh\0II` has no layout here, where the SDK reads it as the upper-case shape.
+- **The rest of the name.** The SDK accepts any name that merely starts with the vendor's, so
+  `PENTAXII`, `PENTAX\0`, `SAMSUNGX` or `RICOHX` take its Pentax-format branch; this reader
+  requires the exact name and its NUL (`PENTAX ` + NUL, `SAMSUNG` + NUL, `RICOH` + NUL and a
+  mark), and refuses each of those.
+
+What the narrower match stops accepting is a block whose name is spelled otherwise than the
+bodies the SDK and ExifTool name (Pentax, the Pentax-built Samsung GX10/GX20, the Ricoh GR III)
+write it. It is kept narrow because the same names are matched by `MakerNoteLayout::detect` under
+`0x927C`, where a looser prefix or case match would also claim notes that are not Pentax-format
+(Ricoh's own pre-Pentax notes open `Ricoh`/`RICOH` in either case), and because no sample shows a
+body writing any other spelling. A real-sample check that would show one is tracked separately
+(see `crates/gamut-exif/STATUS.md`, P31).
 
 `MakerNote::from_dng_private_data` takes the whole private data as the note when it opens one of
 those names, takes the note's vendor from the name (the DNG specification's rule that the block's

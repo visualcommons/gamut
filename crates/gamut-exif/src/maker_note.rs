@@ -473,7 +473,9 @@ impl MakerNote {
     ///   a note whose mark is neither `II` nor `MM` inherits, and its
     ///   [`original_offset`](AdobeMakerNote::original_offset) is 0: the note's offsets count from
     ///   its own start, so where it stands changes nothing. The shapes are staked in
-    ///   `references/exif/pentax/README.md`.
+    ///   `references/exif/pentax/README.md`, with where this match is narrower than the SDK's:
+    ///   the names are matched exactly, case and NUL included (ExifTool's rule), where the SDK
+    ///   takes any name starting `PENTAX`, `SAMSUNG` or `RICOH` in any case.
     ///
     /// `None` when the block opens none of those strings, when an `Adobe\0` block holds no note,
     /// or when an in-camera note has no layout (a `RICOH\0` header without its mark, or a block

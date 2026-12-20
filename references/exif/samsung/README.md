@@ -130,7 +130,9 @@ by `PentaxMakerNote`; this view does not read it.
 - **Adobe's DNG SDK 1.7.1**, vendored as
   [`../../dng/dng_sdk_1_7_1_2611_20260609.zip`](../../dng/): `dng_sdk/source/dng_info.cpp`
   (SHA-256 `300a7f5b…30e8`), `dng_info::ParseDNGPrivateData`. Lines 1972–1973 send a block whose
-  NUL-terminated name starts `PENTAX` or `SAMSUNG` down one branch. Lines 1988–2023 require at
+  NUL-terminated name starts `PENTAX` or `SAMSUNG`, in any case (`dng_string::StartsWith`, whose
+  `case_sensitive` defaults to `false`: `dng_string.h` lines 125–126, `dng_string.cpp` line 1388),
+  down one branch. Lines 1988–2023 require at
   least 10 bytes, read a byte-order mark at byte 8 (`MM` big-endian, `II` little-endian, anything
   else keeps the DNG's own order) and parse the IFD at byte 10 as a `tcPentaxMakerNote`, with a
   value offset `o` reading byte `o` of the private data and every value held inside it.
@@ -156,6 +158,9 @@ by `PentaxMakerNote`; this view does not read it.
 The shape is `PentaxDng`'s with another name, and it is resolved the same way: under any `Make`
 naming Pentax, Ricoh or Samsung, wherever the note sits, and as a DNG's whole `DNGPrivateData`
 through `MakerNote::from_dng_private_data` and `Exif::dng_maker_note`. Where this reader differs
-from the SDK: it requires the NUL at byte 7 (ExifTool's `SAMSUNG\0`), where the SDK takes any name
-starting `SAMSUNG`; a block such as `SAMSUNGX…` has no layout here. No in-camera Samsung DNG is in
-`third_party/gamut-dng-samples`.
+from the SDK, in both cases following ExifTool's case-sensitive `SAMSUNG\0`: it requires the NUL
+at byte 7, where the SDK takes any name starting `SAMSUNG`, so a block such as `SAMSUNGX…` has no
+layout here; and it matches the name byte for byte, where the SDK ignores case, so a block opening
+`Samsung\0` has no layout here either. Why the match stays narrow is recorded in
+[`../pentax/README.md`](../pentax/README.md#the-note-in-a-dngs-dngprivatedata-issue-1306). No
+in-camera Samsung DNG is in `third_party/gamut-dng-samples`.
