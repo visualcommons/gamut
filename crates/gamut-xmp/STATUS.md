@@ -146,9 +146,9 @@ placement, and array/struct nesting so output is stable, diffable, and round-tri
   (`XmpMeta::set`'s scan), checking an `rdf:Alt`'s languages unique, quick-xml 0.40's duplicate-
   attribute check, and its namespace resolver, which scans every binding in scope per name. At
   40 000 names (0.4–1.1 MB) they took 2.5 s, 1.1 s, 3.8 s (with the merge) and 2.2 s. The reader
-  now hashes each: an indexed merge with `XmpMeta::set`'s semantics, a set of languages, a set of
-  a tag's attribute names, and its own namespace scopes (`reader/scope.rs`), which keep quick-xml
-  0.40's resolution exactly (raw namespace names, `xmlns:p=""` unbinding, `xmlns:` declaring the
+  now hashes each: the public `XmpMeta::merge` (issue #1321: `set`'s semantics, one index per
+  call), a set of languages, a set of a tag's attribute names, and its own namespace scopes
+  (`reader/scope.rs`), which keep quick-xml 0.40's resolution exactly (raw namespace names, `xmlns:p=""` unbinding, `xmlns:` declaring the
   default namespace) so the swap changes no graph. Two messages changed: a duplicate attribute's
   now reads ``duplicate attribute `name` ``, and a reserved binding's now reads ``xmlns:prefix
   cannot be bound to `name` `` in every case, where quick-xml's wording varied by case:
