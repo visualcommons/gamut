@@ -6,12 +6,13 @@
 //! small synthetic frames, committed so the suite never runs the reference encoder;
 //! `regenerate_decode_fixtures` rebuilds them. They are encoded with the in-loop filters off
 //! (deblocking, CDEF, loop restoration), filter-intra and palette disabled and `reduced_tx_set`
-//! on — the tool set this slice of the decoder reconstructs — and otherwise at libaom's defaults,
-//! so they exercise every partition, intra mode, angle delta, chroma-from-luma, the intra edge
-//! filter and upsampling, and every intra transform size libaom chooses. Single fixtures then
-//! turn one control each: per-superblock `delta_q`, non-adapting CDFs, tile rows, and an explicit
-//! tile layout. Two more turn on a tool this slice refuses (palette, `TX_SET_INTRA_1`), to pin
-//! that a block signalling it is refused by name rather than mis-decoded. The last set turns
+//! on, and otherwise at libaom's defaults, so they exercise every partition, intra mode, angle
+//! delta, chroma-from-luma, the intra edge filter and upsampling, and every intra transform size
+//! libaom chooses. Single fixtures then turn one control each: per-superblock `delta_q`,
+//! non-adapting CDFs, tile rows, an explicit tile layout, and `reduced_tx_set = 0` (the
+//! `TX_SET_INTRA_1` transform types, on natural and on screen content). One more turns on a tool
+//! this slice refuses (palette), to pin that a block signalling it is refused by name rather than
+//! mis-decoded. The last set turns
 //! deblocking and CDEF back on (#1294) — at 4:2:0 and 4:4:4, with several CDEF strength sets, and
 //! at two loop-filter sharpness levels — with loop restoration and superres still off.
 //!
@@ -226,10 +227,24 @@ const FIXTURES: &[Fixture] = &[
         expect: Expect::Refused("palette"),
         ..natural("q20-64x64-palette", (64, 64), 20, 12, (&[0, 16], &[0, 16]))
     },
+    // `reduced_tx_set = 0`: a transform whose shorter side is under 16 codes its type from
+    // TX_SET_INTRA_1, whose V_DCT / H_DCT take the one-dimensional scans and contexts.
     Fixture {
         extra: &[(ctrl::AV1E_SET_REDUCED_TX_TYPE_SET, 0)],
-        expect: Expect::Refused("TX_SET_INTRA_1"),
         ..natural("q20-32x32-intra1", (32, 32), 20, 13, (&[0, 8], &[0, 8]))
+    },
+    // The same on hard-edged screen content at a fine quantizer (palette still off), where most
+    // small transforms pick V_DCT or H_DCT — natural content picks them only a handful of times.
+    Fixture {
+        content: Content::Screen,
+        extra: &[(ctrl::AV1E_SET_REDUCED_TX_TYPE_SET, 0)],
+        ..natural(
+            "q8-64x64-intra1-screen",
+            (64, 64),
+            8,
+            19,
+            (&[0, 16], &[0, 16]),
+        )
     },
     // Deblocking (§7.14) and CDEF (§7.15) at libaom's all-intra choices: its default
     // `loop_filter_delta_enabled = 1` with `loop_filter_ref_deltas[INTRA_FRAME] = 1` raises every

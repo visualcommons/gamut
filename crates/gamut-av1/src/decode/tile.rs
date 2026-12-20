@@ -9,7 +9,7 @@
 //! decoder and adapting CDFs, the above/left coefficient contexts and the `BlockDecoded` flags.
 //!
 //! The tools [`FrameDecoder::new`]'s caller has not refused are implemented in full here; a
-//! tool signalled at block level that is not implemented (palette, `TX_SET_INTRA_1`) is refused
+//! tool signalled at block level that is not implemented (palette) is refused
 //! with a typed error where it is read, never approximated.
 
 use gamut_bitstream::SymbolDecoder;
