@@ -25,6 +25,10 @@ impl JpegDecoder {
         // and reconstructed once at EOI. Empty for a sequential frame.
         let mut progressive = false;
         let mut prog: Vec<ProgComp> = Vec::new();
+        // Scans seen in this frame, the one being decoded included. Each SOS consumes at least its
+        // own header and the progression check caps a frame at 896 scans per component, so the
+        // count stays far below `u32::MAX`.
+        let mut scans: u32 = 0;
 
         loop {
             let (marker, after) = read_marker(data, pos)?;
@@ -107,6 +111,15 @@ impl JpegDecoder {
                     })?;
                     let (payload, next) = read_segment(data, after)?;
                     let scan = parse_sos(payload, f, progressive)?;
+                    // Every scan walks the component's whole block grid whatever its entropy data
+                    // holds, so the scan count multiplies the frame's decode time (issue #1286).
+                    scans += 1;
+                    if !self.limits.admits_scans(scans) {
+                        return Err(Error::unsupported(
+                            env!("CARGO_PKG_NAME"),
+                            "JPEG: frame exceeds the scan limit",
+                        ));
+                    }
                     if progressive {
                         pos = decode_progressive_scan(data, next, f, &scan, &tables, &mut prog)?;
                     } else {

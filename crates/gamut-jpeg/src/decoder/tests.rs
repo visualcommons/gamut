@@ -1554,6 +1554,76 @@ fn decode_gray(jpeg: &[u8]) -> Vec<u8> {
     out.as_samples().to_vec()
 }
 
+/// The first `n` scans of the longest progression T.81 §G.1.1.1 admits for one component — for
+/// each of the 64 zig-zag positions a first pass at `Al = 13` and its 13 refinements, 896 scans —
+/// over one all-zero 8 × 8 grey block, then EOI. Generated, not a fixture: ~10 bytes per scan.
+fn longest_progression(n: usize) -> Vec<u8> {
+    let (ldc, lac, ..) = std_enc();
+    let block = [[0i32; 64]];
+    let scans: Vec<(u8, u8, u8)> = (0..64u8)
+        .flat_map(|k| {
+            std::iter::once((k, 0, 13)).chain((0..13u8).rev().map(move |al| (k, al + 1, al)))
+        })
+        .collect();
+    assert_eq!(scans.len(), 896);
+    let mut jpeg = prog_gray_prefix(&quant::LUMINANCE, 8, 8);
+    let mut pred = 0;
+    for &(k, ah, al) in &scans[..n] {
+        write_sos_prog(&mut jpeg, &[(1, 0, 0)], k, k, ah, al);
+        let band = usize::from(k);
+        append_entropy(&mut jpeg, |w| match (k, ah) {
+            (0, 0) => pg_dc_first(w, &block, al, &ldc, &mut pred),
+            (0, _) => pg_dc_refine(w, &block, al),
+            (_, 0) => pg_ac_first(w, &block, band, band, al, &lac),
+            _ => pg_ac_refine(w, &block, band, band, al, &lac),
+        });
+    }
+    marker::write_marker(&mut jpeg, marker::code::EOI);
+    jpeg
+}
+
+/// Decodes as Gray8 under `limits`, returning the error message (or `"ok"`).
+fn gray_msg_under(limits: DecodeLimits, data: &[u8]) -> &'static str {
+    err_msg(<JpegDecoder as DecodeImage<Gray8>>::decode_image(
+        &JpegDecoder::new().with_limits(limits),
+        data,
+    ))
+}
+
+#[test]
+fn a_progressive_frame_past_the_default_scan_limit_is_refused() {
+    // Issue #1286: each scan walks the whole block grid, so 896 near-empty scan headers cost 896
+    // full-grid passes. The default refuses the stream; the same stream is otherwise valid.
+    let jpeg = longest_progression(896);
+    assert!(jpeg.len() < 16 * 1024, "{} bytes", jpeg.len());
+    assert_eq!(
+        gray_msg(&jpeg),
+        "JPEG: frame exceeds the scan limit",
+        "default limits"
+    );
+    assert_eq!(
+        gray_msg_under(DecodeLimits::new().with_max_scans(896), &jpeg),
+        "ok",
+        "raised limit"
+    );
+}
+
+#[test]
+fn the_scan_limit_admits_exactly_max_scans_and_refuses_one_more() {
+    let limits = DecodeLimits::new().with_max_scans(15);
+    assert_eq!(gray_msg_under(limits, &longest_progression(15)), "ok");
+    assert_eq!(
+        gray_msg_under(limits, &longest_progression(16)),
+        "JPEG: frame exceeds the scan limit"
+    );
+    // The default bound sits at exactly 500.
+    assert_eq!(gray_msg(&longest_progression(500)), "ok");
+    assert_eq!(
+        gray_msg(&longest_progression(501)),
+        "JPEG: frame exceeds the scan limit"
+    );
+}
+
 #[test]
 fn progressive_dc_then_ac_first_matches_sequential() {
     // Spectral selection with no successive approximation (Al = 0): a DC-only scan followed by
