@@ -220,8 +220,9 @@ progressive-stream walker (scan script, per-scan DHTs, restart cadence, EOBn-run
   caller tables (pinned exact-byte). XYB is refused (`Unsupported`: jpegli's XYB path takes
   `float` input that gamut's 8-bit XYB planes do not reproduce) and so is a combination with
   `with_rd_optimization` (`InvalidInput`: both choose the coefficients). MCU-padding blocks the
-  image does not cover are coded from the replicated edge with no adaptive strength, where
-  jpegli codes them as a repeat of the previous DC with no AC; both are invisible after decode.
+  image does not cover are coded from the replicated edge at the nearest covered luma block's
+  strength, where jpegli codes them as a repeat of the previous DC with no AC; both are invisible
+  after decode.
   The `float` work makes the opt-in several times the integer path's cost, and its bytes are not
   promised stable across platforms (it relies on `f32::mul_add`, `powf` and IEEE `f32`). Oracle
   (`tests/oracle_distance.rs`): the quantized coefficients, read back with

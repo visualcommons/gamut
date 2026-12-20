@@ -483,8 +483,8 @@ pub(super) struct ComponentSpec<'a> {
 
 /// The quantized coefficients of every block of one component's MCU-padded block grid: `stride`
 /// blocks per row, row-major, natural order. Blocks past the component's own extent (the MCU
-/// padding, which the decoded image never shows) are quantized from the replicated edge with no
-/// adaptive strength.
+/// padding, which the decoded image never shows) are quantized from the replicated edge at the
+/// strength of the nearest luma block the image covers.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct BlockCoefficients {
     /// Blocks per row.
@@ -498,7 +498,6 @@ pub(crate) struct BlockCoefficients {
 #[derive(Debug, Clone, Copy)]
 struct Geometry {
     width: usize,
-    height: usize,
     max_h: usize,
     max_v: usize,
     mcus_x: usize,
@@ -509,7 +508,6 @@ impl Geometry {
     fn new((width, height): (usize, usize), (max_h, max_v): (usize, usize)) -> Self {
         Self {
             width,
-            height,
             max_h,
             max_v,
             mcus_x: width.div_ceil(8 * max_h),
@@ -538,31 +536,23 @@ fn component(
     field: &[f32],
     zero_bias: &ZeroBias,
 ) -> BlockCoefficients {
-    let Geometry {
-        width,
-        height,
-        max_h,
-        max_v,
-        mcus_x,
-        mcus_y,
-    } = geometry;
     let (h, v) = spec.sampling;
-    let hf = max_h / h;
-    let plane = plane.downsample(hf, max_v / v);
+    let hf = geometry.max_h / h;
+    let plane = plane.downsample(hf, geometry.max_v / v);
     let qmc: [f32; 64] = std::array::from_fn(|k| 8.0 / f32::from(spec.table[k]));
-    let stride = mcus_x * h;
-    let own_x = (width * h).div_ceil(max_h).div_ceil(8);
-    let own_y = (height * v).div_ceil(max_v).div_ceil(8);
-    let blocks = (0..stride * mcus_y * v)
+    let stride = geometry.mcus_x * h;
+    let luma_blocks = geometry.luma_blocks();
+    let blocks = (0..stride * geometry.mcus_y * v)
         .map(|i| {
             let (bx, by) = (i % stride, i / stride);
             // `ProcessiMCURow` reads the field at the iMCU's own row of luma blocks (`iy` into
-            // it) and at luma column `bx · h_factor`; it codes no MCU-padding block from it.
-            let aq = if bx < own_x && by < own_y {
-                field[(by / v * max_v + by % v) * geometry.luma_blocks() + bx * hf]
-            } else {
-                0.0
-            };
+            // it) and at luma column `bx · h_factor`. The field has a row for every block row of
+            // the padded frame but a column only for each luma block the image covers, so the
+            // column is clamped: only a luma MCU-padding block lies past it, and it takes its
+            // row's last strength (a padding block's coding is the encoder's free choice, and
+            // jpegli codes none from the field).
+            let row = by / v * geometry.max_v + by % v;
+            let aq = field[row * luma_blocks + (bx * hf).min(luma_blocks - 1)];
             quantize(&dct8x8(&plane.block(bx, by)), &qmc, aq, zero_bias)
         })
         .collect();
@@ -607,4 +597,29 @@ pub(super) fn ycbcr_coefficients(
         )
     };
     [code(0, y), code(1, cb), code(2, cr)]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn quantize_keeps_a_coefficient_at_its_threshold_and_rounds_as_jpegli() {
+        // Unit multipliers, so each quantized value is the DCT value itself.
+        let qmc = [1.0f32; 64];
+        let zero_bias = ZeroBias {
+            offset: [0.75; 64],
+            mul: [0.25; 64],
+        };
+        let mut dct = [0.0f32; 64];
+        dct[0] = 128.0 + 2.5; // DC: centred by 128, rounded half away from zero.
+        dct[1] = 1.0; // exactly the threshold 0.75 + 0.25 · 1: kept.
+        dct[2] = -0.99; // just under it: zeroed.
+        dct[3] = 2.5; // an AC tie rounds to even.
+        dct[4] = -3.5;
+        let q = quantize(&dct, &qmc, 1.0, &zero_bias);
+        assert_eq!(q[..5], [3, 1, 0, 2, -4]);
+        // A zero strength leaves the offset alone as the threshold.
+        assert_eq!(quantize(&dct, &qmc, 0.0, &zero_bias)[2], -1);
+    }
 }

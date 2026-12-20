@@ -769,6 +769,18 @@ mod tests {
     }
 
     #[test]
+    fn debug_shows_the_configuration_with_payloads_as_lengths() {
+        let e = JpegEncoder::new()
+            .with_adaptive_quantization(true)
+            .with_exif(&[1, 2, 3]);
+        let shown = format!("{e:?}");
+        assert!(shown.starts_with("JpegEncoder {"), "{shown}");
+        assert!(shown.contains("adaptive_quantization: true"), "{shown}");
+        assert!(shown.contains("exif: Some(3)"), "{shown}");
+        assert!(shown.contains("backends: 0"), "{shown}");
+    }
+
+    #[test]
     fn adaptive_quantization_refuses_xyb_and_rd_optimization() {
         use gamut_core::ErrorKind;
         let adaptive = JpegEncoder::new()
