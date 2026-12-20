@@ -924,9 +924,9 @@ fn decoded_planes_equal_libaom_and_dav1d_on_gamut_encoded_skip_blocks() {
     // libaom's all-intra encoder codes `skip = 0` on every block of every fixture above, so the
     // `skip` context (§8.3.2: the above and left `Skips`) is held here instead, on a `gamut-av1`
     // encode — which codes `skip = 1` on a flat, DC-predicted block — of a frame whose flat left
-    // half meets a textured right half and a flat bottom band: skipped blocks beside skipped,
-    // beside coded, and on the frame's top row and left column.
-    let (w, h) = (128u32, 96u32);
+    // column meets a textured top-right superblock and a flat area below it: skipped blocks below
+    // and beside skipped ones, beside coded ones, and on the frame's left column.
+    let (w, h) = (128u32, 192u32);
     let mut rgb = Vec::with_capacity((w * h * 3) as usize);
     for y in 0..h {
         for x in 0..w {

@@ -44,10 +44,12 @@ impl TileDecoder<'_, '_> {
             let sb_w4 = ((self.cols.1 - c) >> sx) as isize;
             let sb_h4 = ((self.rows.1 - r) >> sy) as isize;
             let grid = &mut self.block_decoded[plane];
+            // The spec's `y >= 0` in the left-column clause is dropped: the one cell it excludes,
+            // the corner (-1, -1), is set by the above-row clause anyway (`sbWidth4 > 0`).
             for y in -1..=(sb4 >> sy) as isize {
                 for x in -1..=(sb4 >> sx) as isize {
                     grid[(y + 1) as usize][(x + 1) as usize] =
-                        (y < 0 && x < sb_w4) || (x < 0 && y >= 0 && y < sb_h4);
+                        (y < 0 && x < sb_w4) || (x < 0 && y < sb_h4);
                 }
             }
             grid[(sb4 >> sy) + 1][0] = false;
@@ -108,6 +110,14 @@ mod tests {
                 (vec![true, false], vec![true, false]),
                 "plane {plane}"
             );
+            // Nothing inside the superblock is decoded yet, its top-left cell included.
+            assert!(!t.decoded(plane, 0, 0), "plane {plane}");
         }
+        // In a tile reaching past the superblock's bottom, the left column is decoded down to the
+        // superblock's last row and not the one below it, which the next superblock row holds.
+        let mut t = TileDecoder::new(&mut f, &[], (0, 40), (0, 40));
+        t.clear_block_decoded(0, 0);
+        let left: Vec<_> = (14..=16).map(|y| t.decoded(0, y, -1)).collect();
+        assert_eq!(left, [true, true, false]);
     }
 }
