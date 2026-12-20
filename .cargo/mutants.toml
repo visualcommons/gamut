@@ -186,41 +186,41 @@ exclude_re = [
     # gamut-av1 filter — equivalents in the in-loop filters (the dav1d oracle pins everything else).
     # constrain: `sign = if diff < 0`, but the magnitude is 0 at `diff == 0` (the only value `<`/`<=`
     # disagree on), so `±0` makes the result identical (same shape as quant::dequant).
-    '^crates/gamut-av1/src/filter\.rs:453:24: replace < with <= in constrain$',
+    '^crates/gamut-av1/src/filter\.rs:473:24: replace < with <= in constrain$',
     # cdef_direction: `while i < 8` steps `i` by 2 from 1, so it only takes odd values and never
     # equals 8 — `<` and `<=` stop at the same place.
-    '^crates/gamut-av1/src/filter\.rs:578:13: replace < with <= in cdef_direction$',
+    '^crates/gamut-av1/src/filter\.rs:598:13: replace < with <= in cdef_direction$',
     # cdef_partials: each directional `partial` enters the cost only as a square, so negating a whole
     # accumulator (any `+=`→`-=`) leaves every `cost += partial²` unchanged. (The `*=`, index math and
     # `- 128` centring mutants are *not* excluded — `cdef_direction_finds_dominant_direction` kills them.)
-    '^crates/gamut-av1/src/filter\.rs:(540:31|541:35|542:27|543:39|544:35|545:39|546:27|547:35): replace \+= with -= in cdef_partials$',
+    '^crates/gamut-av1/src/filter\.rs:(560:31|561:35|562:27|563:39|564:35|565:39|566:27|567:35): replace \+= with -= in cdef_partials$',
     # cdef_disabled: an all-zero-strength CDEF is the identity filter, so the early-return it guards is
     # a pure optimization — taking it or running the (identity) loop produces the same output, making
     # every mutation of the predicate, and the `-> false` body, unobservable. (`-> true` skips real
     # filtering and is caught by `cdef_leaves_flat_unchanged_but_filters_structure`.)
-    '^crates/gamut-av1/src/filter\.rs:(681:11|681:25|681:40|681:55): replace == with != in cdef_disabled$',
-    '^crates/gamut-av1/src/filter\.rs:(681:16|681:30|681:45): replace && with \|\| in cdef_disabled$',
-    '^crates/gamut-av1/src/filter\.rs:681:5: replace cdef_disabled -> bool with false$',
+    '^crates/gamut-av1/src/filter\.rs:(716:11|716:25|716:40|716:55): replace == with != in cdef_disabled$',
+    '^crates/gamut-av1/src/filter\.rs:(716:16|716:30|716:45): replace && with \|\| in cdef_disabled$',
+    '^crates/gamut-av1/src/filter\.rs:716:5: replace cdef_disabled -> bool with false$',
     # sec_dir: the two secondary directions `±2` off the primary are summed symmetrically, so `dir+off`
     # vs `dir-off` selects the same pair. (`&`→`|`/`^` and the body mutants change the direction set and
     # are caught by the dav1d cdef oracle.)
-    '^crates/gamut-av1/src/filter\.rs:605:18: replace \+ with - in sec_dir$',
+    '^crates/gamut-av1/src/filter\.rs:625:18: replace \+ with - in sec_dir$',
     # wide_tap_pos: the wide deblock filter is symmetric in `j` with symmetric taps, so reading row
     # `i+j` vs `i-j` sums identically. (`+`→`*` and the body are caught by the deblock oracle.)
-    '^crates/gamut-av1/src/filter\.rs:219:8: replace \+ with - in wide_tap_pos$',
+    '^crates/gamut-av1/src/filter\.rs:247:8: replace \+ with - in wide_tap_pos$',
     # loop_restore_wiener_luma: `if width == 0 || height == 0` is a defensive guard, but the encoder
     # never calls it with a zero dimension and a zero-sized plane is a no-op anyway, so `||`→`&&` (both
     # branches false for the real `≥1` dimensions) cannot change the output.
-    '^crates/gamut-av1/src/filter\.rs:873:19: replace \|\| with && in loop_restore_wiener_luma$',
+    '^crates/gamut-av1/src/filter\.rs:967:19: replace \|\| with && in loop_restore_wiener_luma$',
     # centred: the §7.15.2 direction search is invariant to a uniform sample offset (each direction
     # cost is a sum of squared partials; the chosen direction is an argmax and the variance a cost
     # *difference*), so flipping the centring `- 128` to `+ 128` cannot change the result. (Verified: the
     # cdef_direction test passes under the mutant for ramp/edge/sparse inputs. `- with /` is NOT masked
     # and is caught.)
-    '^crates/gamut-av1/src/filter\.rs:525:38: replace - with \+ in centred$',
+    '^crates/gamut-av1/src/filter\.rs:545:38: replace - with \+ in centred$',
     # superres_err: see the doc comment — `err` reaches the offset only as `-err/2` and the `& 0x3fff`
     # discards the `2¹⁴`-multiple that `-`→`+` introduces. (The `*`/`<<`/`/` mutants are not masked.)
-    '^crates/gamut-av1/src/filter\.rs:1095:18: replace - with \+ in superres_err$',
+    '^crates/gamut-av1/src/filter\.rs:1189:18: replace - with \+ in superres_err$',
     # gamut-av1 tile::{mode,coder} — equivalents in the segment/entropy helpers (the snapshot + round-trip tests pin
     # everything observable). last_ref: `max - 1` is the largest valid segment ref; a ref is always
     # `< max`, so widening the threshold is never reached and the general neg_interleave path maps
