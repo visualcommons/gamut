@@ -34,6 +34,30 @@ unsafe extern "C" {
         out_len: *mut usize,
     ) -> c_int;
     fn oracle_jpegli_quality_to_distance(quality: c_int) -> f32;
+    #[allow(clippy::too_many_arguments)]
+    fn oracle_jpegli_encode_distance(
+        samples: *const u8,
+        width: c_uint,
+        height: c_uint,
+        channels: c_int,
+        h0: c_int,
+        v0: c_int,
+        distance: f32,
+        aq: c_int,
+        std_tables: c_int,
+        cicp_transfer: c_int,
+        out: *mut *mut u8,
+        out_len: *mut usize,
+    ) -> c_int;
+    fn oracle_jpegli_read_coefficients(
+        data: *const u8,
+        len: usize,
+        num_components: *mut c_int,
+        wb: *mut c_uint,
+        hb: *mut c_uint,
+        coeffs: *mut *mut i16,
+        coeffs_len: *mut usize,
+    ) -> c_int;
     fn oracle_jpegli_distance_tables(
         space: c_int,
         h0: c_int,
@@ -305,6 +329,125 @@ pub fn decode(data: &[u8]) -> Result<DecodedImage, String> {
     })
 }
 
+/// The source a [`encode_distance`] call codes.
+#[derive(Debug, Clone, Copy)]
+pub enum DistanceSource<'a> {
+    /// One grayscale sample per pixel.
+    Gray(&'a [u8]),
+    /// Interleaved sRGB, converted to YCbCr by jpegli.
+    Rgb(&'a [u8]),
+}
+
+/// Encodes a `width × height` source the way `cjpegli --distance` codes its coefficients:
+/// `jpegli_set_distance(distance, TRUE)`, component 0 sampled `luma` (`(h, v)`) and every other
+/// component 1×1, jpegli's adaptive quantization on or off, `options` set before
+/// `jpegli_set_defaults`, a sequential stream.
+///
+/// # Errors
+///
+/// A message when the buffer size does not match the dimensions or jpegli fails.
+pub fn encode_distance(
+    source: DistanceSource<'_>,
+    (width, height): (u32, u32),
+    (h0, v0): (u8, u8),
+    distance: f32,
+    adaptive_quantization: bool,
+    options: TableOptions,
+) -> Result<Vec<u8>, String> {
+    let (samples, channels) = match source {
+        DistanceSource::Gray(s) => (s, 1),
+        DistanceSource::Rgb(s) => (s, 3),
+    };
+    let expected = width as usize * height as usize * channels;
+    if samples.len() != expected {
+        return Err(format!(
+            "sample buffer is {} bytes, expected {expected}",
+            samples.len()
+        ));
+    }
+    let mut out = std::ptr::null_mut();
+    let mut out_len = 0usize;
+    // SAFETY: `samples` holds `width * height * channels` bytes (checked above); the out-params
+    // are valid.
+    let rc = unsafe {
+        oracle_jpegli_encode_distance(
+            samples.as_ptr(),
+            width,
+            height,
+            channels as c_int,
+            c_int::from(h0),
+            c_int::from(v0),
+            distance,
+            c_int::from(adaptive_quantization),
+            c_int::from(options.standard_tables),
+            c_int::from(options.cicp_transfer),
+            &mut out,
+            &mut out_len,
+        )
+    };
+    if rc != 0 {
+        return Err(format!("jpegli encode failed (code {rc})"));
+    }
+    // SAFETY: on success the shim hands over a malloc'd buffer of `out_len` bytes.
+    unsafe { take(out, out_len) }.ok_or_else(|| "jpegli produced no output".to_owned())
+}
+
+/// One component's quantized DCT coefficients, as `jpegli_read_coefficients` reads them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ComponentCoefficients {
+    /// Blocks per row (`width_in_blocks`: the blocks the image covers, no MCU padding).
+    pub width_in_blocks: u32,
+    /// Block rows (`height_in_blocks`).
+    pub height_in_blocks: u32,
+    /// The blocks, row-major, each block's 64 coefficients in natural order.
+    pub blocks: Vec<[i16; 64]>,
+}
+
+/// Reads the quantized DCT coefficients of every component (at most three) of `data` with
+/// jpegli's `jpegli_read_coefficients`.
+///
+/// # Errors
+///
+/// A message when jpegli rejects the stream.
+pub fn read_coefficients(data: &[u8]) -> Result<Vec<ComponentCoefficients>, String> {
+    let mut n: c_int = 0;
+    let (mut wb, mut hb) = ([0 as c_uint; 3], [0 as c_uint; 3]);
+    let (mut ptr, mut len) = (std::ptr::null_mut::<i16>(), 0usize);
+    // SAFETY: `data` is a valid slice; `wb`/`hb` hold three entries, the most the shim writes;
+    // every other out-param points to a live local.
+    let rc = unsafe {
+        oracle_jpegli_read_coefficients(
+            data.as_ptr(),
+            data.len(),
+            &mut n,
+            wb.as_mut_ptr(),
+            hb.as_mut_ptr(),
+            &mut ptr,
+            &mut len,
+        )
+    };
+    if rc != 0 {
+        return Err(format!("jpegli coefficient read failed (code {rc})"));
+    }
+    // SAFETY: on success `ptr` is a malloc'd buffer of `len` coefficients the shim hands over.
+    let all = unsafe { std::slice::from_raw_parts(ptr, len) }.to_vec();
+    // SAFETY: released exactly once; the shim's free takes any malloc'd pointer.
+    unsafe { oracle_jpegli_free(ptr.cast()) };
+    let mut rest = all.as_slice();
+    Ok((0..n.clamp(0, 3) as usize)
+        .map(|c| {
+            let count = (wb[c] * hb[c]) as usize;
+            let (mine, tail) = rest.split_at(count * 64);
+            rest = tail;
+            ComponentCoefficients {
+                width_in_blocks: wb[c],
+                height_in_blocks: hb[c],
+                blocks: mine.as_chunks::<64>().0.to_vec(),
+            }
+        })
+        .collect())
+}
+
 /// The ICC profile libjxl generates for the scaled-XYB encoding — the bytes `cjpegli --xyb` embeds.
 #[must_use]
 pub fn xyb_icc_profile() -> Vec<u8> {
@@ -389,6 +532,52 @@ mod tests {
         assert!(sum(&query(false, 16)) < sum(&query(false, 18)));
         assert!(sum(&query(false, 18)) < sum(&default));
         assert_eq!(query(false, 13), default);
+    }
+
+    #[test]
+    fn distance_encode_reads_back_each_components_own_block_grid() {
+        let (w, h) = (37u32, 29u32);
+        let rgb: Vec<u8> = (0..w * h * 3).map(|i| (i * 7 % 256) as u8).collect();
+        let options = TableOptions::default();
+        let encode = |aq| {
+            let jpeg = encode_distance(DistanceSource::Rgb(&rgb), (w, h), (2, 2), 2.0, aq, options)
+                .unwrap();
+            read_coefficients(&jpeg).unwrap()
+        };
+        let plain = encode(false);
+        // 4:2:0: luma covers ceil(37/8) × ceil(29/8) blocks, chroma ceil(19/8) × ceil(15/8).
+        let grids: Vec<_> = plain
+            .iter()
+            .map(|c| (c.width_in_blocks, c.height_in_blocks, c.blocks.len()))
+            .collect();
+        assert_eq!(grids, [(5, 4, 20), (3, 2, 6), (3, 2, 6)]);
+        // Adaptive quantization moves coefficients without moving the grid.
+        assert_ne!(encode(true), plain);
+        let gray = vec![128u8; (w * h) as usize];
+        let flat = encode_distance(
+            DistanceSource::Gray(&gray),
+            (w, h),
+            (1, 1),
+            1.0,
+            true,
+            options,
+        )
+        .unwrap();
+        let flat = read_coefficients(&flat).unwrap();
+        assert_eq!(flat.len(), 1);
+        assert!(flat[0].blocks.iter().all(|b| *b == [0; 64]));
+        assert!(read_coefficients(&[0xFF, 0xD8, 0xFF]).is_err());
+        assert!(
+            encode_distance(
+                DistanceSource::Rgb(&rgb[1..]),
+                (w, h),
+                (1, 1),
+                1.0,
+                true,
+                options
+            )
+            .is_err()
+        );
     }
 
     #[test]
