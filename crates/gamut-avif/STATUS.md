@@ -537,7 +537,7 @@ exercise tools `gamut-av1` never emits, which its own round-trip suite cannot re
 | `loop_filter_params()` / `cdef_params()` / `lr_params()` / `read_tx_mode()` | §5.9.11/.19/.20/.21 | ✅ | D3 |
 | `film_grain_params()` parse (synthesis itself deferred) | §5.9.30 | ✅ (parse) | D3 |
 | Frame OBU + tile group framing, tile-size prefixes | §5.10, §5.11.1 | ✅ | D3 |
-| `DecodeLimits` + `DecodeOptions` work caps: dimension / sample-count / tile-count caps applied before allocation | (hardening) | ✅ | D3 |
+| `DecodeLimits`: dimension / sample-count / tile-count caps applied before allocation | (hardening) | ✅ | D3 |
 | `Av1Decoder::inspect` → `StreamInfo` (headers without decoding samples) | (crate API) | ✅ | D3 |
 | Intra predictors, edge filter + upsample, CfL (`decode/predict.rs`, the general rectangular forms; the encoder still runs its own square-only copies) | §7.11.2, §7.11.5 | ✅ (#1013; folding the encoder onto them ☐) | D2 |
 | `decode_tile` / `decode_partition` / `decode_block`, full partition set (64×64 SB) | §5.11.2-.4 | ✅ (#1013) | D4 |
