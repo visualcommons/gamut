@@ -14,7 +14,11 @@
 //! with `reduced_tx_set = 0`), and palette (on screen content, at 4:4:4, past the frame edges,
 //! and beside filter intra and `TX_SET_INTRA_1`). The last set turns
 //! deblocking and CDEF back on (#1294) — at 4:2:0 and 4:4:4, with several CDEF strength sets, and
-//! at two loop-filter sharpness levels — with loop restoration and superres still off.
+//! at two loop-filter sharpness levels — with loop restoration and superres still off. Then
+//! lossless stills (4:2:0 and 4:4:4), per-superblock `delta_lf` and 128×128 superblocks (#1296). libaom's one-pass
+//! all-intra encoder never enables segmentation (its variance AQ runs only in the recode loop, which
+//! one pass disallows), so the segmented streams the decoder is held to are `gamut-av1`'s own
+//! syntax-exercise encodes, in `encoder::pipeline`'s tests.
 //!
 //! libaom's decoder is the definitive oracle for the planes (`references/av1/README.md`); dav1d
 //! must agree with it too, as an independent corroboration, the same pairing `tests/recon.rs`
@@ -83,7 +87,30 @@ struct Fixture {
     delta_q_present: bool,
     disable_cdf_update: bool,
     filters: Filters,
+    tools: Tools,
 }
+
+/// The superblock size, `delta_lf` and lossless signalling a fixture's headers must carry, so a
+/// fixture built to exercise one cannot silently stop doing so.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Tools {
+    /// `use_128x128_superblock`.
+    sb128: bool,
+    /// `delta_lf_present`.
+    delta_lf: bool,
+    /// How many of the eight `LosslessArray` entries are set: 8 is `CodedLossless`.
+    lossless_segments: usize,
+    /// Whether any `delta_q_{y_dc,u_dc,u_ac,v_dc,v_ac}` is non-zero.
+    plane_delta_q: bool,
+}
+
+/// None of [`Tools`]: what the common controls code.
+const NO_TOOLS: Tools = Tools {
+    sb128: false,
+    delta_lf: false,
+    lossless_segments: 0,
+    plane_delta_q: false,
+};
 
 /// The in-loop filter signalling a fixture's frame header must carry, so a fixture built to
 /// exercise a filter cannot silently stop doing so.
@@ -140,6 +167,7 @@ const fn natural(
         delta_q_present: false,
         disable_cdf_update: false,
         filters: NO_FILTERS,
+        tools: NO_TOOLS,
     }
 }
 
@@ -403,7 +431,170 @@ const FIXTURES: &[Fixture] = &[
         },
         ..natural("q44-48x40-sharp3", (48, 40), 44, 18, (&[0, 12], &[0, 10]))
     },
+    // Lossless (`base_q_idx = 0`, every delta 0, so `CodedLossless`): every block is TX_4X4 under
+    // the Walsh–Hadamard transform, and a chroma block allows CfL only where its residual is 4×4.
+    Fixture {
+        extra: &[(ctrl::AV1E_SET_LOSSLESS, 1)],
+        tools: Tools {
+            lossless_segments: 8,
+            ..NO_TOOLS
+        },
+        ..natural("q0-48x40-lossless", (48, 40), 0, 26, (&[0, 12], &[0, 10]))
+    },
+    // The same at 4:4:4, where every chroma residual of a 4×4 block is 4×4 too.
+    Fixture {
+        layout: Layout::Yuv444,
+        extra: &[(ctrl::AV1E_SET_LOSSLESS, 1)],
+        tools: Tools {
+            lossless_segments: 8,
+            ..NO_TOOLS
+        },
+        ..natural(
+            "q0-40x24-444-lossless",
+            (40, 24),
+            0,
+            27,
+            (&[0, 10], &[0, 6]),
+        )
+    },
+    // Per-superblock `delta_lf` beside `delta_q` (libaom's `deltalf_mode`), feeding the
+    // deblocking level of every edge.
+    Fixture {
+        content: Content::SmoothLeft,
+        extra: &[
+            (ctrl::AV1E_SET_DELTAQ_MODE, 6),
+            (ctrl::AV1E_SET_DELTALF_MODE, 1),
+            (ctrl::AV1E_SET_LOOPFILTER_CONTROL, 1),
+            (ctrl::AV1E_SET_ENABLE_CDEF, 1),
+        ],
+        delta_q_present: true,
+        filters: Filters {
+            deblock: true,
+            sharpness: 0,
+            cdef_bits: Some(0),
+        },
+        tools: Tools {
+            delta_lf: true,
+            ..NO_TOOLS
+        },
+        ..natural(
+            "q30-128x64-delta-lf",
+            (128, 64),
+            30,
+            29,
+            (&[0, 32], &[0, 16]),
+        )
+    },
+    // 128×128 superblocks (`use_128x128_superblock`): the 8-symbol W128 partition CDF, its
+    // `split_or_horz` / `split_or_vert` at the frame's right and bottom edges, the 32-MI
+    // `BlockDecoded` grid and per-64×64 residual chunks, under deblocking and CDEF with one
+    // `cdef_idx` per 64×64 unit.
+    Fixture {
+        extra: &[
+            (ctrl::AV1E_SET_SUPERBLOCK_SIZE, SB_128),
+            (ctrl::AV1E_SET_LOOPFILTER_CONTROL, 1),
+            (ctrl::AV1E_SET_ENABLE_CDEF, 1),
+        ],
+        filters: Filters {
+            deblock: true,
+            sharpness: 0,
+            cdef_bits: Some(2),
+        },
+        tools: Tools {
+            sb128: true,
+            ..NO_TOOLS
+        },
+        ..natural(
+            "q24-200x136-sb128-filters",
+            (200, 136),
+            24,
+            30,
+            (&[0, 50], &[0, 34]),
+        )
+    },
+    // The same superblock size at 4:4:4 on screen content with palette, whose neighbour palettes
+    // a 128-row superblock indexes.
+    Fixture {
+        content: Content::Glyphs,
+        layout: Layout::Yuv444,
+        extra: &[
+            (ctrl::AV1E_SET_SUPERBLOCK_SIZE, SB_128),
+            (ctrl::AV1E_SET_ENABLE_PALETTE, 1),
+            (ctrl::AV1E_SET_TUNE_CONTENT, ctrl::AOM_CONTENT_SCREEN as i32),
+        ],
+        tools: Tools {
+            sb128: true,
+            ..NO_TOOLS
+        },
+        ..natural(
+            "q20-136x72-444-sb128-palette",
+            (136, 72),
+            20,
+            31,
+            (&[0, 34], &[0, 18]),
+        )
+    },
+    // Per-superblock `delta_q` and `delta_lf` under 128×128 superblocks: `ReadDeltas` once per
+    // 128×128, and a skipped 128×128 block reads neither.
+    Fixture {
+        content: Content::SmoothLeft,
+        extra: &[
+            (ctrl::AV1E_SET_SUPERBLOCK_SIZE, SB_128),
+            (ctrl::AV1E_SET_DELTAQ_MODE, 6),
+            (ctrl::AV1E_SET_DELTALF_MODE, 1),
+            (ctrl::AV1E_SET_LOOPFILTER_CONTROL, 1),
+        ],
+        delta_q_present: true,
+        filters: Filters {
+            deblock: true,
+            sharpness: 0,
+            cdef_bits: None,
+        },
+        tools: Tools {
+            sb128: true,
+            delta_lf: true,
+            ..NO_TOOLS
+        },
+        ..natural(
+            "q30-256x128-sb128-deltas",
+            (256, 128),
+            30,
+            32,
+            (&[0, 64], &[0, 32]),
+        )
+    },
+    // Per-plane DC/AC quantizer deltas (`delta_q_u_dc`, `delta_q_u_ac`, ...): libaom's still-image
+    // tune codes a chroma delta_q at 4:2:0 (`enable-chroma-deltaq`), here with its quantizer
+    // matrices, variance-boost delta-q and CDEF turned back off.
+    Fixture {
+        extra: &[
+            (ctrl::AOME_SET_TUNING, ctrl::AOM_TUNE_IQ as i32),
+            (ctrl::AV1E_SET_ENABLE_QM, 0),
+            (ctrl::AV1E_SET_DELTAQ_MODE, 0),
+            (ctrl::AV1E_SET_ENABLE_CDEF, 0),
+        ],
+        // The tune's adaptive sharpness is coded although deblocking stays off.
+        filters: Filters {
+            deblock: false,
+            sharpness: 1,
+            cdef_bits: None,
+        },
+        tools: Tools {
+            plane_delta_q: true,
+            ..NO_TOOLS
+        },
+        ..natural(
+            "q40-64x48-chroma-deltaq",
+            (64, 48),
+            40,
+            33,
+            (&[0, 16], &[0, 12]),
+        )
+    },
 ];
+
+/// `AOM_SUPERBLOCK_SIZE_128X128` (`aom_superblock_size_t`'s second value).
+const SB_128: i32 = 1;
 
 /// Where a fixture's temporal unit is stored.
 fn fixture_path(name: &str) -> PathBuf {
@@ -635,6 +826,24 @@ fn read_fixture(f: &Fixture) -> Vec<u8> {
     assert_eq!(tiles.mi_row_starts, f.mi_row_starts, "{} tile rows", f.name);
     assert_eq!(frame.delta_q_present, f.delta_q_present, "{}", f.name);
     assert_eq!(frame.disable_cdf_update, f.disable_cdf_update, "{}", f.name);
+    let tools = Tools {
+        sb128: sequence.use_128x128_superblock,
+        delta_lf: frame.delta_lf_present,
+        lossless_segments: frame.lossless_array.iter().filter(|&&l| l).count(),
+        plane_delta_q: {
+            let q = &frame.quant;
+            [
+                q.delta_q_y_dc,
+                q.delta_q_u_dc,
+                q.delta_q_u_ac,
+                q.delta_q_v_dc,
+                q.delta_q_v_ac,
+            ]
+            .iter()
+            .any(|&d| d != 0)
+        },
+    };
+    assert_eq!(tools, f.tools, "{}", f.name);
     let lf = &frame.loop_filter;
     let deblock = lf.level[0] != 0 || lf.level[1] != 0;
     assert_eq!(deblock, f.filters.deblock, "{} deblocking", f.name);
@@ -708,4 +917,42 @@ fn decoded_planes_equal_libaom_and_dav1d_on_libaom_8bit_stills() {
             (dav1d.width, dav1d.height, &dav1d.planes),
         );
     }
+}
+
+#[test]
+fn decoded_planes_equal_libaom_and_dav1d_on_gamut_encoded_skip_blocks() {
+    // libaom's all-intra encoder codes `skip = 0` on every block of every fixture above, so the
+    // `skip` context (§8.3.2: the above and left `Skips`) is held here instead, on a `gamut-av1`
+    // encode — which codes `skip = 1` on a flat, DC-predicted block — of a frame whose flat left
+    // column meets a textured top-right superblock and a flat area below it: skipped blocks below
+    // and beside skipped ones, beside coded ones, and on the frame's left column.
+    let (w, h) = (128u32, 192u32);
+    let mut rgb = Vec::with_capacity((w * h * 3) as usize);
+    for y in 0..h {
+        for x in 0..w {
+            let textured = x >= 64 && y < 64;
+            let v = if textured {
+                ((x * 37 + y * 91) ^ (x * y)) as u8
+            } else {
+                128
+            };
+            rgb.extend_from_slice(&[v, v / 2 + 40, 255 - v]);
+        }
+    }
+    let dims = gamut_core::Dimensions::new(w, h).unwrap();
+    let planes = gamut_color::Planar8::from_rgb8_identity(&rgb, dims).unwrap();
+    let obus = gamut_av1::encode_still(&planes, &gamut_av1::Av1EncodeConfig::new(60))
+        .unwrap()
+        .obus;
+    let ours = Av1Decoder::new().decode(&obus).unwrap();
+    let aom = aom_oracle::decode_av1(&obus).unwrap();
+    let name = "gamut-encoded skip blocks";
+    assert_planes_equal(name, "libaom", &ours, (aom.width, aom.height, &aom.planes));
+    let dav1d = dav1d_oracle::decode_obu(&obus).unwrap();
+    assert_planes_equal(
+        name,
+        "dav1d",
+        &ours,
+        (dav1d.width, dav1d.height, &dav1d.planes),
+    );
 }

@@ -10,6 +10,7 @@ use gamut_core::{Error, Result};
 
 use super::super::ORIGIN;
 use super::super::block::{h4, tx_size_sqr, tx_size_sqr_up, w4};
+use super::super::header::get_qindex;
 use super::{Block, TileDecoder};
 use crate::cdf;
 use crate::geom::plane_residual_size;
@@ -336,7 +337,9 @@ impl TileDecoder<'_, '_> {
     /// `transform_type` (§5.11.47) for a luma transform block of an intra block.
     fn transform_type(&mut self, b: &Block, tx: TxSize) -> TxType {
         let set = tx_set(tx, self.f.reduced_tx_set);
-        if set == TxSet::DctOnly || self.f.base_q_idx == 0 {
+        // `get_qindex( 1, segment_id )`, which is `base_q_idx` when segmentation is off.
+        let qindex = get_qindex(&self.f.segmentation, self.f.base_q_idx, b.segment, None);
+        if set == TxSet::DctOnly || qindex == 0 {
             return TxType::DctDct;
         }
         let sqr = tx_size_sqr(tx);
@@ -356,8 +359,12 @@ impl TileDecoder<'_, '_> {
     }
 
     /// `compute_tx_type` (§5.11.40) for an intra block.
+    ///
+    /// The spec's `txSzSqrUp > TX_32X32` early return is left to [`tx_set`]: a 64-sample side is
+    /// `TX_SET_DCTONLY`, which yields `DCT_DCT` for chroma below and for luma through
+    /// `transform_type`, so the guard had no input on which it decided anything.
     fn compute_tx_type(&self, b: &Block, plane: usize, tx: TxSize) -> TxType {
-        if tx_size_sqr_up(tx) > 3 {
+        if b.lossless {
             return TxType::DctDct;
         }
         if plane == 0 {

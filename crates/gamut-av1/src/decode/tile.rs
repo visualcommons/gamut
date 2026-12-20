@@ -2,8 +2,10 @@
 //! mode-info, transform-size, residual and coefficient syntax (§5.11.4–§5.11.39), with each
 //! transform block predicted (§7.11.2, via [`super::predict`]) and reconstructed (§7.12.3) as the
 //! syntax reaches it. One transform block's coefficient syntax and transform type sit in
-//! [`coeffs`], the angle deltas, CfL alphas and filter-intra mode in [`mode_info`], and palette
-//! mode in [`palette`].
+//! [`coeffs`], the dequantization and inverse transform in [`recon`], the angle deltas, CfL alphas
+//! and filter-intra mode in [`mode_info`], the segment ID and deltas in [`segment`], the
+//! superblock walk and `cdef_idx` in [`superblock`],
+//! and palette mode in [`palette`].
 //!
 //! [`FrameDecoder`] holds what outlives a tile: `CurrFrame` and the per-MI-cell arrays the syntax
 //! reads across tile and superblock boundaries. [`TileDecoder`] holds what a tile owns: its symbol
@@ -18,10 +20,10 @@ use gamut_core::{Error, Result};
 
 use super::ORIGIN;
 use super::block::{
-    BLOCK_4X4, BLOCK_8X8, BLOCK_64X64, Partition, h4, max_tx_depth, max_tx_size, mi_height_log2,
-    mi_width_log2, split_tx_size, w4,
+    BLOCK_4X4, BLOCK_8X8, BLOCK_64X64, BLOCK_128X128, Partition, h4, max_tx_depth, max_tx_size,
+    mi_height_log2, mi_width_log2, split_tx_size, w4,
 };
-use super::header::{FrameHeader, TxMode};
+use super::header::{FrameHeader, MAX_SEGMENTS, SEG_LVL_SKIP, SegmentationParams, TxMode};
 use super::obu::SequenceHeader;
 use super::predict::{
     DC_PRED, IntraEdges, IntraMode, LumaExtent, PlaneRef, UV_CFL_PRED, chroma_from_luma, is_smooth,
@@ -29,20 +31,28 @@ use super::predict::{
 };
 use crate::cdf::{self, CdfContext};
 use crate::geom::plane_residual_size;
-use crate::quant::{ac_q, dc_q, dequant};
 use crate::tile::{chroma_tx_size, qctx_for, split_or_horz_cdf, split_or_vert_cdf};
-use crate::transform::{TxSize, TxType, inverse_transform_2d};
+use crate::transform::{TxSize, TxType};
 
 mod coeffs;
 mod mode_info;
 mod palette;
+mod recon;
+mod segment;
+mod superblock;
 
 use palette::{PALETTE_COLORS, PaletteContext, predict_palette};
 
-/// The superblock side in MI units (`BLOCK_64X64`; 128×128 superblocks are refused upstream).
-const SB_MI: usize = 16;
+/// The largest superblock side in MI units (`BLOCK_128X128`), which sizes the buffers a superblock
+/// indexes.
+const SB_MI: usize = 32;
+/// The side of a 64×64 unit in MI units, the granularity of `cdef_idx` (§5.11.56) whatever the
+/// superblock size.
+const UNIT64_MI: usize = 16;
 /// `DELTA_Q_SMALL` (§3).
 const DELTA_Q_SMALL: usize = 3;
+/// `FRAME_LF_COUNT` (§3).
+const FRAME_LF_COUNT: usize = 4;
 /// What one MI cell remembers for the blocks decoded after it (the spec's `MiSizes`, `YModes`,
 /// `UVModes`, `Skips` and `InterTxSizes` arrays there; `PaletteSizes` and `PaletteColors` are
 /// read only at the above and left neighbours, so the tile keeps them in [`PaletteContext`]).
@@ -58,6 +68,8 @@ struct MiCell {
     skip: bool,
     /// `InterTxSizes`.
     tx_size: TxSize,
+    /// `SegmentIds`.
+    segment: u8,
 }
 
 /// The frame-level decoding state: `CurrFrame` and the MI-cell arrays, which the in-loop filters
@@ -78,10 +90,15 @@ pub(super) struct FrameDecoder {
     pub(super) mi_cols: usize,
     /// `LoopfilterTxSizes[plane]`, one entry per 4×4 unit of the plane (`transform_block`).
     lf_tx: [Vec<TxSize>; 3],
-    /// `cdef_idx` per 64×64 superblock, raster order. A superblock whose blocks all skip keeps 0
-    /// for the spec's `-1`: every one of its 8×8 blocks is then skipped by §7.15.1's own test, so
-    /// the two values filter identically.
+    /// `cdef_idx` per 64×64 unit, raster order. A unit whose blocks all skip keeps 0 for the
+    /// spec's `-1`: every one of its 8×8 blocks is then skipped by §7.15.1's own test, so the two
+    /// values filter identically.
     cdef_idx: Vec<u8>,
+    /// `DeltaLFs` per 64×64 unit, in the same raster as `cdef_idx`: `read_delta_lf` reads only in
+    /// a superblock's first block (`ReadDeltas`), so every MI cell of a superblock holds the same
+    /// `DeltaLF` and one entry stands for them all. Each lane lies in `±MAX_LOOP_FILTER`
+    /// (§5.11.13's clip), so fits an `i8`.
+    delta_lf: Vec<[i8; FRAME_LF_COUNT]>,
     /// The MI-cell arrays, `mi_stride` cells per row, padded to whole superblocks.
     mi: Vec<MiCell>,
     mi_stride: usize,
@@ -90,6 +107,17 @@ pub(super) struct FrameDecoder {
     delta_q: [[i32; 2]; 3],
     delta_q_present: bool,
     delta_q_res: u32,
+    /// `delta_lf_present`, `delta_lf_res`, `delta_lf_multi`.
+    delta_lf_present: bool,
+    delta_lf_res: u32,
+    pub(super) delta_lf_multi: bool,
+    /// `segmentation_params()`.
+    pub(super) segmentation: SegmentationParams,
+    /// `LosslessArray`.
+    lossless: [bool; MAX_SEGMENTS],
+    /// `sbSize4` and `sbSize`: the superblock side in MI units and its `BLOCK_*` index.
+    sb_mi: usize,
+    sb_size: usize,
     tx_mode_select: bool,
     reduced_tx_set: bool,
     allow_screen_content_tools: bool,
@@ -111,6 +139,10 @@ struct Block {
     avail_u_chroma: bool,
     avail_l_chroma: bool,
     skip: bool,
+    /// `segment_id`, always inside `0..=LastActiveSegId`.
+    segment: usize,
+    /// `Lossless`: `LosslessArray[segment_id]`.
+    lossless: bool,
     y_mode: u8,
     uv_mode: u8,
     angle_y: i32,
@@ -140,8 +172,14 @@ impl FrameDecoder {
     pub(super) fn new(seq: &SequenceHeader, fh: &FrameHeader) -> Self {
         let mi_rows = fh.mi_rows as usize;
         let mi_cols = fh.mi_cols as usize;
-        let padded_rows = mi_rows.next_multiple_of(SB_MI);
-        let padded_cols = mi_cols.next_multiple_of(SB_MI);
+        let (sb_mi, sb_size) = if seq.use_128x128_superblock {
+            (32, BLOCK_128X128)
+        } else {
+            (16, BLOCK_64X64)
+        };
+        let padded_rows = mi_rows.next_multiple_of(sb_mi);
+        let padded_cols = mi_cols.next_multiple_of(sb_mi);
+        let units64 = (padded_rows / UNIT64_MI) * (padded_cols / UNIT64_MI);
         let sub = seq.color.subsampling;
         let factors = sub.factors();
         let ss = (
@@ -169,7 +207,8 @@ impl FrameDecoder {
             mi_rows,
             mi_cols,
             lf_tx: std::array::from_fn(|p| vec![TxSize::Tx4x4; (strides[p] * rows[p]) >> 4]),
-            cdef_idx: vec![0; (padded_rows / SB_MI) * (padded_cols / SB_MI)],
+            cdef_idx: vec![0; units64],
+            delta_lf: vec![[0; FRAME_LF_COUNT]; units64],
             mi: vec![
                 MiCell {
                     size: 0,
@@ -177,6 +216,7 @@ impl FrameDecoder {
                     uv_mode: DC_PRED,
                     skip: false,
                     tx_size: TxSize::Tx4x4,
+                    segment: 0,
                 };
                 padded_rows * padded_cols
             ],
@@ -189,6 +229,13 @@ impl FrameDecoder {
             ],
             delta_q_present: fh.delta_q_present,
             delta_q_res: fh.delta_q_res,
+            delta_lf_present: fh.delta_lf_present,
+            delta_lf_res: fh.delta_lf_res,
+            delta_lf_multi: fh.delta_lf_multi,
+            segmentation: fh.segmentation,
+            lossless: fh.lossless_array,
+            sb_mi,
+            sb_size,
             tx_mode_select: fh.tx_mode == TxMode::Select,
             reduced_tx_set: fh.reduced_tx_set,
             allow_screen_content_tools: fh.allow_screen_content_tools,
@@ -265,6 +312,18 @@ impl FrameDecoder {
         self.cell(r, c).skip
     }
 
+    /// `SegmentIds[r][c]` and `DeltaLFs[r][c]`, what the loop filter's level (§7.14.4) reads.
+    pub(super) fn lf_inputs(&self, r: usize, c: usize) -> (usize, [i8; FRAME_LF_COUNT]) {
+        let segment = usize::from(self.cell(r, c).segment);
+        (segment, self.delta_lf[self.unit64(r, c)])
+    }
+
+    /// Sets `SegmentIds[r][c]`, for the loop filter's unit tests.
+    #[cfg(test)]
+    pub(super) fn set_segment(&mut self, r: usize, c: usize, segment: u8) {
+        self.mi[r * self.mi_stride + c].segment = segment;
+    }
+
     /// Sets `Skips[r][c]`, for the in-loop filters' unit tests.
     #[cfg(test)]
     pub(super) fn set_skip(&mut self, r: usize, c: usize) {
@@ -276,14 +335,14 @@ impl FrameDecoder {
         self.lf_tx[plane][y4 * (self.strides[plane] >> 2) + x4]
     }
 
-    /// `cdef_idx` of the superblock holding MI cell `(r, c)`.
+    /// `cdef_idx` of the 64×64 unit holding MI cell `(r, c)`.
     pub(super) fn cdef_idx(&self, r: usize, c: usize) -> usize {
-        usize::from(self.cdef_idx[self.superblock(r, c)])
+        usize::from(self.cdef_idx[self.unit64(r, c)])
     }
 
-    /// The raster index of the superblock holding MI cell `(r, c)`.
-    fn superblock(&self, r: usize, c: usize) -> usize {
-        (r / SB_MI) * (self.mi_stride / SB_MI) + c / SB_MI
+    /// The raster index of the 64×64 unit holding MI cell `(r, c)`.
+    fn unit64(&self, r: usize, c: usize) -> usize {
+        (r / UNIT64_MI) * (self.mi_stride / UNIT64_MI) + c / UNIT64_MI
     }
 }
 
@@ -301,19 +360,22 @@ struct TileDecoder<'f, 'd> {
     above_dc: [Vec<u8>; 3],
     left_level: [Vec<u8>; 3],
     left_dc: [Vec<u8>; 3],
-    /// `BlockDecoded[plane][y][x]` for `y, x` in `-1..=16`, stored from index 0.
+    /// `BlockDecoded[plane][y][x]` for `y, x` in `-1..=sbSize4`, stored from index 0.
     block_decoded: [[[bool; BD_SIDE]; BD_SIDE]; 3],
     /// The above and left neighbours' palettes.
     palette: PaletteContext,
-    /// Whether this superblock's `cdef_idx` has been read (`cdef_idx[][] != -1`).
-    cdef_read: bool,
+    /// Whether each 64×64 quadrant of this superblock has had its `cdef_idx` read
+    /// (`cdef_idx[][] != -1`), in raster order; a 64×64 superblock uses the first.
+    cdef_read: [bool; 4],
     /// `ReadDeltas`.
     read_deltas: bool,
     /// `CurrentQIndex`.
     current_qindex: i32,
+    /// `DeltaLF`, reset to zero at the start of each tile (§5.11.2).
+    delta_lf: [i32; FRAME_LF_COUNT],
 }
 
-/// The side of the `BlockDecoded` grid: the superblock's 16 MI cells plus one on each side.
+/// The side of the `BlockDecoded` grid: the largest superblock's MI cells plus one on each side.
 const BD_SIDE: usize = SB_MI + 2;
 
 impl<'f, 'd> TileDecoder<'f, 'd> {
@@ -347,9 +409,10 @@ impl<'f, 'd> TileDecoder<'f, 'd> {
             left_dc,
             block_decoded: [[[false; BD_SIDE]; BD_SIDE]; 3],
             palette,
-            cdef_read: false,
+            cdef_read: [false; 4],
             read_deltas: false,
             current_qindex,
+            delta_lf: [0; FRAME_LF_COUNT],
         }
     }
 
@@ -375,41 +438,6 @@ impl<'f, 'd> TileDecoder<'f, 'd> {
             && r < self.rows.1 as isize
             && c >= self.cols.0 as isize
             && c < self.cols.1 as isize
-    }
-
-    /// `decode_tile` (§5.11.2).
-    fn decode(&mut self) -> Result<()> {
-        for r in (self.rows.0..self.rows.1).step_by(SB_MI) {
-            // clear_left_context
-            for p in 0..3 {
-                self.left_level[p].fill(0);
-                self.left_dc[p].fill(0);
-            }
-            for c in (self.cols.0..self.cols.1).step_by(SB_MI) {
-                self.read_deltas = self.f.delta_q_present;
-                self.cdef_read = false;
-                self.clear_block_decoded(r, c);
-                self.decode_partition(r, c, BLOCK_64X64)?;
-            }
-        }
-        Ok(())
-    }
-
-    /// `clear_block_decoded_flags` (§5.11.3).
-    fn clear_block_decoded(&mut self, r: usize, c: usize) {
-        for plane in 0..self.f.num_planes {
-            let (sx, sy) = self.sub(plane);
-            let sb_w4 = ((self.cols.1 - c) >> sx) as isize;
-            let sb_h4 = ((self.rows.1 - r) >> sy) as isize;
-            let grid = &mut self.block_decoded[plane];
-            for y in -1..=(SB_MI >> sy) as isize {
-                for x in -1..=(SB_MI >> sx) as isize {
-                    grid[(y + 1) as usize][(x + 1) as usize] =
-                        (y < 0 && x < sb_w4) || (x < 0 && y >= 0 && y < sb_h4);
-                }
-            }
-            grid[(SB_MI >> sy) + 1][0] = false;
-        }
     }
 
     /// `BlockDecoded[plane][y][x]`, `false` outside the grid.
@@ -557,6 +585,8 @@ impl<'f, 'd> TileDecoder<'f, 'd> {
             avail_u_chroma,
             avail_l_chroma,
             skip: false,
+            segment: 0,
+            lossless: self.f.lossless[0],
             y_mode: DC_PRED,
             uv_mode: DC_PRED,
             angle_y: 0,
@@ -571,7 +601,7 @@ impl<'f, 'd> TileDecoder<'f, 'd> {
             luma_tx_type: TxType::DctDct,
             luma_extent: LumaExtent { max_w: 0, max_h: 0 },
         };
-        self.intra_frame_mode_info(&mut b);
+        self.intra_frame_mode_info(&mut b)?;
         self.palette_tokens(&mut b);
         self.read_tx_size(&mut b);
         if b.skip {
@@ -594,20 +624,33 @@ impl<'f, 'd> TileDecoder<'f, 'd> {
                 let cell = &mut self.f.mi[y * self.f.mi_stride + x];
                 cell.size = size as u8;
                 cell.skip = b.skip;
+                cell.segment = b.segment as u8;
             }
         }
         self.palette.record(&b);
         Ok(())
     }
 
-    /// `intra_frame_mode_info` (§5.11.7), with segmentation, intra block copy and delta-LF refused
-    /// upstream.
-    fn intra_frame_mode_info(&mut self, b: &mut Block) {
-        let skip_ctx = usize::from(b.avail_u && self.f.cell(b.r - 1, b.c).skip)
-            + usize::from(b.avail_l && self.f.cell(b.r, b.c - 1).skip);
-        b.skip = self.read(|c| c.skip[skip_ctx].slot()) == 1;
+    /// `intra_frame_mode_info` (§5.11.7), with intra block copy refused upstream.
+    fn intra_frame_mode_info(&mut self, b: &mut Block) -> Result<()> {
+        let pre_skip = self.f.segmentation.seg_id_pre_skip;
+        if pre_skip {
+            self.intra_segment_id(b)?;
+        }
+        // read_skip (§5.11.11).
+        b.skip = if pre_skip && self.f.segmentation.feature_active(b.segment, SEG_LVL_SKIP) {
+            true
+        } else {
+            let skip_ctx = usize::from(b.avail_u && self.f.cell(b.r - 1, b.c).skip)
+                + usize::from(b.avail_l && self.f.cell(b.r, b.c - 1).skip);
+            self.read(|c| c.skip[skip_ctx].slot()) == 1
+        };
+        if !pre_skip {
+            self.intra_segment_id(b)?;
+        }
         self.read_cdef(b);
         self.read_delta_qindex(b);
+        self.read_delta_lf(b);
         self.read_deltas = false;
 
         let above = if b.avail_u {
@@ -628,7 +671,14 @@ impl<'f, 'd> TileDecoder<'f, 'd> {
         b.angle_y = self.read_angle_delta(b.size, b.y_mode);
         if b.has_chroma {
             let y = usize::from(b.y_mode);
-            let cfl_allowed = (4 * w4(b.size)).max(4 * h4(b.size)) <= 32;
+            // The `uv_mode` CDF selection (§8.3.2): a lossless block allows CfL exactly when its
+            // chroma residual is 4×4, any other block when neither side exceeds 32.
+            let cfl_allowed = if b.lossless {
+                plane_residual_size(4 * w4(b.size), 4 * h4(b.size), 1, self.subsampling())
+                    == Some((4, 4))
+            } else {
+                (4 * w4(b.size)).max(4 * h4(b.size)) <= 32
+            };
             b.uv_mode = if cfl_allowed {
                 self.read(|c| c.uv_mode_cfl_allowed[y].slot())
             } else {
@@ -647,41 +697,15 @@ impl<'f, 'd> TileDecoder<'f, 'd> {
             self.palette_mode_info(b);
         }
         self.filter_intra_mode_info(b);
-    }
-
-    /// `read_cdef` (§5.11.56), for 64×64 superblocks: the first non-skip block reads the
-    /// superblock's `cdef_idx`.
-    fn read_cdef(&mut self, b: &Block) {
-        if b.skip || self.cdef_read {
-            return;
-        }
-        if let Some(bits) = self.f.cdef_bits {
-            let sb = self.f.superblock(b.r, b.c);
-            self.f.cdef_idx[sb] = self.literal(bits) as u8;
-            self.cdef_read = true;
-        }
-    }
-
-    /// `read_delta_qindex` (§5.11.12).
-    fn read_delta_qindex(&mut self, b: &Block) {
-        if (b.size == BLOCK_64X64 && b.skip) || !self.read_deltas {
-            return;
-        }
-        let mut abs = self.read(|c| c.delta_q.slot());
-        if abs == DELTA_Q_SMALL {
-            let rem_bits = self.literal(3) + 1;
-            abs = self.literal(rem_bits) as usize + (1 << rem_bits) + 1;
-        }
-        if abs != 0 {
-            let negative = self.literal(1) == 1;
-            let reduced = if negative { -(abs as i32) } else { abs as i32 };
-            self.current_qindex =
-                (self.current_qindex + (reduced << self.f.delta_q_res)).clamp(1, 255);
-        }
+        Ok(())
     }
 
     /// `read_block_tx_size` / `read_tx_size` (§5.11.15/16) for an intra block.
     fn read_tx_size(&mut self, b: &mut Block) {
+        if b.lossless {
+            b.tx_size = TxSize::Tx4x4;
+            return;
+        }
         let max_rect = max_tx_size(b.size);
         b.tx_size = max_rect;
         if b.size > BLOCK_4X4 && self.f.tx_mode_select {
@@ -740,7 +764,9 @@ impl<'f, 'd> TileDecoder<'f, 'd> {
             for chunk_x in 0..width_chunks {
                 for plane in 0..if b.has_chroma { 3 } else { 1 } {
                     let (sx, sy) = self.sub(plane);
-                    let tx = if plane == 0 {
+                    let tx = if plane == 0 || b.lossless {
+                        // `Lossless ? TX_4X4 : get_tx_size(plane, TxSize)`: a lossless block's
+                        // luma `TxSize` is already `TX_4X4` (`read_tx_size`).
                         b.tx_size
                     } else {
                         let (rw, rh) =
@@ -790,8 +816,8 @@ impl<'f, 'd> TileDecoder<'f, 'd> {
         let (sx, sy) = self.sub(plane);
         let row = (start_y << sy) >> 2;
         let col = (start_x << sx) >> 2;
-        let sb_row = (row & (SB_MI - 1)) as isize;
-        let sb_col = (col & (SB_MI - 1)) as isize;
+        let sb_row = (row & (self.f.sb_mi - 1)) as isize;
+        let sb_col = (col & (self.f.sb_mi - 1)) as isize;
         let step_x = tx.width() >> 2;
         let step_y = tx.height() >> 2;
         let max_x = (self.f.mi_cols * 4) >> sx;
@@ -879,8 +905,10 @@ impl<'f, 'd> TileDecoder<'f, 'd> {
         }
         if !b.skip {
             let (eob, quant, tx_type) = self.coeffs(b, plane, (start_x, start_y), tx)?;
-            if eob > 0 {
-                self.reconstruct(plane, (start_x, start_y), tx, tx_type, &quant);
+            // An all-zero block would add a zero residual; `!=` rather than `>` leaves no
+            // equivalent `>=` mutant behind.
+            if eob != 0 {
+                self.reconstruct(b, plane, (start_x, start_y), (tx, tx_type), &quant);
             }
         }
         let lf_stride = stride >> 2;
@@ -947,48 +975,6 @@ impl<'f, 'd> TileDecoder<'f, 'd> {
             false
         };
         above || left
-    }
-
-    /// The reconstruct process (§7.12.3): dequantize, inverse-transform and add.
-    fn reconstruct(
-        &mut self,
-        plane: usize,
-        (x, y): (usize, usize),
-        tx: TxSize,
-        tx_type: TxType,
-        quant: &[i32],
-    ) {
-        let bd = self.f.bit_depth;
-        let qindex = if self.f.delta_q_present {
-            self.current_qindex
-        } else {
-            self.f.base_q_idx
-        };
-        let [dc_delta, ac_delta] = self.f.delta_q[plane];
-        let dc = dc_q(bd, qindex + dc_delta);
-        let ac = ac_q(bd, qindex + ac_delta);
-        let (w, h) = (tx.width(), tx.height());
-        let (tw, th) = (w.min(32), h.min(32));
-        let denom = tx.dq_denom();
-        let mut coeffs = vec![0i32; w * h];
-        for i in 0..th {
-            for j in 0..tw {
-                let q = if i == 0 && j == 0 { dc } else { ac };
-                coeffs[i * w + j] = dequant(quant[i * tw + j], q, denom, bd);
-            }
-        }
-        let residual = inverse_transform_2d(&coeffs, tx, tx_type, bd);
-        let stride = self.f.strides[plane];
-        let max = (1i32 << bd) - 1;
-        for i in 0..h {
-            let yy = if tx_type.flip_ud() { h - 1 - i } else { i };
-            for j in 0..w {
-                let xx = if tx_type.flip_lr() { w - 1 - j } else { j };
-                let at = (y + yy) * stride + x + xx;
-                let v = i32::from(self.f.planes[plane][at]) + residual[i * w + j];
-                self.f.planes[plane][at] = v.clamp(0, max) as u16;
-            }
-        }
     }
 }
 

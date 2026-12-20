@@ -135,6 +135,8 @@ pub struct CdfContext {
     pub partition_w32: [Cdf<10>; 4],
     /// `TilePartitionW64Cdf`.
     pub partition_w64: [Cdf<10>; 4],
+    /// `TilePartitionW128Cdf` — 8 partition types at `bsl == 5`, which only the decoder reads.
+    pub partition_w128: [Cdf<8>; 4],
     /// `TileSkipCdf`.
     pub skip: [Cdf<2>; 3],
     /// `TileUseWienerCdf`.
@@ -145,6 +147,9 @@ pub struct CdfContext {
     pub delta_q: Cdf<4>,
     /// `TileDeltaLFCdf` — same defaults as `delta_q`, but a distinct context that adapts apart.
     pub delta_lf: Cdf<4>,
+    /// `TileDeltaLFMultiCdf[FRAME_LF_COUNT]`, one per loop-filter level under `delta_lf_multi`,
+    /// each starting from `Default_Delta_Lf_Cdf` and adapting apart.
+    pub delta_lf_multi: [Cdf<4>; 4],
     /// `TileIntraFrameYModeCdf`, indexed by the above/left mode contexts.
     pub intra_frame_y_mode: [[Cdf<13>; 5]; 5],
     /// `TileAngleDeltaCdf`, indexed by `YMode - V_PRED`.
@@ -267,11 +272,13 @@ impl CdfContext {
             partition_w16: rows(&PARTITION_W16),
             partition_w32: rows(&PARTITION_W32),
             partition_w64: rows(&PARTITION_W64),
+            partition_w128: rows(&PARTITION_W128),
             skip: rows(&SKIP),
             restore_wiener: Cdf::new(RESTORE_WIENER),
             segment_id: rows(&SEGMENT_ID),
             delta_q: Cdf::new(DELTA_Q),
             delta_lf: Cdf::new(DELTA_LF),
+            delta_lf_multi: [Cdf::new(DELTA_LF); 4],
             intra_frame_y_mode: rows2(&INTRA_FRAME_Y_MODE),
             angle_delta: rows(&ANGLE_DELTA),
             uv_mode_cfl_allowed: rows(&UV_MODE_CFL_ALLOWED),
@@ -368,7 +375,8 @@ impl CdfContext {
             1 => self.partition_w8[ctx].slot(),
             2 => self.partition_w16[ctx].slot(),
             3 => self.partition_w32[ctx].slot(),
-            _ => self.partition_w64[ctx].slot(),
+            4 => self.partition_w64[ctx].slot(),
+            _ => self.partition_w128[ctx].slot(),
         }
     }
 
@@ -378,7 +386,8 @@ impl CdfContext {
         match bsl {
             2 => self.partition_w16[ctx].probs(),
             3 => self.partition_w32[ctx].probs(),
-            _ => self.partition_w64[ctx].probs(),
+            4 => self.partition_w64[ctx].probs(),
+            _ => self.partition_w128[ctx].probs(),
         }
     }
 
@@ -493,7 +502,8 @@ mod tests {
             assert_eq!(probs_of(c.partition(2, ctx)), PARTITION_W16[ctx]);
             assert_eq!(probs_of(c.partition(3, ctx)), PARTITION_W32[ctx]);
             assert_eq!(probs_of(c.partition(4, ctx)), PARTITION_W64[ctx]);
-            for bsl in 2..=4 {
+            assert_eq!(probs_of(c.partition(5, ctx)), PARTITION_W128[ctx]);
+            for bsl in 2..=5 {
                 assert_eq!(
                     probs_of(c.partition(bsl, ctx)),
                     c.partition_probs(bsl, ctx),

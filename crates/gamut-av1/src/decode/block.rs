@@ -11,8 +11,10 @@ use crate::transform::TxSize;
 pub(super) const BLOCK_4X4: usize = 0;
 /// `BLOCK_8X8`.
 pub(super) const BLOCK_8X8: usize = 3;
-/// `BLOCK_64X64`, the superblock size this decoder implements.
+/// `BLOCK_64X64`, the smaller superblock size.
 pub(super) const BLOCK_64X64: usize = 12;
+/// `BLOCK_128X128`, the superblock size under `use_128x128_superblock`.
+pub(super) const BLOCK_128X128: usize = 15;
 
 /// `Num_4x4_Blocks_Wide[BLOCK_SIZES]`.
 const NUM_4X4_WIDE: [usize; 22] = [
