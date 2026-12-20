@@ -47,8 +47,11 @@ a typed `ImageRef` and returning a typed `ImageBuf`, for RGB and RGBA:
   under `alpha = 0` pixels is preserved or cleaned so it costs fewer bits. The default,
   `Exact::ByMode`, **cleans lossy** encodes (libwebp's default; a port of its
   `WebPCleanupTransparentArea`) and **preserves lossless** ones, so lossless stays bit-exact
-  including the invisible colour; `Exact::Clean` sets it to transparent black in lossless too.
-  Pixels with `alpha > 0` are never touched.
+  including the invisible colour; `Exact::Clean` cleans lossless too, setting every `alpha = 0`
+  pixel to transparent black (`WebPReplaceTransparentPixels`) and then, as libwebp's VP8L predictor
+  does, coding a zero colour residual for it wherever the spatial predictor runs, so it decodes to
+  its prediction's colour — not necessarily black — under `alpha = 0`. Pixels with `alpha > 0` are
+  never touched.
 - **Compression effort** — `WebpEncoder::with_effort(Effort)` is libwebp's `method` dial, `0..=6`,
   defaulting to `4`. It applies to both codestreams and never changes what the format guarantees:
   lossless stays bit-exact at every rung, lossy keeps its quality target. The lossless rungs race

@@ -6,8 +6,9 @@
 //! the libwebp entry points those checks need — decode to YUV/RGBA, lossless and lossy encode
 //! (including the advanced `WebPEncode` path, [`libwebp_encode_lossy_rgba_config`]), the scaled
 //! decode through libwebp's in-decoder rescaler ([`libwebp_decode_rgba_scaled`]), the
-//! RGBA→YUV conversion, the `cwebp -z` lossless preset table ([`libwebp_lossless_preset`]), and
-//! libwebpmux's metadata read/write — behind a safe API.
+//! RGBA→YUV conversion, the `cwebp -z` lossless preset table ([`libwebp_lossless_preset`]), the
+//! VP8L spatial predictor itself ([`libwebp_predictor_residuals`], an internal libwebp entry point),
+//! and libwebpmux's metadata read/write — behind a safe API.
 //!
 //! All `unsafe` FFI is confined to this crate. That is the point of it being a crate: gamut-webp is
 //! `#![forbid(unsafe_code)]`, which also covers its `#[cfg(test)]` modules, so its differential
@@ -240,6 +241,107 @@ pub fn libwebp_cleanup_transparent_area_yuva(
         };
         libwebp_sys::WebPPictureFree(&mut pic);
         out
+    }
+}
+
+/// What libwebp's VP8L spatial predictor (`VP8LResidualImage`) made of an ARGB image: the mode image
+/// it chose and the residual image it coded under it.
+pub struct PredictorResiduals {
+    /// The block-size exponent libwebp settled on (it may coarsen the one asked for when the mode
+    /// image subsamples losslessly, `VP8LOptimizeSampling`).
+    pub bits: u8,
+    /// The mode image, one `0xff00_mm00` pixel per `2^bits` square block (mode `mm` in green).
+    pub modes: Vec<u32>,
+    /// The residual image, `width * height` ARGB pixels in scan order.
+    pub residuals: Vec<u32>,
+}
+
+// libwebp's internal encoder entry points (`src/enc/vp8li_enc.h`, `src/dsp/lossless.h`). They are
+// not public API, but `libwebp-sys2` links the whole static library, so they resolve.
+unsafe extern "C" {
+    fn VP8LEncDspInit();
+    #[allow(clippy::too_many_arguments)]
+    fn VP8LResidualImage(
+        width: c_int,
+        height: c_int,
+        min_bits: c_int,
+        max_bits: c_int,
+        low_effort: c_int,
+        argb: *mut u32,
+        argb_scratch: *mut u32,
+        image: *mut u32,
+        near_lossless_quality: c_int,
+        exact: c_int,
+        used_subtract_green: c_int,
+        pic: *const libwebp_sys::WebPPicture,
+        percent_range: c_int,
+        percent: *mut c_int,
+        best_bits: *mut c_int,
+    ) -> c_int;
+}
+
+/// Runs libwebp's VP8L spatial predictor on `argb` (`width * height` pixels, scan order) at block
+/// size exponent `bits` (`2..=9`) with its full mode search (not `low_effort`), no near-lossless,
+/// and the given `exact` — the predictor the lossless encoder runs, with `exact = 0` zeroing the
+/// colour residual of every `alpha = 0` pixel. Panics (these are tests) on a bad buffer size, a
+/// `bits` out of range, or a libwebp failure.
+#[must_use]
+pub fn libwebp_predictor_residuals(
+    argb: &[u32],
+    width: u32,
+    height: u32,
+    bits: u8,
+    exact: bool,
+) -> PredictorResiduals {
+    let (w, h) = (width as usize, height as usize);
+    assert_eq!(argb.len(), w * h, "argb is not width*height pixels");
+    assert!((2..=9).contains(&bits), "bits outside 2..=9");
+    let tiles = |side: usize| side.div_ceil(1 << bits);
+    let mut residuals = argb.to_vec();
+    // Two scanlines with one extra pixel each plus a scanline of bytes, as libwebp's
+    // `AllocateTransformBuffer` sizes it; one more word of slack for the byte row's rounding.
+    let mut scratch = vec![0u32; 2 * (w + 1) + w.div_ceil(4) + 1];
+    let mut modes = vec![0u32; tiles(w) * tiles(h)];
+    let (mut percent, mut best_bits): (c_int, c_int) = (0, 0);
+    // SAFETY: `VP8LEncDspInit` fills libwebp's function tables once (it is guarded internally).
+    // `residuals` holds `width * height` pixels (asserted), `scratch` is at least the size libwebp's
+    // own encoder allocates for this call, and `modes` holds one entry per block at `bits`, the
+    // finest sampling libwebp can return. `pic` is an initialised picture with no progress hook,
+    // read only for progress reporting; `percent` and `best_bits` are live locals.
+    let ok = unsafe {
+        let mut pic: libwebp_sys::WebPPicture = std::mem::zeroed();
+        assert!(
+            libwebp_sys::WebPPictureInit(&mut pic) != 0,
+            "WebPPictureInit failed"
+        );
+        VP8LEncDspInit();
+        VP8LResidualImage(
+            width as c_int,
+            height as c_int,
+            c_int::from(bits),
+            c_int::from(bits),
+            0,
+            residuals.as_mut_ptr(),
+            scratch.as_mut_ptr(),
+            modes.as_mut_ptr(),
+            100,
+            c_int::from(exact),
+            0,
+            &pic,
+            0,
+            &mut percent,
+            &mut best_bits,
+        )
+    };
+    assert!(ok != 0, "VP8LResidualImage failed");
+    let best_bits = u8::try_from(best_bits).expect("libwebp returned a block size exponent");
+    // A coarsened sampling fills only the front of the buffer.
+    let best_tiles = |side: usize| side.div_ceil(1 << best_bits);
+    modes.truncate(best_tiles(w) * best_tiles(h));
+    PredictorResiduals {
+        bits: best_bits,
+        modes,
+        residuals,
     }
 }
 
