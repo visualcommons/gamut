@@ -24,6 +24,7 @@ mod block;
 mod builder;
 mod encode;
 mod entropy;
+mod jpegli;
 #[cfg(test)]
 mod tests;
 
@@ -214,6 +215,8 @@ pub struct JpegEncoder {
     standard_tables: bool,
     /// The input's transfer function, for a distance ([`Self::with_input_transfer`]).
     input_transfer: TransferCharacteristics,
+    /// jpegli's adaptive quantization for a distance ([`Self::with_adaptive_quantization`]).
+    adaptive_quantization: bool,
     subsampling: ChromaSubsampling,
     restart_interval: u16,
     density_unit: DensityUnit,
@@ -239,6 +242,7 @@ impl fmt::Debug for JpegEncoder {
             .field("distance", &self.distance)
             .field("standard_tables", &self.standard_tables)
             .field("input_transfer", &self.input_transfer)
+            .field("adaptive_quantization", &self.adaptive_quantization)
             .field("subsampling", &self.subsampling)
             .field("restart_interval", &self.restart_interval)
             .field("density_unit", &self.density_unit)

@@ -12,7 +12,10 @@
 
 use gamut_color::TransferCharacteristics;
 
+pub(crate) use self::zero_bias::{ZeroBias, quant_vals_to_distance};
 use super::{CHROMINANCE, LUMINANCE};
+
+mod zero_bias;
 
 /// `kGlobalScaleXYB`: the XYB tables' global multiplier (jpegli's literal `1.43951668f`).
 #[expect(
