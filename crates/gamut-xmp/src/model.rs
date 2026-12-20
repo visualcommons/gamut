@@ -22,6 +22,9 @@
 //! and serializes such a graph as-is — well-formed XML of exactly what the graph says — without
 //! validating or silently repairing it.
 
+use std::collections::HashMap;
+use std::collections::hash_map::Entry;
+
 use crate::namespace::XML_NAMESPACE;
 
 /// A parsed XMP packet's metadata: a set of top-level properties.
@@ -278,6 +281,71 @@ impl XmpMeta {
         }
     }
 
+    /// Merges many properties at once: exactly [`set`](Self::set) called on each in iteration order,
+    /// in time linear in the graph plus the batch.
+    ///
+    /// A property whose namespace URI and local name match a top-level property already in the
+    /// graph — present before the call, or merged earlier in this same call — replaces the
+    /// **first** such property in its place; any other is appended. A graph that already holds two
+    /// properties with one name (built through the public fields) therefore keeps the second
+    /// untouched, as `set` would.
+    ///
+    /// Where a loop of `set` calls scans the graph once per property (`n²/2` comparisons for `n`
+    /// properties: 40 000 took 2.5 s, #1278), this indexes the graph's names once per call and
+    /// then costs one hash lookup per merged property. The index is dropped when the call returns,
+    /// so batch properties into one call rather than calling it per property.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use gamut_xmp::{WellKnownNs, XmpMeta, XmpProperty, XmpValue};
+    ///
+    /// let dc = WellKnownNs::DublinCore.uri();
+    /// let mut meta = XmpMeta::new();
+    /// meta.set_text(dc, "format", "image/png");
+    /// meta.merge([
+    ///     XmpProperty::new(dc, "source", XmpValue::Simple("scan".into())),
+    ///     XmpProperty::new(dc, "format", XmpValue::Simple("image/jpeg".into())),
+    /// ]);
+    /// assert_eq!(meta.get_text(dc, "format"), Some("image/jpeg"));
+    /// assert_eq!(meta.properties[1].name, "source");
+    /// ```
+    pub fn merge(&mut self, properties: impl IntoIterator<Item = XmpProperty>) {
+        self.merge_probing(properties, &mut || {});
+    }
+
+    /// [`merge`](Self::merge), calling `probe` once per index operation — each name of the graph
+    /// indexed, and each merged property looked up — so a test can count them. The count covers
+    /// those index operations only, not any other work the loop might do.
+    fn merge_probing(
+        &mut self,
+        properties: impl IntoIterator<Item = XmpProperty>,
+        probe: &mut impl FnMut(),
+    ) {
+        let mut index: HashMap<(String, String), usize> = HashMap::new();
+        for (at, property) in self.properties.iter().enumerate() {
+            probe();
+            // The first of a repeated name is the one `set` would find.
+            index
+                .entry((property.namespace.clone(), property.name.clone()))
+                .or_insert(at);
+        }
+        for property in properties {
+            probe();
+            match index.entry((property.namespace.clone(), property.name.clone())) {
+                Entry::Occupied(at) => {
+                    if let Some(slot) = self.properties.get_mut(*at.get()) {
+                        *slot = property;
+                    }
+                }
+                Entry::Vacant(at) => {
+                    at.insert(self.properties.len());
+                    self.properties.push(property);
+                }
+            }
+        }
+    }
+
     /// Removes the top-level property with the given namespace URI and local name, returning it
     /// if it was present.
     pub fn remove(&mut self, namespace: &str, name: &str) -> Option<XmpProperty> {
@@ -368,6 +436,73 @@ mod tests {
         // Right namespace, wrong name (and vice versa) → no match.
         assert!(meta.get(DC, "creator").is_none());
         assert!(meta.get(XMP, "title").is_none());
+    }
+
+    /// `n` properties with distinct names, numbered from `from`, valued `value`.
+    fn numbered(from: usize, n: usize, value: &str) -> Vec<XmpProperty> {
+        (from..from + n)
+            .map(|i| XmpProperty::new(DC, format!("p{i}"), XmpValue::Simple(value.into())))
+            .collect()
+    }
+
+    /// The index operations [`XmpMeta::merge`] spends merging `batch` into `meta`.
+    fn merge_operations(meta: &mut XmpMeta, batch: Vec<XmpProperty>) -> usize {
+        let mut operations = 0;
+        meta.merge_probing(batch, &mut || operations += 1);
+        operations
+    }
+
+    #[test]
+    fn merge_index_operations_are_linear() {
+        // E names indexed plus n lookups, so doubling both doubles the count. This counts only the
+        // index inserts and lookups `merge_probing` probes; it cannot see any other scan.
+        for (existing, n) in [(1_000, 2_000), (2_000, 4_000)] {
+            let mut meta = XmpMeta {
+                properties: numbered(0, existing, "old"),
+            };
+            let operations = merge_operations(&mut meta, numbered(existing, n, "new"));
+            assert_eq!(operations, existing + n);
+            assert_eq!(meta.properties.len(), existing + n);
+        }
+    }
+
+    /// The graph a loop of [`XmpMeta::set`] leaves, merging `batch` into `meta`.
+    fn set_loop(mut meta: XmpMeta, batch: &[XmpProperty]) -> XmpMeta {
+        for property in batch {
+            meta.set(property.clone());
+        }
+        meta
+    }
+
+    #[test]
+    fn merge_leaves_the_graph_a_set_loop_leaves() {
+        let text = |ns: &str, name: &str, value: &str| {
+            XmpProperty::new(ns, name, XmpValue::Simple(value.into()))
+        };
+        // A name already repeated in the graph (only its first is replaced), a name present under
+        // another namespace (not a match), repeats within the batch (the last wins, in the first's
+        // place), and new names (appended in batch order).
+        let before = XmpMeta {
+            properties: vec![
+                text(DC, "title", "old-1"),
+                text(XMP, "title", "other-ns"),
+                text(DC, "title", "old-2"),
+                text(DC, "format", "image/png"),
+            ],
+        };
+        let batch = vec![
+            text(DC, "source", "a"),
+            text(DC, "title", "new-1"),
+            text(DC, "source", "b"),
+            text(DC, "title", "new-2"),
+            text(XMP, "rating", "5"),
+        ];
+        for start in [before, XmpMeta::new()] {
+            let want = set_loop(start.clone(), &batch);
+            let mut got = start;
+            got.merge(batch.clone());
+            assert_eq!(got, want);
+        }
     }
 
     #[test]
