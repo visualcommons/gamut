@@ -3116,6 +3116,7 @@ pub static INTRA_TX_TYPE_SET2_16X16: [[u16; 5]; 13] = [
 /// transform-type CDF under `TX_SET_INTRA_1` (`reduced_tx_set = 0`, shorter side under 16, so
 /// `Tx_Size_Sqr` is `TX_4X4` or `TX_8X8`). Symbol values index
 /// `Tx_Type_Intra_Inv_Set1 = {IDTX, DCT_DCT, V_DCT, H_DCT, ADST_ADST, ADST_DCT, DCT_ADST}`.
+#[cfg(feature = "decode")]
 pub static INTRA_TX_TYPE_SET1: [[[u16; 7]; 13]; 2] = [
     [
         [1535, 8035, 9461, 12751, 23467, 27825, 32768],
@@ -4048,6 +4049,7 @@ pub static PALETTE_SIZE_8_Y_COLOR: [[u16; 8]; 5] = [
 
 /// `Default_Palette_Uv_Size_Cdf[PALETTE_BLOCK_SIZE_CONTEXTS]` (§9.4): the 7-symbol
 /// `palette_size_uv_minus_2` CDF, indexed by the block-size context.
+#[cfg(feature = "decode")]
 pub static PALETTE_UV_SIZE: [[u16; 7]; 7] = [
     [8713, 19979, 27128, 29609, 31331, 32272, 32768],
     [5839, 15573, 23581, 26947, 29848, 31700, 32768],
@@ -4060,6 +4062,7 @@ pub static PALETTE_UV_SIZE: [[u16; 7]; 7] = [
 
 /// `Default_Palette_Size_N_Uv_Color_Cdf[PALETTE_COLOR_CONTEXTS]` (§9.4): the `palette_color_idx_uv`
 /// CDF for a chroma palette of `N` colours (here `N = 2`), indexed by the colour context.
+#[cfg(feature = "decode")]
 pub static PALETTE_SIZE_2_UV_COLOR: [[u16; 2]; 5] = [
     [29089, 32768],
     [16384, 32768],
@@ -4068,6 +4071,7 @@ pub static PALETTE_SIZE_2_UV_COLOR: [[u16; 2]; 5] = [
     [31610, 32768],
 ];
 /// [`PALETTE_SIZE_2_UV_COLOR`] for a 3-colour chroma palette.
+#[cfg(feature = "decode")]
 pub static PALETTE_SIZE_3_UV_COLOR: [[u16; 3]; 5] = [
     [25257, 29145, 32768],
     [12287, 27293, 32768],
@@ -4076,6 +4080,7 @@ pub static PALETTE_SIZE_3_UV_COLOR: [[u16; 3]; 5] = [
     [30608, 31639, 32768],
 ];
 /// [`PALETTE_SIZE_2_UV_COLOR`] for a 4-colour chroma palette.
+#[cfg(feature = "decode")]
 pub static PALETTE_SIZE_4_UV_COLOR: [[u16; 4]; 5] = [
     [24210, 27175, 29903, 32768],
     [9888, 22386, 27214, 32768],
@@ -4084,6 +4089,7 @@ pub static PALETTE_SIZE_4_UV_COLOR: [[u16; 4]; 5] = [
     [30459, 31136, 31926, 32768],
 ];
 /// [`PALETTE_SIZE_2_UV_COLOR`] for a 5-colour chroma palette.
+#[cfg(feature = "decode")]
 pub static PALETTE_SIZE_5_UV_COLOR: [[u16; 5]; 5] = [
     [22980, 25479, 27781, 29986, 32768],
     [8413, 21408, 24859, 28874, 32768],
@@ -4092,6 +4098,7 @@ pub static PALETTE_SIZE_5_UV_COLOR: [[u16; 5]; 5] = [
     [31844, 32044, 32281, 32518, 32768],
 ];
 /// [`PALETTE_SIZE_2_UV_COLOR`] for a 6-colour chroma palette.
+#[cfg(feature = "decode")]
 pub static PALETTE_SIZE_6_UV_COLOR: [[u16; 6]; 5] = [
     [22217, 24567, 26637, 28683, 30548, 32768],
     [7307, 16406, 19636, 24632, 28424, 32768],
@@ -4100,6 +4107,7 @@ pub static PALETTE_SIZE_6_UV_COLOR: [[u16; 6]; 5] = [
     [30674, 30953, 31396, 31735, 32207, 32768],
 ];
 /// [`PALETTE_SIZE_2_UV_COLOR`] for a 7-colour chroma palette.
+#[cfg(feature = "decode")]
 pub static PALETTE_SIZE_7_UV_COLOR: [[u16; 7]; 5] = [
     [21239, 23168, 25044, 26962, 28705, 30506, 32768],
     [6545, 15012, 18004, 21817, 25503, 28701, 32768],
@@ -4108,6 +4116,7 @@ pub static PALETTE_SIZE_7_UV_COLOR: [[u16; 7]; 5] = [
     [30988, 31204, 31479, 31734, 31983, 32325, 32768],
 ];
 /// [`PALETTE_SIZE_2_UV_COLOR`] for an 8-colour chroma palette.
+#[cfg(feature = "decode")]
 pub static PALETTE_SIZE_8_UV_COLOR: [[u16; 8]; 5] = [
     [21442, 23288, 24758, 26246, 27649, 28980, 30563, 32768],
     [5863, 14933, 17552, 20668, 23683, 26411, 29273, 32768],

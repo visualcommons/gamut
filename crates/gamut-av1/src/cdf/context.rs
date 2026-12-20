@@ -177,21 +177,30 @@ pub struct CdfContext {
     pub palette_size_7_y_color: [Cdf<7>; 5],
     /// `TilePaletteSize8YColorCdf`.
     pub palette_size_8_y_color: [Cdf<8>; 5],
-    /// `TilePaletteUVSizeCdf`, indexed by the block-size context.
+    /// `TilePaletteUVSizeCdf`, indexed by the block-size context. Decode-only, like the chroma
+    /// colour CDFs below: the encoder codes no chroma palette.
+    #[cfg(feature = "decode")]
     pub palette_uv_size: [Cdf<7>; 7],
     /// `TilePaletteSize2UVColorCdf`.
+    #[cfg(feature = "decode")]
     pub palette_size_2_uv_color: [Cdf<2>; 5],
     /// `TilePaletteSize3UVColorCdf`.
+    #[cfg(feature = "decode")]
     pub palette_size_3_uv_color: [Cdf<3>; 5],
     /// `TilePaletteSize4UVColorCdf`.
+    #[cfg(feature = "decode")]
     pub palette_size_4_uv_color: [Cdf<4>; 5],
     /// `TilePaletteSize5UVColorCdf`.
+    #[cfg(feature = "decode")]
     pub palette_size_5_uv_color: [Cdf<5>; 5],
     /// `TilePaletteSize6UVColorCdf`.
+    #[cfg(feature = "decode")]
     pub palette_size_6_uv_color: [Cdf<6>; 5],
     /// `TilePaletteSize7UVColorCdf`.
+    #[cfg(feature = "decode")]
     pub palette_size_7_uv_color: [Cdf<7>; 5],
     /// `TilePaletteSize8UVColorCdf`.
+    #[cfg(feature = "decode")]
     pub palette_size_8_uv_color: [Cdf<8>; 5],
     /// `TileFilterIntraCdf[MiSize]`, indexed by the `BLOCK_*` size (a square's is
     /// [`square_block_size`]).
@@ -214,6 +223,8 @@ pub struct CdfContext {
     pub intra_tx_type_set2: [[Cdf<5>; 13]; 3],
     /// `TileIntraTxTypeSet1Cdf[Tx_Size_Sqr[txSz]][intraDir]`: `TX_SET_INTRA_1` is reached only by
     /// transforms whose shorter side is 4 or 8, so the first index is `TX_4X4` or `TX_8X8`.
+    /// Decode-only: the encoder never selects that set.
+    #[cfg(feature = "decode")]
     pub intra_tx_type_set1: [[Cdf<7>; 13]; 2],
     /// `TileTxbSkipCdf`, indexed by `[txSzCtx][ctx]`.
     pub txb_skip: [[Cdf<2>; 13]; TX_SZ_CTX],
@@ -277,13 +288,21 @@ impl CdfContext {
             palette_size_6_y_color: rows(&PALETTE_SIZE_6_Y_COLOR),
             palette_size_7_y_color: rows(&PALETTE_SIZE_7_Y_COLOR),
             palette_size_8_y_color: rows(&PALETTE_SIZE_8_Y_COLOR),
+            #[cfg(feature = "decode")]
             palette_uv_size: rows(&PALETTE_UV_SIZE),
+            #[cfg(feature = "decode")]
             palette_size_2_uv_color: rows(&PALETTE_SIZE_2_UV_COLOR),
+            #[cfg(feature = "decode")]
             palette_size_3_uv_color: rows(&PALETTE_SIZE_3_UV_COLOR),
+            #[cfg(feature = "decode")]
             palette_size_4_uv_color: rows(&PALETTE_SIZE_4_UV_COLOR),
+            #[cfg(feature = "decode")]
             palette_size_5_uv_color: rows(&PALETTE_SIZE_5_UV_COLOR),
+            #[cfg(feature = "decode")]
             palette_size_6_uv_color: rows(&PALETTE_SIZE_6_UV_COLOR),
+            #[cfg(feature = "decode")]
             palette_size_7_uv_color: rows(&PALETTE_SIZE_7_UV_COLOR),
+            #[cfg(feature = "decode")]
             palette_size_8_uv_color: rows(&PALETTE_SIZE_8_UV_COLOR),
             filter_intra: rows(&FILTER_INTRA),
             filter_intra_mode: Cdf::new(FILTER_INTRA_MODE),
@@ -296,6 +315,7 @@ impl CdfContext {
                 std::array::from_fn(|_| Cdf::new(INTRA_TX_TYPE_SET2)),
                 rows(&INTRA_TX_TYPE_SET2_16X16),
             ],
+            #[cfg(feature = "decode")]
             intra_tx_type_set1: rows2(&INTRA_TX_TYPE_SET1),
             txb_skip: [
                 rows(&TXB_SKIP[qctx]),
