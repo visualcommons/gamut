@@ -89,8 +89,22 @@ mod tests {
     fn a_block_is_skipped_only_when_all_four_cells_skip() {
         let before = noisy();
         let mut f = noisy();
-        // Block (0, 0): all four cells skip. Block (0, 2): three of four do.
-        for (r, c) in [(0, 0), (0, 1), (1, 0), (1, 1), (0, 2), (0, 3), (1, 2)] {
+        // Block (0, 0): all four cells skip. Blocks (0, 2), (2, 0) and (2, 2): three of four do,
+        // each missing a different one of the cells below, right and below-right of the first.
+        for (r, c) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
+            f.set_skip(r, c);
+        }
+        for (r, c) in [
+            (0, 2),
+            (0, 3),
+            (1, 2),
+            (2, 0),
+            (2, 1),
+            (3, 1),
+            (2, 2),
+            (3, 2),
+            (3, 3),
+        ] {
             f.set_skip(r, c);
         }
         let params = CdefParams {
@@ -105,5 +119,7 @@ mod tests {
         assert!(!block_differs(&f, &before, 0, 0));
         assert!(block_differs(&f, &before, 0, 2));
         assert!(block_differs(&f, &before, 2, 0));
+        assert!(block_differs(&f, &before, 2, 2));
+        assert!(block_differs(&f, &before, 4, 4));
     }
 }
