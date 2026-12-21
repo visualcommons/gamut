@@ -253,11 +253,10 @@ fn typed(view: &PentaxMakerNote) -> [(&'static str, Option<String>); 29] {
     ]
 }
 
-/// The typed accessors that read `None` on the K-50's note where exiv2 reads a value, because the
-/// body stores the tag in a shape the staked accessor does not take (`references/exif/pentax/
-/// README.md`, "Types"): `AFPoint` as `SHORT[2]`, `ExposureCompensation` as `SSHORT`. Filed as
-/// issue #1333; the raw entries are still held to exiv2 below.
-const NARROWER_THAN_THE_BODY: [&str; 2] = ["AFPoint", "ExposureCompensation"];
+/// The typed accessors that return the first of the entry's values, the one exiv2 prints, where
+/// its `exif_get` reports them all (`references/exif/pentax/README.md`, "Types"; issue #1333): the
+/// K-50 stores `AFPoint` as `SHORT[2]`.
+const FIRST_VALUE: [&str; 2] = ["AFPoint", "ExposureCompensation"];
 
 /// An entry's value as exiv2's `exif_get` writes it: space-separated decimals, or the text before
 /// the first NUL.
@@ -275,9 +274,9 @@ fn as_exiv2(value: &Value) -> String {
 }
 
 /// Every typed accessor of the `PENTAX \0` note agrees with exiv2's `Exif.PentaxDng.*` key of the
-/// staked name on the same file — present or absent alike — except the two pinned above; every
-/// entry of the note agrees with exiv2's key of its number; and exiv2 names the body the DNG's
-/// `Model` names.
+/// staked name on the same file — present or absent alike, the two above by their first value;
+/// every entry of the note agrees with exiv2's key of its number; and exiv2 names the body the
+/// DNG's `Model` names.
 #[test]
 fn the_pentax_note_agrees_with_exiv2() {
     let mut checked = 0usize;
@@ -289,14 +288,11 @@ fn the_pentax_note_agrees_with_exiv2() {
         let view = view(&file);
         for (tag, ours) in typed(&view) {
             let key = format!("Exif.PentaxDng.{tag}");
-            let theirs = exiv2(&file.data, &key);
-            if NARROWER_THAN_THE_BODY.contains(&tag) {
-                // Pinned so the fix of issue #1333 fails here and updates this list.
-                assert_eq!(ours, None, "{name}: {key} now reads; drop it from the list");
-                assert!(theirs.is_some(), "{name}: exiv2 has no {key}");
-            } else {
-                assert_eq!(theirs, ours, "{name}: {key}");
+            let mut theirs = exiv2(&file.data, &key);
+            if FIRST_VALUE.contains(&tag) {
+                theirs = theirs.map(|all| all.split(' ').next().unwrap_or_default().to_owned());
             }
+            assert_eq!(theirs, ours, "{name}: {key}");
         }
         assert!(!view.ifd().fields().is_empty(), "{name}: an empty note");
         for field in view.ifd().fields() {
