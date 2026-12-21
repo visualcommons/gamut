@@ -5,7 +5,10 @@
 //! elements per entry (walked with [`crate::mluc::mluc_len`]), while `psid` and `rcs2` index their
 //! variable-length sub-structures through explicit offset tables relative to the element start.
 
-use crate::budget::{Allowance, DecodeBudget};
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use crate::budget::{Allowance, DecodeBudget, Shared};
 use crate::bytes::{ByteReader, pad_to_4, push_s15fixed16, push_xyz_number};
 use crate::error::{IccError, Result};
 use crate::header::ProfileId;
@@ -175,12 +178,33 @@ fn encode_description(desc: &EmbeddedDescription, out: &mut Vec<u8>) -> Result<(
 /// One entry of a [`ProfileSequenceIdentifier`] (§10.20 Table 72): a component profile's ID and its
 /// description. §10.20.3 specifies a `multiLocalizedUnicodeType`, but v2-era writers embed a
 /// `textDescriptionType`, so both forms are accepted (as in `pseq`).
+///
+/// Positions naming one structure (§10.20.1: "It is permitted for profile identifier structures to
+/// be shared") share its decoded description rather than holding a copy each, and are written
+/// sharing the structure again; a cloned identifier shares its description too.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProfileIdentifier {
     /// The component profile's ID (its header profile ID, or a computed/zero ID).
     pub profile_id: ProfileId,
+    /// The component profile's description, shared with every position naming the same structure.
+    description: Arc<EmbeddedDescription>,
+}
+
+impl ProfileIdentifier {
+    /// An identifier of the profile with ID `profile_id` and the given description.
+    #[must_use]
+    pub fn new(profile_id: ProfileId, description: EmbeddedDescription) -> Self {
+        Self {
+            profile_id,
+            description: Arc::new(description),
+        }
+    }
+
     /// The component profile's description.
-    pub description: EmbeddedDescription,
+    #[must_use]
+    pub fn description(&self) -> &EmbeddedDescription {
+        &self.description
+    }
 }
 
 /// A `profileSequenceIdentifierType` element (§10.20): identifiers for the profiles used in a
@@ -194,9 +218,9 @@ pub struct ProfileSequenceIdentifier {
 /// The 16-byte profile-ID prefix of each profile-identifier structure.
 const PROFILE_ID_LEN: usize = 16;
 
-/// Decodes a `profileSequenceIdentifierType` element. Positions naming more structure bytes than
-/// the element holds — one structure named by many positions (§10.20.1) — charge the excess to
-/// `budget`.
+/// Decodes a `profileSequenceIdentifierType` element. Positions naming one structure (§10.20.1)
+/// share its one decode; distinct structures naming more bytes than the element holds — they
+/// overlap — charge the excess to `budget`.
 pub(crate) fn decode_profile_sequence_identifier(
     element: &[u8],
     budget: &mut DecodeBudget,
@@ -220,6 +244,7 @@ pub(crate) fn decode_profile_sequence_identifier(
         positions.push((offset, size));
     }
     let mut entries = Vec::with_capacity(count);
+    let mut structures = Shared::new();
     let mut allowance = Allowance::of(element);
     for (offset, size) in positions {
         if size < PROFILE_ID_LEN {
@@ -233,20 +258,24 @@ pub(crate) fn decode_profile_sequence_identifier(
         let structure = element
             .get(offset..end)
             .ok_or(IccError::Malformed("icc: psid structure out of bounds"))?;
-        allowance.take(size, budget)?;
-        let mut id = [0u8; PROFILE_ID_LEN];
-        id.copy_from_slice(&structure[..PROFILE_ID_LEN]);
-        let description = decode_embedded_description(&structure[PROFILE_ID_LEN..], budget)?;
-        entries.push(ProfileIdentifier {
-            profile_id: ProfileId(id),
-            description,
-        });
+        entries.push(structures.get_or_decode((offset, size), || {
+            allowance.take(size, budget)?;
+            let mut id = [0u8; PROFILE_ID_LEN];
+            id.copy_from_slice(&structure[..PROFILE_ID_LEN]);
+            let description = decode_embedded_description(&structure[PROFILE_ID_LEN..], budget)?;
+            Ok(ProfileIdentifier {
+                profile_id: ProfileId(id),
+                description: Arc::new(description),
+            })
+        })?);
     }
     Ok(ProfileSequenceIdentifier { entries })
 }
 
 /// Serializes a `profileSequenceIdentifierType` element (the inverse of
-/// [`decode_profile_sequence_identifier`]). Each structure is laid out on a 4-byte boundary.
+/// [`decode_profile_sequence_identifier`]). Each structure is laid out on a 4-byte boundary, and
+/// identifiers sharing one decoded description and ID share one structure again (§10.20.1), so the
+/// element written is bounded by the model's distinct structures, not by its positions.
 pub(crate) fn encode_profile_sequence_identifier(
     psid: &ProfileSequenceIdentifier,
     out: &mut Vec<u8>,
@@ -259,13 +288,20 @@ pub(crate) fn encode_profile_sequence_identifier(
     let structures_start = 12 + psid.entries.len() * 8;
     let mut structures = Vec::new();
     let mut table = Vec::new();
+    let mut stored: HashMap<(*const EmbeddedDescription, ProfileId), (u32, u32)> = HashMap::new();
     for entry in &psid.entries {
+        let key = (Arc::as_ptr(&entry.description), entry.profile_id);
+        if let Some(&range) = stored.get(&key) {
+            table.push(range);
+            continue;
+        }
         pad_to_4(&mut structures);
         let offset = (structures_start + structures.len()) as u32;
         let start = structures.len();
         structures.extend_from_slice(&entry.profile_id.0);
         encode_description(&entry.description, &mut structures)?;
         let size = (structures.len() - start) as u32;
+        stored.insert(key, (offset, size));
         table.push((offset, size));
     }
     for (offset, size) in table {
@@ -290,14 +326,56 @@ pub struct Response16 {
 
 /// One response curve of a [`ResponseCurveSet16`] (§10.21 Table 74): the reference response of a
 /// device in one measurement unit.
+///
+/// Measurement types whose offsets name one curve structure share its decoded data rather than
+/// holding a copy each, and are written sharing the structure again; a cloned curve shares its
+/// data too.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResponseCurve {
     /// The measurement-unit signature (§10.21 Table 75, e.g. `StaA`, `StaT`, `DN  `).
     pub measurement_unit: Signature,
+    /// The per-channel data, shared with every offset naming the same structure.
+    channels: Arc<CurveChannels>,
+}
+
+/// The per-channel data of a [`ResponseCurve`].
+#[derive(Debug, PartialEq, Eq)]
+struct CurveChannels {
     /// The maximum-colorant PCSXYZ measurement of each channel (one per channel).
-    pub pcs_values: Vec<XyzNumber>,
+    pcs_values: Vec<XyzNumber>,
     /// The response array of each channel, ordered by channel.
-    pub responses: Vec<Vec<Response16>>,
+    responses: Vec<Vec<Response16>>,
+}
+
+impl ResponseCurve {
+    /// A curve in `measurement_unit` of each channel's maximum-colorant PCSXYZ measurement and
+    /// response array, both ordered by channel.
+    #[must_use]
+    pub fn new(
+        measurement_unit: Signature,
+        pcs_values: Vec<XyzNumber>,
+        responses: Vec<Vec<Response16>>,
+    ) -> Self {
+        Self {
+            measurement_unit,
+            channels: Arc::new(CurveChannels {
+                pcs_values,
+                responses,
+            }),
+        }
+    }
+
+    /// The maximum-colorant PCSXYZ measurement of each channel (one per channel).
+    #[must_use]
+    pub fn pcs_values(&self) -> &[XyzNumber] {
+        &self.channels.pcs_values
+    }
+
+    /// The response array of each channel, ordered by channel.
+    #[must_use]
+    pub fn responses(&self) -> &[Vec<Response16>] {
+        &self.channels.responses
+    }
 }
 
 /// A `responseCurveSet16Type` element (§10.21): per-channel reference responses in one or more
@@ -310,8 +388,9 @@ pub struct ResponseCurveSet16 {
     pub curves: Vec<ResponseCurve>,
 }
 
-/// Decodes a `responseCurveSet16Type` element. Offsets naming more curve bytes than the element
-/// holds — one curve structure named by several measurement types — charge the excess to `budget`.
+/// Decodes a `responseCurveSet16Type` element. Offsets naming one curve structure share its one
+/// decode; distinct structures naming more bytes than the element holds — they overlap — charge
+/// the excess to `budget`.
 pub(crate) fn decode_response_curve_set16(
     element: &[u8],
     budget: &mut DecodeBudget,
@@ -332,15 +411,12 @@ pub(crate) fn decode_response_curve_set16(
         offsets.push(r.u32()? as usize);
     }
     let mut curves = Vec::with_capacity(measurement_count);
+    let mut structures = Shared::new();
     let mut allowance = Allowance::of(element);
     for offset in offsets {
-        curves.push(decode_response_curve(
-            element,
-            offset,
-            n,
-            &mut allowance,
-            budget,
-        )?);
+        curves.push(structures.get_or_decode(offset, || {
+            decode_response_curve(element, offset, n, &mut allowance, budget)
+        })?);
     }
     Ok(ResponseCurveSet16 { channels, curves })
 }
@@ -399,11 +475,7 @@ fn decode_response_curve(
         }
         responses.push(array);
     }
-    Ok(ResponseCurve {
-        measurement_unit,
-        pcs_values,
-        responses,
-    })
+    Ok(ResponseCurve::new(measurement_unit, pcs_values, responses))
 }
 
 /// Serializes a `responseCurveSet16Type` element (the inverse of [`decode_response_curve_set16`]).
@@ -422,7 +494,7 @@ pub(crate) fn encode_response_curve_set16(
     }
     let n = rcs.channels as usize;
     for curve in &rcs.curves {
-        if curve.pcs_values.len() != n || curve.responses.len() != n {
+        if curve.pcs_values().len() != n || curve.responses().len() != n {
             return Err(IccError::Malformed(
                 "icc: rcs2 curve shape does not match the channel count",
             ));
@@ -436,9 +508,16 @@ pub(crate) fn encode_response_curve_set16(
     let structures_start = 12 + rcs.curves.len() * 4;
     let mut structures = Vec::new();
     let mut offsets = Vec::new();
+    // Curves sharing one decoded structure and unit are written as one structure again.
+    let mut stored: HashMap<(*const CurveChannels, Signature), u32> = HashMap::new();
     for curve in &rcs.curves {
-        offsets.push((structures_start + structures.len()) as u32);
-        encode_response_curve(curve, &mut structures);
+        let key = (Arc::as_ptr(&curve.channels), curve.measurement_unit);
+        let offset = *stored.entry(key).or_insert_with(|| {
+            let offset = (structures_start + structures.len()) as u32;
+            encode_response_curve(curve, &mut structures);
+            offset
+        });
+        offsets.push(offset);
     }
     for offset in offsets {
         out.extend_from_slice(&offset.to_be_bytes());
@@ -450,13 +529,13 @@ pub(crate) fn encode_response_curve_set16(
 /// Serializes one response curve structure.
 fn encode_response_curve(curve: &ResponseCurve, out: &mut Vec<u8>) {
     out.extend_from_slice(&curve.measurement_unit.0);
-    for array in &curve.responses {
+    for array in curve.responses() {
         out.extend_from_slice(&(array.len() as u32).to_be_bytes());
     }
-    for xyz in &curve.pcs_values {
+    for xyz in curve.pcs_values() {
         push_xyz_number(out, *xyz);
     }
-    for array in &curve.responses {
+    for array in curve.responses() {
         for response in array {
             out.extend_from_slice(&response.device_code.to_be_bytes());
             out.extend_from_slice(&[0, 0]); // reserved
@@ -486,59 +565,122 @@ mod tests {
         super::decode_response_curve_set16(element, &mut DecodeBudget::new(u64::MAX))
     }
 
-    /// Positions naming one structure past the element's own length charge the excess: 3
-    /// positions of a 48-byte structure (a profile ID and a 32-byte `mluc`) in an 84-byte element
-    /// name 144 bytes, 60 past it.
-    #[test]
-    fn psid_positions_naming_one_structure_are_charged_past_the_element() {
+    /// A `psid` of 3 positions at offset 36, after the positions table, naming a structure of a
+    /// profile ID and a 32-byte `mluc`, `48 + k · growth` bytes long for position `k`.
+    fn psid_naming(growth: usize) -> Vec<u8> {
         let mut e = b"psid\x00\x00\x00\x00".to_vec();
         e.extend_from_slice(&3u32.to_be_bytes());
-        for _ in 0..3 {
-            e.extend_from_slice(&36u32.to_be_bytes()); // offset: after the positions table
-            e.extend_from_slice(&48u32.to_be_bytes()); // size
+        for k in 0..3 {
+            e.extend_from_slice(&36u32.to_be_bytes());
+            e.extend_from_slice(&((48 + k * growth) as u32).to_be_bytes());
         }
         e.extend_from_slice(&[7; PROFILE_ID_LEN]);
         encode_mluc(&en_us("ab"), &mut e);
+        e.resize(e.len() + 2 * growth, 0);
+        e
+    }
+
+    /// Positions naming one structure (§10.20.1) decode it once and share it, so a zero budget
+    /// admits them: 3 positions of a 48-byte structure name 144 bytes of an 84-byte element.
+    #[test]
+    fn psid_positions_naming_one_structure_share_its_one_decode() {
+        let e = psid_naming(0);
         assert_eq!(e.len(), 84);
-        let psid = super::decode_profile_sequence_identifier(&e, &mut DecodeBudget::new(60))
+        let psid = super::decode_profile_sequence_identifier(&e, &mut DecodeBudget::new(0))
+            .expect("sharing is free");
+        let first = &psid.entries[0].description;
+        assert!(
+            psid.entries
+                .iter()
+                .all(|entry| Arc::ptr_eq(&entry.description, first))
+        );
+    }
+
+    /// Positions naming distinct, overlapping structures charge what they name past the element's
+    /// own length: structures of 48, 49 and 50 bytes at one offset, in an 86-byte element, name
+    /// 147 bytes, 61 past it.
+    #[test]
+    fn psid_positions_naming_overlapping_structures_are_charged_past_the_element() {
+        let e = psid_naming(1);
+        assert_eq!(e.len(), 86);
+        let psid = super::decode_profile_sequence_identifier(&e, &mut DecodeBudget::new(61))
             .expect("exactly fits");
         assert_eq!(psid.entries.len(), 3);
-        let err = super::decode_profile_sequence_identifier(&e, &mut DecodeBudget::new(59))
+        let err = super::decode_profile_sequence_identifier(&e, &mut DecodeBudget::new(60))
             .expect_err("one byte over");
         assert_eq!(err.message(), OVER_BUDGET);
     }
 
-    /// Measurement types naming one curve past the element's own length charge the excess, its
-    /// channel data and its response arrays alike: 3 offsets naming one 36-byte one-channel,
-    /// two-response curve in a 60-byte element name 108 bytes, 48 past it.
+    /// Identifiers sharing one decoded structure are written sharing it, so the element they
+    /// re-encode to is the element they came from.
     #[test]
-    fn rcs2_offsets_naming_one_curve_are_charged_past_the_element() {
-        let mut e = b"rcs2\x00\x00\x00\x00".to_vec();
-        e.extend_from_slice(&1u16.to_be_bytes()); // channels
-        e.extend_from_slice(&3u16.to_be_bytes()); // measurement types
-        for _ in 0..3 {
-            e.extend_from_slice(&24u32.to_be_bytes()); // offset: after the offset table
+    fn encode_psid_writes_a_shared_structure_once() {
+        let e = psid_naming(0);
+        let mut out = Vec::new();
+        let psid = decode_profile_sequence_identifier(&e).unwrap();
+        encode_profile_sequence_identifier(&psid, &mut out).unwrap();
+        assert_eq!(out, e);
+    }
+
+    /// An `rcs2` of one channel and 3 measurement types whose offsets are `24 + k · stride`: at
+    /// 24, after the offset table, a 36-byte curve of two responses; a `stride` of 4 makes the
+    /// later offsets name the zero-response curves its own bytes read as.
+    fn rcs2_naming(stride: usize) -> Vec<u8> {
+        let mut e = rcs2_header(1, 3);
+        for k in 0..3 {
+            e.extend_from_slice(&((24 + k * stride) as u32).to_be_bytes());
         }
         e.extend_from_slice(b"StaA");
         e.extend_from_slice(&2u32.to_be_bytes()); // response count
         e.extend_from_slice(&[0; 12]); // PCS XYZ
         e.extend_from_slice(&[0; 16]); // two response16Numbers
+        e
+    }
+
+    /// Measurement types naming one curve decode it once and share it, so a zero budget admits
+    /// them: 3 offsets of a 36-byte curve name 108 bytes of a 60-byte element.
+    #[test]
+    fn rcs2_offsets_naming_one_curve_share_its_one_decode() {
+        let e = rcs2_naming(0);
         assert_eq!(e.len(), 60);
-        let rcs = super::decode_response_curve_set16(&e, &mut DecodeBudget::new(48))
+        let rcs = super::decode_response_curve_set16(&e, &mut DecodeBudget::new(0))
+            .expect("sharing is free");
+        let first = &rcs.curves[0].channels;
+        assert!(
+            rcs.curves
+                .iter()
+                .all(|curve| Arc::ptr_eq(&curve.channels, first))
+        );
+    }
+
+    /// Measurement types naming distinct, overlapping curves charge what they name past the
+    /// element's own length, channel data and response arrays alike: the 36-byte curve at 24 and
+    /// the 20-byte curves at 28 and 32, in a 60-byte element, name 76 bytes, 16 past it.
+    #[test]
+    fn rcs2_offsets_naming_overlapping_curves_are_charged_past_the_element() {
+        let e = rcs2_naming(4);
+        let rcs = super::decode_response_curve_set16(&e, &mut DecodeBudget::new(16))
             .expect("exactly fits");
-        assert_eq!(rcs.curves.len(), 3);
-        let err = super::decode_response_curve_set16(&e, &mut DecodeBudget::new(47))
+        assert_eq!(rcs.curves[0].responses()[0].len(), 2);
+        let err = super::decode_response_curve_set16(&e, &mut DecodeBudget::new(15))
             .expect_err("one byte over");
         assert_eq!(err.message(), OVER_BUDGET);
     }
 
+    /// Curves sharing one decoded structure are written sharing it, so the element they re-encode
+    /// to is the element they came from.
+    #[test]
+    fn encode_rcs2_writes_a_shared_curve_once() {
+        let e = rcs2_naming(0);
+        let mut out = Vec::new();
+        let rcs = decode_response_curve_set16(&e).unwrap();
+        encode_response_curve_set16(&rcs, &mut out).unwrap();
+        assert_eq!(out, e);
+    }
+
     fn en_us(text: &str) -> Mluc {
         Mluc {
-            records: vec![MlucRecord {
-                language: *b"en",
-                country: *b"US",
-                text: text.to_owned(),
-            }],
+            records: vec![MlucRecord::new(*b"en", *b"US", text)],
         }
     }
 
@@ -634,17 +776,17 @@ mod tests {
         let psid = ProfileSequenceIdentifier {
             entries: vec![
                 // Mix the two description forms so both round-trip through psid.
-                ProfileIdentifier {
-                    profile_id: ProfileId([1; 16]),
-                    description: EmbeddedDescription::Mluc(en_us("First")),
-                },
-                ProfileIdentifier {
-                    profile_id: ProfileId([2; 16]),
-                    description: EmbeddedDescription::TextDescription(TextDescription {
+                ProfileIdentifier::new(
+                    ProfileId([1; 16]),
+                    EmbeddedDescription::Mluc(en_us("First")),
+                ),
+                ProfileIdentifier::new(
+                    ProfileId([2; 16]),
+                    EmbeddedDescription::TextDescription(TextDescription {
                         ascii: "Second".to_owned(),
                         ..TextDescription::default()
                     }),
-                },
+                ),
             ],
         };
         let mut out = Vec::new();
@@ -656,13 +798,13 @@ mod tests {
     fn response_curve_set16_round_trips_through_encode() {
         let rcs = ResponseCurveSet16 {
             channels: 2,
-            curves: vec![ResponseCurve {
-                measurement_unit: Signature(*b"StaT"),
-                pcs_values: vec![
+            curves: vec![ResponseCurve::new(
+                Signature(*b"StaT"),
+                vec![
                     XyzNumber::from_f64([0.9, 1.0, 0.8]),
                     XyzNumber::from_f64([0.1, 0.1, 0.1]),
                 ],
-                responses: vec![
+                vec![
                     vec![
                         Response16 {
                             device_code: 0,
@@ -678,7 +820,7 @@ mod tests {
                         measurement: S15Fixed16::from_f64(1.25),
                     }],
                 ],
-            }],
+            )],
         };
         let mut out = Vec::new();
         encode_response_curve_set16(&rcs, &mut out).unwrap();
@@ -687,10 +829,12 @@ mod tests {
 
     #[test]
     fn encode_response_curve_set16_rejects_mismatched_curve_shapes() {
-        let curve = |pcs: usize, arrays: usize| ResponseCurve {
-            measurement_unit: Signature(*b"StaA"),
-            pcs_values: vec![XyzNumber::from_f64([0.5, 0.5, 0.5]); pcs],
-            responses: vec![Vec::new(); arrays],
+        let curve = |pcs: usize, arrays: usize| {
+            ResponseCurve::new(
+                Signature(*b"StaA"),
+                vec![XyzNumber::from_f64([0.5, 0.5, 0.5]); pcs],
+                vec![Vec::new(); arrays],
+            )
         };
         let mut out = Vec::new();
         // One PCS value for two declared channels.
@@ -718,14 +862,7 @@ mod tests {
         // build but cannot be represented.
         let rcs = ResponseCurveSet16 {
             channels: 0,
-            curves: vec![
-                ResponseCurve {
-                    measurement_unit: Signature::ZERO,
-                    pcs_values: Vec::new(),
-                    responses: Vec::new(),
-                };
-                65536
-            ],
+            curves: vec![ResponseCurve::new(Signature::ZERO, Vec::new(), Vec::new()); 65536],
         };
         let mut out = Vec::new();
         assert!(encode_response_curve_set16(&rcs, &mut out).is_err());
@@ -737,22 +874,22 @@ mod tests {
         let rcs = ResponseCurveSet16 {
             channels: 1,
             curves: vec![
-                ResponseCurve {
-                    measurement_unit: Signature(*b"StaA"),
-                    pcs_values: vec![XyzNumber::from_f64([0.5, 0.5, 0.5])],
-                    responses: vec![vec![Response16 {
+                ResponseCurve::new(
+                    Signature(*b"StaA"),
+                    vec![XyzNumber::from_f64([0.5, 0.5, 0.5])],
+                    vec![vec![Response16 {
                         device_code: 100,
                         measurement: S15Fixed16::from_f64(0.5),
                     }]],
-                },
-                ResponseCurve {
-                    measurement_unit: Signature(*b"StaE"),
-                    pcs_values: vec![XyzNumber::from_f64([0.6, 0.6, 0.6])],
-                    responses: vec![vec![Response16 {
+                ),
+                ResponseCurve::new(
+                    Signature(*b"StaE"),
+                    vec![XyzNumber::from_f64([0.6, 0.6, 0.6])],
+                    vec![vec![Response16 {
                         device_code: 200,
                         measurement: S15Fixed16::from_f64(0.75),
                     }]],
-                },
+                ),
             ],
         };
         let mut out = Vec::new();
@@ -819,11 +956,11 @@ mod tests {
         // element's last byte.
         let rcs = ResponseCurveSet16 {
             channels: 1,
-            curves: vec![ResponseCurve {
-                measurement_unit: Signature(*b"StaA"),
-                pcs_values: vec![XyzNumber::from_f64([0.5, 0.5, 0.5])],
-                responses: vec![Vec::new()],
-            }],
+            curves: vec![ResponseCurve::new(
+                Signature(*b"StaA"),
+                vec![XyzNumber::from_f64([0.5, 0.5, 0.5])],
+                vec![Vec::new()],
+            )],
         };
         let mut out = Vec::new();
         encode_response_curve_set16(&rcs, &mut out).unwrap();

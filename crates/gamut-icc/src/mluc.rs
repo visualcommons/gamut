@@ -1,20 +1,45 @@
 //! Language-tagged text elements: `multiLocalizedUnicodeType` (v4) and the legacy
 //! `textDescriptionType` (v2) (ICC.1:2022 §10.15; ICC.1:2001-04 §6.5.17).
 
-use crate::budget::{Allowance, DecodeBudget};
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use crate::budget::{Allowance, DecodeBudget, Shared};
 use crate::bytes::ByteReader;
 use crate::error::{IccError, Result};
 
 /// One localized string in a [`Mluc`]: an ISO 639 language code, an ISO 3166 country code, and the
 /// text.
+///
+/// Records naming one string (§10.15: "Multiple strings within this tag may share storage
+/// locations") share its decoded text rather than holding a copy each, and are written sharing it
+/// again; a cloned record shares its text too.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MlucRecord {
     /// Two-letter ISO 639-1 language code (e.g. `b"en"`).
     pub language: [u8; 2],
     /// Two-letter ISO 3166-1 country code (e.g. `b"US"`).
     pub country: [u8; 2],
+    /// The localized text, shared with every record naming the same string.
+    text: Arc<str>,
+}
+
+impl MlucRecord {
+    /// A record of `text` for the given language and country codes.
+    #[must_use]
+    pub fn new(language: [u8; 2], country: [u8; 2], text: &str) -> Self {
+        Self {
+            language,
+            country,
+            text: Arc::from(text),
+        }
+    }
+
     /// The localized text.
-    pub text: String,
+    #[must_use]
+    pub fn text(&self) -> &str {
+        &self.text
+    }
 }
 
 /// A `multiLocalizedUnicodeType` element (ICC.1:2022 §10.15): one or more localized strings, the v4
@@ -32,13 +57,13 @@ impl Mluc {
         self.records
             .iter()
             .find(|r| &r.language == language && &r.country == country)
-            .map(|r| r.text.as_str())
+            .map(MlucRecord::text)
     }
 
     /// The first record's text, if any — a reasonable default when no specific locale is wanted.
     #[must_use]
     pub fn first(&self) -> Option<&str> {
-        self.records.first().map(|r| r.text.as_str())
+        self.records.first().map(MlucRecord::text)
     }
 }
 
@@ -62,8 +87,9 @@ pub struct TextDescription {
     pub macintosh: Vec<u8>,
 }
 
-/// Decodes a `multiLocalizedUnicodeType` element. Records naming more string bytes than the
-/// element holds — one string named by many records (§10.15) — charge the excess to `budget`.
+/// Decodes a `multiLocalizedUnicodeType` element. Records naming one string (§10.15) share its one
+/// decode; distinct strings naming more bytes than the element holds — they overlap — charge the
+/// excess to `budget`.
 pub(crate) fn decode_mluc(element: &[u8], budget: &mut DecodeBudget) -> Result<Mluc> {
     let mut r = ByteReader::at(element, 8)?;
     let count = r.u32()? as usize;
@@ -95,6 +121,7 @@ pub(crate) fn decode_mluc(element: &[u8], budget: &mut DecodeBudget) -> Result<M
 
     // Pass 2: resolve each string from its offset (relative to the element start).
     let mut records = Vec::with_capacity(count);
+    let mut strings = Shared::new();
     let mut allowance = Allowance::of(element);
     for (language, country, length, offset) in metas {
         let end = offset
@@ -103,11 +130,14 @@ pub(crate) fn decode_mluc(element: &[u8], budget: &mut DecodeBudget) -> Result<M
         let bytes = element
             .get(offset..end)
             .ok_or(IccError::Malformed("icc: mluc string out of bounds"))?;
-        allowance.take(length, budget)?;
+        let text = strings.get_or_decode((offset, length), || {
+            allowance.take(length, budget)?;
+            decode_utf16be(bytes).map(Arc::from)
+        })?;
         records.push(MlucRecord {
             language,
             country,
-            text: decode_utf16be(bytes)?,
+            text,
         });
     }
     Ok(Mluc { records })
@@ -206,6 +236,8 @@ pub(crate) fn text_description_len(bytes: &[u8]) -> Result<usize> {
 
 /// Writes a `multiLocalizedUnicodeType` element — the inverse of [`decode_mluc`]. Strings are laid
 /// out after the 12-byte record table; offsets are recomputed (so they need not match the input's).
+/// Records sharing one decoded string share its storage again (§10.15), so the element written is
+/// bounded by the model's distinct strings, not by its records.
 pub(crate) fn encode_mluc(mluc: &Mluc, out: &mut Vec<u8>) {
     out.extend_from_slice(b"mluc");
     out.extend_from_slice(&[0; 4]);
@@ -215,15 +247,18 @@ pub(crate) fn encode_mluc(mluc: &Mluc, out: &mut Vec<u8>) {
     let storage_start = 16 + mluc.records.len() * 12;
     let mut storage = Vec::new();
     let mut table = Vec::new();
+    // Each distinct shared string's `(length, offset)`, keyed by where its one decode lives.
+    let mut stored: HashMap<*const u8, (u32, u32)> = HashMap::new();
     for record in &mluc.records {
-        let utf16: Vec<u8> = record
-            .text
-            .encode_utf16()
-            .flat_map(u16::to_be_bytes)
-            .collect();
-        let offset = (storage_start + storage.len()) as u32;
-        table.push((record.language, record.country, utf16.len() as u32, offset));
-        storage.extend_from_slice(&utf16);
+        let (length, offset) = *stored
+            .entry(Arc::as_ptr(&record.text).cast::<u8>())
+            .or_insert_with(|| {
+                let offset = (storage_start + storage.len()) as u32;
+                let start = storage.len();
+                storage.extend(record.text.encode_utf16().flat_map(u16::to_be_bytes));
+                ((storage.len() - start) as u32, offset)
+            });
+        table.push((record.language, record.country, length, offset));
     }
     for (language, country, length, offset) in table {
         out.extend_from_slice(&language);
@@ -314,32 +349,67 @@ mod tests {
         s.encode_utf16().flat_map(u16::to_be_bytes).collect()
     }
 
-    /// An `mluc` of `count` 12-byte records all naming one `string_len`-byte string.
-    fn mluc_naming_one_string(count: usize, string_len: usize) -> Vec<u8> {
+    /// An `mluc` of `count` 12-byte records each naming a `string_len`-byte string, record `k` at
+    /// `k · stride` bytes past the first: a `stride` of 0 names one string from every record.
+    fn mluc_naming(count: usize, string_len: usize, stride: usize) -> Vec<u8> {
         let mut e = b"mluc\x00\x00\x00\x00".to_vec();
         e.extend_from_slice(&(count as u32).to_be_bytes());
         e.extend_from_slice(&12u32.to_be_bytes());
         let storage = 16 + count * 12;
-        for _ in 0..count {
+        for k in 0..count {
             e.extend_from_slice(b"enUS");
             e.extend_from_slice(&(string_len as u32).to_be_bytes());
-            e.extend_from_slice(&(storage as u32).to_be_bytes());
+            e.extend_from_slice(&((storage + k * stride) as u32).to_be_bytes());
         }
-        e.extend_from_slice(&utf16be(&"a".repeat(string_len / 2)));
+        let units = (string_len + (count - 1) * stride) / 2;
+        e.extend_from_slice(&utf16be(&"a".repeat(units)));
         e
     }
 
-    /// Records naming one string past the element's own length charge the excess: exactly the
-    /// excess fits, one byte less refuses. 3 records of a 40-byte string in a 92-byte element name
-    /// 120 bytes, 28 past it.
+    /// Records naming one string (§10.15) decode it once and share it, so a zero budget admits
+    /// them: 3 records of a 40-byte string name 120 bytes of a 92-byte element.
     #[test]
-    fn mluc_records_naming_one_string_are_charged_past_the_element() {
-        let e = mluc_naming_one_string(3, 40);
+    fn mluc_records_naming_one_string_share_its_one_decode() {
+        let e = mluc_naming(3, 40, 0);
         assert_eq!(e.len(), 92);
-        let mluc = super::decode_mluc(&e, &mut DecodeBudget::new(28)).expect("exactly fits");
+        let mluc = super::decode_mluc(&e, &mut DecodeBudget::new(0)).expect("sharing is free");
         assert_eq!(mluc.records.len(), 3);
-        let err = super::decode_mluc(&e, &mut DecodeBudget::new(27)).expect_err("one byte over");
+        let first = &mluc.records[0].text;
+        assert!(mluc.records.iter().all(|r| Arc::ptr_eq(&r.text, first)));
+    }
+
+    /// Records naming distinct, overlapping strings charge what they name past the element's own
+    /// length: exactly the excess fits, one byte less refuses. 3 records of 40-byte strings two
+    /// bytes apart in a 96-byte element name 120 bytes, 24 past it.
+    #[test]
+    fn mluc_records_naming_overlapping_strings_are_charged_past_the_element() {
+        let e = mluc_naming(3, 40, 2);
+        assert_eq!(e.len(), 96);
+        let mluc = super::decode_mluc(&e, &mut DecodeBudget::new(24)).expect("exactly fits");
+        assert_eq!(mluc.records.len(), 3);
+        let err = super::decode_mluc(&e, &mut DecodeBudget::new(23)).expect_err("one byte over");
         assert_eq!(err.message(), OVER_BUDGET);
+    }
+
+    /// Records sharing one decoded string are written sharing its storage, so the element they
+    /// re-encode to is the element they came from; records holding equal but unshared text are
+    /// each written their own copy.
+    #[test]
+    fn encode_mluc_writes_a_shared_string_once() {
+        let e = mluc_naming(3, 40, 0);
+        let mluc = decode_mluc(&e).unwrap();
+        let mut out = Vec::new();
+        encode_mluc(&mluc, &mut out);
+        assert_eq!(out, e);
+        let unshared = Mluc {
+            records: vec![
+                MlucRecord::new(*b"en", *b"US", "ab"),
+                MlucRecord::new(*b"de", *b"DE", "ab"),
+            ],
+        };
+        let mut out = Vec::new();
+        encode_mluc(&unshared, &mut out);
+        assert_eq!(out.len(), 16 + 2 * 12 + 2 * 4);
     }
 
     #[test]
@@ -419,16 +489,8 @@ mod tests {
     fn mluc_round_trips_through_encode() {
         let mluc = Mluc {
             records: vec![
-                MlucRecord {
-                    language: *b"en",
-                    country: *b"US",
-                    text: "Hello".to_owned(),
-                },
-                MlucRecord {
-                    language: *b"de",
-                    country: *b"DE",
-                    text: "Hallo".to_owned(),
-                },
+                MlucRecord::new(*b"en", *b"US", "Hello"),
+                MlucRecord::new(*b"de", *b"DE", "Hallo"),
             ],
         };
         let mut out = Vec::new();
@@ -484,16 +546,8 @@ mod tests {
         // record's table position (16 + i·record_size + 4) computes the wrong end.
         let mluc = Mluc {
             records: vec![
-                MlucRecord {
-                    language: *b"en",
-                    country: *b"US",
-                    text: "Hi".to_owned(),
-                },
-                MlucRecord {
-                    language: *b"de",
-                    country: *b"DE",
-                    text: "Guten Morgen".to_owned(),
-                },
+                MlucRecord::new(*b"en", *b"US", "Hi"),
+                MlucRecord::new(*b"de", *b"DE", "Guten Morgen"),
             ],
         };
         let mut bytes = Vec::new();
@@ -506,11 +560,7 @@ mod tests {
     #[test]
     fn mluc_len_matches_encoded_length_even_with_trailing_bytes() {
         let mluc = Mluc {
-            records: vec![MlucRecord {
-                language: *b"en",
-                country: *b"US",
-                text: "Hello".to_owned(),
-            }],
+            records: vec![MlucRecord::new(*b"en", *b"US", "Hello")],
         };
         let mut bytes = Vec::new();
         encode_mluc(&mluc, &mut bytes);

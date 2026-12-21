@@ -1,6 +1,8 @@
 //! The parsed ICC profile: its header and decoded tags.
 
-use crate::budget::{Allowance, DecodeBudget};
+use std::sync::Arc;
+
+use crate::budget::{Allowance, DecodeBudget, Shared};
 use crate::error::{IccError, Result};
 use crate::header::ProfileHeader;
 use crate::primitives::Signature;
@@ -11,12 +13,15 @@ use crate::tags::{parse_tag_table, tag_table_end};
 /// [`TagData`] it points at.
 ///
 /// The on-disk offset and size are not part of the model — the serializer lays them out afresh.
+/// Rows that name one element (ICC.1:2022 §7.3.1) share its decoded data rather than holding a
+/// copy each, and the serializer writes such linked tags as one element again; cloning a `Tag` is
+/// therefore cheap, and [`data_mut`](Tag::data_mut) unlinks the tag it changes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Tag {
     /// The tag signature (ICC.1:2022 §9), e.g. `wtpt`; the key [`IccProfile::get`] looks up.
     pub signature: Signature,
-    /// The tag's decoded element data.
-    pub data: TagData,
+    /// The tag's decoded element data, shared with every tag that names the same element.
+    data: Arc<TagData>,
 }
 
 impl Tag {
@@ -26,8 +31,34 @@ impl Tag {
     pub fn new(signature: impl Into<Signature>, data: TagData) -> Self {
         Self {
             signature: signature.into(),
-            data,
+            data: Arc::new(data),
         }
+    }
+
+    /// The tag's decoded element data.
+    #[must_use]
+    pub fn data(&self) -> &TagData {
+        &self.data
+    }
+
+    /// The tag's decoded element data, for changing it. A tag that shares its element with other
+    /// tags is first given its own copy, so the change reaches this tag alone.
+    pub fn data_mut(&mut self) -> &mut TagData {
+        Arc::make_mut(&mut self.data)
+    }
+
+    /// Whether this tag and `other` share one decoded element: they were parsed from rows naming
+    /// the same element, or one was cloned from the other and neither was changed since. Two such
+    /// tags serialize as one element.
+    #[must_use]
+    pub fn shares_data_with(&self, other: &Tag) -> bool {
+        Arc::ptr_eq(&self.data, &other.data)
+    }
+
+    /// Where the tag's one decoded element lives: equal for exactly the tags that
+    /// [share it](Tag::shares_data_with), while they are borrowed.
+    pub(crate) fn data_ptr(&self) -> *const TagData {
+        Arc::as_ptr(&self.data)
     }
 }
 
@@ -54,10 +85,11 @@ impl IccProfile {
     /// malformed or points outside the profile. The error's [`offset`](IccError::offset) is the
     /// failing header field, the tag count (128), the duplicated tag-table row, or the start its
     /// row declares for the failing tag's element data; [`tag`](IccError::tag) names that tag.
-    /// It is also returned for a profile that names shared element data past the default decode
-    /// budget, 32 times the profile's length (see
-    /// [`IccReader`'s shared element data](crate::IccReader#shared-element-data)); a profile in
-    /// which nothing is named twice is never refused for it.
+    /// It is also returned for a profile whose distinct element data overlaps past the default
+    /// decode budget, 32 times the profile's length (see
+    /// [`IccReader`'s shared element data](crate::IccReader#shared-element-data)); data named more
+    /// than once at one place is decoded once and shared, so a profile in which no two distinct names
+    /// partially overlap — which §7.3.1 forbids of tag elements — is never refused for it.
     pub fn parse(bytes: &[u8]) -> Result<Self> {
         crate::IccReader::new().parse(bytes)
     }
@@ -78,8 +110,8 @@ impl IccProfile {
     }
 
     /// The parse implementation shared by [`IccProfile::parse`] and [`crate::IccReader`]; `strict`
-    /// adds conformance checks the lenient default skips, and `budget` bounds the element data the
-    /// parse decodes more than once.
+    /// adds conformance checks the lenient default skips, and `budget` bounds the overlapping element
+    /// data the parse decodes more than once.
     pub(crate) fn parse_with(bytes: &[u8], strict: bool, mut budget: DecodeBudget) -> Result<Self> {
         let header = ProfileHeader::parse(bytes)?;
         if strict && header.reserved.iter().any(|&b| b != 0) {
@@ -92,7 +124,9 @@ impl IccProfile {
         let entries = parse_tag_table(bytes)?;
         let data_start = tag_table_end(entries.len());
         let mut tags = Vec::with_capacity(entries.len());
-        // The tag table may name the profile's own length for free; rows naming more are charged.
+        // Rows naming one element share its one decode (§7.3.1). The distinct elements may name
+        // the profile's own length for free; past it they partially overlap, and are charged.
+        let mut elements = Shared::new();
         let mut allowance = Allowance::of(bytes);
         for entry in entries {
             let start = entry.offset as usize;
@@ -109,10 +143,15 @@ impl IccProfile {
             let element = bytes
                 .get(start..end)
                 .ok_or_else(|| at_tag(IccError::Malformed("icc: tag data out of bounds")))?;
-            allowance.take(element.len(), &mut budget).map_err(at_tag)?;
+            let data = elements
+                .get_or_decode((start, element.len()), || {
+                    allowance.take(element.len(), &mut budget)?;
+                    decode_tag(element, &mut budget).map(Arc::new)
+                })
+                .map_err(at_tag)?;
             tags.push(Tag {
                 signature: entry.signature,
-                data: decode_tag(element, &mut budget).map_err(at_tag)?,
+                data,
             });
         }
         Ok(Self { header, tags })
@@ -128,7 +167,7 @@ impl IccProfile {
         self.tags
             .iter()
             .find(|tag| tag.signature == signature)
-            .map(|tag| &tag.data)
+            .map(Tag::data)
     }
 }
 
@@ -210,45 +249,86 @@ mod tests {
         assert_eq!(err.tag(), Some(Signature(*b"targ")));
     }
 
-    /// A profile whose `rows` tag-table rows all name one unmodelled `element_len`-byte element.
-    fn profile_naming_one_element(rows: u16, element_len: usize) -> Vec<u8> {
+    /// A profile of `rows` tag-table rows each naming an unmodelled `element_len`-byte element,
+    /// row `k` at `k · stride` bytes past the first: a `stride` of 0 names one element from every
+    /// row, a `stride` under `element_len` names partially overlapping ones.
+    fn profile_naming(rows: u16, element_len: usize, stride: usize) -> Vec<u8> {
         let mut b = header();
         b.extend_from_slice(&u32::from(rows).to_be_bytes());
         let offset = 128 + 4 + 12 * usize::from(rows);
         for row in 0..rows {
             let [hi, lo] = row.to_be_bytes();
             b.extend_from_slice(&[b'p', b'r', hi, lo]); // a private tag per row
-            b.extend_from_slice(&(offset as u32).to_be_bytes());
+            let start = offset + usize::from(row) * stride;
+            b.extend_from_slice(&(start as u32).to_be_bytes());
             b.extend_from_slice(&(element_len as u32).to_be_bytes());
         }
         b.extend_from_slice(b"zzzz");
-        b.resize(offset + element_len, 0);
+        b.resize(offset + usize::from(rows - 1) * stride + element_len, 0);
         b
     }
 
-    /// Rows naming one element past the profile's own length charge the excess, located at the
-    /// row that passes the budget: 3 rows of a 100-byte element in a 268-byte profile name 300
-    /// bytes, 32 past it.
+    /// Rows naming one element (§7.3.1) decode it once and share it, so a zero budget admits any
+    /// number of them: 100 rows of a 1000-byte element name 100 000 bytes of a 2332-byte profile.
     #[test]
-    fn tag_rows_naming_one_element_are_charged_past_the_profile() {
-        let b = profile_naming_one_element(3, 100);
-        assert_eq!(b.len(), 268);
+    fn tag_rows_naming_one_element_share_its_one_decode() {
+        let b = profile_naming(100, 1000, 0);
+        assert_eq!(b.len(), 2332);
+        let reader = crate::IccReader::new().with_max_shared_bytes(0);
+        let profile = reader.parse(&b).expect("sharing is free");
+        assert_eq!(profile.tags.len(), 100);
+        assert!(
+            profile
+                .tags
+                .iter()
+                .all(|tag| tag.shares_data_with(&profile.tags[0]))
+        );
+    }
+
+    /// `data_mut` gives a linked tag its own copy, so the change reaches it alone; its sibling
+    /// keeps the parsed data.
+    #[test]
+    fn data_mut_unlinks_only_the_tag_it_changes() {
+        let mut profile = IccProfile::parse(&profile_naming(2, 12, 0)).unwrap();
+        let parsed = profile.tags[1].data().clone();
+        *profile.tags[0].data_mut() = TagData::Text("x".to_owned());
+        assert!(!profile.tags[0].shares_data_with(&profile.tags[1]));
+        assert_eq!(profile.tags[0].data(), &TagData::Text("x".to_owned()));
+        assert_eq!(profile.tags[1].data(), &parsed);
+    }
+
+    /// Linked tags are written as one element again, so a profile re-serializes to its own
+    /// length however many rows share an element.
+    #[test]
+    fn linked_tags_write_as_one_element() {
+        let b = profile_naming(100, 1000, 0);
+        let profile = IccProfile::parse(&b).unwrap();
+        assert_eq!(profile.to_bytes().unwrap().len(), b.len());
+    }
+
+    /// Rows naming distinct, partially overlapping elements (which §7.3.1 forbids) charge what
+    /// they name past the profile's own length, located at the row that passes the budget: 3 rows
+    /// of 100-byte elements a byte apart in a 270-byte profile name 300 bytes, 30 past it.
+    #[test]
+    fn tag_rows_naming_overlapping_elements_are_charged_past_the_profile() {
+        let b = profile_naming(3, 100, 1);
+        assert_eq!(b.len(), 270);
         let reader = |budget| crate::IccReader::new().with_max_shared_bytes(budget);
-        let profile = reader(32).parse(&b).expect("exactly fits");
-        assert_eq!(profile.tags.len(), 3);
-        let err = reader(31).parse(&b).expect_err("one byte over");
+        let profile = reader(30).parse(&b).expect("exactly fits");
+        assert!(!profile.tags[1].shares_data_with(&profile.tags[0]));
+        let err = reader(29).parse(&b).expect_err("one byte over");
         assert_eq!(err.message(), crate::budget::OVER_BUDGET);
-        assert_eq!(err.offset(), Some(168));
+        assert_eq!(err.offset(), Some(170));
         assert_eq!(err.tag(), Some(Signature([b'p', b'r', 0, 2])));
     }
 
-    /// `IccProfile::parse` holds the default budget, 32 times the profile's length: 100 rows of a
-    /// 1000-byte element in a 2332-byte profile name 97 668 bytes past it, over the 74 624 it
-    /// allows, and lifting the budget admits them.
+    /// `IccProfile::parse` holds the default budget, 32 times the profile's length: 100 rows of
+    /// 1000-byte elements a byte apart in a 2431-byte profile name 97 569 bytes past it, over the
+    /// 77 792 it allows, and lifting the budget admits them.
     #[test]
     fn parse_holds_the_default_budget() {
-        let b = profile_naming_one_element(100, 1000);
-        assert_eq!(b.len(), 2332);
+        let b = profile_naming(100, 1000, 1);
+        assert_eq!(b.len(), 2431);
         let err = IccProfile::parse(&b).expect_err("past the default budget");
         assert_eq!(err.message(), crate::budget::OVER_BUDGET);
         let lifted = crate::IccReader::new().with_max_shared_bytes(u64::MAX);

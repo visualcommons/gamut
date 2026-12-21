@@ -1,32 +1,37 @@
-//! The decode budget: how many bytes one parse may decode beyond the bytes it was given.
+//! Decoding what ICC names more than once: once per place, under a budget for overlap.
 //!
-//! ICC lets one piece of element data be named more than once: several tag-table rows may name
-//! one element (ICC.1:2022 §7.3.1), several `mluc` records one string (§10.15), several `psid`
-//! positions one structure (§10.20.1), and nothing stops `dict` or `rcs2` records naming one item.
-//! The model decodes each name into its own copy (sharing the decoded data is #1318), so without a
-//! bound a 980 140-byte profile whose 40 000 rows name one element decoded 20 GB.
+//! ICC lets one piece of element data be named more than once: several tag-table rows may name one
+//! element (ICC.1:2022 §7.3.1), several `mluc` records one string (§10.15), several `psid` positions
+//! one structure (§10.20.1), and nothing stops `dict` or `rcs2` records naming one item. Decoding
+//! each name into its own copy bounds the decoded model by the number of names times the input, not
+//! by the input: a 980 140-byte profile whose 40 000 rows name one element decoded 20 GB.
 //!
-//! Each such *container* — the profile's tag table, or one element's record table — may name, for
-//! free, as many bytes as it holds itself: the items a container names lie inside it, so items
-//! named once each sum to at most its length, and **a profile in which nothing is named twice is
-//! never charged**, whatever its size. Only the bytes a container names beyond its own length are
-//! charged, against one [`DecodeBudget`] the whole parse shares, before the item is decoded. A
-//! container decoded twice (a shared `psid` element, say) charges its own repeats again, because
-//! its decoded copy repeats them again.
+//! So each *container* — the profile's tag table, or one element's record table — decodes every
+//! distinct place it names once, through a [`Shared`] table keyed by that place, and every name of
+//! it holds the same decoded value: a repeat costs nothing, which is how lcms2 links tags
+//! (`TagLinked`, `cmsio0.c`).
+//!
+//! What sharing cannot reach is two *distinct* places that overlap. A container may name, for free,
+//! as many bytes as it holds itself: distinct items that do not overlap lie inside it, so they sum to
+//! at most its length, and **a container whose items do not partially overlap is never charged**,
+//! whatever its size. Only the bytes its distinct items name beyond its own length are charged,
+//! against one [`DecodeBudget`] the whole parse shares, before the item is decoded. For tag
+//! elements that excess is exactly what §7.3.1 forbids ("Tag data elements shall not partially
+//! overlap"); the record tables of §10 do not say, so their overlap is charged the same way.
+
+use std::collections::BTreeMap;
 
 use crate::error::{IccError, Result};
 
 /// The message of the refusal a parse gives past its decode budget.
-pub(crate) const OVER_BUDGET: &str = "icc: shared element data exceeds the decode budget";
+pub(crate) const OVER_BUDGET: &str = "icc: overlapping element data exceeds the decode budget";
 
 /// The default budget, as a multiple of the profile's length.
 ///
-/// The largest family of registered tags that hold one element type and may name one element is
-/// the 18 transform tags (`A2B0`–`A2B2`, `B2A0`–`B2A2`, `D2B0`–`D2B3`, `B2D0`–`B2D3`, `gamt`,
-/// `pre0`–`pre2`). Tags naming one element repeat it once per name after the first, and the
-/// distinct elements of a profile sum to at most its length, so a profile whose every group of
-/// sharing tags is no larger than that family repeats under 17 times its length. 32 leaves the rest
-/// for text and records named more than once inside those elements.
+/// A conformant profile is never charged, so the budget bounds only overlap the specification
+/// forbids (tag elements, §7.3.1) or leaves unsaid (record tables): it is how much of that a reader
+/// still accepts, to carry the non-conformant files the world holds, before it refuses one. 32 times
+/// the profile's length keeps the decoded model a constant multiple of the input.
 pub(crate) const DEFAULT_SHARED_FACTOR: u64 = 32;
 
 /// The bytes one parse may decode more than once, shared by every decoder that parse reaches.
@@ -37,7 +42,7 @@ pub(crate) struct DecodeBudget {
 }
 
 impl DecodeBudget {
-    /// A budget of `bytes` repeated bytes.
+    /// A budget of `bytes` overlapping bytes.
     pub(crate) fn new(bytes: u64) -> Self {
         Self { remaining: bytes }
     }
@@ -73,6 +78,38 @@ impl Allowance {
         let free = bytes.min(self.0);
         self.0 -= free;
         budget.charge(bytes - free)
+    }
+}
+
+/// The items one container has decoded, keyed by the place it names them at, so every later name
+/// of that place shares the first decode. `V` is cheap to clone: an `Arc`, or a model type whose
+/// payload sits behind one.
+#[derive(Debug)]
+pub(crate) struct Shared<K, V> {
+    decoded: BTreeMap<K, V>,
+}
+
+impl<K: Ord, V: Clone> Shared<K, V> {
+    /// An empty table.
+    pub(crate) fn new() -> Self {
+        Self {
+            decoded: BTreeMap::new(),
+        }
+    }
+
+    /// The item at `key`: the one decoded at its first name, or — at that first name — what
+    /// `decode` returns. `decode` runs at most once per key, so the work of a repeat is a lookup.
+    pub(crate) fn get_or_decode(
+        &mut self,
+        key: K,
+        decode: impl FnOnce() -> Result<V>,
+    ) -> Result<V> {
+        if let Some(value) = self.decoded.get(&key) {
+            return Ok(value.clone());
+        }
+        let value = decode()?;
+        self.decoded.insert(key, value.clone());
+        Ok(value)
     }
 }
 
@@ -116,5 +153,19 @@ mod tests {
     #[test]
     fn the_default_budget_is_32_times_the_input() {
         assert_eq!(DecodeBudget::for_input(1000).remaining, 32_000);
+    }
+
+    /// A key decodes once: its repeat returns the first value without running `decode`, a distinct
+    /// key decodes afresh, and a failed decode stores nothing.
+    #[test]
+    fn shared_decodes_each_key_once() {
+        let mut shared = Shared::new();
+        let mut get =
+            |key, decode: fn() -> Result<&'static str>| shared.get_or_decode(key, decode).ok();
+        assert_eq!(get(1, || Ok("first")), Some("first"));
+        assert_eq!(get(1, || panic!("a repeat must not decode")), Some("first"));
+        assert_eq!(get(2, || Ok("second")), Some("second"));
+        assert_eq!(get(3, || Err(IccError::Malformed("bad"))), None);
+        assert_eq!(get(3, || Ok("third")), Some("third"));
     }
 }

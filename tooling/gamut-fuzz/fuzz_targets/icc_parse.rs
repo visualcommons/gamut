@@ -8,9 +8,10 @@
 //! crate is `#![forbid(unsafe_code)]`, so a hostile profile must end in a typed error, never a
 //! panic, a hang, or an allocation past libFuzzer's malloc limit: a `clut` whose grid points and
 //! channel count multiply past the tag's own size is the canonical case. Shared element data —
-//! many tag rows or records naming one element — is the other: the default decode budget holds
-//! what a parse decodes more than once to 32 times the input, so a hit on the malloc limit there
-//! is a defect in the budget's accounting, not an expected outcome.
+//! many tag rows or records naming one element — is the other: a place named twice is decoded once
+//! and shared, and the default decode budget holds what distinct, overlapping names decode more
+//! than once to 32 times the input, so a hit on the malloc limit there is a defect in that sharing
+//! or the budget's accounting, not an expected outcome.
 //!
 //! The lenient default is driven, not `IccReader::with_strict`: strict mode only adds refusals on top
 //! of the same parse, so it reaches nothing the lenient one does not.

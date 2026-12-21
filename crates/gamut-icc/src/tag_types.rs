@@ -639,22 +639,17 @@ mod tests {
                 }],
             }),
             TagData::ProfileSequenceIdentifier(ProfileSequenceIdentifier {
-                entries: vec![crate::sequence::ProfileIdentifier {
-                    profile_id: crate::header::ProfileId([7; 16]),
-                    description: crate::sequence::EmbeddedDescription::Mluc(Mluc::default()),
-                }],
+                entries: vec![crate::sequence::ProfileIdentifier::new(
+                    crate::header::ProfileId([7; 16]),
+                    crate::sequence::EmbeddedDescription::Mluc(Mluc::default()),
+                )],
             }),
             TagData::ResponseCurveSet16(ResponseCurveSet16 {
                 channels: 0,
                 curves: Vec::new(),
             }),
             TagData::Dict(crate::dict::Dict {
-                entries: vec![crate::dict::DictEntry {
-                    name: "k".to_owned(),
-                    value: Some("v".to_owned()),
-                    display_name: None,
-                    display_value: None,
-                }],
+                entries: vec![crate::dict::DictEntry::new("k", Some("v"))],
             }),
         ];
         for data in cases {
