@@ -8,11 +8,15 @@
 //! defaults, which keep it decodable as libaom's default users meet it.
 //!
 //! The Wiener filter is held to the oracles by `gamut-av1`'s own encodes, which code luma Wiener
-//! units: the encoder's oracle tests in `encoder::pipeline` decode each one with
-//! `Av1Decoder`, and the superres stills below are restored by it too. The superres stills are
-//! `gamut-av1` encodes as well, since the libaom fixture generator sets no superres mode; that
-//! encoder codes superres only at 8 bits and 4:4:4, so the subsampled and deeper superres paths
-//! (the same code at another `subX` and `BitDepth`) have no oracle fixture yet.
+//! units: the encoder's oracle tests in `encoder::pipeline` decode each one with `Av1Decoder`.
+//! Those units all carry the default taps for both passes, so which pass runs which taps is
+//! pinned by `decode::restoration`'s unit test instead. The superres stills are `gamut-av1`
+//! encodes as well, since the libaom fixture generator sets no superres mode: three with
+//! restoration off, for the upscale alone, and two that turn superres and luma Wiener on
+//! together over a frame three restoration units wide, for `read_lr`'s superres-scaled unit
+//! columns (§5.11.57) and the upscaled stripe boundaries restoration reads (§7.16). That encoder
+//! codes superres only at 8 bits, 4:4:4 and one tile column, so the subsampled, deeper and
+//! multi-tile superres paths have no oracle fixture yet.
 
 use gamut_av1::{Av1Decoder, Av1EncodeConfig, RestorationType};
 
@@ -193,9 +197,10 @@ fn decoded_planes_equal_libaom_and_dav1d_on_a_libaom_default_settings_still() {
 
 #[test]
 fn decoded_planes_equal_libaom_and_dav1d_on_gamut_encoded_superres_stills() {
-    // gamut-av1 codes superres at 4:4:4, with its own luma Wiener choice on the upscaled frame.
-    // 72×72 at the coded denominator 7 (SuperresDenom 16) halves the coded width to 36, crossing
-    // a 4×4 column the MiCols padding reaches; 136×80 spans two restoration units and stripes.
+    // gamut-av1 codes superres at 4:4:4; on this content its restoration search codes no unit, so
+    // these hold the upscale alone (the next test turns restoration on with it). 72×72 at the
+    // coded denominator 7 (SuperresDenom 16) halves the coded width to 36, crossing a 4×4 column
+    // the MiCols padding reaches; 136×80 at denominator 3 crosses two stripes.
     for (w, h, denom, q) in [
         (72u32, 72u32, 7u8, 80u8),
         (136, 80, 3, 120),
@@ -217,6 +222,43 @@ fn decoded_planes_equal_libaom_and_dav1d_on_gamut_encoded_superres_stills() {
         let frame = Av1Decoder::new().inspect(&obus).expect("headers").frame;
         let name = format!("gamut superres {w}x{h} denom {denom}");
         assert!(frame.use_superres && frame.frame_width < w, "{name}");
+        super::assert_matches_oracles(&name, &super::decode_8bit(&name, &obus), &obus);
+    }
+}
+
+#[test]
+fn decoded_planes_equal_libaom_and_dav1d_on_gamut_encoded_superres_wiener_stills() {
+    // Superres and loop restoration together: 640×64 upscaled from 427 (coded denominator 3,
+    // SuperresDenom 12) and from 320 (7, SuperresDenom 16) is three 256-sample luma units wide,
+    // where the coded width alone would count two, so `read_lr` must scale each superblock's
+    // columns up onto the unit grid (§5.11.57), and the Wiener filter reads its stripe boundaries
+    // from the upscaled pre-CDEF frame (§7.16). A smooth field, which the encoder restores.
+    let (w, h) = (640u32, 64u32);
+    let mut rgb = Vec::with_capacity((w * h * 3) as usize);
+    for y in 0..h {
+        for x in 0..w {
+            let (fx, fy) = (f64::from(x), f64::from(y));
+            let g = 128.0 + 60.0 * (fx / 23.0).sin() * (fy / 31.0).cos();
+            rgb.extend_from_slice(&[(g * 0.9) as u8, g as u8, (255.0 - g) as u8]);
+        }
+    }
+    let dims = gamut_core::Dimensions::new(w, h).expect("dims");
+    let planes = gamut_color::Planar8::from_rgb8_identity(&rgb, dims).expect("planes");
+    for denom in [3u8, 7] {
+        let config = Av1EncodeConfig::new(200).with_superres(denom);
+        let obus = gamut_av1::encode_still(&planes, &config)
+            .expect("encode")
+            .obus;
+        let frame = Av1Decoder::new().inspect(&obus).expect("headers").frame;
+        let name = format!("gamut superres + Wiener {w}x{h} denom {denom}");
+        assert!(frame.use_superres && frame.frame_width < 512, "{name}");
+        assert_eq!(frame.upscaled_width, w, "{name}");
+        assert_eq!(
+            frame.lr.frame_restoration_type[0],
+            RestorationType::Wiener,
+            "{name}"
+        );
+        assert_eq!(frame.lr.loop_restoration_size[0], 256, "{name}");
         super::assert_matches_oracles(&name, &super::decode_8bit(&name, &obus), &obus);
     }
 }

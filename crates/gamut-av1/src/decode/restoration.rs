@@ -233,4 +233,61 @@ mod tests {
             assert_ne!(row[64..], noisy[y * w + 64..(y + 1) * w], "row {y}");
         }
     }
+
+    /// §7.17.4 at 8 bits (`InterRound0 = 3`, `InterRound1 = 11`), written out from the spec: the
+    /// horizontal pass over seven samples of a row, clipped to the intermediate range, then the
+    /// vertical pass over seven intermediates of a column.
+    fn spec_wiener(rows: [[i64; 7]; 7], [v, h]: [[i32; 3]; 2]) -> u16 {
+        let taps = |c: [i32; 3]| {
+            let [a, b, c] = c.map(i64::from);
+            [a, b, c, 128 - 2 * (a + b + c), c, b, a]
+        };
+        let (v, h) = (taps(v), taps(h));
+        let round2 = |x: i64, n: u32| (x + (1 << (n - 1))) >> n;
+        // offset = 1 << (8 + 7 - 3 - 1), limit = (1 << (8 + 1 + 7 - 3)) - 1.
+        let (offset, limit) = (1i64 << 11, (1i64 << 13) - 1);
+        let mid = rows.map(|row| {
+            let s: i64 = row.iter().zip(&h).map(|(p, t)| p * t).sum();
+            round2(s, 3).clamp(-offset, limit - offset)
+        });
+        let s: i64 = mid.iter().zip(&v).map(|(m, t)| m * t).sum();
+        round2(s, 11).clamp(0, 255) as u16
+    }
+
+    #[test]
+    fn wiener_runs_the_first_taps_vertically_and_the_second_horizontally() {
+        // `LrWiener[..][0]` is the vertical filter and `[1]` the horizontal (§7.17.4). Luma varies
+        // only across and chroma only down, with distinct, non-default taps per pass, so a swap
+        // (or one pass's taps used for both) moves the interior samples off the spec's values.
+        // One 64-sample unit over 16×64; rows 3..=52 read only rows of the first stripe (0..=55).
+        let (w, h) = (16usize, 64usize);
+        let coeffs = [[-5, 8, 46], [10, -23, -17]];
+        let mut lr = LrFrame::with(
+            params(RestorationType::Wiener, [64; 3]),
+            None,
+            (0, 0),
+            (16, 64),
+        );
+        for plane in 0..2 {
+            lr.set(plane, (0, 0), LrUnit::Wiener(coeffs));
+        }
+        let across = |x: usize| (x * 61 % 256) as i64;
+        let down = |y: usize| (y * 53 % 256) as i64;
+        let luma: Vec<u16> = (0..w * h).map(|i| across(i % w) as u16).collect();
+        let chroma: Vec<u16> = (0..w * h).map(|i| down(i / w) as u16).collect();
+        let planes = [luma, chroma.clone(), chroma];
+        let out = lr.restore(&planes, &planes, [w; 3], 8);
+        for y in 3..=52 {
+            for x in 3..w - 3 {
+                let row = std::array::from_fn(|k| across(x + k - 3));
+                let luma = spec_wiener([row; 7], coeffs);
+                assert_eq!(out[0][y * w + x], luma, "luma ({x}, {y})");
+                let col = std::array::from_fn(|k| [down(y + k - 3); 7]);
+                let chroma = spec_wiener(col, coeffs);
+                assert_eq!(out[1][y * w + x], chroma, "chroma ({x}, {y})");
+            }
+        }
+        // Plane 2 has no unit set, so it is copied through.
+        assert_eq!(out[2], planes[2]);
+    }
 }
