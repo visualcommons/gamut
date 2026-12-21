@@ -1029,11 +1029,10 @@ impl AvifEncoder {
     /// `application/rdf+xml`, with a `cdsc` reference to the primary image. Calling this twice
     /// keeps the **last** payload.
     ///
-    /// An **empty** packet is accepted but writes **no** item. An item with no data can only be
-    /// written without an `iloc` extent, because ISO/IEC 14496-12 §8.11.3.3 reads an
-    /// `extent_length` of 0 as the rest of the container. libavif refuses to decode a file whose
-    /// metadata item has no extent ("Item ID has zero extents"), so leaving the item out is the
-    /// only way to write an empty packet that every reader accepts.
+    /// An **empty** packet is accepted but writes **no** item: libavif refuses to decode a file
+    /// carrying an empty item, however its extents encode it (an item of total size 0 fails with
+    /// "read has overflowing offset", and one with no extent with "has zero extents"), so leaving
+    /// the item out is the only way to write an empty packet that libavif accepts.
     #[must_use]
     pub fn with_xmp(mut self, xmp: &[u8]) -> Self {
         self.xmp = Some(xmp.to_vec());
@@ -1469,7 +1468,7 @@ impl AvifEncoder {
             items.push(metadata_item(next_item_id(&items), *b"Exif", None, payload));
         }
         // The Exif payload above always carries its 4-byte prefix; an empty XMP packet writes no
-        // item (see `with_xmp`), since libavif rejects an item with no extents.
+        // item (see `with_xmp`), since libavif rejects every empty item.
         if let Some(xmp) = self.xmp.as_ref().filter(|xmp| !xmp.is_empty()) {
             items.push(metadata_item(
                 next_item_id(&items),
@@ -2852,7 +2851,7 @@ mod tests {
 
     #[test]
     fn an_empty_xmp_packet_writes_no_mime_item() {
-        // An empty item would carry no `iloc` extent, which libavif refuses to decode.
+        // libavif refuses to decode any empty item, so none is written.
         let img = IsoBmffImage::parse(&encode_with(AvifEncoder::new().with_xmp(&[]), 4, 4))
             .expect("parses");
         assert_eq!(img.items.len(), 1, "primary only");

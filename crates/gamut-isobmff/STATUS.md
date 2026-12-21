@@ -53,24 +53,30 @@ budget (the input size) like any other, once per repeat.
 that relied on that, and whose zero-length extents now copy more than the input size in total
 (two of them over the whole file, or one beside other payloads), is refused as "extents exceed the
 file size"; one that fits now reads a non-empty payload where it read an empty one. An item with
-no data remains expressible: no `iloc` entry, or an entry with `extent_count` 0, both read as an
-empty payload.
+no data remains expressible: no `iloc` entry, an entry with `extent_count` 0, or a zero-length
+extent whose offset is the end of its container all read as an empty payload.
 
-**Where this departs from the reference readers.** libheif and libavif both read a zero
-`extent_length` as an empty extent: libheif skips a `read_len` of 0
-(`third_party/libheif/libheif/box.cc:1856-1862`) and libavif stores the length as the extent's size
-unchanged (`third_party/libavif/src/read.c:2095`, `extent->size = (size_t)extentLength`). gamut
-follows ISO/IEC 14496-12 §8.11.3.3 instead, as #1313 asks, so a file both of them decode with an
-empty item reads here as a payload running to the end of the container, or is refused as "extents
-exceed the file size" when that copy and the other payloads exceed the input. That includes the
-AVIF files gamut-avif releases before #1313 wrote for an empty XMP packet (`with_xmp(&[])`), whose
-`mime` item, written last, carried one zero-length extent at the end of `mdat`: it now reads as
-whatever follows `mdat`, which is still empty for a file that ends there and is the trailing
-top-level boxes for one that carries any. gamut-avif now writes no item for an empty packet, since libavif
-refuses an item that has no extent at all ("Item ID has zero extents", `read.c:1436`).
+**Where this departs from libheif.** libheif reads a zero `extent_length` as an empty extent: it
+skips a `read_len` of 0 (`third_party/libheif/libheif/box.cc:1859-1867`). gamut follows ISO/IEC
+14496-12 §8.11.3.3 instead, as #1313 asks, so a file libheif decodes with an empty item whose
+zero-length extent sits before the end of its container reads here as a payload running to that
+end, or is refused as "extents exceed the file size" when that copy and the other payloads exceed
+the input. libavif does not decode such an item at all, whatever its extents: an item of total
+size 0 is refused on read ("read has overflowing offset", `third_party/libavif/src/read.c:1462-1463`)
+and one with no extent likewise ("has zero extents", `read.c:1436-1437`). So the AVIF files gamut-avif
+releases before #1313 wrote for an empty XMP packet (`with_xmp(&[])`) never decoded in libavif;
+their `mime` item, written last, carried one zero-length extent at the end of `mdat`, which now
+reads as whatever follows `mdat`: empty for a file that ends there, the trailing top-level boxes
+for one that carries any. Since no extent encoding of an empty item decodes in libavif,
+gamut-avif writes no item for an empty packet.
 
-The writer emits no zero-length extent: an item with an empty payload gets no `iloc` entry, which
-reads back as empty, so `parse(&to_bytes) == model` still holds.
+The writer gives an empty payload one extent with `extent_length` 0 whose `extent_offset` is the
+final file length (`construction_method` 0; the writer emits `iloc` v0, which has no
+`construction_method` field, so it never stores into `idat`). Under §8.11.3.3 that extent runs from
+the end of the file to the end of the file, so it reads back as empty here and in libheif, and
+`parse(&to_bytes) == model` still holds. The entry is not omitted because libheif refuses an item
+with no `iloc` entry ("Item with ID N has no compressed data",
+`third_party/libheif/libheif/file.cc:892-899`).
 
 ## Demonstration surface
 

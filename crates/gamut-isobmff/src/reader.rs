@@ -393,16 +393,15 @@ fn parse_meta(body: &[u8]) -> Result<Meta<'_>> {
 /// relied on the old reading and has more than one such extent, or one beside other items whose
 /// payloads together exceed the input size, is refused as "extents exceed the file size"; one that
 /// fits now resolves to a different, non-empty payload. An item with no data stays readable by
-/// carrying no `iloc` entry, or an entry with `extent_count` 0.
+/// carrying no `iloc` entry, an entry with `extent_count` 0, or a zero-length extent whose offset
+/// is the end of its container (what the writer emits).
 ///
-/// The reference readers disagree: libheif skips a zero `read_len`
-/// (`third_party/libheif/libheif/box.cc:1856-1862`) and libavif keeps the zero as the extent size
-/// (`third_party/libavif/src/read.c:2095`), so both read the extent as empty. gamut follows
-/// §8.11.3.3 as #1313 asks, so a file they decode with an empty item reads here as a payload
-/// running to the end of the container, or is refused when the total exceeds the input. That
-/// includes the AVIF gamut-avif releases before #1313 wrote for an empty XMP packet: its extent
-/// sat at the end of `mdat`, so it reads as whatever follows `mdat` (nothing, unless the file
-/// carries trailing top-level boxes).
+/// libheif skips a zero `read_len` (`third_party/libheif/libheif/box.cc:1859-1867`), so a file it
+/// decodes with an empty item whose extent starts before its container's end reads here as the
+/// rest of the container, or is refused. libavif refuses any item of total size 0
+/// (`third_party/libavif/src/read.c:1462-1463`), so the AVIF gamut-avif wrote before #1313 for an
+/// empty XMP packet never decoded there; here it reads as whatever follows `mdat` (nothing, unless
+/// the file carries trailing top-level boxes).
 fn resolve_payload(
     entry: &IlocEntry,
     data: &[u8],
