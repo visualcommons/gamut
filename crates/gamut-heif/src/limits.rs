@@ -289,7 +289,8 @@ pub(crate) fn check_bytes(
     origin: &'static str,
 ) -> Result<()> {
     match elements.and_then(|n| n.checked_mul(element_bytes)) {
-        Some(bytes) if bytes <= limits.max_image_bytes() => Ok(()),
+        // `usize` is at most 64 bits on every target Rust supports, so the widening is lossless.
+        Some(bytes) if limits.admits_bytes(bytes as u64) => Ok(()),
         _ => Err(Error::unsupported(origin, BYTE_LIMIT)),
     }
 }

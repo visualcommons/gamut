@@ -297,7 +297,8 @@ impl JpegDecoder {
                     Error::invalid_input(env!("CARGO_PKG_NAME"), "JPEG: image dimensions overflow")
                 })?
         };
-        if native_bytes > self.limits.max_image_bytes() {
+        // `usize` widens into `u64` losslessly on every target Rust supports.
+        if !self.limits.admits_bytes(native_bytes as u64) {
             return Err(Error::unsupported(
                 env!("CARGO_PKG_NAME"),
                 "JPEG: image exceeds the size limit",

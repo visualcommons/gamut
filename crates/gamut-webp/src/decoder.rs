@@ -241,10 +241,9 @@ impl WebpDecoder {
                 "WebP: image exceeds the dimension limit",
             ));
         }
-        // Two `u32` sides times four cannot overflow `u64`, and `usize` widens into `u64` losslessly
-        // on every target Rust supports, so the comparison is exact.
+        // Two `u32` sides times four cannot overflow `u64`, so the count is exact.
         let bytes = u64::from(dims.width()) * u64::from(dims.height()) * BUDGET_BYTES_PER_PIXEL;
-        if bytes > self.limits.max_image_bytes() as u64 {
+        if !self.limits.admits_bytes(bytes) {
             return Err(Error::unsupported(
                 env!("CARGO_PKG_NAME"),
                 "WebP: image exceeds the size limit",
