@@ -64,8 +64,21 @@ fn ascii(tag: u16, text: &[u8]) -> Entry {
 /// The twenty-nine typed tags of `references/exif/pentax/README.md`, with values a Pentax body
 /// could write, each integer code in the width the bodies use (`SHORT` or `LONG`) rather than
 /// exiv2's table type. `SerialNumber` is longer than four bytes, so it lies out of line and its
-/// offset is exercised.
-fn entries(order: ByteOrder) -> Vec<Entry> {
+/// offset is exercised. Under `header`'s `PENTAX \0` dialect `AFPoint` and `ExposureCompensation`
+/// take the shapes a Pentax K-50 writes (issue #1333), `SHORT[2]` and `SSHORT`; under `AOC\0` the
+/// single `SHORT`.
+fn entries(header: Header, order: ByteOrder) -> Vec<Entry> {
+    let (af_point, exposure_compensation) = match header {
+        Header::Aoc => (short(0x000e, 65_534, order), short(0x0016, 47, order)),
+        Header::PentaxDng => {
+            let pair = [order.pack_u16(65_535), order.pack_u16(0)].concat();
+            let signed = order.pack_u16(57i16.cast_unsigned()).to_vec();
+            (
+                entry(0x000e, FieldType::Short, 2, pair),
+                entry(0x0016, FieldType::SShort, 1, signed),
+            )
+        }
+    };
     vec![
         bytes(0x0000, &[3, 0, 0, 0]),
         short(0x0001, 1, order),
@@ -75,11 +88,11 @@ fn entries(order: ByteOrder) -> Vec<Entry> {
         short(0x0008, 2, order),
         short(0x0009, 3, order),
         short(0x000d, 16, order),
-        short(0x000e, 65_534, order),
+        af_point,
         long(0x0012, 400, order),
         short(0x0013, 56, order),
         short(0x0014, 17, order),
-        short(0x0016, 47, order),
+        exposure_compensation,
         short(0x0017, 4, order),
         short(0x0019, 5, order),
         short(0x001a, 6, order),
@@ -142,7 +155,7 @@ impl Header {
 /// A Pentax note as a body writes it: the header, an IFD with a zero next-IFD pointer, and every
 /// out-of-line value after it, addressed from the dialect's base with the note at `note_at`.
 fn pentax_note(header: Header, order: ByteOrder, note_at: u32) -> Vec<u8> {
-    let entries = entries(order);
+    let entries = entries(header, order);
     let count = u16::try_from(entries.len()).expect("small");
     let mut note = header.bytes(order);
     let header_len = u32::try_from(note.len()).expect("small");
@@ -275,12 +288,20 @@ fn typed(view: &PentaxMakerNote) -> [(&'static str, Option<String>); 29] {
     ]
 }
 
+/// The typed accessors that return the first of the entry's values, the one exiv2 prints, where
+/// its `exif_get` reports them all (issue #1333).
+const FIRST_VALUE: [&str; 2] = ["AFPoint", "ExposureCompensation"];
+
 /// Asserts each typed accessor of `view` against exiv2's key of the staked name in `group`, so
 /// the names in `references/exif/pentax/README.md` are checked too.
 fn assert_typed_agree(view: &PentaxMakerNote, stream: &[u8], group: &str, label: &str) {
     for (name, ours) in typed(view) {
         let key = format!("Exif.{group}.{name}");
-        assert_eq!(Some(exiv2(stream, &key)), ours, "{key} {label}");
+        let mut theirs = exiv2(stream, &key);
+        if FIRST_VALUE.contains(&name) {
+            theirs = theirs.split(' ').next().unwrap_or_default().to_owned();
+        }
+        assert_eq!(Some(theirs), ours, "{key} {label}");
     }
 }
 
@@ -293,6 +314,7 @@ fn assert_entries_agree(view: &PentaxMakerNote, stream: &[u8], group: &str, labe
         let ours = match &field.value {
             Value::Byte(values) | Value::Undefined(values) => joined(values),
             Value::Short(values) => joined(values),
+            Value::SShort(values) => joined(values),
             Value::Long(values) => joined(values),
             Value::SLong(values) => joined(values),
             Value::Ascii(text) => text.split('\0').next().unwrap_or_default().to_owned(),

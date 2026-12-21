@@ -83,8 +83,19 @@ Notes on reading them:
   where exiv2 says `unsignedLong` or `undefined`, and `ModelID` as `int32u` where exiv2 says
   `unsignedShort`. So every integer code (`mode` through `frame_number`, `color_space`,
   `image_tone`, `color_temperature`) accepts a single `BYTE`, `SHORT` or `LONG` and returns a
-  `u32`, as the Sony view's codes do. The byte arrays (`version`, `date`, `time`,
-  `shutter_count`) accept `BYTE` or `UNDEFINED` and come back whole. `lens_type` is a `BYTE`
+  `u32`, as the Sony view's codes do. Two take more (issue #1333), each returning the first of
+  one or two such values: `af_point`, because ExifTool's `AFPointSelected` (`0x000e`, every
+  `Pentax::Main` variant) has a second value, the AF-area mode, which a Pentax K-50 writes as
+  `SHORT[2]` = `65535 0`; and `exposure_compensation`, because ExifTool's `ExposureCompensation`
+  (`0x0016`) is one `int16u` or, on bodies such as the K-70, `int16u[2]` ("some models write two
+  values here"), and which also accepts an `SSHORT`, the type a K-50 stores it in (`57`). The
+  first value is the one exiv2 interprets: both rows have count `-1` in `tagInfo_[]` (lines 1306
+  and 1318), and their printers, `printTag` via `EXV_PRINT_TAG(pentaxAFPoint)` (`tags_int.hpp`
+  line 188) and `printCompensation` (`pentaxmn_int.cpp` line 961), read `value.toInt64()`, the
+  first component, signed for an `SSHORT`. A negative `SSHORT` (below −5 EV after the bias of
+  50) has no `u32` and reads as `None`; three or more values, which neither source describes,
+  read as `None` too, where exiv2 would still print the first. The byte arrays (`version`,
+  `date`, `time`, `shutter_count`) accept `BYTE` or `UNDEFINED` and come back whole. `lens_type` is a `BYTE`
   array, `flash_exposure_compensation` a single `SLONG`, and `serial_number` text; any other type
   or count reads as `None` and stays in `ifd()`.
 - **`Temperature`** is a single signed byte, in °C, and `temperature` returns an `i8` whether the
@@ -167,9 +178,10 @@ keys. The `SAMSUNG\0` and `RICOH\0` shapes have no exiv2 reader (see their files
 unit tests. Since issue #1325, `third_party/gamut-dng-samples` also carries two CC0 in-camera DNGs,
 and `tooling/gamut-dng-real-conformance/tests/dng_maker_note.rs` reads each one's note through
 `Exif::dng_maker_note`. The Pentax K-50's `PENTAX \0` note is held to exiv2's `Exif.PentaxDng.*`
-on the file: every entry by tag number, and every typed accessor by its staked name except two the
-body stores in a shape the *Types* note above does not take, `AFPoint` as `SHORT[2]` and
-`ExposureCompensation` as `SSHORT`, which read `None` (issue #1333). The Ricoh GR IIIx's `RICOH\0`
+on the file: every entry by tag number, and every typed accessor by its staked name, `AFPoint`
+(stored as `SHORT[2]`) and `ExposureCompensation` (stored as `SSHORT`) by the first value exiv2
+reports, as the *Types* note above takes them (issue #1333). `oracle_pentax.rs` holds the same
+two shapes to exiv2 in its synthetic `PENTAX \0` notes. The Ricoh GR IIIx's `RICOH\0`
 note, which exiv2 does not read, is held to the DNG's own `Model` (its `ModelID` `0x1329a` is
 exiv2's `GR IIIx`, `pentaxmn_int.cpp` line 168) and `DateTime` (`Date`, `Time`). No `SAMSUNG\0`
 DNG is in the corpus, so that shape stays held to synthetic fixtures only (issue #1334).

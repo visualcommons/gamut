@@ -25,7 +25,7 @@ const QUALITY: u16 = 0x0008;
 const SIZE: u16 = 0x0009;
 /// `Focus`: an integer code.
 const FOCUS: u16 = 0x000d;
-/// `AFPoint`: an integer code.
+/// `AFPoint`: an integer code, then on newer bodies the AF-area mode.
 const AF_POINT: u16 = 0x000e;
 /// `ExposureTime`: an integer, in 1/100 000 s.
 const EXPOSURE_TIME: u16 = 0x0012;
@@ -33,7 +33,7 @@ const EXPOSURE_TIME: u16 = 0x0012;
 const F_NUMBER: u16 = 0x0013;
 /// `ISO`: an integer code.
 const ISO: u16 = 0x0014;
-/// `ExposureCompensation`: an integer, biased by 50.
+/// `ExposureCompensation`: an integer, biased by 50, signed on some bodies.
 const EXPOSURE_COMPENSATION: u16 = 0x0016;
 /// `MeteringMode`: an integer code.
 const METERING_MODE: u16 = 0x0017;
@@ -87,8 +87,9 @@ const SERIAL_NUMBER: u16 = 0x0229;
 ///
 /// exiv2's table type is only the type it writes; Pentax bodies store several of these tags in
 /// another width, so each integer code accepts a single `BYTE`, `SHORT` or `LONG` and returns a
-/// `u32`, and each byte array accepts `BYTE` or `UNDEFINED`. Values are returned raw: nothing is
-/// scaled (`f_number` is in tenths) and `shutter_count` stays enciphered as stored.
+/// `u32` (`af_point` and `exposure_compensation` the first of one or two, the latter also from an
+/// `SSHORT`), and each byte array accepts `BYTE` or `UNDEFINED`. Values are returned raw: nothing
+/// is scaled (`f_number` is in tenths) and `shutter_count` stays enciphered as stored.
 ///
 /// The view never writes. The block it was read from re-emits byte-identically, because nothing
 /// here changes it; see [`MakerNote`](super::MakerNote) on how the writer keeps a `Pentax` note's
@@ -223,10 +224,13 @@ impl PentaxMakerNote {
         self.ifd.get_u32(FOCUS)
     }
 
-    /// `AFPoint` (`0x000e`): Pentax's selected-AF-point code.
+    /// `AFPoint` (`0x000e`): Pentax's selected-AF-point code. Newer bodies store a second value
+    /// after it (ExifTool's `AFPointSelected` "Value 1", the AF-area mode, which a Pentax K-50
+    /// writes as `65535 0`); the code is the first value, the one exiv2 prints, and the second
+    /// stays in [`ifd`](Self::ifd).
     #[must_use]
     pub fn af_point(&self) -> Option<u32> {
-        self.ifd.get_u32(AF_POINT)
+        one_or_two(&self.ifd.get_u32_vec(AF_POINT)?)
     }
 
     /// `ExposureTime` (`0x0012`), in 1/100 000 s.
@@ -247,10 +251,17 @@ impl PentaxMakerNote {
         self.ifd.get_u32(ISO)
     }
 
-    /// `ExposureCompensation` (`0x0016`): biased by 50, in 1/10 EV (`50` is 0 EV).
+    /// `ExposureCompensation` (`0x0016`): biased by 50, in 1/10 EV (`50` is 0 EV). Some bodies
+    /// store a second value after it (ExifTool: "some models write two values here"), and some,
+    /// a Pentax K-50 among them, store it as an `SSHORT`; the compensation is the first value, the
+    /// one exiv2 prints. A negative `SSHORT`, more than 5 EV below the bias, has no `u32` and
+    /// reads as `None`; the raw value stays in [`ifd`](Self::ifd).
     #[must_use]
     pub fn exposure_compensation(&self) -> Option<u32> {
-        self.ifd.get_u32(EXPOSURE_COMPENSATION)
+        match self.ifd.get(EXPOSURE_COMPENSATION)? {
+            Value::SShort(values) => u32::try_from(one_or_two(values)?).ok(),
+            other => one_or_two(&other.as_u32_vec()?),
+        }
     }
 
     /// `MeteringMode` (`0x0017`): Pentax's metering-mode code.
@@ -358,6 +369,16 @@ impl PentaxMakerNote {
     }
 }
 
+/// The first of one or two values, or `None` for any other count: the shape ExifTool's
+/// `Pentax::Main` gives `AFPointSelected` (two values) and `ExposureCompensation` (one, or two on
+/// newer bodies), whose first value exiv2's `printTag`/`printCompensation` print (`toInt64()`).
+fn one_or_two<T: Copy>(values: &[T]) -> Option<T> {
+    match values {
+        [first] | [first, _] => Some(*first),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use gamut_ifd::ByteOrder::{BigEndian as BE, LittleEndian as LE};
@@ -391,6 +412,14 @@ mod tests {
     fn longs(tag: u16, values: &[u32], order: ByteOrder) -> Entry {
         let bytes = values.iter().flat_map(|&v| order.pack_u32(v)).collect();
         entry(tag, FieldType::Long, values.len(), bytes)
+    }
+
+    fn sshorts(tag: u16, values: &[i16], order: ByteOrder) -> Entry {
+        let bytes = values
+            .iter()
+            .flat_map(|&v| order.pack_u16(v as u16))
+            .collect();
+        entry(tag, FieldType::SShort, values.len(), bytes)
     }
 
     fn slongs(tag: u16, values: &[i32], order: ByteOrder) -> Entry {
@@ -754,6 +783,56 @@ mod tests {
         let unsigned = pentax(note(&aoc(order), &[bytes(TEMPERATURE, &[1, 2])], order, 0));
         let view = unsigned.pentax(order, 0).expect("reads").expect("a view");
         assert_eq!(view.temperature(), None);
+    }
+
+    /// The view of a note in `order` holding the single entry `stored`.
+    fn one_entry(stored: Entry, order: ByteOrder) -> PentaxMakerNote {
+        let note = pentax(note(&aoc(order), &[stored], order, 0));
+        note.pentax(order, 0).expect("reads").expect("a view")
+    }
+
+    /// `AFPoint` is the first of one or two unsigned values (issue #1333: a Pentax K-50 stores
+    /// `SHORT[2]` = `65535 0`); three values, or a signed type, read as `None`.
+    #[test]
+    fn af_point_reads_the_first_of_one_or_two_values() {
+        let order = LE;
+        let cases = [
+            (shorts(AF_POINT, &[65_533], order), Some(65_533)),
+            (shorts(AF_POINT, &[65_535, 0], order), Some(65_535)),
+            (longs(AF_POINT, &[2, 1], order), Some(2)),
+            (bytes(AF_POINT, &[3, 1]), Some(3)),
+            (shorts(AF_POINT, &[1, 2, 3], order), None),
+            (sshorts(AF_POINT, &[1], order), None),
+        ];
+        for (stored, read) in cases {
+            assert_eq!(one_entry(stored, order).af_point(), read);
+        }
+    }
+
+    /// `ExposureCompensation` is the first of one or two values, unsigned or `SSHORT` (issue
+    /// #1333: a Pentax K-50 stores `SSHORT` = `57`); a negative `SSHORT` has no `u32`, and three
+    /// values read as `None`.
+    #[test]
+    fn exposure_compensation_reads_the_first_of_one_or_two_values_signed_or_not() {
+        let order = BE;
+        let cases = [
+            (shorts(EXPOSURE_COMPENSATION, &[47], order), Some(47)),
+            (shorts(EXPOSURE_COMPENSATION, &[47, 0], order), Some(47)),
+            (longs(EXPOSURE_COMPENSATION, &[53], order), Some(53)),
+            (sshorts(EXPOSURE_COMPENSATION, &[57], order), Some(57)),
+            (sshorts(EXPOSURE_COMPENSATION, &[57, 0], order), Some(57)),
+            (sshorts(EXPOSURE_COMPENSATION, &[0], order), Some(0)),
+            (sshorts(EXPOSURE_COMPENSATION, &[-1], order), None),
+            (sshorts(EXPOSURE_COMPENSATION, &[-1, 57], order), None),
+            (sshorts(EXPOSURE_COMPENSATION, &[57, 0, 0], order), None),
+            (shorts(EXPOSURE_COMPENSATION, &[47, 0, 0], order), None),
+            (slongs(EXPOSURE_COMPENSATION, &[57], order), None),
+        ];
+        for (stored, read) in cases {
+            let view = one_entry(stored, order);
+            assert_eq!(view.exposure_compensation(), read);
+            assert!(view.ifd().get(EXPOSURE_COMPENSATION).is_some());
+        }
     }
 
     #[test]
