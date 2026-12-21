@@ -192,12 +192,16 @@ mod tests {
         let (seq, mut fh, _) = Av1Decoder::new().parse_frame(&still, 1).unwrap();
         fh.segmentation.enabled = true;
         edit(&mut fh.segmentation);
-        let mut f = FrameDecoder::new(&seq, &fh);
-        // Arbitrary bytes rarely end in §8.2.4's trailing bits; that refusal comes after every
-        // block is decoded, so it still leaves the first block's state to read.
-        let trailing = Some("AV1 decode: tile data does not end in conformant trailing bits");
+        let mut f = FrameDecoder::new(&seq, &fh).unwrap();
+        // Arbitrary bytes rarely end in §8.2.4's trailing bits; that refusal, and the overrun one
+        // a tile reaches when its bytes run out, come after the tile's one superblock is decoded,
+        // so they still leave the first block's state to read.
+        let framing = [
+            Some("AV1 decode: tile data does not end in conformant trailing bits"),
+            Some("AV1 decode: tile data ran out before the tile's last superblock"),
+        ];
         match f.decode_tile(&[byte; 64], (0, 16), (0, 16)) {
-            Err(e) if e.static_message() != trailing => Err(e.static_message()),
+            Err(e) if !framing.contains(&e.static_message()) => Err(e.static_message()),
             _ => Ok(f.skip(0, 0)),
         }
     }
