@@ -407,7 +407,8 @@ impl PngDecoder {
         // greyscale and indexed (one channel) are legal, whose (2³¹−1)² unpacked bytes stay under
         // 2⁶² — so on 64-bit no IHDR reaches it. On 32-bit a sub-byte image unpacks up to eight
         // times its stream: 65536 × 32768 1-bit greyscale is 2³¹ sample bytes in a ~2²⁸-byte stream.
-        if native_bytes > self.limits.max_image_bytes() || native_bytes > address_space {
+        // `usize` widens into `u64` losslessly on every target Rust supports.
+        if !self.limits.admits_bytes(native_bytes as u64) || native_bytes > address_space {
             return Err(too_large());
         }
         let stream_len = adam7::expected_stream_len(header).ok_or_else(|| {
