@@ -106,7 +106,7 @@ progressive-stream walker (scan script, per-scan DHTs, restart cadence, EOBn-run
   whose entropy data ends at a marker so far short of its blocks that they could not all have been
   coded — a corrupt or spliced file, decoded until now from the `1`-padding the reader supplies
   past a marker. libjpeg-turbo decodes such a scan with its "premature end of data segment"
-  warning (`JWRN_HIT_MARKER`) and leaves the remaining blocks unrefined. The ratio still lets a
+  warning (`JWRN_HIT_MARKER`) and leaves the remaining blocks as earlier scans left them. The ratio still lets a
   conformant scan of about 240 bytes cover a 16384² component, so callers decoding untrusted
   input still lower the pixel bound or `max_scans` to cap absolute time.
 - XYB colour mode (P13, issue #334): `with_color_mode(JpegColorMode::Xyb)` — jpegli-style

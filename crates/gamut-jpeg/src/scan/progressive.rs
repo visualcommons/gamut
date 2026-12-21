@@ -158,8 +158,8 @@ struct ProgSc<'a> {
 ///
 /// An [`ErrorKind::InvalidInput`](gamut_core::ErrorKind::InvalidInput) error for an undefined
 /// referenced table, an out-of-order or overlapping scan, a scan whose block grid outnumbers what
-/// its entropy data could code (see `check_scan_work`), a corrupt Huffman code, an out-of-band coefficient index, a bad restart sequence, or a truncated
-/// stream.
+/// its entropy data could code (see `check_scan_work`), a corrupt Huffman code, an out-of-band
+/// coefficient index, a bad restart sequence, or a truncated stream.
 pub fn decode_progressive_scan(
     data: &[u8],
     start: usize,
@@ -331,7 +331,7 @@ const EOB_RUN_MIN_BITS: u128 = 1 + 14;
 /// blocks that they could not all be coded -- a corrupt or spliced progressive file, decoded until
 /// now from the `1`-padding the reader supplies past a marker. libjpeg-turbo decodes such a scan
 /// with a "premature end of data segment" warning (`JWRN_HIT_MARKER`) and leaves its remaining
-/// blocks unrefined; gamut refuses the file.
+/// blocks as earlier scans left them; gamut refuses the file.
 ///
 /// The products are taken in `u128`, where no `usize` operand can overflow them.
 fn check_scan_work(visits: usize, entropy_bytes: usize) -> Result<()> {
