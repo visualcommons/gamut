@@ -1624,6 +1624,64 @@ fn the_scan_limit_admits_exactly_max_scans_and_refuses_one_more() {
     );
 }
 
+/// A progressive stream whose DC first pass (`Al = 1`) codes every block of the frame's grid as a
+/// zero difference -- `00` in the standard DC table, so all-zero bytes -- followed by a DC
+/// refinement scan of a single entropy byte, whose remaining blocks decode from the `1`-padding
+/// past its marker. `comps` are `(Hi, Vi)`, all coded in one interleaved scan when there are
+/// several; `blocks` is the block count of that scan's walk.
+fn one_byte_dc_refinement(x: u16, y: u16, comps: &[(u8, u8)], blocks: usize) -> Vec<u8> {
+    let mut jpeg = Vec::new();
+    marker::write_marker(&mut jpeg, marker::code::SOI);
+    quant::emit_dqt(&mut jpeg, &[(0, &quant::LUMINANCE)]);
+    let sof: Vec<_> = (1u8..)
+        .zip(comps)
+        .map(|(id, &(h, v))| (id, h, v, 0))
+        .collect();
+    write_sof2(&mut jpeg, x, y, &sof);
+    huffman::emit_dht(&mut jpeg, &[(0, 0, &huffman::STD_LUMA_DC)]);
+    let sos: Vec<_> = sof.iter().map(|&(id, ..)| (id, 0, 0)).collect();
+    write_sos_prog(&mut jpeg, &sos, 0, 0, 0, 1);
+    jpeg.resize(jpeg.len() + blocks.div_ceil(4), 0);
+    write_sos_prog(&mut jpeg, &sos, 0, 0, 1, 0);
+    jpeg.push(0);
+    marker::write_marker(&mut jpeg, marker::code::EOI);
+    jpeg
+}
+
+#[test]
+fn a_progressive_scan_past_its_entropy_capacity_is_refused() {
+    // Issue #1322: one entropy byte codes at most 17 475 blocks (an EOB14 run is 32 767 blocks
+    // for 15 bits, T.81 §G.1.2.2). A one-component scan walks the component's own block grid:
+    // 233 × 75 = 17 475 blocks are admitted, 68 × 257 = 17 476 refused.
+    let refused = "JPEG: progressive scan visits more blocks than its entropy data can code";
+    assert_eq!(
+        gray_msg(&one_byte_dc_refinement(233 * 8, 75 * 8, &[(1, 1)], 17_475)),
+        "ok"
+    );
+    assert_eq!(
+        gray_msg(&one_byte_dc_refinement(68 * 8, 257 * 8, &[(1, 1)], 17_476)),
+        refused
+    );
+    // An interleaved scan walks the MCU grid, `Hi × Vi` blocks per component per MCU: with
+    // sampling (1, 2), (1, 1), (1, 1) that is four, so 48 × 91 MCUs of 8 × 16 samples are 17 472
+    // visits, admitted, and 17 × 257 MCUs are 17 476, refused.
+    let rgb_msg = |jpeg: &[u8]| {
+        err_msg(<JpegDecoder as DecodeImage<Rgb8>>::decode_image(
+            &JpegDecoder::new(),
+            jpeg,
+        ))
+    };
+    let sampling = [(1, 2), (1, 1), (1, 1)];
+    assert_eq!(
+        rgb_msg(&one_byte_dc_refinement(48 * 8, 91 * 16, &sampling, 17_472)),
+        "ok"
+    );
+    assert_eq!(
+        rgb_msg(&one_byte_dc_refinement(17 * 8, 257 * 16, &sampling, 17_476)),
+        refused
+    );
+}
+
 #[test]
 fn progressive_dc_then_ac_first_matches_sequential() {
     // Spectral selection with no successive approximation (Al = 0): a DC-only scan followed by

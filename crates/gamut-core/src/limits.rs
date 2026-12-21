@@ -22,8 +22,10 @@
 /// The dimensional bounds cap memory; they do not cap time. A multi-scan codestream (a progressive
 /// JPEG) walks the whole block grid once per scan, whatever the scan's entropy data holds, so its
 /// decode cost is the grid times the scan count, and a few bytes per scan header buy a full-grid
-/// pass each. [`DecodeLimits::max_scans`] bounds that count, not the product: an admitted frame
-/// still costs up to `max_scans × grid`, so a caller decoding untrusted input lowers
+/// pass each. [`DecodeLimits::max_scans`] bounds that count, not the product. A decoder may also
+/// refuse a scan whose grid outnumbers what its entropy data could code (gamut-jpeg does), which
+/// keeps the work proportional to the input, but the format's own ratio is large (a few hundred
+/// bytes can cover a 16384² JPEG grid), so a caller decoding untrusted input lowers
 /// [`DecodeLimits::max_pixels`] or `max_scans` as well. The bound is
 /// [`DecodeLimits::DEFAULT_MAX_SCANS`] (500, the scan limit libjpeg-turbo's fuzzers set through
 /// `TJPARAM_SCANLIMIT`, its `djpeg -maxscans`) by default. That too is a narrowing: T.81 sets no
