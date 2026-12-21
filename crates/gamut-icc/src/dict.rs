@@ -510,6 +510,20 @@ mod tests {
         assert_eq!(decode_dict(&out).unwrap(), dict);
     }
 
+    /// The accessors read the items an entry was built from, present or absent.
+    #[test]
+    fn accessors_read_each_item() {
+        let full = DictEntry::new("Key", Some("Value"))
+            .with_display_name(en_us("The Key"))
+            .with_display_value(en_us("The Value"));
+        assert_eq!(full.name(), "Key");
+        assert_eq!(full.value(), Some("Value"));
+        assert_eq!(full.display_name(), Some(&en_us("The Key")));
+        assert_eq!(full.display_value(), Some(&en_us("The Value")));
+        let bare = DictEntry::new("Key", None);
+        assert_eq!((bare.value(), bare.display_value()), (None, None));
+    }
+
     #[test]
     fn display_name_only_uses_24_byte_records() {
         let dict = Dict {
