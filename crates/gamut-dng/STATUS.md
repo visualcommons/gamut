@@ -86,14 +86,14 @@ Every input above is either synthetic or Adobe-authored. **Real camera files are
 population**, and running six of them through the decoder found four defects nothing else could
 have: two produced silently wrong output, one dropped 651 KB, one refused a valid file outright.
 
-**Corpus:** the `gamut-dng-samples` submodule at `third_party/gamut-dng-samples` — six CC0 files
+**Corpus:** the `gamut-dng-samples` submodule at `third_party/gamut-dng-samples` — eight CC0 files
 from raw.pixls.us, each verified CC0 by SHA-256 against the upstream index, kept byte-identical
 to upstream (cropping would destroy the byte-completeness and digest properties they exist to
 test). `MANIFEST.toml` carries provenance plus *measured* expectations, so drift fails rather
 than passes quietly.
 
 **Harness:** `tooling/gamut-dng-real-conformance`, excluded from the workspace so
-`cargo test --workspace` never pulls in ~178 MiB of camera files. Run it with `mise run
+`cargo test --workspace` never pulls in ~212 MiB of camera files. Run it with `mise run
 fetch-dng-samples && mise run test-dng-real`; CI runs it in `extended.yml`'s `real-dng` job, not
 on the per-PR path. Five layers per file: byte accounting (including the exact inventory of
 unaccounted runs), decode against the manifest, the stored digest under the storage-correct rule,
@@ -107,6 +107,8 @@ the Adobe SDK stage-2 differential at ±1 code, and the preserving rewrite.
 | Canon 5D3 lossy | `Compression = 34892`, a deferral that must be a *typed* refusal; the only file whose digest uses the compressed-chunk rule, so its integrity verifies even though its image does not decode |
 | Leica M Monochrom | DNG 1.0.0.0 monochrome carrying **no colour calibration at all** — must decode with no profile rather than fail |
 | Leica M10 | Raw in IFD 0 itself, previews with no `RowsPerStrip`, and a **651 KB appended trailer** the rewrite must carry |
+| Pentax K-50 | Written in camera: the body's own MakerNote is the whole of `DNGPrivateData`, opening `PENTAX \0MM` — `gamut-exif`'s in-camera note reader held to exiv2 on it (#1325, `tests/dng_maker_note.rs`) |
+| Ricoh GR IIIx | Written in camera: the Pentax-format note as the whole of `DNGPrivateData`, opening `RICOH\0II` (IFD at byte 8, little-endian) (#1325) |
 
 What the corpus fixed:
 
@@ -440,7 +442,7 @@ so it needs no sample corpus and runs by default.
 Beside the matrix, `decode_dng_file` (#556) times gamut and the SDK as an adjacent pair over DNGs
 gamut's encoder did not write: Adobe's `01_jxl_linear_raw_integer.dng`, which the oracle
 extracts, and — only when `third_party/gamut-dng-samples/MANIFEST.toml` exists — the three
-largest real-camera `*.dng` files both implementations decode. The ~178 MiB corpus behind `mise
+largest real-camera `*.dng` files both implementations decode. The ~212 MiB corpus behind `mise
 run fetch-dng-samples` is not a prerequisite: an absent corpus, or a file either decoder refuses,
 prints a `skipped:` line under the fixture table rather than failing. These rows carry no
 preview correction (each arm counts its own raw volume) and run at `sample_count = 20`.
