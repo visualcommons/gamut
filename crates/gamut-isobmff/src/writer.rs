@@ -63,14 +63,18 @@ fn write(image: &IsoBmffImage) -> Result<Vec<u8>> {
     let mdat_start = bb.begin_box(b"mdat");
     let mut payload_positions = Vec::with_capacity(image.items.len());
     for item in &image.items {
-        payload_positions.push(bb.len());
+        // `None` marks an empty payload, whose zero-length extent goes at the end of the file.
+        payload_positions.push((!item.payload.is_empty()).then(|| bb.len()));
         bb.bytes(&item.payload);
     }
     bb.end_box(mdat_start);
     write_top_level(&mut bb, &image.top_level_boxes, TopLevelPosition::Trailing);
 
+    // ISO/IEC 14496-12 §8.11.3.3 reads an `extent_length` of 0 as running to the end of the file,
+    // so an empty payload's extent starts there and resolves to nothing (see `write_iloc`).
+    let file_end = bb.len();
     for (slot, pos) in extent_slots.into_iter().zip(payload_positions) {
-        let pos = u32::try_from(pos).map_err(|_| {
+        let pos = u32::try_from(pos.unwrap_or(file_end)).map_err(|_| {
             Error::unsupported(env!("CARGO_PKG_NAME"), "ISOBMFF: file at or beyond 4 GiB")
         })?;
         bb.patch_u32(slot, pos);
@@ -329,7 +333,16 @@ fn write_pitm(bb: &mut BoxBuilder, primary_item_id: u16) {
 }
 
 /// `iloc` v0: one extent per item, `construction_method` 0 (file offset). Reserves and returns the
-/// per-item 4-byte `extent_offset` slots (patched once `mdat` is placed).
+/// per-item 4-byte `extent_offset` slots (patched once the whole file is laid out).
+///
+/// An empty payload's extent has `extent_length` 0, which ISO/IEC 14496-12 §8.11.3.3 reads as
+/// running to the end of the referenced container; [`write`] patches its offset to the end of the
+/// file, so that rest is empty. The entry is kept rather than omitted because libheif refuses an
+/// item with no `iloc` entry ("Item with ID N has no compressed data",
+/// `third_party/libheif/libheif/file.cc:892-899`) and skips a zero-length extent at the end of the
+/// file as empty (`third_party/libheif/libheif/box.cc:1859-1867`). libavif refuses an empty item
+/// however it is located (`third_party/libavif/src/read.c:1462-1463`), which is why gamut-avif
+/// writes none.
 fn write_iloc(bb: &mut BoxBuilder, items: &[Item]) -> Vec<usize> {
     let start = bb.begin_box(b"iloc");
     bb.full_box(0, 0);
@@ -342,8 +355,8 @@ fn write_iloc(bb: &mut BoxBuilder, items: &[Item]) -> Vec<usize> {
         bb.u16(0); // data_reference_index (0 = this file)
         // base_offset: 0 bytes (base_offset_size == 0)
         bb.u16(1); // extent_count
-        slots.push(bb.reserve_u32()); // extent_offset (patched after mdat is placed)
-        bb.u32(item.payload.len() as u32); // extent_length
+        slots.push(bb.reserve_u32()); // extent_offset (patched once the file is laid out)
+        bb.u32(item.payload.len() as u32); // extent_length (0 for an empty payload)
     }
     bb.end_box(start);
     slots
@@ -606,6 +619,71 @@ fn serialize_property(kind: &PropertyKind) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn write_iloc_gives_an_empty_payload_a_zero_length_extent() {
+        // #1313: the empty item 1 keeps its entry (libheif refuses an item without one), with
+        // extent_length 0; `write` patches its offset slot to the end of the file.
+        let items = [
+            Item::new(1, *b"iden"),
+            Item::new(2, *b"av01").with_payload(vec![0xAB; 3]),
+        ];
+        let mut bb = BoxBuilder::new();
+        let slots = write_iloc(&mut bb, &items);
+        assert_eq!(slots, [22, 36]);
+        assert_eq!(
+            bb.into_vec(),
+            [
+                0, 0, 0, 44, b'i', b'l', b'o', b'c', // size 44
+                0, 0, 0, 0, // FullBox v0
+                0x44, 0x00, // offset_size 4 | length_size 4, base_offset_size 0
+                0, 2, // item_count
+                0, 1, // item_ID 1
+                0, 0, // data_reference_index
+                0, 1, // extent_count
+                0, 0, 0, 0, // extent_offset (reserved slot)
+                0, 0, 0, 0, // extent_length: empty payload
+                0, 2, // item_ID 2
+                0, 0, // data_reference_index
+                0, 1, // extent_count
+                0, 0, 0, 0, // extent_offset (reserved slot)
+                0, 0, 0, 3, // extent_length
+            ]
+        );
+    }
+
+    #[test]
+    fn write_places_an_empty_payloads_extent_at_the_end_of_the_file() {
+        // A trailing top-level box follows `mdat`, so the end of `mdat` (where the old writer put
+        // the extent) and the end of the file differ: only the latter resolves to nothing under
+        // ISO/IEC 14496-12 §8.11.3.3.
+        let model = IsoBmffImage::new(
+            *b"mif1",
+            vec![*b"mif1"],
+            1,
+            vec![
+                Item::new(1, *b"av01").with_payload(vec![0xAB; 3]),
+                Item::new(2, *b"iden"),
+            ],
+        )
+        .with_top_level_boxes(vec![
+            TopLevelBox::new(*b"free", vec![0xCD; 5]).with_position(TopLevelPosition::Trailing),
+        ]);
+        let bytes = model.to_bytes().expect("writes");
+        assert_eq!(IsoBmffImage::parse(&bytes).expect("parses"), model);
+
+        let iloc = bytes
+            .windows(4)
+            .position(|w| w == b"iloc")
+            .expect("iloc box");
+        // Item 2's entry: past the FullBox header, the field sizes, item_count and item 1's
+        // 14-byte entry; then item_ID, data_reference_index and extent_count.
+        let entry = iloc + 4 + 4 + 2 + 2 + 14;
+        assert_eq!(bytes[entry..entry + 2], [0, 2], "item_ID");
+        let field = |at: usize| u32::from_be_bytes(bytes[at..at + 4].try_into().expect("4 bytes"));
+        assert_eq!(field(entry + 6) as usize, bytes.len(), "extent_offset");
+        assert_eq!(field(entry + 10), 0, "extent_length");
+    }
 
     #[test]
     fn serialize_property_writes_mdcv_as_a_24_byte_plain_box() {

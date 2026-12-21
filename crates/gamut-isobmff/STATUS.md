@@ -35,9 +35,48 @@ files.
 | P2 | 14496-12; 23008-12 | Writer: `ftyp`, `meta` (`hdlr`/`pitm`/`iloc` v0/`iinf`+`infe` v2/`iref` v0/`iprp`/`grpl`), `mdat`; `ispe`/`pixi`/`colr` (`nclx`+ICC)/`irot`/`imir`/`clap`/`pasp`/`auxC`/`clli`/`mdcv` properties; opaque codec config; model validation (typed errors, no silent truncation) | ✅ done |
 | P3 | 14496-12 | **Keystone** — `iloc` extent back-patch + shared `ipco` dedup → per-item `ipma` (8/16-bit forms) | ✅ done |
 | P4 | 14496-12; 23008-12 | Reader: bounds-checked box walk including `largesize`, size-0, and UUID user types; foreign-file repertoire (`iloc` v0–v2, `mdat`/`idat`, base offsets, 0/4/8-byte fields, multi-extent, `pitm`/`ipma` v0–v1, `infe` v2–v3, `iref` v0–v1); motion-photo tolerance (stop at a second top-level `ftyp` / at a malformed trailing box once `ftyp`+`meta` are seen); `parse(&to_bytes)` round-trip; unrecognised property boxes preserved verbatim | ✅ done |
-| P5 | — | Robustness: truncation/overrun/size/index guards ✅; counts never trusted for allocation ✅; total payload capped at input size (anti amplification) ✅; properties shared, not copied, and their associations capped at the input size (#1271: each `ipco` child is parsed once and every association holds the same `Arc<PropertyKind>`; the association count is at most `data.len()`, which no conformant file exceeds since an `item_ID` occurs at most once in `ipma`, 14496-12 §8.11.14.1 — only `infe` entries repeating an id reach it) ✅; an `iloc` entry whose extents occupy no bytes (every field size 0) keeps one `(0, 0)` extent, not up to 65535 ✅; spec fixtures independent of the writer ✅; fuzz corpus ☐ | ◑ partial |
+| P5 | — | Robustness: truncation/overrun/size/index guards ✅; counts never trusted for allocation ✅; total payload capped at input size (anti amplification) ✅; properties shared, not copied, and their associations capped at the input size (#1271: each `ipco` child is parsed once and every association holds the same `Arc<PropertyKind>`; the association count is at most `data.len()`, which no conformant file exceeds since an `item_ID` occurs at most once in `ipma`, 14496-12 §8.11.14.1 — only `infe` entries repeating an id reach it) ✅; an `iloc` entry whose extents occupy no bytes (every field size 0) keeps one `(0, 0)` extent and its count, not up to 65535 extents, and the count is charged to the payload budget in one multiplication ✅; spec fixtures independent of the writer ✅; fuzz corpus ☐ | ◑ partial |
 | P6 | — | Differential oracle: libavif/dav1d parses the container and reproduces pixels (via `gamut-avif/tests/decode_roundtrip.rs`); a libheif-written `mdcv` reads back as the typed property with the values libheif was given (`gamut-heic/tests/oracle_isobmff_mdcv.rs`) | ✅ via codec |
 | P7 | 14496-12 §4.2; C2PA 2.4 §A.5.3 | Top-level boxes the model does not otherwise own (`IsoBmffImage::top_level_boxes`, #443): retained on read with the position they were found at, written after `ftyp` (`AfterFtyp`) or after `mdat` (`Trailing`); `parse`→`to_bytes` byte-identical for a file *this crate wrote* carrying them (foreign files stay equivalent-but-normalised); libavif decodes an AVIF carrying a C2PA `uuid` box unchanged (`gamut-avif/tests/remux_roundtrip.rs`) | ✅ done |
+
+## Zero `iloc` extent lengths (#1313)
+
+ISO/IEC 14496-12 §8.11.3.3: "If the value is 0, then length of the extent is the length of the
+entire referenced container." The reader resolves an `extent_length` of 0, stored or implied by
+`length_size` 0, to the referenced container from the extent's start to its end: the file for
+`construction_method` 0, the `idat` body for 1. At offset 0 that is the whole container; at any
+other offset a whole-container length could never lie inside it, so "to the end" is the one
+reading under which such an extent resolves at all. Each such extent is charged to the payload
+budget (the input size) like any other, once per repeat.
+
+**What this stops accepting.** The reader previously read a zero length as an empty extent. A file
+that relied on that, and whose zero-length extents now copy more than the input size in total
+(two of them over the whole file, or one beside other payloads), is refused as "extents exceed the
+file size"; one that fits now reads a non-empty payload where it read an empty one. An item with
+no data remains expressible: no `iloc` entry, an entry with `extent_count` 0, or a zero-length
+extent whose offset is the end of its container all read as an empty payload.
+
+**Where this departs from libheif.** libheif reads a zero `extent_length` as an empty extent: it
+skips a `read_len` of 0 (`third_party/libheif/libheif/box.cc:1859-1867`). gamut follows ISO/IEC
+14496-12 §8.11.3.3 instead, as #1313 asks, so a file libheif decodes with an empty item whose
+zero-length extent sits before the end of its container reads here as a payload running to that
+end, or is refused as "extents exceed the file size" when that copy and the other payloads exceed
+the input. libavif does not decode such an item at all, whatever its extents: an item of total
+size 0 is refused on read ("read has overflowing offset", `third_party/libavif/src/read.c:1462-1463`)
+and one with no extent likewise ("has zero extents", `read.c:1436-1437`). So the AVIF files gamut-avif
+releases before #1313 wrote for an empty XMP packet (`with_xmp(&[])`) never decoded in libavif;
+their `mime` item, written last, carried one zero-length extent at the end of `mdat`, which now
+reads as whatever follows `mdat`: empty for a file that ends there, the trailing top-level boxes
+for one that carries any. Since no extent encoding of an empty item decodes in libavif,
+gamut-avif writes no item for an empty packet.
+
+The writer gives an empty payload one extent with `extent_length` 0 whose `extent_offset` is the
+final file length (`construction_method` 0; the writer emits `iloc` v0, which has no
+`construction_method` field, so it never stores into `idat`). Under §8.11.3.3 that extent runs from
+the end of the file to the end of the file, so it reads back as empty here and in libheif, and
+`parse(&to_bytes) == model` still holds. The entry is not omitted because libheif refuses an item
+with no `iloc` entry ("Item with ID N has no compressed data",
+`third_party/libheif/libheif/file.cc:892-899`).
 
 ## Demonstration surface
 
