@@ -807,7 +807,7 @@ mod tests {
                 .into_iter()
                 .any(|trc| tag.signature == trc.into())
             {
-                tag.data = TagData::Curve(Curve::Sampled(table.clone()));
+                *tag.data_mut() = TagData::Curve(Curve::Sampled(table.clone()));
             }
         }
         let icc = profile.to_bytes().unwrap();
