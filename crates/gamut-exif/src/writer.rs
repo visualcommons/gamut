@@ -157,7 +157,8 @@ impl ExifWriter {
     /// classic-TIFF widths (a directory of more than `u16::MAX` entries, or a stream past the
     /// 4 GiB offset limit) — far beyond what any EXIF carrier accepts — or
     /// [`ExifError::BadThumbnail`] if a thumbnail's length, strip byte count or placed offset
-    /// does not fit the 32-bit `LONG` that holds it.
+    /// does not fit the 32-bit `LONG` that holds it, or its data would end the stream past
+    /// 4 GiB.
     pub fn write(&self, exif: &Exif) -> Result<Vec<u8>> {
         let order = self.byte_order.unwrap_or_else(|| exif.byte_order());
         let image = build_image(exif);
@@ -283,6 +284,9 @@ const JPEG_LENGTH_OVERFLOW: &str = "JPEGInterchangeFormatLength exceeds 4 GiB";
 const STRIP_COUNT_OVERFLOW: &str = "StripByteCounts entry exceeds 4 GiB";
 /// [`ExifError::BadThumbnail`] reason: a thumbnail run placed past the classic-TIFF offset range.
 const OFFSET_OVERFLOW: &str = "thumbnail offset exceeds 4 GiB";
+/// [`ExifError::BadThumbnail`] reason: thumbnail data that would end the stream past the
+/// classic-TIFF 4 GiB limit.
+const STREAM_OVERFLOW: &str = "thumbnail data ends past 4 GiB";
 
 /// Narrows a length or offset to the 32-bit `LONG` classic TIFF stores it in, refusing with
 /// [`ExifError::BadThumbnail`]`(reason)` rather than wrapping past 4 GiB.
@@ -294,16 +298,22 @@ fn narrow_u32(n: impl TryInto<u32>, reason: &'static str) -> Result<u32> {
 /// boundary, and returns each run's start as the `LONG` its offset tag holds; `*end` is left at
 /// the end of the last run, so successive payloads continue where the previous one stopped.
 ///
-/// A run whose start does not fit 32 bits is refused; one that merely *ends* past 4 GiB is not,
-/// since only its offset and its length are written, and each is narrowed where it is stored.
+/// A run whose start does not fit 32 bits is refused with [`OFFSET_OVERFLOW`], and so is a
+/// last run that ends past `u32::MAX`, with [`STREAM_OVERFLOW`]: the runs are appended to the
+/// stream, so `*end` is its length, and a classic-TIFF stream holds at most `u32::MAX` bytes —
+/// the bound gamut-ifd's whole-layout guard applies to the directories
+/// (`references/tiff/bigtiff.html`).
 fn place_runs(end: &mut u64, lens: impl IntoIterator<Item = usize>) -> Result<Vec<u32>> {
-    lens.into_iter()
+    let offsets = lens
+        .into_iter()
         .map(|len| {
             let start = align_word(*end);
             *end = start.saturating_add(len as u64);
             narrow_u32(start, OFFSET_OVERFLOW)
         })
-        .collect()
+        .collect::<Result<Vec<u32>>>()?;
+    narrow_u32(*end, STREAM_OVERFLOW)?;
+    Ok(offsets)
 }
 
 /// Serialises the tree, pinning the maker note at `pin` when possible: a pin the new layout
@@ -786,15 +796,27 @@ mod tests {
         assert_eq!(end, 16);
     }
 
-    /// A run that starts inside the `LONG` range may end past it; the next one, which would
-    /// start past it, is refused as an offset overflow rather than wrapped to a low address.
+    /// A run that ends exactly at `u32::MAX` fits; the next one, which would start past it, is
+    /// refused as an offset overflow rather than wrapped to a low address.
     #[test]
     fn place_runs_refuses_a_start_past_4_gib() {
         let mut end = u64::from(u32::MAX) - 1;
         assert_eq!(place_runs(&mut end, [1]).ok(), Some(vec![u32::MAX - 1]));
+        assert_eq!(end, u64::from(u32::MAX));
         assert!(matches!(
             place_runs(&mut end, [1]),
             Err(ExifError::BadThumbnail(OFFSET_OVERFLOW))
+        ));
+    }
+
+    /// A last run that starts inside the `LONG` range but ends past it would make a classic-TIFF
+    /// stream longer than 4 GiB, so it is refused rather than returned.
+    #[test]
+    fn place_runs_refuses_a_stream_ending_past_4_gib() {
+        let mut end = u64::from(u32::MAX) - 1;
+        assert!(matches!(
+            place_runs(&mut end, [2]),
+            Err(ExifError::BadThumbnail(STREAM_OVERFLOW))
         ));
     }
 }
