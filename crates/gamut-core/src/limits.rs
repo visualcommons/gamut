@@ -169,6 +169,20 @@ impl DecodeLimits {
         scans <= self.max_scans
     }
 
+    /// Whether a decoded buffer of `bytes` bytes fits the byte budget: exactly
+    /// [`max_image_bytes`](DecodeLimits::max_image_bytes) bytes pass and one more is refused.
+    ///
+    /// What a byte counts as (the native samples, or the presented pixels) is the decoder's to
+    /// count, and so is a count that overflows: a buffer whose size overflows the decoder's
+    /// arithmetic is past every budget, so the decoder refuses it without asking. The count is a
+    /// `u64` so a decoder that sizes in `u64` asks without narrowing; a `usize` count widens
+    /// losslessly, as `usize` is at most 64 bits on every target Rust supports.
+    #[must_use]
+    pub const fn admits_bytes(self, bytes: u64) -> bool {
+        // `usize` is at most 64 bits on every target Rust supports, so the widening is lossless.
+        bytes <= self.max_image_bytes as u64
+    }
+
     /// Whether a `width × height` image fits every dimensional bound: the width bound, the height
     /// bound, and the pixel-count bound. The byte budget is not consulted — the bytes a pixel
     /// costs are the decoder's to count.
@@ -251,6 +265,16 @@ mod tests {
         assert!(!limits.admits_scans(4));
         assert!(DecodeLimits::new().admits_scans(500));
         assert!(!DecodeLimits::new().admits_scans(501));
+    }
+
+    #[test]
+    fn admits_bytes_passes_exactly_the_budget_and_refuses_one_more() {
+        let limits = DecodeLimits::new().with_max_image_bytes(48);
+        assert!(limits.admits_bytes(48));
+        assert!(!limits.admits_bytes(49));
+        assert!(limits.admits_bytes(0));
+        // The unbounded default admits every `usize`-sized buffer.
+        assert!(DecodeLimits::new().admits_bytes(usize::MAX as u64));
     }
 
     #[cfg(feature = "serde")]
