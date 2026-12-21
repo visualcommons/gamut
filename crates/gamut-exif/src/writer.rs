@@ -155,7 +155,9 @@ impl ExifWriter {
     ///
     /// Returns [`ExifError::Core`] if the model is not representable in
     /// classic-TIFF widths (a directory of more than `u16::MAX` entries, or a stream past the
-    /// 4 GiB offset limit) — far beyond what any EXIF carrier accepts.
+    /// 4 GiB offset limit) — far beyond what any EXIF carrier accepts — or
+    /// [`ExifError::BadThumbnail`] if a thumbnail's length, strip byte count or placed offset
+    /// does not fit the 32-bit `LONG` that holds it.
     pub fn write(&self, exif: &Exif) -> Result<Vec<u8>> {
         let order = self.byte_order.unwrap_or_else(|| exif.byte_order());
         let image = build_image(exif);
@@ -233,12 +235,15 @@ fn write_with_thumbnail(
     if let Some(jpeg) = thumb.jpeg() {
         thumb_ifd.set(
             ExifTag::JpegInterchangeFormatLength.tag_id(),
-            Value::Long(vec![jpeg.len() as u32]),
+            Value::Long(vec![narrow_u32(jpeg.len(), JPEG_LENGTH_OVERFLOW)?]),
         );
         payloads.push((ExifTag::JpegInterchangeFormat.tag_id(), vec![jpeg]));
     }
     if let Some(strips) = thumb.strips() {
-        let counts: Vec<u32> = strips.iter().map(|s| s.len() as u32).collect();
+        let counts = strips
+            .iter()
+            .map(|s| narrow_u32(s.len(), STRIP_COUNT_OVERFLOW))
+            .collect::<Result<Vec<u32>>>()?;
         // Kept as the source wrote it (a SHORT array round-trips as SHORT) while it still sizes
         // the strips; rewritten as LONG once an edit has made it disagree with them.
         if thumb_ifd.get_u32_vec(ifd_tags::STRIP_BYTE_COUNTS) != Some(counts.clone()) {
@@ -257,14 +262,7 @@ fn write_with_thumbnail(
     let planned = write_tree(order, vec![image.clone(), thumb_ifd.clone()], pin)?;
     let mut end = planned.len() as u64;
     for (tag, runs) in &payloads {
-        let offsets = runs
-            .iter()
-            .map(|run| {
-                let start = align_word(end);
-                end = start + run.len() as u64;
-                start as u32
-            })
-            .collect();
+        let offsets = place_runs(&mut end, runs.iter().map(|run| run.len()))?;
         thumb_ifd.set(*tag, Value::Long(offsets));
     }
 
@@ -276,6 +274,36 @@ fn write_with_thumbnail(
         bytes.extend_from_slice(run);
     }
     Ok(bytes)
+}
+
+/// [`ExifError::BadThumbnail`] reason: a JPEG thumbnail longer than `JPEGInterchangeFormatLength`
+/// can hold.
+const JPEG_LENGTH_OVERFLOW: &str = "JPEGInterchangeFormatLength exceeds 4 GiB";
+/// [`ExifError::BadThumbnail`] reason: a strip longer than its `StripByteCounts` `LONG` can hold.
+const STRIP_COUNT_OVERFLOW: &str = "StripByteCounts entry exceeds 4 GiB";
+/// [`ExifError::BadThumbnail`] reason: a thumbnail run placed past the classic-TIFF offset range.
+const OFFSET_OVERFLOW: &str = "thumbnail offset exceeds 4 GiB";
+
+/// Narrows a length or offset to the 32-bit `LONG` classic TIFF stores it in, refusing with
+/// [`ExifError::BadThumbnail`]`(reason)` rather than wrapping past 4 GiB.
+fn narrow_u32(n: impl TryInto<u32>, reason: &'static str) -> Result<u32> {
+    n.try_into().map_err(|_| ExifError::BadThumbnail(reason))
+}
+
+/// Lays runs of the given lengths out one after another from `*end`, each starting on a word
+/// boundary, and returns each run's start as the `LONG` its offset tag holds; `*end` is left at
+/// the end of the last run, so successive payloads continue where the previous one stopped.
+///
+/// A run whose start does not fit 32 bits is refused; one that merely *ends* past 4 GiB is not,
+/// since only its offset and its length are written, and each is narrowed where it is stored.
+fn place_runs(end: &mut u64, lens: impl IntoIterator<Item = usize>) -> Result<Vec<u32>> {
+    lens.into_iter()
+        .map(|len| {
+            let start = align_word(*end);
+            *end = start.saturating_add(len as u64);
+            narrow_u32(start, OFFSET_OVERFLOW)
+        })
+        .collect()
 }
 
 /// Serialises the tree, pinning the maker note at `pin` when possible: a pin the new layout
@@ -736,5 +764,37 @@ mod tests {
         );
         // The bogus pointer value is gone; the pointer is represented structurally.
         assert_eq!(parsed.get(IfdKind::Image, EXIF_IFD_POINTER), None);
+    }
+
+    /// The 4 GiB boundary on the pure narrowing (a >4 GiB thumbnail is not allocatable here):
+    /// `u32::MAX` is the largest `LONG`; one past it is refused under the caller's reason.
+    #[test]
+    fn narrow_u32_refuses_past_the_long_range() {
+        let max = u64::from(u32::MAX);
+        assert_eq!(narrow_u32(max, "r").ok(), Some(u32::MAX));
+        assert!(matches!(
+            narrow_u32(max + 1, "r"),
+            Err(ExifError::BadThumbnail("r"))
+        ));
+    }
+
+    /// Runs are packed back to back from `end`, each word-aligned, and `end` follows the last.
+    #[test]
+    fn place_runs_packs_word_aligned_runs_from_end() {
+        let mut end = 9;
+        assert_eq!(place_runs(&mut end, [3, 2]).ok(), Some(vec![10, 14]));
+        assert_eq!(end, 16);
+    }
+
+    /// A run that starts inside the `LONG` range may end past it; the next one, which would
+    /// start past it, is refused as an offset overflow rather than wrapped to a low address.
+    #[test]
+    fn place_runs_refuses_a_start_past_4_gib() {
+        let mut end = u64::from(u32::MAX) - 1;
+        assert_eq!(place_runs(&mut end, [1]).ok(), Some(vec![u32::MAX - 1]));
+        assert!(matches!(
+            place_runs(&mut end, [1]),
+            Err(ExifError::BadThumbnail(OFFSET_OVERFLOW))
+        ));
     }
 }
