@@ -253,6 +253,13 @@ fn decode_row(
                 // Each run is held to the row, not to what is left of it: a pair that passes the
                 // row's end is clamped there, as before #1314, so only a run longer than the
                 // whole row is refused.
+                //
+                // That refusal narrows the reader: libtiff decodes such a row. Its horizontal
+                // mode (`S_Horiz`, `third_party/libtiff/libtiff/tif_fax3.h` `EXPAND2D`) adds the
+                // run unchecked, and `CLEANUP_RUNS` at the row's end trims the runs back to the
+                // row after `Fax3BadLength` (`tif_fax3.c`) warns "Line length mismatch". gamut
+                // refuses the file instead, because no row whose runs sum to its width (TIFF 6.0
+                // §10) holds a run longer than the row, and #1314 asks for the refusal.
                 let run1 = decode_run(r, a0_color == 0, width)?;
                 let run2 = decode_run(r, a0_color != 0, width)?;
                 let (a1, a2) = horizontal_ends(start, run1, run2, width);
