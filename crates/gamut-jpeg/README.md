@@ -55,10 +55,11 @@ widened. An opt-in byte budget, `with_max_image_bytes`, counts the JPEG frame's 
 independently of the requested presentation type. A frame may carry at most 500 scans
 (`with_max_scans`, libjpeg-turbo's fuzzer scan limit), since every progressive scan walks the whole
 block grid: a progressive JPEG with more scans is refused by default, though no known encoder
-writes one. That caps the scan count, not the work: each admitted scan still walks the grid, so a
-frame costs up to `max_scans × grid`, and untrusted input wants a lower pixel bound or `max_scans`
-too (a work budget relative to the input is tracked in issue #1322). Tighten any of them for your
-domain:
+writes one. That caps the scan count, not the work: each admitted scan still walks the grid. A scan
+that walks more blocks than its entropy data could code (about 17 476 per byte, T.81 §G.1.2.2's
+longest EOB run per its cheapest code) is refused as invalid, so the work stays proportional to the
+input, but a few hundred conformant bytes still cover a 16384² grid: untrusted input wants a lower
+pixel bound or `max_scans` too. Tighten any of them for your domain:
 
 ```rust
 # use gamut_core::{DecodeImage, ImageBuf, Rgb8};

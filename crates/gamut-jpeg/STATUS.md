@@ -92,10 +92,23 @@ progressive-stream walker (scan script, per-scan DHTs, restart cadence, EOBn-run
   scans, by default — T.81 sets no maximum. No known encoder emits that many (libjpeg's default
   script is about ten scans, jpegtran/mozjpeg scripts tens); `with_max_scans` raises it. A
   sequential frame codes each component once, so it never reaches the default. The cap bounds
-  the scan count, not the work: an admitted scan still walks the whole grid, so a frame costs up
-  to `max_scans × grid` block visits — 500 near-empty scans keep about 56% of the 896-scan cost
-  at the default pixel ceiling. Callers decoding untrusted input lower the pixel bound or
-  `max_scans` too; a work budget relative to the input's size is deferred to issue #1322.
+  the scan count, not the work; the work bound below holds it to the input.
+- Decoder work bound (issue #1322): the progressive decoder refuses, as `InvalidInput` and before
+  walking it, a scan whose block walk (the component's block grid, or the interleaved MCU grid
+  times `Σ Hi × Vi`) exceeds `8 · entropy bytes · 32 767 / 15` — about 17 476 blocks per byte of
+  the scan's entropy-coded data, restart markers included. That is the format's own capacity:
+  every DC block costs at least one bit, and an AC block at least one code bit unless an EOB run
+  covers it, the cheapest being EOB14's 32 767 blocks for a 1-bit code plus 14 appended bits
+  (T.81 §G.1.2.2, Table G.1); refinement scans only add correction bits. So no conformant scan is
+  refused, and over a frame, whose scans' entropy data are disjoint, decode work is at most that
+  many block visits per input byte. It is no `DecodeLimits` field: the ratio is the spec's, not a
+  policy, and `max_scans` stays the count bound. **What it stops accepting:** a progressive scan
+  whose entropy data ends at a marker so far short of its blocks that they could not all have been
+  coded — a corrupt or spliced file, decoded until now from the `1`-padding the reader supplies
+  past a marker. libjpeg-turbo decodes such a scan with its "premature end of data segment"
+  warning (`JWRN_HIT_MARKER`) and leaves the remaining blocks unrefined. The ratio still lets a
+  conformant scan of about 240 bytes cover a 16384² component, so callers decoding untrusted
+  input still lower the pixel bound or `max_scans` to cap absolute time.
 - XYB colour mode (P13, issue #334): `with_color_mode(JpegColorMode::Xyb)` — jpegli-style
   scaled-XYB samples (via `gamut_color::xyb`; stored channels X, Y, B−Y), a no-JFIF-APP0 / Adobe
   APP14 `transform = 0` prologue with component ids `R`,`G`,`B` (either signal alone keeps a
@@ -234,12 +247,6 @@ progressive-stream walker (scan script, per-scan DHTs, restart cadence, EOBn-run
 
 **Deferred / out of scope** (documented, with reasons):
 
-- **A progressive decode work budget (issue #1322).** `max_scans` bounds the scan count, and each
-  admitted scan still walks the whole block grid, so decode work is up to `max_scans × grid`
-  whatever the input's size. Skipping AC-first EOB runs would not close it: AC-refinement EOB runs
-  must still refine every nonzero coefficient of the blocks they cover, and DC scans code every
-  block. The planned fix charges block visits the scan's entropy bytes cannot justify against a
-  budget relative to the input, on the gamut-ifd/gamut-icc audit model (#1274/#1276).
 - **A finer-grained (per-scan / entropy-segment) codestream seam.** JPEG-1's marker segments and
   entropy-coded data interleave in one stream (§B.1.1.5), and the Huffman/bit layer is intrinsic to
   the frame structure it codes, so there is no sub-stream boundary a real accelerator consumes:

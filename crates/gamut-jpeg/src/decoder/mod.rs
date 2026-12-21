@@ -106,10 +106,11 @@ use crate::syntax::{ColorInfo, Frame};
 /// Table B.2: `X`, `Y` ≤ 65535): a frame with a side over 32768 is refused by default, and a
 /// caller that trusts its input widens the bounds with [`with_limits`](Self::with_limits). No
 /// byte budget applies unless one is set with [`DecodeLimits::with_max_image_bytes`]. A frame
-/// carrying more than 500 scans ([`DecodeLimits::DEFAULT_MAX_SCANS`]) is refused. That bounds
-/// the scan count, not the work: each admitted progressive scan still walks the whole block grid,
-/// so a frame of empty scans costs up to `max_scans × grid` block visits, and untrusted input
-/// wants a lower pixel bound or `max_scans` too.
+/// carrying more than 500 scans ([`DecodeLimits::DEFAULT_MAX_SCANS`]) is refused. Each admitted
+/// progressive scan walks the whole block grid, and one that walks more blocks than its entropy
+/// data could code (about 17 476 per byte, an EOB14 run's 32 767 blocks per 15 bits, T.81
+/// §G.1.2.2) is refused as invalid, so decode work stays proportional to the input. That ratio is
+/// the format's own and still large: untrusted input wants a lower pixel bound or `max_scans` too.
 ///
 /// # Example
 ///
@@ -182,9 +183,11 @@ impl JpegDecoder {
     /// counts the frame's scans as the built-in decoder reaches them and refuses the first one
     /// past it before decoding it: a progressive scan walks the component's whole block grid
     /// whatever its entropy data holds, so a frame's decode time is its grid times its scan count.
-    /// The bound caps that count, not the product: an admitted frame still costs up to
-    /// `max_scans × grid` block visits (500 near-empty scans over a 16384² grid under the
-    /// defaults), so a caller decoding untrusted input lowers the pixel bound or `max_scans` as
+    /// The bound caps that count, not the product. The product is held to the input by the format
+    /// itself, independently of these limits: a scan that walks more blocks than its entropy bytes
+    /// could code (about 17 476 per byte, T.81 §G.1.2.2's longest EOB run per its cheapest code)
+    /// is refused as invalid input, but a conformant scan of a few hundred bytes can still cover a
+    /// 16384² grid, so a caller decoding untrusted input lowers the pixel bound or `max_scans` as
     /// well. A breach is an [`ErrorKind::Unsupported`](gamut_core::ErrorKind::Unsupported) error.
     ///
     /// The default, [`DecodeLimits::new`], caps each side at 32768 and the frame at 16384 × 16384

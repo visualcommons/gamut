@@ -113,8 +113,8 @@ impl JpegDecoder {
                     let scan = parse_sos(payload, f, progressive)?;
                     // Every scan walks the component's whole block grid whatever its entropy data
                     // holds, so the scan count multiplies the frame's decode time (issue #1286).
-                    // This caps the count only; the scans × grid product stays unbounded relative
-                    // to the input until a work budget lands (issue #1322).
+                    // This caps the count; the progressive decoder separately refuses a scan whose
+                    // grid outnumbers what its entropy bytes could code (issue #1322).
                     scans += 1;
                     if !self.limits.admits_scans(scans) {
                         return Err(Error::unsupported(
