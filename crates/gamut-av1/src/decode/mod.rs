@@ -115,8 +115,7 @@ fn check_limits(
             "AV1 decode: frame dimensions exceed the configured limit",
         ));
     }
-    // `usize` is at most 64 bits on every target Rust supports, so the widening is lossless.
-    if bytes > limits.max_image_bytes() as u64 {
+    if !limits.admits_bytes(bytes) {
         return Err(Error::unsupported(
             ORIGIN,
             "AV1 decode: decoded frame size exceeds the configured limit",
