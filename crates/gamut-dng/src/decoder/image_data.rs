@@ -118,7 +118,6 @@ fn within_limits(
         .checked_mul(height)
         .and_then(|n| n.checked_mul(spp))
         .and_then(|n| n.checked_mul(2));
-    // `usize` widens into `u64` losslessly on every target Rust supports.
     if size.is_none_or(|size| !limits.admits_bytes(size as u64)) {
         return Err(Error::unsupported(env!("CARGO_PKG_NAME"), bytes));
     }
