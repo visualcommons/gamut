@@ -262,7 +262,8 @@ pub(crate) fn check_limits(
     let bytes = (width as usize)
         .checked_mul(height as usize)
         .and_then(|pixels| pixels.checked_mul(bytes_per_pixel));
-    if bytes.is_none_or(|bytes| bytes > limits.max_image_bytes()) {
+    // `usize` widens into `u64` losslessly on every target Rust supports.
+    if bytes.is_none_or(|bytes| !limits.admits_bytes(bytes as u64)) {
         return Err(Error::unsupported(
             env!("CARGO_PKG_NAME"),
             "JXL: image exceeds the size limit",
