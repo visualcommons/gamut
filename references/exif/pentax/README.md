@@ -95,9 +95,9 @@ Notes on reading them:
   first component, signed for an `SSHORT`. A negative `SSHORT` (below −5 EV after the bias of
   50) has no `u32` and reads as `None`; three or more values, which neither source describes,
   read as `None` too, where exiv2 would still print the first. The byte arrays (`version`,
-  `date`, `time`, `shutter_count`) accept `BYTE` or `UNDEFINED` and come back whole. `lens_type` is a `BYTE`
-  array, `flash_exposure_compensation` a single `SLONG`, and `serial_number` text; any other type
-  or count reads as `None` and stays in `ifd()`.
+  `date`, `time`, `shutter_count`) accept `BYTE` or `UNDEFINED` and come back whole.
+  `lens_type` is a `BYTE` array, `flash_exposure_compensation` a single `SLONG`, and
+  `serial_number` text; any other type or count reads as `None` and stays in `ifd()`.
 - **`Temperature`** is a single signed byte, in °C, and `temperature` returns an `i8` whether the
   body stores it as `SBYTE` or as an unsigned `BYTE`, so `0xF6` reads as −10. exiv2 types the tag
   `signedByte` and relabels a stored `BYTE` as one (`toTypeId` in `tiffcomposite_int.cpp`, line
