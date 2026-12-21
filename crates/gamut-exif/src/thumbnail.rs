@@ -37,14 +37,21 @@ impl Thumbnail {
     /// The `JPEGInterchangeFormat` offset is *not* stored — it is structural (the bytes are held
     /// separately) and the writer synthesises it, so the model never carries a value that changes on
     /// every re-layout.
+    ///
+    /// A JPEG of 4 GiB or more has a length no `LONG` can hold, so the directory is left without
+    /// `JPEGInterchangeFormatLength` rather than given a wrapped one, and
+    /// [`ExifWriter::write`](crate::ExifWriter::write) refuses the thumbnail with
+    /// [`ExifError::BadThumbnail`](crate::ExifError::BadThumbnail).
     #[must_use]
     pub fn from_jpeg(jpeg: Vec<u8>) -> Self {
         let mut ifd = Ifd::new();
         ifd.set(ExifTag::Compression.tag_id(), Value::Short(vec![6]));
-        ifd.set(
-            ExifTag::JpegInterchangeFormatLength.tag_id(),
-            Value::Long(vec![jpeg.len() as u32]),
-        );
+        if let Ok(len) = u32::try_from(jpeg.len()) {
+            ifd.set(
+                ExifTag::JpegInterchangeFormatLength.tag_id(),
+                Value::Long(vec![len]),
+            );
+        }
         Self {
             ifd,
             jpeg: Some(jpeg),
