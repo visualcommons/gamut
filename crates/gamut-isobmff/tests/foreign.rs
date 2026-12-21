@@ -189,3 +189,88 @@ fn v2_boxes_with_32bit_ids_and_wide_ipma() {
     // The parsed model exceeds the writer's normalised 16-bit id range.
     assert!(img.to_bytes().is_err());
 }
+
+/// The payload of item 1 in a file whose `meta` holds `iloc` and an `idat` with body `idat`.
+fn idat_item_payload(iloc: Vec<u8>, idat: &[u8]) -> Vec<u8> {
+    let m = meta(&[
+        hdlr(),
+        pitm_v0(1),
+        iloc,
+        iinf_v0(&[infe_v2(1, b"av01")]),
+        bx(b"idat", idat),
+    ]);
+    let mut img = IsoBmffImage::parse(&cat(&[ftyp(), m])).unwrap();
+    img.items.remove(0).payload
+}
+
+#[test]
+fn iloc_length_size_0_runs_to_the_end_of_idat() {
+    // 14496-12 §8.11.3.3: an absent extent_length (length_size 0) reads as 0, the rest of the
+    // referenced container. Offset 3 into `idat` "abcXYZ" → "XYZ", not an empty payload.
+    let iloc = full(
+        b"iloc",
+        1,
+        0,
+        &cat(&[
+            &[0x40u8, 0x00][..], // offset_size 4 | length_size 0, base_offset_size 0 | index 0
+            &1u16.to_be_bytes(), // item_count
+            &1u16.to_be_bytes(), // item_ID
+            &1u16.to_be_bytes(), // reserved(12) | construction_method(4) = 1 (idat)
+            &0u16.to_be_bytes(), // data_reference_index
+            &1u16.to_be_bytes(), // extent_count
+            &3u32.to_be_bytes(), // extent_offset; no extent_length field
+        ]),
+    );
+    assert_eq!(idat_item_payload(iloc, b"abcXYZ"), b"XYZ");
+}
+
+#[test]
+fn iloc_zero_width_extents_each_copy_the_rest_of_idat() {
+    // Only base_offset is sized: each of the three extents occupies no bytes and has offset 0 and
+    // length 0, so each one copies `idat` from base_offset 2 to its end.
+    let iloc = full(
+        b"iloc",
+        1,
+        0,
+        &cat(&[
+            &[0x00u8, 0x40][..], // offset_size 0 | length_size 0, base_offset_size 4 | index 0
+            &1u16.to_be_bytes(), // item_count
+            &1u16.to_be_bytes(), // item_ID
+            &1u16.to_be_bytes(), // reserved(12) | construction_method(4) = 1 (idat)
+            &0u16.to_be_bytes(), // data_reference_index
+            &2u32.to_be_bytes(), // base_offset
+            &3u16.to_be_bytes(), // extent_count
+        ]),
+    );
+    assert_eq!(idat_item_payload(iloc, b"..AB"), b"ABABAB");
+}
+
+#[test]
+fn iloc_explicit_zero_length_runs_to_the_end_of_the_file() {
+    // A stored extent_length of 0 under construction_method 0: the extent runs from its file
+    // offset to the end of the file, through `mdat` and the trailing box after it.
+    let file = |extent_offset: u32| {
+        let iloc = full(
+            b"iloc",
+            0,
+            0,
+            &cat(&[
+                &[0x44u8, 0x00][..],          // offset_size 4 | length_size 4, base 0
+                &1u16.to_be_bytes(),          // item_count
+                &1u16.to_be_bytes(),          // item_ID
+                &0u16.to_be_bytes(),          // data_reference_index
+                &1u16.to_be_bytes(),          // extent_count
+                &extent_offset.to_be_bytes(), // extent_offset
+                &0u32.to_be_bytes(),          // extent_length 0
+            ]),
+        );
+        let m = meta(&[hdlr(), pitm_v0(1), iloc, iinf_v0(&[infe_v2(1, b"av01")])]);
+        cat(&[ftyp(), m, bx(b"mdat", b"PAYLOAD"), bx(b"free", b"T")])
+    };
+    // The meta does not change size with the offset's value, so the mdat body sits at the same
+    // place in both builds.
+    let tail = cat(&[&b"PAYLOAD"[..], &bx(b"free", b"T")]);
+    let body_at = file(0).len() - tail.len();
+    let img = IsoBmffImage::parse(&file(body_at as u32)).unwrap();
+    assert_eq!(img.items[0].payload, tail);
+}

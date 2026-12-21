@@ -35,9 +35,29 @@ files.
 | P2 | 14496-12; 23008-12 | Writer: `ftyp`, `meta` (`hdlr`/`pitm`/`iloc` v0/`iinf`+`infe` v2/`iref` v0/`iprp`/`grpl`), `mdat`; `ispe`/`pixi`/`colr` (`nclx`+ICC)/`irot`/`imir`/`clap`/`pasp`/`auxC`/`clli`/`mdcv` properties; opaque codec config; model validation (typed errors, no silent truncation) | ✅ done |
 | P3 | 14496-12 | **Keystone** — `iloc` extent back-patch + shared `ipco` dedup → per-item `ipma` (8/16-bit forms) | ✅ done |
 | P4 | 14496-12; 23008-12 | Reader: bounds-checked box walk including `largesize`, size-0, and UUID user types; foreign-file repertoire (`iloc` v0–v2, `mdat`/`idat`, base offsets, 0/4/8-byte fields, multi-extent, `pitm`/`ipma` v0–v1, `infe` v2–v3, `iref` v0–v1); motion-photo tolerance (stop at a second top-level `ftyp` / at a malformed trailing box once `ftyp`+`meta` are seen); `parse(&to_bytes)` round-trip; unrecognised property boxes preserved verbatim | ✅ done |
-| P5 | — | Robustness: truncation/overrun/size/index guards ✅; counts never trusted for allocation ✅; total payload capped at input size (anti amplification) ✅; properties shared, not copied, and their associations capped at the input size (#1271: each `ipco` child is parsed once and every association holds the same `Arc<PropertyKind>`; the association count is at most `data.len()`, which no conformant file exceeds since an `item_ID` occurs at most once in `ipma`, 14496-12 §8.11.14.1 — only `infe` entries repeating an id reach it) ✅; an `iloc` entry whose extents occupy no bytes (every field size 0) keeps one `(0, 0)` extent, not up to 65535 ✅; spec fixtures independent of the writer ✅; fuzz corpus ☐ | ◑ partial |
+| P5 | — | Robustness: truncation/overrun/size/index guards ✅; counts never trusted for allocation ✅; total payload capped at input size (anti amplification) ✅; properties shared, not copied, and their associations capped at the input size (#1271: each `ipco` child is parsed once and every association holds the same `Arc<PropertyKind>`; the association count is at most `data.len()`, which no conformant file exceeds since an `item_ID` occurs at most once in `ipma`, 14496-12 §8.11.14.1 — only `infe` entries repeating an id reach it) ✅; an `iloc` entry whose extents occupy no bytes (every field size 0) keeps one `(0, 0)` extent and its count, not up to 65535 extents, and the count is charged to the payload budget in one multiplication ✅; spec fixtures independent of the writer ✅; fuzz corpus ☐ | ◑ partial |
 | P6 | — | Differential oracle: libavif/dav1d parses the container and reproduces pixels (via `gamut-avif/tests/decode_roundtrip.rs`); a libheif-written `mdcv` reads back as the typed property with the values libheif was given (`gamut-heic/tests/oracle_isobmff_mdcv.rs`) | ✅ via codec |
 | P7 | 14496-12 §4.2; C2PA 2.4 §A.5.3 | Top-level boxes the model does not otherwise own (`IsoBmffImage::top_level_boxes`, #443): retained on read with the position they were found at, written after `ftyp` (`AfterFtyp`) or after `mdat` (`Trailing`); `parse`→`to_bytes` byte-identical for a file *this crate wrote* carrying them (foreign files stay equivalent-but-normalised); libavif decodes an AVIF carrying a C2PA `uuid` box unchanged (`gamut-avif/tests/remux_roundtrip.rs`) | ✅ done |
+
+## Zero `iloc` extent lengths (#1313)
+
+ISO/IEC 14496-12 §8.11.3.3: "If the value is 0, then length of the extent is the length of the
+entire referenced container." The reader resolves an `extent_length` of 0, stored or implied by
+`length_size` 0, to the referenced container from the extent's start to its end: the file for
+`construction_method` 0, the `idat` body for 1. At offset 0 that is the whole container; at any
+other offset a whole-container length could never lie inside it, so "to the end" is the one
+reading under which such an extent resolves at all. Each such extent is charged to the payload
+budget (the input size) like any other, once per repeat.
+
+**What this stops accepting.** The reader previously read a zero length as an empty extent. A file
+that relied on that, and whose zero-length extents now copy more than the input size in total
+(two of them over the whole file, or one beside other payloads), is refused as "extents exceed the
+file size"; one that fits now reads a non-empty payload where it read an empty one. An item with
+no data remains expressible: no `iloc` entry, or an entry with `extent_count` 0, both read as an
+empty payload.
+
+The writer emits no zero-length extent: an item with an empty payload gets no `iloc` entry, which
+reads back as empty, so `parse(&to_bytes) == model` still holds.
 
 ## Demonstration surface
 

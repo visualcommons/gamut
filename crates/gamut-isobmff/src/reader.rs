@@ -299,12 +299,17 @@ struct Meta<'a> {
 }
 
 /// One `iloc` item: its id, payload source (`construction_method` 0 = file, 1 = `idat`), and
-/// extents as `(offset, length)` relative to `base_offset`.
+/// extents as `(offset, length)` relative to `base_offset`, where a `length` of 0 runs to the end
+/// of the source (see [`resolve_payload`]).
 struct IlocEntry {
     id: u32,
     construction_method: u8,
     base_offset: u64,
     extents: Vec<(u64, u64)>,
+    /// How many times each extent is repeated in the payload: 1, except for an entry whose extents
+    /// occupy no bytes of the box, which [`parse_iloc`] keeps as one `(0, 0)` extent repeated
+    /// `extent_count` times.
+    copies: u16,
 }
 
 /// One `infe` entry: the item identity fields (see [`Item`]).
@@ -373,6 +378,22 @@ fn parse_meta(body: &[u8]) -> Result<Meta<'_>> {
 /// Resolves one item's payload: each extent addressed against the file (`construction_method` 0)
 /// or the `idat` body (1), concatenated in extent order. `budget` is the remaining total payload
 /// allowance (see [`IsoBmffImage::parse`]).
+///
+/// An `extent_length` of 0, whether stored or implied by `length_size` 0, runs from the extent's
+/// start to the end of the source. ISO/IEC 14496-12 §8.11.3.3: "If the value is 0, then length of
+/// the extent is the length of the entire referenced container". Read with the extent's own
+/// offset, that is the rest of the container: the file for `construction_method` 0, the `idat`
+/// body for 1. At offset 0 it is the whole container; at any other offset the literal "whole
+/// container" length could never lie inside it, so "to the end" is the one reading that keeps such
+/// an extent addressable.
+///
+/// This narrows what the reader accepts (#1313). It read a zero length as an empty extent, so an
+/// item written that way resolved to an empty payload. Now the extent copies the rest of the
+/// container, charged against `budget` like any other extent (once per repeat), so a file that
+/// relied on the old reading and has more than one such extent, or one beside other items whose
+/// payloads together exceed the input size, is refused as "extents exceed the file size"; one that
+/// fits now resolves to a different, non-empty payload. An item with no data stays readable by
+/// carrying no `iloc` entry, or an entry with `extent_count` 0.
 fn resolve_payload(
     entry: &IlocEntry,
     data: &[u8],
@@ -388,27 +409,38 @@ fn resolve_payload(
             )
         })?,
     };
+    let copies = usize::from(entry.copies);
     let mut payload = Vec::new();
     for &(offset, length) in &entry.extents {
         let start = entry.base_offset.checked_add(offset).ok_or_else(|| {
             Error::invalid_input(env!("CARGO_PKG_NAME"), "ISOBMFF: iloc extent overflow")
         })?;
-        let end = start.checked_add(length).ok_or_else(|| {
-            Error::invalid_input(env!("CARGO_PKG_NAME"), "ISOBMFF: iloc extent overflow")
-        })?;
-        let range = usize::try_from(start).ok().zip(usize::try_from(end).ok());
-        let slice = range
-            .and_then(|(start, end)| source.get(start..end))
-            .ok_or_else(|| {
-                Error::invalid_input(env!("CARGO_PKG_NAME"), "ISOBMFF: iloc extent out of bounds")
+        let slice = if length == 0 {
+            usize::try_from(start)
+                .ok()
+                .and_then(|start| source.get(start..))
+        } else {
+            let end = start.checked_add(length).ok_or_else(|| {
+                Error::invalid_input(env!("CARGO_PKG_NAME"), "ISOBMFF: iloc extent overflow")
             })?;
-        *budget = budget.checked_sub(slice.len()).ok_or_else(|| {
-            Error::invalid_input(
-                env!("CARGO_PKG_NAME"),
-                "ISOBMFF: extents exceed the file size",
-            )
+            let range = usize::try_from(start).ok().zip(usize::try_from(end).ok());
+            range.and_then(|(start, end)| source.get(start..end))
+        }
+        .ok_or_else(|| {
+            Error::invalid_input(env!("CARGO_PKG_NAME"), "ISOBMFF: iloc extent out of bounds")
         })?;
-        payload.extend_from_slice(slice);
+        // One multiplication charges every repeat, so a repeated extent costs no iterations.
+        *budget = slice
+            .len()
+            .checked_mul(copies)
+            .and_then(|charge| budget.checked_sub(charge))
+            .ok_or_else(|| {
+                Error::invalid_input(
+                    env!("CARGO_PKG_NAME"),
+                    "ISOBMFF: extents exceed the file size",
+                )
+            })?;
+        payload.extend_from_slice(&slice.repeat(copies));
     }
     Ok(payload)
 }
@@ -518,14 +550,13 @@ fn parse_iloc(body: &[u8]) -> Result<Vec<IlocEntry>> {
         // With `index_size`, `offset_size` and `length_size` all 0 an extent occupies no bytes, so
         // nothing the box carries bounds `extent_count`: six bytes per item would otherwise buy
         // 65535 iterations and a 1 MiB `Vec` of extents. Every such extent is `(0, 0)` and
-        // resolves to the same empty slice at `base_offset`, so one stands for all of them; zero
-        // extents stay zero, since they check nothing against the source. That equivalence holds
-        // only while a zero length reads as an empty extent; #1313 (14496-12 §8.11.3: zero means
-        // the whole referenced container) must charge them one by one instead.
-        let extent_count = if [index_size, offset_size, length_size] == [0, 0, 0] {
-            extent_count.min(1)
+        // resolves to the same slice (the source from `base_offset` to its end, #1313), so one
+        // extent stands for all of them and `copies` carries the count, which `resolve_payload`
+        // charges against the payload budget in one multiplication; zero extents stay zero.
+        let (extent_count, copies) = if [index_size, offset_size, length_size] == [0, 0, 0] {
+            (extent_count.min(1), extent_count)
         } else {
-            extent_count
+            (extent_count, 1)
         };
         let mut extents = Vec::new();
         for _ in 0..extent_count {
@@ -539,6 +570,7 @@ fn parse_iloc(body: &[u8]) -> Result<Vec<IlocEntry>> {
             construction_method,
             base_offset,
             extents,
+            copies,
         });
     }
     Ok(entries)
@@ -935,7 +967,9 @@ mod tests {
             0, 0, // data_reference_index
             0, 3, // extent_count
         ];
-        assert_eq!(parse_iloc(&body).unwrap()[0].extents, [(0, 0)]);
+        let entry = &parse_iloc(&body).unwrap()[0];
+        assert_eq!(entry.extents, [(0, 0)]);
+        assert_eq!(entry.copies, 3);
     }
 
     #[test]
