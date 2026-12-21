@@ -70,6 +70,7 @@ fn write(image: &IsoBmffImage) -> Result<Vec<u8>> {
     write_top_level(&mut bb, &image.top_level_boxes, TopLevelPosition::Trailing);
 
     for (slot, pos) in extent_slots.into_iter().zip(payload_positions) {
+        let Some(slot) = slot else { continue };
         let pos = u32::try_from(pos).map_err(|_| {
             Error::unsupported(env!("CARGO_PKG_NAME"), "ISOBMFF: file at or beyond 4 GiB")
         })?;
@@ -292,8 +293,8 @@ fn write_top_level(bb: &mut BoxBuilder, boxes: &[TopLevelBox], position: TopLeve
 }
 
 /// `meta` (FullBox v0) and its children; returns each item's reserved `iloc` `extent_offset` slot
-/// in item order.
-fn write_meta(bb: &mut BoxBuilder, image: &IsoBmffImage) -> Result<Vec<usize>> {
+/// in item order (`None` for an item with an empty payload, which has no `iloc` entry).
+fn write_meta(bb: &mut BoxBuilder, image: &IsoBmffImage) -> Result<Vec<Option<usize>>> {
     let start = bb.begin_box(b"meta");
     bb.full_box(0, 0);
     write_hdlr(bb);
@@ -328,21 +329,33 @@ fn write_pitm(bb: &mut BoxBuilder, primary_item_id: u16) {
     bb.end_box(start);
 }
 
-/// `iloc` v0: one extent per item, `construction_method` 0 (file offset). Reserves and returns the
-/// per-item 4-byte `extent_offset` slots (patched once `mdat` is placed).
-fn write_iloc(bb: &mut BoxBuilder, items: &[Item]) -> Vec<usize> {
+/// `iloc` v0: one extent per item that has data, `construction_method` 0 (file offset). Reserves
+/// and returns, in item order, each such item's 4-byte `extent_offset` slot (patched once `mdat` is
+/// placed), and `None` for an item with an empty payload.
+///
+/// An empty payload gets no entry at all rather than a zero-length extent: ISO/IEC 14496-12
+/// §8.11.3.3 reads an `extent_length` of 0 as the rest of the referenced container, so a
+/// zero-length extent would not mean "no data". The reader resolves an item with no `iloc` entry
+/// to an empty payload, so the round trip holds.
+fn write_iloc(bb: &mut BoxBuilder, items: &[Item]) -> Vec<Option<usize>> {
     let start = bb.begin_box(b"iloc");
     bb.full_box(0, 0);
     bb.u8(0x44); // offset_size = 4, length_size = 4
     bb.u8(0x00); // base_offset_size = 0, reserved = 0
-    bb.u16(items.len() as u16); // item_count
+    // `validate` caps the item count at u16::MAX, so the located subset fits too.
+    let located = items.iter().filter(|item| !item.payload.is_empty()).count();
+    bb.u16(located as u16); // item_count
     let mut slots = Vec::with_capacity(items.len());
     for item in items {
+        if item.payload.is_empty() {
+            slots.push(None);
+            continue;
+        }
         bb.u16(item.id as u16); // item_ID
         bb.u16(0); // data_reference_index (0 = this file)
         // base_offset: 0 bytes (base_offset_size == 0)
         bb.u16(1); // extent_count
-        slots.push(bb.reserve_u32()); // extent_offset (patched after mdat is placed)
+        slots.push(Some(bb.reserve_u32())); // extent_offset (patched after mdat is placed)
         bb.u32(item.payload.len() as u32); // extent_length
     }
     bb.end_box(start);
@@ -606,6 +619,33 @@ fn serialize_property(kind: &PropertyKind) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn write_iloc_gives_an_empty_payload_no_entry() {
+        // #1313: a zero-length extent means the rest of the file, not "no data", so the empty
+        // item 1 is left out of `iloc` and only item 2 is located.
+        let items = [
+            Item::new(1, *b"iden"),
+            Item::new(2, *b"av01").with_payload(vec![0xAB; 3]),
+        ];
+        let mut bb = BoxBuilder::new();
+        let slots = write_iloc(&mut bb, &items);
+        assert_eq!(slots, [None, Some(22)]);
+        assert_eq!(
+            bb.into_vec(),
+            [
+                0, 0, 0, 30, b'i', b'l', b'o', b'c', // size 30
+                0, 0, 0, 0, // FullBox v0
+                0x44, 0x00, // offset_size 4 | length_size 4, base_offset_size 0
+                0, 1, // item_count: the located item only
+                0, 2, // item_ID 2
+                0, 0, // data_reference_index
+                0, 1, // extent_count
+                0, 0, 0, 0, // extent_offset (reserved slot)
+                0, 0, 0, 3, // extent_length
+            ]
+        );
+    }
 
     #[test]
     fn serialize_property_writes_mdcv_as_a_24_byte_plain_box() {
