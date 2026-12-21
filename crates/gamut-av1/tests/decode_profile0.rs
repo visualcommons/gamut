@@ -16,7 +16,8 @@
 //! with `reduced_tx_set = 0`), and palette (on screen content, at 4:4:4, past the frame edges,
 //! and beside filter intra and `TX_SET_INTRA_1`). The last set turns
 //! deblocking and CDEF back on (#1294) — at 4:2:0 and 4:4:4, with several CDEF strength sets, and
-//! at two loop-filter sharpness levels — with loop restoration and superres still off. Then
+//! at two loop-filter sharpness levels — with loop restoration and superres off (those are the
+//! `restoration` module's, #1324). Then
 //! lossless stills (4:2:0 and 4:4:4), per-superblock `delta_lf` and 128×128 superblocks (#1296). libaom's one-pass
 //! all-intra encoder never enables segmentation (its variance AQ runs only in the recode loop, which
 //! one pass disallows), so the segmented streams the decoder is held to are `gamut-av1`'s own
@@ -35,6 +36,9 @@ use gamut_color::{BitDepth, ChromaSubsampling, Planar16};
 /// The 10- and 12-bit, 4:2:2 and monochrome fixtures.
 #[path = "decode_profile0/formats.rs"]
 mod formats;
+/// The loop-restoration and superres stills.
+#[path = "decode_profile0/restoration.rs"]
+mod restoration;
 
 /// A fixture's tile layout.
 #[derive(Clone, Copy)]

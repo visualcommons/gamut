@@ -71,6 +71,14 @@ pub static SKIP: [[u16; 2]; 3] = [[31671, 32768], [16515, 32768], [4576, 32768]]
 /// when the plane's frame restoration type is WIENER. Default (static) CDF.
 pub static RESTORE_WIENER: [u16; 2] = [11570, 32768];
 
+/// `Default_Use_Sgrproj_Cdf` (§9.4): `use_sgrproj`, RESTORE_SGRPROJ vs RESTORE_NONE for a unit of
+/// a plane whose frame restoration type is SGRPROJ.
+pub static USE_SGRPROJ: [u16; 2] = [16855, 32768];
+
+/// `Default_Restoration_Type_Cdf` (§9.4): `restoration_type` (NONE, WIENER, SGRPROJ) for a unit of
+/// a plane whose frame restoration type is SWITCHABLE.
+pub static RESTORATION_TYPE: [u16; 3] = [9413, 22581, 32768];
+
 /// `Default_Palette_Y_Mode_Cdf[PALETTE_BLOCK_SIZE_CONTEXTS][PALETTE_Y_MODE_CONTEXTS]` (§9.4): the
 /// `has_palette_y` flag, indexed by the block-size context (`Mi_W_Log2 + Mi_H_Log2 - 2`) and the
 /// neighbour context (`#{above,left palettes present}`).

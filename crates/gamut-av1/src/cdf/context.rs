@@ -141,6 +141,12 @@ pub struct CdfContext {
     pub skip: [Cdf<2>; 3],
     /// `TileUseWienerCdf`.
     pub restore_wiener: Cdf<2>,
+    /// `TileUseSgrprojCdf`, which only the decoder reads.
+    #[cfg_attr(not(feature = "decode"), allow(dead_code))]
+    pub use_sgrproj: Cdf<2>,
+    /// `TileRestorationTypeCdf`, which only the decoder reads.
+    #[cfg_attr(not(feature = "decode"), allow(dead_code))]
+    pub restoration_type: Cdf<3>,
     /// `TileSegmentIdCdf`.
     pub segment_id: [Cdf<8>; 3],
     /// `TileDeltaQCdf`.
@@ -275,6 +281,8 @@ impl CdfContext {
             partition_w128: rows(&PARTITION_W128),
             skip: rows(&SKIP),
             restore_wiener: Cdf::new(RESTORE_WIENER),
+            use_sgrproj: Cdf::new(USE_SGRPROJ),
+            restoration_type: Cdf::new(RESTORATION_TYPE),
             segment_id: rows(&SEGMENT_ID),
             delta_q: Cdf::new(DELTA_Q),
             delta_lf: Cdf::new(DELTA_LF),

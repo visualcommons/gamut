@@ -279,7 +279,7 @@ const FORMATS: &[(BitDepth, Fixture)] = &[
 
 /// A fixture's source at `bit_depth`: the 8-bit source with each sample's top bits replicated
 /// into the low bits the deeper depth adds, so they are not all zero.
-fn deep_source(f: &Fixture, bit_depth: BitDepth) -> [Vec<u16>; 3] {
+pub(super) fn deep_source(f: &Fixture, bit_depth: BitDepth) -> [Vec<u16>; 3] {
     let shift = u32::from(bit_depth.bits()) - 8;
     source(f).map(|plane| {
         plane

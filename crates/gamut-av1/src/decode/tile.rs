@@ -4,15 +4,13 @@
 //! syntax reaches it. One transform block's coefficient syntax and transform type sit in
 //! [`coeffs`], the dequantization and inverse transform in [`recon`], the angle deltas, CfL alphas
 //! and filter-intra mode in [`mode_info`], the segment ID and deltas in [`segment`], the
-//! superblock walk and `cdef_idx` in [`superblock`],
-//! and palette mode in [`palette`].
+//! superblock walk and `cdef_idx` in [`superblock`], `read_lr` in [`restoration`], and palette
+//! mode in [`palette`].
 //!
 //! [`FrameDecoder`] holds what outlives a tile: `CurrFrame` and the per-MI-cell arrays the syntax
 //! reads across tile and superblock boundaries. [`TileDecoder`] holds what a tile owns: its symbol
 //! decoder and adapting CDFs, the above/left coefficient contexts and the `BlockDecoded` flags.
-//!
-//! The tools [`FrameDecoder::new`]'s caller has not refused are implemented in full here, never
-//! approximated.
+//! What [`FrameDecoder::new`]'s caller has not refused is implemented in full, never approximated.
 
 use gamut_bitstream::SymbolDecoder;
 use gamut_color::ChromaSubsampling;
@@ -38,6 +36,7 @@ mod coeffs;
 mod mode_info;
 mod palette;
 mod recon;
+mod restoration;
 mod segment;
 mod superblock;
 
@@ -126,6 +125,8 @@ pub(super) struct FrameDecoder {
     /// `cdef_bits` when `read_cdef` reads an index (`enable_cdef` and not coded-lossless).
     cdef_bits: Option<u32>,
     edge_filter: bool,
+    /// `lr_params()` and the restoration units `read_lr` reads.
+    pub(super) lr: super::restoration::LrFrame,
 }
 
 /// The per-block state the syntax builds up in `decode_block` (§5.11.5).
@@ -262,6 +263,7 @@ impl FrameDecoder {
             adapt_cdfs: !fh.disable_cdf_update,
             cdef_bits: (seq.enable_cdef && !fh.coded_lossless).then_some(fh.cdef.bits),
             edge_filter: seq.enable_intra_edge_filter,
+            lr: super::restoration::LrFrame::new(fh, ss),
         })
     }
 
@@ -392,6 +394,8 @@ struct TileDecoder<'f, 'd> {
     current_qindex: i32,
     /// `DeltaLF`, reset to zero at the start of each tile (§5.11.2).
     delta_lf: [i32; FRAME_LF_COUNT],
+    /// `RefLrWiener` and `RefSgrXqd`, reset with `DeltaLF`.
+    lr_refs: restoration::LrRefs,
 }
 
 /// The side of the `BlockDecoded` grid: the largest superblock's MI cells plus one on each side.
@@ -432,6 +436,7 @@ impl<'f, 'd> TileDecoder<'f, 'd> {
             read_deltas: false,
             current_qindex,
             delta_lf: [0; FRAME_LF_COUNT],
+            lr_refs: restoration::LrRefs::new(),
         }
     }
 

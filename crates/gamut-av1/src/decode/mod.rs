@@ -18,9 +18,11 @@
 //!   (§7.11.2) and chroma-from-luma (§7.11.5).
 //! - [`loopfilter`] — the deblocking edge loop and level selection (§7.14).
 //! - [`cdef`] — the CDEF block walk (§7.15).
+//! - [`superres`] — the upscaling process (§7.16).
+//! - [`restoration`] — the restoration units and the loop restoration walk (§7.17).
 //!
 //! The in-loop filters' sample arithmetic is the encoder's `filter` module, which already
-//! transcribes §7.14.6 and §7.15.1–§7.15.3 to match a conformant decoder.
+//! transcribes §7.14.6, §7.15.1–§7.15.3, §7.16 and §7.17.2–§7.17.6 to match a conformant decoder.
 //!
 //! Reconstruction reuses the normative machinery the encoder already carries: `transform`'s
 //! [`inverse_transform_2d`](crate::transform::inverse_transform_2d), `quant`'s
@@ -44,6 +46,8 @@ pub(crate) mod header;
 mod loopfilter;
 pub(crate) mod obu;
 mod predict;
+mod restoration;
+mod superres;
 mod tile;
 pub(crate) mod tilegroup;
 
@@ -300,10 +304,12 @@ impl Av1Decoder {
     ///   per-segment quantizer, loop-filter level and skip features;
     /// - lossless coding — whole-frame or per segment — through the 4×4 Walsh–Hadamard transform;
     /// - the deblocking filter (§7.14) at any level and sharpness, with or without the
-    ///   reference deltas, and CDEF (§7.15) with any damping and up to eight strength sets.
+    ///   reference deltas, and CDEF (§7.15) with any damping and up to eight strength sets;
+    /// - superres (§7.16), and loop restoration (§7.17) with Wiener, self-guided and switchable
+    ///   units on every plane at any unit size.
     ///
     /// Refused with [`ErrorKind::Unsupported`](gamut_core::ErrorKind::Unsupported), naming the
-    /// tool: loop restoration, superres and quantizer matrices, plus everything
+    /// tool: quantizer matrices, plus everything
     /// [`Av1Decoder::inspect`] refuses. A 10- or 12-bit stream is refused too — its samples do
     /// not fit 8-bit planes — and decodes with [`Av1Decoder::decode16`] instead.
     ///
@@ -528,8 +534,9 @@ impl Av1Decoder {
 }
 
 /// Reconstructs a parsed frame at its own bit depth: every tile (§5.11), then
-/// `decode_frame_wrapup`'s (§7.4) deblocking and CDEF. Backs [`Av1Decoder::decode`] and
-/// [`Av1Decoder::decode16`], which differ only in the sample type they crop `CurrFrame` into.
+/// `decode_frame_wrapup`'s (§7.4) deblocking, CDEF, superres and loop restoration. Backs
+/// [`Av1Decoder::decode`] and [`Av1Decoder::decode16`], which differ only in the sample type they
+/// crop the restored frame into.
 fn reconstruct(
     seq: &SequenceHeader,
     frame: &FrameHeader,
@@ -547,11 +554,28 @@ fn reconstruct(
             span(&info.mi_col_starts, col),
         )?;
     }
-    let (width, height) = (frame.frame_width, frame.frame_height);
-    // decode_frame_wrapup (§7.4) steps 1 and 2; superres and loop restoration are refused.
-    loopfilter::deblock(&mut decoder, &frame.loop_filter, (width, height));
-    cdef::cdef(&mut decoder, &frame.cdef);
-    Ok((Dimensions::new(width, height)?, decoder))
+    // decode_frame_wrapup (§7.4) steps 1 to 5.
+    let height = frame.frame_height;
+    loopfilter::deblock(
+        &mut decoder,
+        &frame.loop_filter,
+        (frame.frame_width, height),
+    );
+    let mut curr = cdef::cdef(&mut decoder, &frame.cdef);
+    if frame.use_superres {
+        // UpscaledCurrFrame is read only by loop restoration's stripe boundaries.
+        if frame.lr.uses_lr {
+            curr = superres::upscale(&decoder, &curr, frame).0;
+        }
+        (decoder.planes, decoder.strides) = superres::upscale(&decoder, &decoder.planes, frame);
+    }
+    if frame.lr.uses_lr {
+        decoder.planes =
+            decoder
+                .lr
+                .restore(&curr, &decoder.planes, decoder.strides, decoder.bit_depth);
+    }
+    Ok((Dimensions::new(frame.upscaled_width, height)?, decoder))
 }
 
 /// Refuses, by name, each tool a frame signals that [`Av1Decoder::decode`] cannot yet reconstruct.
@@ -559,16 +583,13 @@ fn reconstruct(
 /// Checked once the headers are parsed, before a sample is allocated, so the error names the tool
 /// rather than surfacing as a desync in the tile data.
 fn reject_unreconstructed_tools(frame: &FrameHeader) -> Result<()> {
-    let refusal = if frame.use_superres {
-        Some("AV1 decode: superres is not implemented")
-    } else if frame.quant.using_qmatrix {
-        Some("AV1 decode: quantizer matrices are not implemented")
-    } else if frame.lr.uses_lr {
-        Some("AV1 decode: loop restoration is not implemented")
-    } else {
-        None
-    };
-    refusal.map_or(Ok(()), |message| Err(Error::unsupported(ORIGIN, message)))
+    if frame.quant.using_qmatrix {
+        return Err(Error::unsupported(
+            ORIGIN,
+            "AV1 decode: quantizer matrices are not implemented",
+        ));
+    }
+    Ok(())
 }
 
 /// Shared fixtures for the decode-side unit tests.
@@ -581,24 +602,15 @@ pub(crate) mod testutil {
 
     /// Asserts [`super::Av1Decoder::decode`] reconstructs `obus` to `recon`, the encoder's
     /// reconstruction — for the encoder's oracle tests, which hold `recon` to libaom and dav1d
-    /// first, so the three agree sample for sample. Returns `false`, decoding nothing, for a
-    /// frame that signals loop restoration, which the decoder refuses (#1324).
-    pub(crate) fn decodes_to(obus: &[u8], recon: &[Vec<u16>; 3], case: &str) -> bool {
-        let decoder = super::Av1Decoder::new();
-        if decoder
-            .inspect(obus)
-            .is_ok_and(|info| info.frame.lr.uses_lr)
-        {
-            return false;
-        }
-        let ours = decoder
+    /// first, so the three agree sample for sample.
+    pub(crate) fn decodes_to(obus: &[u8], recon: &[Vec<u16>; 3], case: &str) {
+        let ours = super::Av1Decoder::new()
             .decode(obus)
             .unwrap_or_else(|e| panic!("gamut decode, {case}: {e}"));
         for (p, (mine, theirs)) in ours.planes().iter().zip(recon).enumerate() {
             let mine: Vec<u16> = mine.iter().map(|&s| u16::from(s)).collect();
             assert!(mine == *theirs, "gamut plane {p} differs, {case}");
         }
-        true
     }
 
     /// The `color_config()` (§5.5.2) a [`StillBuilder`] codes. Every form is 8-bit; they differ in
@@ -1806,13 +1818,13 @@ mod tests {
                 .static_message()
                 .unwrap_or_default()
         };
-        assert!(frame_with(|f| f.use_superres = true).contains("superres"));
         assert!(frame_with(|f| f.quant.using_qmatrix = true).contains("quantizer matrices"));
-        assert!(frame_with(|f| f.lr.uses_lr = true).contains("loop restoration"));
-        // Lossless, segmentation, `delta_lf`, deblocking and CDEF are reconstructed, so none is
-        // refused; neither is a sequence tool (128×128 superblocks, filter intra, CDEF), which the
-        // refusal no longer reads.
+        // Lossless, segmentation, `delta_lf`, deblocking, CDEF, superres and loop restoration are
+        // reconstructed, so none is refused; neither is a sequence tool (128×128 superblocks,
+        // filter intra, CDEF), which the refusal no longer reads.
         let mut tools = frame.clone();
+        tools.use_superres = true;
+        tools.lr.uses_lr = true;
         tools.coded_lossless = true;
         tools.segmentation.enabled = true;
         tools.delta_lf_present = true;

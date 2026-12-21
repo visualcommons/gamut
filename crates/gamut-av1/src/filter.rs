@@ -1,10 +1,10 @@
 //! The in-loop filters and post-processing applied to the reconstructed frame after all blocks are
 //! decoded, in the decoder's order (§7.4): the **deblocking loop filter** (§7.14) then **CDEF**
 //! (§7.15, deringing), then optional **superres** horizontal upscaling (§7.16) and **loop
-//! restoration** (§7.17, luma Wiener). They are pure post-processes — intra prediction during
-//! encoding reads the *pre-filter* reconstruction (§7.4 applies the loop filters only after the tile
-//! is decoded), so the encoder applies them once to its final reconstruction to match a conformant
-//! decoder's output.
+//! restoration** (§7.17; the encoder's luma Wiener and the decoder's [`restoration`] filters).
+//! They are pure post-processes — intra prediction during encoding reads the *pre-filter*
+//! reconstruction (§7.4 applies the loop filters only after the tile is decoded), so the encoder
+//! applies them once to its final reconstruction to match a conformant decoder's output.
 //!
 //! Deblock: under `TX_MODE_SELECT` a luma block (≤32×32) uses one block-size or several smaller
 //! square transforms; 4:4:4 chroma always uses the block-size transform. `filterSize` is
@@ -950,9 +950,8 @@ fn wiener_rounding(bit_depth: u32) -> (u32, u32, i32, i32) {
 /// third tap replicating the nearer boundary row. At the frame top/bottom and left/right edges the
 /// nearest in-frame sample is replicated (a single restoration unit spans the width).
 ///
-/// The rounding is §7.11.3.2's `InterRound0`/`InterRound1` at `isCompound = 0`: `3` and `11`, except
-/// at 12 bits where they become `5` and `9`. §7.17.4's `offset` then re-centres the intermediate so
-/// it can be held unsigned, and `limit` bounds it.
+/// The filter itself is [`restoration::wiener_rect`], the decoder's: this walks the stripes of
+/// one unit spanning the whole luma plane.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn loop_restore_wiener_luma(
     cdef: &mut [u16],
@@ -964,88 +963,29 @@ pub(crate) fn loop_restore_wiener_luma(
     fv: [i32; 3],
     bit_depth: u32,
 ) {
-    if width == 0 || height == 0 {
-        return;
-    }
-    let (round0, round1, offset, limit) = wiener_rounding(bit_depth);
-    let h_round = 1i32 << (round0 - 1);
-    let v_round = 1i32 << (round1 - 1);
-    // The vertical taps sum to `1 << FILTER_BITS`, so the per-sample `+ offset` the intermediate
-    // carries arrives in the vertical sum scaled by exactly that, and is removed once.
-    let v_offset = offset << FILTER_BITS;
-    // 7-tap symmetric filters. The horizontal centre excludes the implicit `1 << FILTER_BITS`
-    // (added per sample below), the vertical centre includes it (§7.17.4).
-    let fh7 = [
-        fh[0],
-        fh[1],
-        fh[2],
-        -2 * (fh[0] + fh[1] + fh[2]),
-        fh[2],
-        fh[1],
-        fh[0],
-    ];
-    let fv7 = [
-        fv[0],
-        fv[1],
-        fv[2],
-        (1 << FILTER_BITS) - 2 * (fv[0] + fv[1] + fv[2]),
-        fv[2],
-        fv[1],
-        fv[0],
-    ];
+    // `width` and `height` are a frame's, so at least 1: no zero-size guard is needed.
     let src_cdef = cdef.to_vec();
-    // Horizontal 7-tap filter of one source row → a `width`-long buffer holding
-    // `intermediate + offset`, clipped to `0..=limit`.
-    let h_row = |buf: &[u16], row: usize| -> Vec<i32> {
-        (0..width)
-            .map(|x| {
-                let base = row * coded_w;
-                let mut sum = (offset << round0) + i32::from(buf[base + x]) * (1 << FILTER_BITS);
-                for (i, &tap) in fh7.iter().enumerate() {
-                    let sx = (x as isize + i as isize - 3).clamp(0, width as isize - 1) as usize;
-                    sum += i32::from(buf[base + sx]) * tap;
-                }
-                ((sum + h_round) >> round0).clamp(0, limit)
-            })
-            .collect()
+    let mut out = restoration::Target {
+        plane: cdef,
+        stride: coded_w,
+        bit_depth,
     };
-    // The stripes start at row 0, 56, 120, … — the first is 8 rows short of the 64 — and the walk
-    // is over those starts rather than advanced by its own arithmetic: a stripe end that failed to
-    // move past its start would otherwise spin forever (#908).
-    for st in core::iter::once(0).chain((56..height).step_by(64)) {
-        let se = if st == 0 { 56 } else { st + 64 }.min(height);
-        // Horizontal-filter the band of rows the vertical 7-tap spans: `st-3 ..= se+2`, each picking
-        // its source (post-CDEF interior, deblocked boundary, or replicated edge).
-        let band: Vec<Vec<i32>> = ((st as isize - 3)..=(se as isize + 2))
-            .map(|sr| {
-                if sr >= st as isize && sr < se as isize {
-                    h_row(&src_cdef, sr as usize)
-                } else if sr >= se as isize {
-                    // Above the stripe: a deblocked boundary row, replicated past the last stripe.
-                    if se < height {
-                        h_row(deblock, sr.min(se as isize + 1) as usize)
-                    } else {
-                        h_row(&src_cdef, height - 1)
-                    }
-                } else if st > 0 {
-                    // Below the stripe: the saved deblocked boundary row.
-                    h_row(deblock, sr.max(st as isize - 2) as usize)
-                } else {
-                    h_row(&src_cdef, 0)
-                }
-            })
-            .collect();
-        for y in st..se {
-            for x in 0..width {
-                let mut sum = -v_offset;
-                for (t, &tap) in fv7.iter().enumerate() {
-                    let bi = (y as isize + t as isize - 3 - (st as isize - 3)) as usize;
-                    sum += band[bi][x] * tap;
-                }
-                cdef[y * coded_w + x] =
-                    gamut_dsp::math::clip_pixel((sum + v_round) >> round1, bit_depth);
-            }
-        }
+    for (_, stripe) in restoration::lr_stripes(height, 0) {
+        let src = restoration::StripeSource {
+            cdef: &src_cdef,
+            curr: deblock,
+            stride: coded_w,
+            end: (width - 1, height - 1),
+            stripe,
+        };
+        let y = stripe.0.max(0) as usize;
+        let rect = restoration::Rect {
+            x: 0,
+            y,
+            w: width,
+            h: (stripe.1 as usize).min(height - 1) + 1 - y,
+        };
+        restoration::wiener_rect(&src, &mut out, rect, [fv, fh]);
     }
 }
 
@@ -1197,19 +1137,20 @@ fn superres_x0(in_w: usize, out_w: usize, step: i32) -> i32 {
     x0 & 0x3fff
 }
 
-/// Upscales one plane horizontally from `src_w` to `dst_w` (§7.16.3 superres). The 8-tap polyphase
-/// filter steps the subpel source position by `step = ((src_w << 14) + dst_w/2) / dst_w`, starting at
-/// `superres_x0`; out-of-frame samples replicate the nearest column.
+/// Upscales one plane horizontally from `frame_w` to `dst_w` (§7.16 superres). The 8-tap polyphase
+/// filter steps the subpel source position by `step = ((frame_w << 14) + dst_w/2) / dst_w`,
+/// starting at `superres_x0`; a tap past the first `src_cols` columns (§7.16's `maxX + 1`, the
+/// plane's `MiCols` extent) replicates the last of them, and one before column 0 the first.
 pub(crate) fn superres_upscale_plane(
     src: &[u16],
-    src_stride: usize,
+    (src_stride, src_cols): (usize, usize),
     frame_w: usize,
     dst_w: usize,
     height: usize,
     bit_depth: u32,
 ) -> Vec<u16> {
     // The subpel geometry (step/initial offset) is keyed by `FrameWidth`, but the source samples are
-    // clamped to the coded grid (`src_stride = 4*bw`, padded past FrameWidth), matching dav1d.
+    // clamped to the coded grid (`src_cols`, padded past FrameWidth), matching dav1d.
     let step = (((frame_w << 14) + dst_w / 2) / dst_w) as i32;
     let x0 = superres_x0(frame_w, dst_w, step);
     let mut dst = vec![0u16; dst_w * height];
@@ -1221,7 +1162,7 @@ pub(crate) fn superres_upscale_plane(
             let f = &RESIZE_FILTER[((mx >> 8) & 63) as usize];
             let mut sum = 0i32;
             for (k, &tap) in f.iter().enumerate() {
-                let sx = (src_x + k as i32 - 3).clamp(0, src_stride as i32 - 1) as usize;
+                let sx = (src_x + k as i32 - 3).clamp(0, src_cols as i32 - 1) as usize;
                 sum += i32::from(tap) * i32::from(src[base + sx]);
             }
             dst[dbase + x] = gamut_dsp::math::clip_pixel(
@@ -1263,6 +1204,8 @@ pub(crate) fn superres_downscale_plane(
 pub(crate) fn superres_downscaled_width(upscaled: usize, denom: usize) -> usize {
     (upscaled * 8 + denom / 2) / denom
 }
+
+pub(crate) mod restoration;
 
 #[cfg(test)]
 mod tests {
@@ -1761,5 +1704,33 @@ mod tests {
             8,
         );
         assert_eq!(off[0], before);
+    }
+
+    #[test]
+    fn the_luma_wiener_pass_reads_no_row_below_the_frame() {
+        // A 57-row frame's first stripe ends at row 55, so the rows below it come from the
+        // deblocked frame — clamped to PlaneEndY = 56 first (§7.17.6). The coded grid's padding
+        // rows past it must never be read, whatever they hold.
+        let (w, h, stride) = (8usize, 57usize, 8usize);
+        let cdef: Vec<u16> = (0..stride * 64).map(|i| (i * 7 % 256) as u16).collect();
+        let restore = |pad: u16| {
+            let mut deblock: Vec<u16> = (0..stride * 64).map(|i| (i * 5 % 256) as u16).collect();
+            deblock[h * stride..].fill(pad);
+            let mut out = cdef.clone();
+            loop_restore_wiener_luma(
+                &mut out,
+                &deblock,
+                stride,
+                w,
+                h,
+                [3, -7, 15],
+                [-5, 8, 46],
+                8,
+            );
+            out
+        };
+        let restored = restore(0);
+        assert_ne!(restored[..h * stride], cdef[..h * stride]);
+        assert_eq!(restored, restore(255));
     }
 }
