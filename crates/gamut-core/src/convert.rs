@@ -625,7 +625,7 @@ fn run<S: Sample, T: Sample>(src: &[S], dst: &mut [T], plan: &Plan) {
 /// would lose information `policy` does not permit, or if either layout is
 /// [`Indexed8`](crate::Indexed8) or [`Cmyk8`](crate::Cmyk8) and the two differ. Returns an
 /// [`ErrorKind::InvalidInput`](crate::ErrorKind::InvalidInput) error if the dimensions overflow
-/// `usize`.
+/// `usize`, or if the output buffer cannot be allocated (see [`ImageBuf::zeroed`]).
 pub fn convert_from_raw<S: Sample, Q: Pixel>(
     src: RawImage<'_, S>,
     policy: ConvertPolicy,
@@ -645,9 +645,9 @@ pub fn convert_from_raw<S: Sample, Q: Pixel>(
 ///
 /// # Errors
 ///
-/// As [`convert_from_raw`], plus an [`ErrorKind::InvalidInput`](crate::ErrorKind::InvalidInput)
-/// error if `dst` is not exactly
-/// `width * height * Q::CHANNELS` samples.
+/// As [`convert_from_raw`], except that nothing is allocated, so there is no allocation failure;
+/// plus an [`ErrorKind::InvalidInput`](crate::ErrorKind::InvalidInput) error if `dst` is not
+/// exactly `width * height * Q::CHANNELS` samples.
 pub fn convert_from_raw_into<S: Sample, Q: Pixel>(
     src: RawImage<'_, S>,
     policy: ConvertPolicy,

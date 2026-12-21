@@ -183,6 +183,13 @@ impl<P: Pixel> ImageBuf<P> {
         // `try_reserve_exact` sizes the reservation as `want * size_of::<P::Sample>()` bytes with a
         // checked `Layout`, so a byte count past `isize::MAX` and an out-of-memory refusal both
         // come back as an error here, where `vec![_; want]` would panic or abort.
+        //
+        // Cost accepted: `vec![0; n]` lowers to `alloc_zeroed` (calloc), whose fresh pages arrive
+        // lazily zeroed by the OS; reserve-then-`resize` instead makes one explicit zero-fill pass
+        // over the whole buffer. Safe Rust has no fallible calloc and gamut-core forbids `unsafe`,
+        // so a fallible allocation costs that pass. The hot callers (`convert_from_raw`,
+        // gamut-jpeg's `present_decoded`) overwrite every sample next, so the pages are touched
+        // regardless; only the extra write pass is paid.
         let mut data = Vec::new();
         data.try_reserve_exact(want).map_err(|_| {
             Error::invalid_input(env!("CARGO_PKG_NAME"), "image buffer too large to allocate")
