@@ -224,6 +224,16 @@ impl Av1Decoder {
     /// for [`Av1Decoder::decode16`]'s 16-bit ones — whatever the stream's depth, so an 8-bit still
     /// that fits the budget under `decode` can exceed it under `decode16`.
     /// [`Av1Decoder::inspect`] counts the stream's own sample width: one byte at 8 bits, two above.
+    ///
+    /// The budget is not the decode's peak. The working frame (`CurrFrame`) holds `u16` samples
+    /// for the frame padded to whole superblocks of `S = 64` or `128` (`use_128x128_superblock`),
+    /// `⌈W/S⌉·S × ⌈H/S⌉·S` luma samples, so padding adds fewer than `S·(W + H) + S²` luma
+    /// samples to `W × H` — an overhead additive in the frame's perimeter, bounded by
+    /// [`max_width`](DecodeLimits::max_width) and [`max_height`](DecodeLimits::max_height), not by
+    /// this budget. A thin frame makes it dominate: a 1 × 65536 8-bit 4:2:0 still admitted under a
+    /// 131072-byte budget pads to 128 × 65536 and allocates about 28 MiB. Counting the padding
+    /// against the budget would instead refuse a frame every byte of whose output fits it (a
+    /// 16 × 16 still pads to 64 × 64).
     #[must_use]
     pub const fn with_limits(mut self, limits: DecodeLimits) -> Self {
         self.limits = limits;
@@ -1458,8 +1468,9 @@ mod tests {
         // The `u16` plane's bytes must stay within `isize::MAX`: 2^62 samples are 2^63 bytes.
         assert_eq!(padded_luma_len(1 << 29, 1 << 29), None);
         assert_eq!(padded_luma_len(1 << 29, 1 << 28), Some(1 << 61));
-        // And the sample count within `usize`: (2^31)^2 cells wrap before the `× 16`, and
-        // 2^61 cells × 16 at it.
+        // And the sample count within `usize`: (2^32)^2 cells wrap the first product, and 2^62 or
+        // 2^61 cells, which fit, wrap at the `× 16`.
+        assert_eq!(padded_luma_len(1 << 32, 1 << 32), None);
         assert_eq!(padded_luma_len(1 << 31, 1 << 31), None);
         assert_eq!(padded_luma_len(1 << 31, 1 << 30), None);
     }
