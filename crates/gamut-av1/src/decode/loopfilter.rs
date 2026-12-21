@@ -170,7 +170,7 @@ mod tests {
     fn changed(lf: &LoopFilterParams, vertical: bool) -> [bool; 3] {
         let still = StillBuilder::default().temporal_unit();
         let (seq, fh, _) = Av1Decoder::new().parse_frame(&still, 1).unwrap();
-        let mut f = FrameDecoder::new(&seq, &fh);
+        let mut f = FrameDecoder::new(&seq, &fh).unwrap();
         let stride = f.strides[0];
         for plane in &mut f.planes {
             for (i, s) in plane.iter_mut().enumerate() {
@@ -279,7 +279,7 @@ mod tests {
         let (seq, fh, _) = Av1Decoder::new().parse_frame(&still, 1).unwrap();
         let lf = params([20, 20, 0, 0], false, 1);
         let run = |zeroed: &dyn Fn(usize, usize) -> bool, vertical: bool| {
-            let mut f = FrameDecoder::new(&seq, &fh);
+            let mut f = FrameDecoder::new(&seq, &fh).unwrap();
             f.segmentation.enabled = true;
             f.segmentation.feature_enabled[1][SEG_LVL_ALT_LF_Y_V] = true;
             f.segmentation.feature_enabled[1][SEG_LVL_ALT_LF_Y_V + 1] = true;
@@ -319,7 +319,7 @@ mod tests {
         let still = StillBuilder::default().temporal_unit();
         let (seq, fh, _) = Av1Decoder::new().parse_frame(&still, 1).unwrap();
         let lf = params([20, 20, 30, 30], false, 1);
-        let mut f = FrameDecoder::new(&seq, &fh);
+        let mut f = FrameDecoder::new(&seq, &fh).unwrap();
         f.segmentation.enabled = true;
         let cb = SEG_LVL_ALT_LF_Y_V + 2;
         for (segment, delta) in [(1, -30), (2, -5), (3, -7)] {

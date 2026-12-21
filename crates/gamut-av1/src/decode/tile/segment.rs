@@ -192,7 +192,7 @@ mod tests {
         let (seq, mut fh, _) = Av1Decoder::new().parse_frame(&still, 1).unwrap();
         fh.segmentation.enabled = true;
         edit(&mut fh.segmentation);
-        let mut f = FrameDecoder::new(&seq, &fh);
+        let mut f = FrameDecoder::new(&seq, &fh).unwrap();
         // Arbitrary bytes rarely end in §8.2.4's trailing bits; that refusal, and the overrun one
         // a tile reaches when its bytes run out, come after the tile's one superblock is decoded,
         // so they still leave the first block's state to read.

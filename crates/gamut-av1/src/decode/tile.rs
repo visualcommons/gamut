@@ -169,7 +169,14 @@ impl FrameDecoder {
     ///
     /// The caller has applied the decoder's limits and refused every tool the tile syntax here
     /// does not implement; what is left is read from the headers.
-    pub(super) fn new(seq: &SequenceHeader, fh: &FrameHeader) -> Self {
+    ///
+    /// # Errors
+    ///
+    /// An [`ErrorKind::Unsupported`](gamut_core::ErrorKind::Unsupported) error when the padded
+    /// luma plane would exceed `isize::MAX` bytes, which only a 32-bit target with raised limits
+    /// reaches.
+    pub(super) fn new(seq: &SequenceHeader, fh: &FrameHeader) -> Result<Self> {
+        // `MiRows`/`MiCols` are at most 2¹⁴ (`frame_*_bits ≤ 16`), so these sums stay in `usize`.
         let mi_rows = fh.mi_rows as usize;
         let mi_cols = fh.mi_cols as usize;
         let (sb_mi, sb_size) = if seq.use_128x128_superblock {
@@ -179,6 +186,18 @@ impl FrameDecoder {
         };
         let padded_rows = mi_rows.next_multiple_of(sb_mi);
         let padded_cols = mi_cols.next_multiple_of(sb_mi);
+        // `validate` holds the *visible* frame to the limits, but `CurrFrame` is padded to whole
+        // superblocks and holds `u16` samples. On a 32-bit target a caller-raised limit can admit
+        // a frame whose padded luma plane passes `isize::MAX` bytes, which `vec!` refuses with a
+        // panic, or `usize::MAX` samples, where the products below would wrap and every later
+        // index would run off a short plane. The chroma planes, `lf_tx` and the MI array are no
+        // larger than the luma plane, so this one bound keeps every product below inside `usize`.
+        if super::padded_luma_len(padded_cols, padded_rows).is_none() {
+            return Err(Error::unsupported(
+                ORIGIN,
+                "AV1 decode: the padded frame does not fit this target's address space",
+            ));
+        }
         let units64 = (padded_rows / UNIT64_MI) * (padded_cols / UNIT64_MI);
         let sub = seq.color.subsampling;
         let factors = sub.factors();
@@ -198,7 +217,7 @@ impl FrameDecoder {
             }
         });
         let q = &fh.quant;
-        Self {
+        Ok(Self {
             planes,
             strides,
             num_planes,
@@ -243,7 +262,7 @@ impl FrameDecoder {
             adapt_cdfs: !fh.disable_cdf_update,
             cdef_bits: (seq.enable_cdef && !fh.coded_lossless).then_some(fh.cdef.bits),
             edge_filter: seq.enable_intra_edge_filter,
-        }
+        })
     }
 
     /// Decodes one tile's coded bytes into `CurrFrame` (§5.11.1's per-tile loop body).

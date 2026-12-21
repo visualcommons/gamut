@@ -63,7 +63,7 @@ mod tests {
     fn noisy() -> FrameDecoder {
         let still = StillBuilder::default().temporal_unit();
         let (seq, fh, _) = Av1Decoder::new().parse_frame(&still, 1).unwrap();
-        let mut f = FrameDecoder::new(&seq, &fh);
+        let mut f = FrameDecoder::new(&seq, &fh).unwrap();
         let mut state = 0x1234_5678u32;
         for plane in &mut f.planes {
             for s in plane.iter_mut() {

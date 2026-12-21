@@ -168,7 +168,7 @@ mod tests {
         let (seq, fh, _) = Av1Decoder::new().parse_frame(&still, 1).unwrap();
         // `SEG_LVL_ALT_Q` is feature 0 (§3); the header keeps the constant private.
         const SEG_LVL_ALT_Q: usize = 0;
-        let mut f = FrameDecoder::new(&seq, &fh);
+        let mut f = FrameDecoder::new(&seq, &fh).unwrap();
         f.delta_q_present = true;
         f.delta_q = [[0; 2]; 3];
         f.segmentation.enabled = true;

@@ -77,6 +77,19 @@ fn decoded_bytes(color: &ColorConfig, width: u32, height: u32, output_sample_byt
     (luma + chroma) * stream_sample_bytes.max(output_sample_bytes)
 }
 
+/// The sample count of `CurrFrame`'s luma plane for a grid padded to `padded_cols × padded_rows`
+/// MI cells (4 × 4 samples each), or `None` when that many `u16` samples cannot be allocated on
+/// this target: past `usize::MAX` samples or `isize::MAX` bytes.
+///
+/// Written without a binary operator: on a 64-bit target no grid `frame_*_bits ≤ 16` can code
+/// comes near either bound, so a mutant of one would be indistinguishable through `decode`.
+fn padded_luma_len(padded_cols: usize, padded_rows: usize) -> Option<usize> {
+    padded_cols
+        .checked_mul(padded_rows)
+        .and_then(|n| n.checked_mul(16))
+        .filter(|&n| std::alloc::Layout::array::<u16>(n).is_ok())
+}
+
 /// Checks a frame's declared geometry against `limits` and the tile cap.
 ///
 /// A zero dimension is malformed
@@ -513,7 +526,7 @@ fn reconstruct(
 ) -> Result<(Dimensions, tile::FrameDecoder)> {
     reject_unreconstructed_tools(frame)?;
     let info = &frame.tile_info;
-    let mut decoder = tile::FrameDecoder::new(seq, frame);
+    let mut decoder = tile::FrameDecoder::new(seq, frame)?;
     for (n, data) in tiles.iter().enumerate() {
         let (row, col) = (n / info.tile_cols, n % info.tile_cols);
         let span = |starts: &[u32], i: usize| (starts[i] as usize, starts[i + 1] as usize);
@@ -1435,6 +1448,20 @@ mod tests {
                 "{depth:?} {ss:?} {output}"
             );
         }
+    }
+
+    #[test]
+    #[cfg(target_pointer_width = "64")]
+    fn padded_luma_len_refuses_a_plane_past_the_targets_allocation_bounds() {
+        // 16 samples per MI cell, as the exact count while it is allocatable.
+        assert_eq!(padded_luma_len(16, 32), Some(16 * 32 * 16));
+        // The `u16` plane's bytes must stay within `isize::MAX`: 2^62 samples are 2^63 bytes.
+        assert_eq!(padded_luma_len(1 << 29, 1 << 29), None);
+        assert_eq!(padded_luma_len(1 << 29, 1 << 28), Some(1 << 61));
+        // And the sample count within `usize`: (2^31)^2 cells wrap before the `× 16`, and
+        // 2^61 cells × 16 at it.
+        assert_eq!(padded_luma_len(1 << 31, 1 << 31), None);
+        assert_eq!(padded_luma_len(1 << 31, 1 << 30), None);
     }
 
     #[test]
