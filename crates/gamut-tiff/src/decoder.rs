@@ -76,8 +76,9 @@ pub struct TiffDecoder {
     limits: DecodeLimits,
 }
 
-/// Rejects a byte count past `max_bytes` — [`DecodeLimits::max_image_bytes`], opt-in and unbounded
-/// by default, when the dimension and pixel caps are what bound a page.
+/// Rejects a byte count `limits` does not admit ([`DecodeLimits::admits_bytes`], against
+/// [`DecodeLimits::max_image_bytes`], opt-in and unbounded by default, when the dimension and pixel
+/// caps are what bound a page).
 ///
 /// An *allocation* guard, not a validity one: the caller is about to reserve this many bytes for a
 /// buffer whose size the file's tags — not its data — declare, so a malformed or hostile header
@@ -92,8 +93,9 @@ pub struct TiffDecoder {
 /// `isize::MAX`, where growing it as its blocks decompressed panicked with a capacity overflow
 /// instead of returning an error (#1272). What this stops accepting is nothing that decoded: such
 /// a buffer could never be held.
-fn within_size_limit(bytes: usize, max_bytes: usize, message: &'static str) -> Result<()> {
-    if bytes > max_bytes.min(isize::MAX.unsigned_abs()) {
+fn within_size_limit(bytes: usize, limits: DecodeLimits, message: &'static str) -> Result<()> {
+    // `usize` widens into `u64` losslessly on every target Rust supports.
+    if !limits.admits_bytes(bytes as u64) || bytes > isize::MAX.unsigned_abs() {
         return Err(Error::unsupported(env!("CARGO_PKG_NAME"), message));
     }
     Ok(())
@@ -794,11 +796,7 @@ fn decode_page_samples(data: &[u8], page: usize, limits: DecodeLimits) -> Result
     let stored_total = stored_row_bytes
         .checked_mul(height)
         .ok_or_else(|| Error::invalid_input(env!("CARGO_PKG_NAME"), "TIFF: image too large"))?;
-    within_size_limit(
-        stored_total,
-        limits.max_image_bytes(),
-        "TIFF: image exceeds the size limit",
-    )?;
+    within_size_limit(stored_total, limits, "TIFF: image exceeds the size limit")?;
 
     // Reassemble the stored (packed) row bytes from tiles or strips.
     let layout = Layout {
@@ -1060,11 +1058,7 @@ fn decode_tiles(ifd: &Ifd, data: &[u8], l: &Layout, use_predictor: bool) -> Resu
     let tile_size = th
         .checked_mul(tile_row_bytes)
         .ok_or_else(|| Error::invalid_input(env!("CARGO_PKG_NAME"), "TIFF: tile too large"))?;
-    within_size_limit(
-        tile_size,
-        l.limits.max_image_bytes(),
-        "TIFF: tile exceeds the size limit",
-    )?;
+    within_size_limit(tile_size, l.limits, "TIFF: tile exceeds the size limit")?;
     let raws = extent_slices(&offsets, &counts, data, env!("CARGO_PKG_NAME"))?;
     // The page grows one band of tiles at a time, and a band's rows are added only once all its
     // tiles have decompressed, so — as in `decode_strips` — a header alone never reserves the page.
@@ -1308,7 +1302,7 @@ mod tests {
             .with_max_pixels(u64::MAX);
         let got: Result<ImageBuf<Gray8>> = TiffDecoder::new().with_limits(open).decode_image(&tiff);
         assert_unsupported(got, "TIFF: image exceeds the size limit");
-        assert!(within_size_limit(isize::MAX.unsigned_abs(), usize::MAX, "at").is_ok());
+        assert!(within_size_limit(isize::MAX.unsigned_abs(), open, "at").is_ok());
     }
 
     /// The default limits are the workspace's `DecodeLimits::default()`.
