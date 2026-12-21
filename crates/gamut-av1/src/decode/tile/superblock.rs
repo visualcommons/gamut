@@ -22,6 +22,7 @@ impl TileDecoder<'_, '_> {
                 self.read_deltas = self.f.delta_q_present;
                 self.cdef_read = [false; 4];
                 self.clear_block_decoded(r, c);
+                self.read_lr(r, c);
                 self.decode_partition(r, c, self.f.sb_size)?;
                 // §8.2.4 requires `SymbolMaxBits >= -14` at `exit_symbol`, and `SymbolMaxBits`
                 // only decreases, so a tile past that floor is already non-conformant. Stopping

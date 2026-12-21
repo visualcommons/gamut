@@ -208,10 +208,6 @@ exclude_re = [
     # wide_tap_pos: the wide deblock filter is symmetric in `j` with symmetric taps, so reading row
     # `i+j` vs `i-j` sums identically. (`+`→`*` and the body are caught by the deblock oracle.)
     '^crates/gamut-av1/src/filter\.rs:247:8: replace \+ with - in wide_tap_pos$',
-    # loop_restore_wiener_luma: `if width == 0 || height == 0` is a defensive guard, but the encoder
-    # never calls it with a zero dimension and a zero-sized plane is a no-op anyway, so `||`→`&&` (both
-    # branches false for the real `≥1` dimensions) cannot change the output.
-    '^crates/gamut-av1/src/filter\.rs:967:19: replace \|\| with && in loop_restore_wiener_luma$',
     # centred: the §7.15.2 direction search is invariant to a uniform sample offset (each direction
     # cost is a sum of squared partials; the chosen direction is an argmax and the variance a cost
     # *difference*), so flipping the centring `- 128` to `+ 128` cannot change the result. (Verified: the
@@ -220,7 +216,7 @@ exclude_re = [
     '^crates/gamut-av1/src/filter\.rs:545:38: replace - with \+ in centred$',
     # superres_err: see the doc comment — `err` reaches the offset only as `-err/2` and the `& 0x3fff`
     # discards the `2¹⁴`-multiple that `-`→`+` introduces. (The `*`/`<<`/`/` mutants are not masked.)
-    '^crates/gamut-av1/src/filter\.rs:1189:18: replace - with \+ in superres_err$',
+    '^crates/gamut-av1/src/filter\.rs:1129:18: replace - with \+ in superres_err$',
     # gamut-av1 tile::{mode,coder} — equivalents in the segment/entropy helpers (the snapshot + round-trip tests pin
     # everything observable). last_ref: `max - 1` is the largest valid segment ref; a ref is always
     # `< max`, so widening the threshold is never reached and the general neg_interleave path maps

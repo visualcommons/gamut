@@ -8,12 +8,13 @@ use super::header::CdefParams;
 use super::tile::FrameDecoder;
 use crate::filter::{CdefPass, CdefRegion, CdefStrengths};
 
-/// The CDEF process (§7.15) over `f`'s `CurrFrame`, which it replaces with `CdefFrame`.
+/// The CDEF process (§7.15) over `f`'s `CurrFrame`, which it replaces with `CdefFrame`, returning
+/// `CurrFrame` for loop restoration's stripe boundaries (§7.17.6).
 ///
 /// Invoked for every frame, as §7.4 step 2 does. When `read_cdef` reads nothing (`enable_cdef`
 /// clear) every `cdef_idx` stays 0 and `params` holds §5.9.19's all-zero strengths, under which
 /// §7.15.3 leaves each sample unchanged — the spec's `-1` copy.
-pub(super) fn cdef(f: &mut FrameDecoder, params: &CdefParams) {
+pub(super) fn cdef(f: &mut FrameDecoder, params: &CdefParams) -> [Vec<u16>; 3] {
     let regions = std::array::from_fn(|p| {
         let (sx, sy) = if p == 0 { (0, 0) } else { f.ss };
         CdefRegion {
@@ -50,7 +51,7 @@ pub(super) fn cdef(f: &mut FrameDecoder, params: &CdefParams) {
             pass.filter_block(&mut out, at, pass.direction(at), strengths);
         }
     }
-    f.planes = out;
+    std::mem::replace(&mut f.planes, out)
 }
 
 #[cfg(test)]
