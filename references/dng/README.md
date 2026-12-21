@@ -12,4 +12,5 @@ normal `git submodule update --init --recursive` does not pull its ~212 MiB.
 The gitlink currently targets `795331a2`, the tip of the samples repository's
 `samples/1325-pentax-dng` branch (issue #1325), not yet its `main`: that `main` is to be
 fast-forwarded — never squash-merged, which would orphan the pinned commit — to `795331a2`, and the
-branch kept until it has been; the fast-forward is left to the maintainer.
+branch kept until it has been; the fast-forward is left to the maintainer and tracked in #1335,
+which also removes this paragraph once it lands.
