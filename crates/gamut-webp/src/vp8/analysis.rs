@@ -230,10 +230,8 @@ fn k_means(
     segments: usize,
 ) -> ([usize; MAX_ALPHA as usize + 1], [i32; NUM_SEGMENTS], i32) {
     let nb = segments as i32;
-    let min_a = histogram
-        .iter()
-        .position(|&n| n > 0)
-        .unwrap_or(MAX_ALPHA as usize + 1) as i32;
+    // A frame has at least one macroblock, so some bin is occupied and the default is never used.
+    let min_a = histogram.iter().position(|&n| n > 0).unwrap_or(0) as i32;
     let max_a = (min_a..=MAX_ALPHA)
         .rev()
         .find(|&a| histogram[a as usize] > 0)
@@ -252,8 +250,11 @@ fn k_means(
             // its map entry is never read, and the centres ascend, so any step it takes the next
             // occupied alpha would take too.
             let count = i64::from(histogram[a as usize]);
-            while n + 1 < segments && (a - centers[n + 1]).abs() < (a - centers[n]).abs() {
-                n += 1;
+            for next in n + 1..segments {
+                if (a - centers[next]).abs() >= (a - centers[n]).abs() {
+                    break;
+                }
+                n = next;
             }
             map[a as usize] = n;
             dist_accum[n] += i64::from(a) * count;
