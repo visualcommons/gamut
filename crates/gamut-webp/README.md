@@ -64,7 +64,8 @@ a typed `ImageRef` and returning a typed `ImageBuf`, for RGB and RGBA:
   SSIMULACRA 2, and 3% more than `cwebp -m 4`
   ([experiment #1284](../../experiments/1284/RESULTS.md)). On a 256×256 gradient, lossless costs
   ~9 ms at rung 0, ~156 ms at the default and ~290 ms at rung 6; lossy, on a 768×512 photograph,
-  takes about three times as long at rung 4 as at rung 3. Rungs 0–2 are the escape hatch when encode time matters more than bytes.
+  takes about three times as long at rung 4 as at rung 3. Rungs 0–2 are the
+  escape hatch when encode time matters more than bytes.
 - **Near-lossless** — `WebpEncoder::with_near_lossless(Some(NearLossless::new(n)?))` rounds the
   source's colour channels to a coarser grid before lossless coding, on libwebp's `0..=99` strength
   scale. The stream stays bit-exact — to the quantized image. Red/green/blue move by at most

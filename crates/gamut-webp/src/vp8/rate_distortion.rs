@@ -36,10 +36,6 @@ const FLATNESS_LIMIT_UV: usize = 2;
 /// Rate charged per flat block to a directional mode (`FLATNESS_PENALTY`): about half a bit,
 /// which keeps flat areas from being predicted by a mode that only fits their noise.
 const FLATNESS_PENALTY: u32 = 140;
-/// The most mode bits, in 1/256 of a bit, one `B_PRED` macroblock may spend: libwebp's
-/// `max_i4_header_bits_` at `partition_limit = 0`, 256 bits.
-const MAX_BPRED_MODE_COST: u32 = 256 * 256;
-
 /// Spectral-distortion weight of each transform coefficient, raster order (`kWeightY`).
 const SPECTRAL_WEIGHTS: [i32; 16] = [38, 32, 20, 9, 32, 28, 17, 7, 20, 17, 10, 4, 9, 7, 4, 2];
 /// Trellis distortion weight of each coefficient, raster order (`kWeightTrellis`).
@@ -335,7 +331,11 @@ impl<'a> Search<'a> {
     }
 
     /// The best submode of every subblock, reconstructed in place, or `None` as soon as the
-    /// running score reaches `rival` or the submodes cost too many bits (`PickBestIntra4`).
+    /// running score reaches `rival` (`PickBestIntra4`).
+    ///
+    /// libwebp also gives up past 65536 of mode cost (`max_i4_header_bits_`). No sixteen submodes
+    /// can cost that much: over every arrangement of the key-frame submode contexts the dearest
+    /// come to 54960, so that test is left out.
     fn pick_bpred(
         &self,
         recon: &mut FrameBuffers,
@@ -350,7 +350,6 @@ impl<'a> Search<'a> {
         let (mut above, mut left) = (near.above.y, near.left.y);
         let mut sub_modes = [B_DC_PRED; 16];
         let mut levels = [[0; 16]; 16];
-        let mut mode_cost = 0;
         // The bit that says `B_PRED`.
         let mut total = Score {
             distortion: 0,
@@ -369,10 +368,9 @@ impl<'a> Search<'a> {
             sub_modes[i] = best.mode;
             levels[i] = best.levels;
             (above[c], left[r]) = (has_coeffs(&best.levels), has_coeffs(&best.levels));
-            mode_cost += mode_costs[best.mode];
             total.distortion += best.score.distortion;
             total.rate += best.score.rate;
-            if total.weigh(params.lambda_mode) >= rival || mode_cost > MAX_BPRED_MODE_COST {
+            if total.weigh(params.lambda_mode) >= rival {
                 return None;
             }
         }

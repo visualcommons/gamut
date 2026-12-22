@@ -1047,6 +1047,33 @@ mod tests {
         );
     }
 
+    #[test]
+    fn token_prices_refresh_every_eighth_of_a_large_frame() {
+        assert_eq!(refresh_interval(1), 96);
+        assert_eq!(refresh_interval(8 * 97 - 1), 96);
+        assert_eq!(refresh_interval(8 * 97), 97);
+    }
+
+    /// A frame of 256 macroblocks refreshes its token prices twice, which a smaller fixture never
+    /// does. Prices only steer decisions, so nothing but the bytes shows whether they were
+    /// refreshed.
+    #[test]
+    fn a_stream_with_refreshed_prices_is_byte_stable() {
+        let texture =
+            |x: usize, y: usize| ((x * x / 7 + y * 5 + x * y / 11) % 61 + x / 4 + 60) as u8;
+        let y = (0..256 * 256).map(|i| texture(i % 256, i / 256)).collect();
+        let yuv = yuv420(256, 256, y, vec![120; 128 * 128], vec![140; 128 * 128]);
+        let (bits, _) = encode_frame_filtered(&yuv, 40, EncodeOptions::default()).expect("encode");
+        let digest = bits.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, &b| {
+            (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3)
+        });
+        assert_eq!(
+            (bits.len(), digest),
+            (14_628, 7_407_568_781_441_520_100),
+            "encode drifted"
+        );
+    }
+
     /// Position-weighted checksum: changes if any value *or* its index changes, so it pins both the
     /// magnitudes and the layout of a coefficient block in a single comparison.
     fn weighted_checksum(values: impl IntoIterator<Item = i16>) -> i64 {
