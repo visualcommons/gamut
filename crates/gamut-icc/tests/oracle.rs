@@ -131,7 +131,7 @@ fn tag_set_matches_lcms() {
         assert_eq!(got, want, "{label}: tag signature set");
 
         for tag in &parsed.tags {
-            if let TagData::Raw { type_sig, bytes } = &tag.data {
+            if let TagData::Raw { type_sig, bytes } = tag.data() {
                 assert_eq!(&type_sig.0, &bytes[0..4], "{label}: raw type signature");
             }
         }
@@ -302,7 +302,7 @@ fn matrix_trc_profile_decodes_every_tag() {
     let undecoded: Vec<String> = parsed
         .tags
         .iter()
-        .filter(|tag| matches!(tag.data, TagData::Raw { .. }))
+        .filter(|tag| matches!(tag.data(), TagData::Raw { .. }))
         .map(|tag| tag.signature.to_string())
         .collect();
     assert!(

@@ -17,7 +17,7 @@ exclude = [
     "tooling/lcms2-oracle",
     "tooling/gamut-dng-oracle",
     # Dev-only conformance tier over the real-camera DNG corpus in the `gamut-dng-samples`
-    # submodule (issue #174). Excluded so `cargo test --workspace` never pulls in ~178 MiB of
+    # submodule (issue #174). Excluded so `cargo test --workspace` never pulls in ~212 MiB of
     # camera files or the slow SDK oracle build; run it explicitly with `mise run test-dng-real`.
     "tooling/gamut-dng-real-conformance",
     # Dev-only fuzz tier (issues #264, #311): drives the crates' `invariants` laws under
@@ -47,6 +47,10 @@ exclude = [
     # experiment arms, over the external pure-Rust `ssimulacra2` crate. Excluded so a plain
     # `cargo build` of the shipped crates never compiles that metric tree.
     "tooling/perceptual-oracle",
+    # Dev-only rate–distortion toolkit (issue #1215): RD curves, the one BD-rate definition, the
+    # convex hull and the metric adapters every codec experiment measures with, over
+    # `perceptual-oracle`. Excluded for the same reason.
+    "tooling/rd-harness",
     # Dev-only helper that builds a vendored nasm from a committed source tarball so the
     # oracles above can assemble the aom/dav1d x86 SIMD without a system nasm. Excluded for
     # the same reason: a plain `cargo build` of the shipped crates must never compile it.
@@ -107,7 +111,7 @@ image = { version = "0.25.10", default-features = false, features = ["png", "jpe
 # feature is OFF because it enables `avx512`, whose intrinsics need Rust 1.89+ and x86-only
 # nightly-adjacent paths; the listed per-arch features are cfg-gated internally and safe to enable
 # on every target (including wasm32, where they compile out).
-jxl = { version = "0.4.3", default-features = false, features = ["sse42", "avx", "neon"] }
+jxl = { version = "0.8.0", default-features = false, features = ["sse42", "avx", "neon"] }
 # libwebp FFI — used ONLY as a dev-dependency oracle, never in shipped code: gamut-riff's container
 # differential takes it from here, and gamut-webp's through `tooling/libwebp-oracle`, which, being
 # excluded from the workspace, declares its own requirement — keep the two versions in step.

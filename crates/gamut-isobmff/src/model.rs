@@ -21,6 +21,8 @@
 //! [`IsoBmffImage::to_bytes`] refuses an interleaved list, and
 //! [`IsoBmffImage::push_top_level_box`] appends without interleaving.
 
+use std::sync::Arc;
+
 use gamut_core::{Cicp, Error, Result};
 /// The `clli`/`mdcv` property payloads ([`PropertyKind::ContentLightLevel`],
 /// [`PropertyKind::MasteringDisplayColourVolume`]) are the workspace's shared HDR static-metadata
@@ -458,21 +460,30 @@ impl EntityGroup {
 /// (`essential`, MIAF §7.3.6 / ISO/IEC 23008-12 §9.3.1). Transformative properties and the codec
 /// configuration are essential; descriptive ones (`ispe`/`pixi`/`colr`) are not.
 ///
+/// The property itself is shared, not owned: [`IsoBmffImage::parse`] hands every association to
+/// one `ipco` child the same [`Arc`], so items sharing a large property (an ICC `colr`, an `hvcC`)
+/// cost one pointer each rather than a copy. Read it through `&*property.kind` (or a deref); two
+/// `Property` values compare by the property's contents, not by pointer.
+///
 /// Non-exhaustive: construct it with [`Property::new`], not a struct literal.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Property {
     /// Whether the property is marked essential in `ipma` (the high bit of the association entry).
     pub essential: bool,
-    /// The property itself.
-    pub kind: PropertyKind,
+    /// The property itself, shared by every association to the same `ipco` child.
+    pub kind: Arc<PropertyKind>,
 }
 
 impl Property {
-    /// The property `kind`, marked essential in `ipma` when `essential` is `true`.
+    /// The property `kind`, marked essential in `ipma` when `essential` is `true`. Takes a
+    /// [`PropertyKind`] or an [`Arc`] of one, so an already-shared property is not copied.
     #[must_use]
-    pub fn new(essential: bool, kind: PropertyKind) -> Self {
-        Self { essential, kind }
+    pub fn new(essential: bool, kind: impl Into<Arc<PropertyKind>>) -> Self {
+        Self {
+            essential,
+            kind: kind.into(),
+        }
     }
 }
 
@@ -664,7 +675,7 @@ mod tests {
         );
         let property = Property::new(true, PropertyKind::Mirror(1));
         assert!(property.essential);
-        assert_eq!(property.kind, PropertyKind::Mirror(1));
+        assert_eq!(*property.kind, PropertyKind::Mirror(1));
     }
 
     #[test]

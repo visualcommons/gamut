@@ -22,8 +22,8 @@
 //! absolute scale is reconciled by the 2-D process (AV1 §7.13.3).
 //!
 //! FLIPADST is not a separate transform: it is the ADST applied to a flipped sample order, so the
-//! flip is reconstruction bookkeeping in the 2-D assembly (`gamut-av1`'s `TxType::flip_ud` /
-//! `TxType::flip_lr`), sharing this 1-D ADST.
+//! flip is reconstruction bookkeeping in the 2-D assembly (§7.12.3's `flipUD` / `flipLR`), sharing
+//! this 1-D ADST; `gamut-av1`, intra-only, never codes a FLIPADST type.
 
 use crate::av1::butterfly::{b, h};
 use crate::math::round2;

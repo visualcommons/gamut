@@ -362,7 +362,7 @@ fn encoder_output_carries_a_parseable_av1c_and_a_valid_still_payload() {
     let av1c = item
         .properties
         .iter()
-        .find_map(|p| match &p.kind {
+        .find_map(|p| match &*p.kind {
             PropertyKind::CodecConfiguration { kind, data } => (kind == b"av1C").then_some(data),
             _ => None,
         })

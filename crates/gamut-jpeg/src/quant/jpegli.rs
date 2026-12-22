@@ -1,14 +1,21 @@
 //! jpegli's distance-scaled quantization tables (issue #1243): the tables
-//! `jpegli_set_distance` builds, and jpegli's quality → distance mapping.
+//! `jpegli_set_distance` builds, and jpegli's quality → distance mapping, including the
+//! standard-table mode and the PQ/HLG global scale (issue #1252).
 //!
 //! Transcribed from libjxl v0.11.2 `lib/jpegli/quant.cc` (`SetQuantMatrices` and the constants it
-//! reads) and `lib/jpegli/encode.cc` (`jpegli_set_distance`, `jpegli_quality_to_distance`),
+//! reads) and `lib/jpegli/encode.cc` (`jpegli_set_distance`, `jpegli_quality_to_distance`,
+//! `jpegli_use_standard_quant_tables`, `jpegli_set_cicp_transfer_function`),
 //! vendored and hashed in `references/jpegli/`. jpegli computes in `float`, and so does this code:
 //! literals jpegli writes with an `f` suffix are `f32` here, and those it writes as `double` and
 //! narrows to `float` are `f64` here and narrowed by `as f32` at the point of use, so every
 //! constant rounds exactly as jpegli's does.
 
-use super::LUMINANCE;
+use gamut_color::TransferCharacteristics;
+
+pub(crate) use self::zero_bias::{ZeroBias, quant_vals_to_distance};
+use super::{CHROMINANCE, LUMINANCE};
+
+mod zero_bias;
 
 /// `kGlobalScaleXYB`: the XYB tables' global multiplier (jpegli's literal `1.43951668f`).
 #[expect(
@@ -28,8 +35,9 @@ const JPEGLI_GLOBAL_SCALE_YCBCR: f32 = 1.739_660_10;
 /// 4:2:0 YCbCr frame.
 const JPEGLI_420_GLOBAL_SCALE: f64 = 1.22;
 
-/// The `global_scale = 0.01f` of `SetQuantMatrices`' standard-table branch (grayscale): it turns
-/// the percentage `DistanceToLinearQuality` returns into a fraction.
+/// The `global_scale = 0.01f` of `SetQuantMatrices`' standard-table branch (grayscale, and YCbCr
+/// under `use_std_tables`): it turns the percentage `DistanceToLinearQuality` returns into a
+/// fraction.
 const JPEGLI_STD_GLOBAL_SCALE: f32 = 0.01;
 
 /// `kDist0`: the distance below which a table scales linearly with distance.
@@ -528,36 +536,65 @@ fn jpegli_table(base: impl Fn(usize) -> f32, scale: impl Fn(usize) -> f32) -> [u
     std::array::from_fn(|k| ((scale(k) * base(k)).round() as i32).clamp(1, 255) as u16)
 }
 
+/// One table of `SetQuantMatrices`' standard-table branch: the Annex K `base` (jpegli's
+/// `kBaseQuantMatrixStd`) scaled linearly by `0.01 · DistanceToLinearQuality(distance)`.
+fn jpegli_std_table(distance: f32, base: &[u16; 64]) -> [u16; 64] {
+    let scale = JPEGLI_STD_GLOBAL_SCALE * jpegli_distance_to_linear_quality(distance);
+    jpegli_table(|k| f32::from(base[k]), |_| scale)
+}
+
+/// The factor `SetQuantMatrices` multiplies the YCbCr global scale by for the input's CICP
+/// transfer function (`cicp_transfer_function`): `.4f` for PQ (code point 16), `.5f` for HLG
+/// (18), and none for every other code point, jpegli's default "unspecified" (2) among them.
+fn jpegli_transfer_scale(transfer: TransferCharacteristics) -> f32 {
+    match transfer {
+        TransferCharacteristics::Pq => 0.4,
+        TransferCharacteristics::Hlg => 0.5,
+        _ => 1.0,
+    }
+}
+
 /// The frame a jpegli distance table set is built for: what `SetQuantMatrices` branches on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum JpegliFrame {
     /// One grayscale component: jpegli's standard-table branch, the Annex K luminance table
     /// scaled linearly.
     Gray,
-    /// YCbCr; `yuv420` is jpegli's `IsYUV420` (Y sampled 2×2, Cb and Cr 1×1), which scales the
-    /// chroma tables by [`JPEGLI_420_RESCALE`] and every table by [`JPEGLI_420_GLOBAL_SCALE`].
+    /// YCbCr on jpegli's own tables; `yuv420` is jpegli's `IsYUV420` (Y sampled 2×2, Cb and Cr
+    /// 1×1), which scales the chroma tables by [`JPEGLI_420_RESCALE`] and every table by
+    /// [`JPEGLI_420_GLOBAL_SCALE`], and `transfer` the input's transfer function, of which PQ
+    /// and HLG scale every table down ([`jpegli_transfer_scale`]).
     Ycbcr {
         /// Whether the frame is 4:2:0.
         yuv420: bool,
+        /// The input's CICP transfer characteristics (`cicp_transfer_function`).
+        transfer: TransferCharacteristics,
     },
+    /// YCbCr under `jpegli_use_standard_quant_tables`: the standard-table branch, Annex K's
+    /// luminance and chrominance tables scaled linearly, whatever the sampling or transfer.
+    YcbcrStd,
     /// jpegli's XYB mode: one table per channel (X, Y, B).
     Xyb,
 }
 
 /// The tables `jpegli_set_distance(distance, TRUE)` gives a `frame`, in DQT destination order: one
-/// table for [`JpegliFrame::Gray`]; three for YCbCr (Y, Cb, Cr — `jpegli_set_distance` gives Cr a
-/// table of its own) and for XYB (X, Y, B). Every entry is in `1..=255`.
+/// table for [`JpegliFrame::Gray`]; two for [`JpegliFrame::YcbcrStd`] (luminance, then the
+/// chrominance table Cb and Cr share); three for YCbCr (Y, Cb, Cr — `jpegli_set_distance` gives
+/// Cr a table of its own) and for XYB (X, Y, B). Every entry is in `1..=255`.
 pub(crate) fn jpegli_tables(distance: f32, frame: JpegliFrame) -> Vec<[u16; 64]> {
     match frame {
-        JpegliFrame::Gray => {
-            let scale = JPEGLI_STD_GLOBAL_SCALE * jpegli_distance_to_linear_quality(distance);
-            vec![jpegli_table(|k| f32::from(LUMINANCE[k]), |_| scale)]
-        }
-        JpegliFrame::Ycbcr { yuv420 } => {
+        JpegliFrame::Gray => vec![jpegli_std_table(distance, &LUMINANCE)],
+        JpegliFrame::YcbcrStd => vec![
+            jpegli_std_table(distance, &LUMINANCE),
+            jpegli_std_table(distance, &CHROMINANCE),
+        ],
+        JpegliFrame::Ycbcr { yuv420, transfer } => {
+            // In jpegli's order: the transfer factor, then the 4:2:0 factor, each rounded to f32.
+            let global = JPEGLI_GLOBAL_SCALE_YCBCR * jpegli_transfer_scale(transfer);
             let global = if yuv420 {
-                JPEGLI_GLOBAL_SCALE_YCBCR * JPEGLI_420_GLOBAL_SCALE as f32
+                global * JPEGLI_420_GLOBAL_SCALE as f32
             } else {
-                JPEGLI_GLOBAL_SCALE_YCBCR
+                global
             };
             JPEGLI_BASE_YCBCR
                 .iter()
@@ -594,6 +631,9 @@ pub(crate) fn jpegli_tables(distance: f32, frame: JpegliFrame) -> Vec<[u16; 64]>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// jpegli's default `cicp_transfer_function`, "unspecified": no transfer factor.
+    const SDR: TransferCharacteristics = TransferCharacteristics::Unspecified;
 
     /// Asserts `got` is within 1e-5 of the real-number `want`.
     fn close(got: f32, want: f64) {
@@ -652,7 +692,13 @@ mod tests {
     fn jpegli_tables_scale_jpeglis_bases() {
         // Below the knee every entry is round(global · distance · base), clamped into 1..=255.
         let d = 1.0f32;
-        let ycbcr = jpegli_tables(d, JpegliFrame::Ycbcr { yuv420: false });
+        let ycbcr = jpegli_tables(
+            d,
+            JpegliFrame::Ycbcr {
+                yuv420: false,
+                transfer: SDR,
+            },
+        );
         assert_eq!(ycbcr.len(), 3);
         for (table, base) in ycbcr.iter().zip(&JPEGLI_BASE_YCBCR) {
             let want: [u16; 64] = std::array::from_fn(|k| {
@@ -663,7 +709,13 @@ mod tests {
         // Y's DC: 1.7396601 · 1.2397409 = 2.157 → 2; Cr's corner 114.892 · 1.7397 → 200.
         assert_eq!((ycbcr[0][0], ycbcr[2][63]), (2, 200));
         // 4:2:0 multiplies every table by 1.22 and the chroma tables by `k420Rescale` too.
-        let yuv420 = jpegli_tables(d, JpegliFrame::Ycbcr { yuv420: true });
+        let yuv420 = jpegli_tables(
+            d,
+            JpegliFrame::Ycbcr {
+                yuv420: true,
+                transfer: SDR,
+            },
+        );
         let g = JPEGLI_GLOBAL_SCALE_YCBCR * 1.22f64 as f32;
         assert_eq!(
             yuv420[0][0],
@@ -682,8 +734,77 @@ mod tests {
         assert_eq!(gray.len(), 1);
         assert_eq!((gray[0][0], gray[0][63]), (3, 20));
         // Coarse distances saturate at the baseline ceiling, never above.
-        let coarse = jpegli_tables(1000.0, JpegliFrame::Ycbcr { yuv420: false });
+        let coarse = jpegli_tables(
+            1000.0,
+            JpegliFrame::Ycbcr {
+                yuv420: false,
+                transfer: SDR,
+            },
+        );
         assert_eq!(coarse[0][0], 255);
         assert!(coarse.iter().flatten().all(|&v| v <= 255));
+    }
+
+    #[test]
+    fn jpegli_transfer_scale_shrinks_only_pq_and_hlg() {
+        use TransferCharacteristics as Tc;
+        assert_eq!(jpegli_transfer_scale(Tc::Pq), 0.4);
+        assert_eq!(jpegli_transfer_scale(Tc::Hlg), 0.5);
+        for other in [Tc::Unspecified, Tc::Srgb, Tc::Bt709, Tc::Linear] {
+            assert_eq!(jpegli_transfer_scale(other), 1.0, "{other:?}");
+        }
+    }
+
+    #[test]
+    fn jpegli_tables_apply_the_transfer_before_the_420_factor() {
+        // PQ at distance 1: Y's DC is round(1.7396601 · 0.4 · 1.2397409) = round(0.863) = 1
+        // (2 without PQ), and Cr's corner round(0.69586 · 114.892) = 80; 4:2:0 then multiplies
+        // the global by 1.22.
+        let d = 1.0f32;
+        for (transfer, mul) in [
+            (TransferCharacteristics::Pq, 0.4f32),
+            (TransferCharacteristics::Hlg, 0.5),
+        ] {
+            for yuv420 in [false, true] {
+                let tables = jpegli_tables(d, JpegliFrame::Ycbcr { yuv420, transfer });
+                let g = JPEGLI_GLOBAL_SCALE_YCBCR * mul;
+                let g = if yuv420 { g * 1.22f64 as f32 } else { g };
+                let want = |t: usize, k: usize| {
+                    let r = if yuv420 && t > 0 {
+                        JPEGLI_420_RESCALE[k] as f32
+                    } else {
+                        1.0
+                    };
+                    ((g * d * r * JPEGLI_BASE_YCBCR[t][k] as f32).round() as u16).clamp(1, 255)
+                };
+                let expected: Vec<[u16; 64]> = (0..3)
+                    .map(|t| std::array::from_fn(|k| want(t, k)))
+                    .collect();
+                assert_eq!(tables, expected, "{transfer:?} 4:2:0 {yuv420}");
+            }
+        }
+        let pq = TransferCharacteristics::Pq;
+        let pq444 = jpegli_tables(
+            d,
+            JpegliFrame::Ycbcr {
+                yuv420: false,
+                transfer: pq,
+            },
+        );
+        assert_eq!((pq444[0][0], pq444[2][63]), (1, 80));
+    }
+
+    #[test]
+    fn jpegli_std_tables_scale_annex_k_linearly() {
+        // 0.01 · DistanceToLinearQuality(1) = 0.2: luminance 16 → 3 and 99 → 20, chrominance
+        // 17 → 3 and 99 → 20; Gray is the luminance table alone.
+        let std = jpegli_tables(1.0, JpegliFrame::YcbcrStd);
+        assert_eq!(std.len(), 2);
+        let scaled = |base: &[u16; 64]| -> [u16; 64] {
+            std::array::from_fn(|k| ((0.2f32 * f32::from(base[k])).round() as u16).clamp(1, 255))
+        };
+        assert_eq!(std, [scaled(&LUMINANCE), scaled(&CHROMINANCE)]);
+        assert_eq!((std[1][0], std[1][63]), (3, 20));
+        assert_eq!(jpegli_tables(1.0, JpegliFrame::Gray), [std[0]]);
     }
 }

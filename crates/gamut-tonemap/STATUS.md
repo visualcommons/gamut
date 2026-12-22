@@ -1,12 +1,14 @@
 # gamut-tonemap — tone-mapping primitives status
 
 **v1 stabilization: GitHub issue #188.** Tone-mapping math primitives: the `ToneCurve` trait plus
-eight built-in operators, implemented clean-slate from the primary sources transcribed in
+nine built-in operators, implemented clean-slate from the primary sources transcribed in
 [`references/tonemap`](../../references/tonemap/README.md), and the RGB-aware `ToneMapper` trait
-with `CurveToneMapper`, which applies any curve to a whole pixel (#1236). Operators take
+with `CurveToneMapper`, which applies any curve to a whole pixel (#1236), and BT.2446 Method A,
+`Bt2446a`, which implements it directly (#1255). Operators take
 non-negative **linear-light** input and are pure `f32 -> f32` maps; the absolute reference luminances they
-normalize against live in `gamut_core::luminance`. Runtime dependency: `gamut-core` only;
-`#![forbid(unsafe_code)]`.
+normalize against live in `gamut_core::luminance`. Runtime dependencies: `gamut-core`, and
+`gamut-color` for the ST 2084 PQ pair the BT.2390 EETF round-trips through (#1254) and the BT.1886
+EOTF and exponent Method A encodes and decodes with (#1255); `#![forbid(unsafe_code)]`.
 
 **Keystone:** the **construction-time validity boundary**. Parameterized operators validate their
 parameters — including the derived divisors/normalizers the hot loop actually uses (`white²`,
@@ -21,13 +23,15 @@ constructible operator across the full f32 input range.
 | `ToneCurve` | `map(&self, f32) -> f32` + provided `map_slice(&mut [f32])`; dyn-compatible | open trait; blanket impl covers every `Fn(f32) -> f32` |
 | `Linear`, `Reinhard`, `Aces` | parameterless operators (zero-sized) | literal-constructible by design — never `#[non_exhaustive]` |
 | `Clamp`, `Exposure`, `ReinhardExtended`, `Hable`, `Drago` | validated constructors returning `gamut_core::Result`; by-value accessors | private fields — adding fields is non-breaking |
+| `Bt2390` (#1254) | `new(source_white, target_white)` + `with_source_black` / `with_target_black` (validated, `gamut_core::Result`), all in cd/m²; by-value accessors; `is_monotonic()`; `mapper(mode)` builds a `CurveToneMapper<Bt2390>` (`gamut_core::Result`) | private fields; `Debug + Clone + Copy + PartialEq` |
+| `Bt2446a` (#1255) | `new(source_peak, target_peak)` (validated, `gamut_core::Result`), in cd/m²; by-value accessors; `ToneMapper` | private fields; `Debug + Clone + Copy + PartialEq`; no `Default` |
 | `SDR_WHITE_NORMALIZED`, `DEFAULT_REINHARD_WHITE`, `DEFAULT_HABLE_WHITE`, `DEFAULT_DRAGO_BIAS` | `f32` constants | documented literals backing the `Default` impls |
 | `ToneMapper` (#1236) | `map_rgb(&self, [f32; 3]) -> [f32; 3]` + provided `map_rgb_slice(&mut [[f32; 3]])`; dyn-compatible | open trait; no blanket impl, so forwarding impls stay possible |
 | `CurveToneMapper<C: ToneCurve>` (#1236) | `new(curve, source_peak)` + `with_target_peak` / `with_desat` / `with_luma_weights` (validated, `gamut_core::Result`) and `with_mode`; accessors (`curve()` by reference, `mode` / `desat` / `source_peak` / `target_peak` / `luma_weights` by value) | private fields; `Debug + Clone + Copy + PartialEq` where `C` is |
 | `ApplyMode` (#1236) | `PerChannel = 0`, `Luminance = 1`, `MaxRgb = 2` (default) | `#[non_exhaustive]`, `#[repr(u32)]`; discriminants permanent (C ABI, #1103), new variants append |
 | `DEFAULT_DESAT` (#1236) | `f32` constant `2.0` | ffmpeg `tonemap`'s `desat` default |
-| `ToneOperator` (#1103) | `Linear = 0`, `Clamp = 1`, `Exposure = 2`, `Reinhard = 3`, `ReinhardExtended = 4`, `Aces = 5`, `Hable = 6`, `Drago = 7` | `#[non_exhaustive]`, `#[repr(u8)]`; discriminants permanent (C ABI), new operators append |
-| `ToneParams` (#1103) | `new(operator, parameter, source_peak)` + infallible `with_bias` / `with_target_peak` / `with_mode` / `with_desat` / `with_luma_weights`; by-value accessors; `curve()` / `mapper()` validate and build (`gamut_core::Result`) | private fields; `Debug + Clone + Copy + PartialEq` |
+| `ToneOperator` (#1103) | `Linear = 0`, `Clamp = 1`, `Exposure = 2`, `Reinhard = 3`, `ReinhardExtended = 4`, `Aces = 5`, `Hable = 6`, `Drago = 7`, `Bt2390 = 8` (#1308) | `#[non_exhaustive]`, `#[repr(u8)]`; discriminants permanent (C ABI), new operators append |
+| `ToneParams` (#1103) | `new(operator, parameter, source_peak)` + infallible `with_bias` / `with_target_white` / `with_source_black` / `with_target_black` (#1308) / `with_target_peak` / `with_mode` / `with_desat` / `with_luma_weights`; by-value accessors; `curve()` / `mapper()` validate and build (`gamut_core::Result`) | private fields; `Debug + Clone + Copy + PartialEq` |
 | `BuiltinCurve` (#1103) | one variant per built-in operator, holding it; `ToneCurve` by forwarding; `operator()` | `#[non_exhaustive]`; `Debug + Clone + Copy + PartialEq` |
 
 Every item is public only at the crate root (the modules are private), so each has exactly one
@@ -48,6 +52,8 @@ any of the above would not.
 | `Aces` — filmic approximation | Narkowicz 2016 (fit to ACES RRT+ODT) | ✅ |
 | `Hable` — Uncharted 2 filmic | Hable 2010 | ✅ |
 | `Drago` — adaptive logarithmic | Drago et al. 2003, Eq. 4 | ✅ |
+| `Bt2390` — BT.2390 EETF: PQ-domain Hermite knee + tapered black lift, over cd/m²; `mapper()` for the R′G′B′ / YRGB / maxRGB options | Report ITU-R BT.2408-8 Annex 5 (formerly BT.2390 §5.4) | ✅ |
+| `Bt2446a` — BT.2446 Method A: luma knee in a perceptually linear domain + colour-difference correction, a direct `ToneMapper` over cd/m² | Report ITU-R BT.2446-1 §4.1, Tables 2 and 3 | ✅ |
 | `ToneMapper` trait + `CurveToneMapper` — per-channel / luminance / max-RGB application, peaks, desaturation | ffmpeg `vf_tonemap.c` `tonemap()` (max-RGB + desat); libplacebo (luminance) | ✅ |
 
 ## Settled design decisions (intentional, not gaps)
@@ -63,6 +69,63 @@ any of the above would not.
   `bt2020_pq_to_sdr`; the two implementations are proven to agree by a dev-dependency cross-check
   test rather than shared code, so tonemap never becomes a runtime dependency of the colour
   pipeline.
+- **The BT.2390 EETF is a `ToneCurve` over cd/m², on `gamut-color`'s PQ pair (#1254, settled).**
+  - **Shape.** The Report's EETF maps PQ values to PQ values; `Bt2390` wraps it in the ST 2084
+    round trip, `EOTF ∘ EETF ∘ EOTF⁻¹`, so it takes linear light like every other curve. That
+    composite is exactly what the Annex's YRGB and maxRGB options apply, and per channel it is the
+    R′G′B′ option, so one scalar curve driven by `CurveToneMapper` covers the three options that
+    need no colour-space change. `Bt2390::mapper` builds that mapper with desaturation off,
+    BT.2020 luma and peaks `(LW, map(LW))`, whose normalization is exactly `1`. A bare
+    `CurveToneMapper` with peaks `(LW, Lmax)` would rescale a lifted curve's white end onto
+    `Lmax`, which the Report does not do.
+  - **Units.** Absolute cd/m², because PQ is absolute and the Report states every parameter as a
+    luminance: the curve needs no reference-white convention to be read correctly.
+  - **PQ from `gamut-color`, not transcribed.** `pq_oetf`/`pq_eotf` are the workspace's ST 2084
+    pair, in `f64`; the EETF runs in `f64` between them and narrows once. The crate's `f32`
+    decision (#1102) is about the trait boundary, which this keeps; nothing in it calls for an
+    `f32` PQ copy, and a second copy is what the no-duplication rule forbids. The cost is a
+    `gamut-color` edge (and `gamut-dsp` through it) for every consumer of the crate.
+  - **Ends and the knee's domain.** `E1` is clamped to `[0, 1]`, a target at least as bright as
+    the source has no knee (Step 4 divides by `1 − KS`), and `E2` is clamped at `0` where a
+    sub-zero knee (`maxLum < 1/3`) dips below the domain Step 3 states the lift on. Each is a value
+    the Annex leaves open; the derivations are in `references/tonemap/README.md`.
+  - **Monotonicity is conditional, as for `Drago`.** The lift's slope at black is `1 − 4b`, so
+    the published curve decreases just above black once `minLum > 1/4`. `Bt2390::is_monotonic`
+    states it; the constructors do not reject such a target, since the Report does not bound it.
+  - **Selected as `ToneOperator::Bt2390` with its Report mapper (#1308).** `ToneParams` carries
+    the four luminances: the curve parameter is the source white `LW`, and `target_white`
+    (`Lmax`, default the SDR reference white, 100 cd/m²), `source_black` (`LB`) and `target_black`
+    (`Lmin`, both default `0`) are fields of their own, used by no other operator. Its
+    `ToneParams::mapper` is `Bt2390::mapper`'s in the record's mode — the record's peaks,
+    desaturation and luma weights do not apply — because that is the EETF's one direct
+    construction as a mapper: a peak pair other than `(LW, map(LW))` would rescale the curve,
+    and the Report defines no desaturation. A caller who wants a `CurveToneMapper` with other
+    settings around the EETF builds it from `ToneParams::curve` directly.
+- **BT.2446 Method A is a direct `ToneMapper` over cd/m², on `gamut-color`'s BT.1886 pair (#1255,
+  settled).**
+  - **Shape.** Tables 2 and 3 of Report ITU-R BT.2446-1 §4.1 tone map the *luma* of the
+    gamma-encoded pixel and then rescale its colour differences by `Y′SDR / (1.1·Y′)`, so the
+    operator needs the whole pixel and is not a curve in a mode. Its `Y′C′bC′r` steps are internal
+    to the method (the output is linear `R′G′B′` decoded again), which is why the crate's
+    "no colour-space conversion" scope does not exclude it.
+  - **Units.** Linear cd/m² in and out, like `Bt2390`: the input divided by `L_HDR` is the
+    Report's normalized signal, and the output is `L_SDR` times the BT.1886 EOTF (zero black) of
+    the SDR signal. Each normalized channel is clamped to `[0, 1]`; below-zero SDR signal is
+    clamped by the EOTF; above-one SDR signal (saturated colours, which the colour correction
+    pushes there) passes through, so the output may exceed `L_SDR`.
+  - **`gamut-color` for the transfer function, local literals for the luma.** The `1/2.4`
+    encoding and the decode are `gamut_color::transfer::{BT1886_GAMMA, bt1886_eotf}`. The luma
+    weights `0.2627/0.6780/0.0593` and the `1.4746` divisor are Table 2's and Table 3's printed
+    values, kept as the Report's literals: `gamut-color` exposes BT.2020's `Kr`/`Kb` only inside
+    its integer code-value matrices, and `gamut_core`'s fixed-point `BT2020_LUMA_WEIGHTS` are
+    within `2⁻¹⁶`, not equal, so either would move the result off the Report's formula. The
+    `Y′C′bC′r → R′G′B′` step is evaluated as its exact inverse, `X′TMO = Y′TMO + f·(X′ − Y′)`,
+    so no BT.2020 inverse matrix is needed at all (derivation in `references/tonemap/README.md`).
+  - **Peaks in `(0, 10 000]` cd/m²**, both. The Report states the method at 1000 and 100, but
+    its `ρ` formula takes any peak normalized by the PQ peak; a zero peak gives `log ρ = 0` to
+    divide by. There is no `Default`: the constructor is the one place the derived `ρ` values are
+    computed, and a `Default` built from it would need a panic path for an error it cannot reach
+    (or a second derivation the mutation gate sees as an infinitely recursive twin).
 - **One precision: `f32`, with no f64 twin of `ToneCurve` (#1102, settled).** The documented
   HDR-to-SDR pipeline runs through `gamut-color`'s `f64` transfer functions, and the caller narrows
   to `f32` at the `ToneCurve` boundary — documented on the trait and in the crate docs. Narrowing
@@ -98,7 +161,8 @@ any of the above would not.
   scalar definition. Pixel-level operation is a second trait, `ToneMapper`, because desaturation,
   luminance- or max-RGB-driven application and peak-relative curves all need the pixel. The
   configured operator is a struct, `CurveToneMapper`, over any `ToneCurve`. Operators that are not
-  a scalar curve in a mode (BT.2390's EETF, BT.2446 Method A) implement the trait directly.
+  a scalar curve in a mode implement the trait directly, as BT.2446 Method A (`Bt2446a`) does;
+  BT.2390's EETF turned out to be one (`Bt2390::mapper`).
   - **Peaks.** They enter as one rule, `T(x) = target_peak · f(x) / f(source_peak)`. ffmpeg's
     `hable`, `reinhard`, `linear` and `clip` curves all have this form, so the source peak maps
     exactly onto the target peak for any curve. The constructor rejects a curve whose
@@ -116,16 +180,18 @@ any of the above would not.
   runtime- or C-selected operator goes through a second, flat route to them: the fieldless
   `#[repr(u8)]` `ToneOperator` plus a `Copy` `ToneParams` record (one curve parameter whose
   meaning the selector fixes — `Clamp`'s max, `Exposure`'s gain, `ReinhardExtended`'s and
-  `Hable`'s white, `Drago`'s `world_max` — Drago's bias, and every `CurveToneMapper` setting).
+  `Hable`'s white, `Drago`'s `world_max`, `Bt2390`'s source white — Drago's bias, `Bt2390`'s
+  three further luminances, and every `CurveToneMapper` setting).
   `ToneParams::mapper` builds a `CurveToneMapper<BuiltinCurve>` through the operators' own
   constructors and the mapper's own builders, so validation lives once and a selection maps
   bit-for-bit as the direct construction (tested per operator and mode).
   - **Setters store, the build validates.** Validating in each setter would restate every
     operator's and the mapper's rules; the one validation point is the build, which is also the
     shape a C caller has (fill a struct, call, read a status).
-  - **One curve parameter plus a bias, not a per-operator `repr(C)` union or a `[f32; 2]` pair.**
-    Five of the eight operators take one value and only Drago a second, so a named `parameter`
-    and `bias` cover every operator with no slot whose meaning shifts twice. `Exposure` is
+  - **One curve parameter plus named extras, not a per-operator `repr(C)` union or an `[f32; N]`
+    array.** Six of the nine operators take a curve parameter — four exactly one, Drago a second
+    and `Bt2390` three more — so a named `parameter`, `bias` and the EETF's `target_white` / `source_black` /
+    `target_black` cover every operator with no slot whose meaning shifts twice. `Exposure` is
     selected by its linear gain; stops convert with `2^stops` on the caller's side.
   - **`#[repr(u8)]` where `ApplyMode` is `#[repr(u32)]`.** The selector is a byte-sized C tag;
     the discriminants are what is permanent, and both enums pin them by test. The FFI surface
@@ -137,11 +203,11 @@ any of the above would not.
 
 | Item | Notes | Status |
 |------|-------|--------|
-| Turnkey HDR→SDR helper | Pair a curve with `gamut-color` transfer functions (linearize → map → re-encode) behind an optional feature; needs a `gamut-color` runtime dependency. | ☐ |
+| Turnkey HDR→SDR helper | Pair a curve with `gamut-color` transfer functions (linearize → map → re-encode). No longer planned behind an optional feature: the `gamut-color` runtime dependency it needs is now unconditional for `Bt2390` (#1254), so a feature would gate no dependency. | ☐ |
 | Curve-composition combinators | e.g. `curve.then(other)` as a provided trait method; today compose with a closure: `\|x\| b.map(a.map(x))`. | ☐ |
 | Other filmic fits | The Narkowicz ACES fit ships; the Stephen Hill fit needs RRT/ODT matrices (colour-coupled), so it would be a new, non-scalar API. | ☐ |
-| BT.2390 EETF | The reference HDR-to-display mapping (libplacebo/mpv default), in the PQ domain. A `ToneMapper`, or a `ToneCurve` on PQ-normalized luminance. #1254. | ☐ |
-| BT.2446 Method A | HDR-to-SDR in a perceptually linearized luma domain with chroma correction, so a direct `ToneMapper`. #1255. | ☐ |
+| ICtCp and Y′C′bC′r application of `Bt2390` | BT.2408 Annex 5's two remaining application options need a colour-space conversion, which the crate's scope excludes; `Bt2390::mapper` and its `ToneOperator::Bt2390` selection (#1308) cover the R′G′B′, YRGB and maxRGB options. Not planned. | ☐ |
+| Plain-data selection of `Bt2446a` | `ToneParams::mapper` builds a `CurveToneMapper` over a curve, and Method A is not a curve, so a runtime or C route to it needs a mapper-level selector. Not planned until a consumer asks. | ☐ |
 
 ## Out of scope
 
@@ -159,7 +225,7 @@ any of the above would not.
 Inline unit tests: per-operator fixed points plus independent golden values transcribed from the
 primary sources, monotonicity grids, constructor-rejection cases (including parameters whose
 *derived* math degenerates), one adversarial f32-extremes sweep (never-NaN / non-negative at
-`{0, 1e20, f32::MAX}` for all eight operators), the Reinhard ↔ `gamut-color` cross-check, and
+`{0, 1e20, f32::MAX}` for all nine operators), the Reinhard ↔ `gamut-color` cross-check, and
 one `*_tracks_f64_oracle` test per operator holding its `f32` `map` to an independent `f64`
 evaluation of the published formula across the whole `f32` input range (bound above, under the
 f32 decision). `ToneParams` is held, per operator and in every mode, to bit-identical curves and
@@ -167,14 +233,27 @@ mappers against the direct construction, with every setting off its default. `Cu
 max-RGB mode with desaturation is held by `tests/ffmpeg_desat_golden.rs` to an `f64`
 transcription of ffmpeg's `tonemap()`. That sweep covers the hable, reinhard, linear and clip
 curves, four peaks, four desat strengths and 11³ pixels, within 32 f32 ULPs of the output scale.
-Five literal goldens were computed independently from the same formula.
+Five literal goldens were computed independently from the same formula. `Bt2390` is held to
+golden values computed from BT.2408-8 Annex 5's Steps in `f64` outside the crate (no-lift,
+lifted, and sub-zero-knee configurations), to an in-test `f64` transcription with its own ST 2084
+pair across the `f32` input range, and its `mapper()` to `map` exactly in each mode. `Bt2446a` is
+held to golden values computed from BT.2446-1 §4.1's Tables 2 and 3 in `f64` outside the crate
+(greys, primaries and mixed colours at 1000 → 100 and 4000 → 200 cd/m²), to an in-test literal
+`f64` transcription that solves BT.2020's `Y′C′bC′r` derivation per channel over a 10³-pixel grid
+at five peak pairs, and its knee to the printed branch at each boundary value.
 
 There is no external oracle for this crate's *shape* — the `f64` formula pins values, not the
 laws a custom curve must keep — so the `ToneCurve` contract itself is the authority and
 `src/invariants.rs` states it as executable laws — non-negative and never NaN, monotonic
 non-decreasing, and `map_slice` as elementwise order-independent `map`. For `ToneMapper` the laws
 are never-NaN/non-negative channels, `map_rgb_slice` as pixelwise `map_rgb`, one common gain (hue
-kept) in the luminance and max-RGB modes, and a grey source peak mapping to the target peak. Those laws are driven by
+kept) in the luminance and max-RGB modes, and a grey source peak mapping to the target peak.
+`Bt2390` is driven through the curve laws (monotonicity wherever `is_monotonic` holds), the mapper
+laws through `mapper()` in every mode, and its own law: unlifted, the source white lands on the
+target white and everything above it on the same value. `Bt2446a` is driven through the mapper
+laws (never NaN or negative, `map_rgb_slice` pixelwise) and two of its own: a grey stays grey,
+bit for bit, and a grey at the source peak lands on the target peak with every brighter grey on
+the same pixel. Those laws are driven by
 pinned-seed `proptest` properties here and are the attachment point for the out-of-tree fuzz tier
 (`test-support`); see `docs/testing.md`. The per-operator tests above pin *where* each curve goes,
 the laws pin *what shape* it has everywhere.

@@ -158,7 +158,10 @@ pub trait Decode {
         d: &mut D,
         limits: DecodeLimits,
     ) -> Result<DecodedFrame> {
-        with_backend(d, |b| self.heif().decode_item_planar::<Hevc>(id, b, limits))
+        let options = DecodeOptions::default().with_limits(limits);
+        with_backend(d, |b| {
+            self.heif().decode_item_planar::<Hevc>(id, b, options)
+        })
     }
 
     fn rgba8<D: HevcCodestreamDecoder + Send + Default + 'static>(

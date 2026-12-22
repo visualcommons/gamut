@@ -232,9 +232,13 @@ fn subsec_fraction(value: &Value) -> Option<String> {
     Some(format!(".{text}"))
 }
 
-/// Caps a fraction (with its leading `.`) at nine digits, as exiv2 does.
+/// Caps a fraction (with its leading `.`) at nine digits, as exiv2 does, cutting at the last
+/// character boundary at or before the tenth byte. A `SubSecTime*` value is checked only to read
+/// as a whole number, which lets Unicode whitespace (`U+0085` is two bytes) surround the digits,
+/// and an EXIF `ASCII` field may hold any UTF-8 (gamut-ifd decodes it as such): the tenth byte can
+/// then fall inside a character, where a plain `truncate(10)` panics.
 fn truncate_fraction(mut fraction: String) -> String {
-    fraction.truncate(10);
+    fraction.truncate(fraction.floor_char_boundary(10));
     fraction
 }
 
@@ -527,6 +531,26 @@ mod tests {
         };
         assert_eq!(fields[0].text(), Some("1"));
         assert_eq!(fields[1].text(), Some("2"));
+    }
+
+    /// #1280: `U+0085` (two bytes) after eight digits straddles the fraction's tenth byte, where
+    /// `String::truncate(10)` panicked; it is now cut whole, through the public mapping.
+    #[test]
+    fn a_fraction_is_capped_at_a_character_boundary() {
+        assert_eq!(truncate_fraction(".12345678\u{85}".into()), ".12345678");
+        let mut source = exif();
+        source.set_tag(T::DateTimeOriginal, ascii("2020:01:02 03:04:05"));
+        source.set_tag(T::SubSecTimeOriginal, ascii("12345678\u{85}"));
+        let mut xmp = gamut_xmp::XmpMeta::new();
+        super::super::exif_to_xmp(
+            &source,
+            &mut xmp,
+            super::super::ExifConflictPolicy::ExifWins,
+        );
+        assert_eq!(
+            xmp.get_text(WellKnownNs::Photoshop.uri(), "DateCreated"),
+            Some("2020-01-02T03:04:05.12345678")
+        );
     }
 
     #[test]

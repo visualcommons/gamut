@@ -174,17 +174,37 @@ the catalogue and vendor enums are `#[non_exhaustive]`):
   `references/exif/canon/`), and Leica's into a `LeicaMakerNote` view (`MakerNote::leica`, issue
   #978; typed accessors for the M9/M Monochrom and M10/S tables, staked in
   `references/exif/leica/`), and Sony's into a `SonyMakerNote` view (`MakerNote::sony`, issue
-  #980; the headerless `Sony2` dialect only, staked in `references/exif/sony/`; a `SONY DSC`
-  note has no view until issue #1033), and Fujifilm's into a `FujifilmMakerNote` view
+  #980; the headerless `Sony2` dialect and, since issue #1033, the `SONY DSC` `Sony1` one,
+  staked in `references/exif/sony/`), and Fujifilm's into a `FujifilmMakerNote` view
   (`MakerNote::fujifilm`, issue #981; Leica's Fujifilm-built bodies included, staked in
   `references/exif/fujifilm/`), and Apple's into an `AppleMakerNote` view (`MakerNote::apple`,
   issue #976; after ExifTool's `Apple.pm`, staked in `references/exif/apple/`), and Nikon's into a
   `NikonMakerNote` view (`MakerNote::nikon`, issue #979; all three Nikon dialects, the enciphered
-  `ShotInfo`/`ColorBalance`/`LensData` records kept opaque, staked in `references/exif/nikon/`),
+  `ShotInfo`/`ColorBalance`/`LensData` records deciphered and typed since issue #1283, staked in
+  `references/exif/nikon/`),
   and Olympus's and OM System's into an `OlympusMakerNote` view (`MakerNote::olympus`, issue
   #982; all three Olympus dialects and the `Equipment`/`CameraSettings`/… subdirectories, staked
-  in `references/exif/olympus/`);
-  every other
+  in `references/exif/olympus/`), and Panasonic's into a `PanasonicMakerNote` view
+  (`MakerNote::panasonic`, issue #983; Leica's Panasonic-format D-Lux 7 note included, staked in
+  `references/exif/panasonic/`), Pentax's into a `PentaxMakerNote` view (`MakerNote::pentax`,
+  issue #984; all four Pentax-format dialects, Ricoh's and Pentax-built Samsung bodies' notes included,
+  staked in `references/exif/pentax/`),
+  Samsung's into a `SamsungMakerNote` view (`MakerNote::samsung`, issue #985; genuine Samsung
+  bodies' notes and their preview IFD, staked in `references/exif/samsung/`),
+  Sigma's into a `SigmaMakerNote` view (`MakerNote::sigma`, issue #986; Foveon's signature
+  included, staked in `references/exif/sigma/`),
+  Casio's into a `CasioMakerNote` view (`MakerNote::casio`, issue #987; both Casio dialects,
+  staked in `references/exif/casio/`), and
+  Minolta's into a `MinoltaMakerNote` view (`MakerNote::minolta`, issue #988; Konica Minolta's
+  included, the camera-settings arrays as raw octets, staked in `references/exif/minolta/`).
+  A note Adobe DNG Converter moved into a DNG's `DNGPrivateData` as an `Adobe\0MakN` record is
+  read by `MakerNote::from_adobe_makn` / `Exif::dng_maker_note` (issue #989, staked in
+  `references/exif/dng-makn/`), with the raw file's byte order and the note's original offset,
+  which the views above take unchanged; the note a Pentax, Pentax-built Samsung or Ricoh body
+  writes there directly (`PENTAX \0`, `SAMSUNG\0`, `RICOH\0` + mark) is read by
+  `MakerNote::from_dng_private_data`, which `Exif::dng_maker_note` calls, and decoded by the
+  Pentax view (issue #1306, staked in `references/exif/pentax/`, `samsung/` and `ricoh/`).
+  Every other
   vendor's are not yet — that is the rest of the per-vendor
   work of issue #418. Since issue #263 a parsed model records the
   note's absolute source offset and the writer **pins** the byte range there on a rewrite, so

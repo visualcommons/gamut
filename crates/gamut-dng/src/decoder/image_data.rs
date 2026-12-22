@@ -23,6 +23,13 @@ pub(super) enum ChunkGrid {
     },
 }
 
+/// The IFD's `Compression` code, `1` (uncompressed) when absent, or `None` for a value past
+/// `u16`: TIFF 6.0 types the tag `SHORT`, and narrowing a wider `LONG` with `as` read, say,
+/// 65537 as uncompressed.
+pub(super) fn compression_code(ifd: &TrackedIfd) -> Option<u16> {
+    u16::try_from(ifd.get_u32(tags::COMPRESSION).unwrap_or(1)).ok()
+}
+
 /// Classifies the IFD's chunk layout: tiled when the tile tags are present, else strips.
 pub(super) fn chunk_grid(ifd: &TrackedIfd, width: usize, height: usize) -> Result<ChunkGrid> {
     if ifd.get(tags::TILE_OFFSETS).is_some() || ifd.get(tags::TILE_WIDTH).is_some() {
@@ -57,6 +64,41 @@ pub(super) fn chunk_grid(ifd: &TrackedIfd, width: usize, height: usize) -> Resul
     }
 }
 
+/// The most samples per pixel an image IFD may declare: the Adobe DNG SDK's `kMaxSamplesPerPixel`
+/// (`dng_sdk_limits.h`, "CMYK + transparency needs 5"), past which its validator refuses every IFD
+/// (`dng_ifd::IsValidDNG`, "Missing or invalid SamplesPerPixel": a CFA raw takes at most 5, a
+/// `LinearRaw` raw exactly its `ColorPlanes`, at most `kMaxColorPlanes` = 4, and everything else 1
+/// or 3).
+///
+/// TIFF 6.0 types `SamplesPerPixel` as a `SHORT`, so without this a file could declare 65535
+/// samples per pixel, and the decoded raster, `width × height × spp` `u16`s, would then be bounded
+/// only by the pixel cap times 2¹⁷ bytes under the default limits, which set no byte budget. What
+/// this stops decoding: an image IFD of 6 or more samples per pixel. The SDK reads no such file,
+/// and the `u16` model's raw images are CFA (one sample) or `LinearRaw` (`ColorPlanes`); a
+/// sub-image past it is carried as its chunks, as any sub-image outside decode scope is.
+const MAX_SAMPLES_PER_PIXEL: usize = 5;
+
+/// Refuses a sample shape the `u16` model cannot decode before anything is sized from it:
+/// `BitsPerSample` outside `1..=16`, the widths a `u16` holds (DNG 1.7.1 p. 20 allows 8 to 32; a
+/// zero width would unpack a raster of zeros from no bytes at all), or `SamplesPerPixel` outside
+/// `1..=`[`MAX_SAMPLES_PER_PIXEL`]. The raw image refused both before, in its constructors, but
+/// only once the whole raster had been decoded; a sub-image decoded them.
+fn check_sample_shape(spp: usize, bits: u16) -> Result<()> {
+    if !(1..=16).contains(&bits) {
+        return Err(Error::unsupported(
+            env!("CARGO_PKG_NAME"),
+            "DNG: only 1- to 16-bit integer samples are decodable",
+        ));
+    }
+    if !(1..=MAX_SAMPLES_PER_PIXEL).contains(&spp) {
+        return Err(Error::invalid_input(
+            env!("CARGO_PKG_NAME"),
+            "DNG: SamplesPerPixel must be 1..=5 (the DNG SDK's kMaxSamplesPerPixel)",
+        ));
+    }
+    Ok(())
+}
+
 /// Refuses a `width × height` raster of `spp` decoded `u16` samples that `limits` does not admit:
 /// a side or the pixel count past the dimension caps, or `width × height × spp × 2` bytes past
 /// [`DecodeLimits::max_image_bytes`] (a product that overflows `usize` is past every budget). Both
@@ -76,7 +118,7 @@ fn within_limits(
         .checked_mul(height)
         .and_then(|n| n.checked_mul(spp))
         .and_then(|n| n.checked_mul(2));
-    if size.is_none_or(|size| size > limits.max_image_bytes()) {
+    if size.is_none_or(|size| !limits.admits_bytes(size as u64)) {
         return Err(Error::unsupported(env!("CARGO_PKG_NAME"), bytes));
     }
     Ok(())
@@ -105,7 +147,8 @@ pub(super) fn decode_image_data(
     spp: usize,
     bits: u16,
 ) -> Result<Vec<u16>> {
-    let compression = dng_compression(ifd.get_u32(tags::COMPRESSION).unwrap_or(1) as u16)
+    let compression = compression_code(ifd)
+        .and_then(dng_compression)
         .ok_or_else(|| Error::unsupported(env!("CARGO_PKG_NAME"), "DNG: unknown compression"))?;
     // Reject an undecodable scheme up front, so an empty chunk list cannot mask it.
     if !compression::is_decodable(compression) {
@@ -159,6 +202,7 @@ pub(super) fn decode_image_data(
         }
     }
 
+    check_sample_shape(spp, bits)?;
     let predictor = crate::predictor::validate(ifd.get_u32(tags::PREDICTOR), compression, bits)?;
 
     let (width, height) = (width as usize, height as usize);
@@ -261,17 +305,38 @@ pub(super) fn decode_image_data(
             // `max(1)` only keeps `chunks` (which rejects 0) callable on that empty slice. This
             // replaces index arithmetic (`band * across` slicing) and its operator mutants: the
             // tile-count check above is what pins one band to `across` chunks.
+            //
+            // Each tile is cropped to the part of the image it covers as soon as it decodes, so a
+            // band in flight holds the image's own samples plus the one tile being decoded. Each
+            // tile passes the limits on its own, but `across` of them held whole at once need not:
+            // a 32768 × 1 image in 1 × 32768 tiles held 32768 tiles of 32768 rows each, 2 GiB per
+            // sample plane for 64 KiB of image (#1273).
             for (band, band_chunks) in chunks.chunks(across.max(1)).enumerate() {
-                let tiles = band_chunks
-                    .iter()
-                    .map(|chunk| decode_chunk_samples(layout, chunk, tile_width, tile_height))
-                    .collect::<Result<Vec<_>>>()?;
+                // `band < down = ceil(height / tile_height)`, because the tile-count check above
+                // makes exactly `down` bands of `across` chunks, so `band * tile_height < height`.
                 let band_rows = tile_height.min(height - band * tile_height);
-                for r in 0..band_rows {
-                    for (i, tile) in tiles.iter().enumerate() {
-                        let copy_cols = tile_width.min(width - i * tile_width);
-                        let src = r * tile_width * spp;
-                        samples.extend_from_slice(&tile[src..src + copy_cols * spp]);
+                let mut cropped = Vec::new();
+                for (i, chunk) in band_chunks.iter().enumerate() {
+                    let tile = decode_chunk_samples(layout, chunk, tile_width, tile_height)?;
+                    // `i < across = ceil(width / tile_width)`, so `i * tile_width < width` and the
+                    // tile covers at least one column. Both chunk widths below are therefore
+                    // non-zero, as are `tile_width` and `spp` (`chunk_grid`, `check_sample_shape`).
+                    let row_len = tile_width.min(width - i * tile_width) * spp;
+                    let kept: Vec<u16> = tile
+                        .chunks_exact(tile_width * spp)
+                        .take(band_rows)
+                        .flat_map(|row| row.iter().take(row_len))
+                        .copied()
+                        .collect();
+                    cropped.push((kept, row_len));
+                }
+                let mut rows: Vec<_> = cropped
+                    .iter()
+                    .map(|(kept, row_len)| kept.chunks_exact(*row_len))
+                    .collect();
+                for _ in 0..band_rows {
+                    for tile_rows in &mut rows {
+                        samples.extend(tile_rows.next().into_iter().flatten());
                     }
                 }
             }
@@ -318,6 +383,10 @@ fn interleave_factor(ifd: &TrackedIfd, tag: u16, limit: usize) -> Result<usize> 
 /// `len / factor` rows/columns, with the first `len % factor` fields one longer. The logical
 /// pixel `(r, c)` therefore lives at stored row `offset(r % rf) + r / rf`, column
 /// `offset(c % cf) + c / cf`.
+///
+/// `samples` is exactly `width × height × spp` long — the strip path checks it, the tile path
+/// assembles exactly that — and the field offsets map `0..height` and `0..width` onto themselves,
+/// so every index below is inside both buffers.
 fn deinterleave(
     samples: &[u16],
     width: usize,
@@ -466,6 +535,40 @@ mod tests {
     use gamut_ifd::{Ifd, Value};
 
     use super::*;
+
+    /// The sample shapes the `u16` model decodes are exactly 1..=16 bits and 1..=5 samples per
+    /// pixel, each bound inclusive; outside them nothing is sized.
+    #[test]
+    fn check_sample_shape_admits_exactly_the_decodable_widths_and_sample_counts() {
+        for (spp, bits) in [(1, 1), (1, 16), (5, 8)] {
+            assert!(check_sample_shape(spp, bits).is_ok(), "({spp}, {bits})");
+        }
+        for (spp, bits, kind) in [
+            (1, 0, gamut_core::ErrorKind::Unsupported),
+            (1, 17, gamut_core::ErrorKind::Unsupported),
+            (0, 8, gamut_core::ErrorKind::InvalidInput),
+            (6, 8, gamut_core::ErrorKind::InvalidInput),
+        ] {
+            let err = check_sample_shape(spp, bits).expect_err("outside the model");
+            assert_eq!(err.kind(), kind, "({spp}, {bits}): {err:?}");
+        }
+    }
+
+    /// `Compression` is a `SHORT`: an absent tag is uncompressed, and a `LONG` past `u16` is no
+    /// code at all rather than its low 16 bits (65537 used to read as 1, uncompressed).
+    #[test]
+    fn compression_code_does_not_narrow_a_long_past_u16() {
+        let code = |value: Option<u32>| {
+            let mut ifd = Ifd::new();
+            if let Some(v) = value {
+                ifd.set(tags::COMPRESSION, Value::Long(vec![v]));
+            }
+            compression_code(&TrackedIfd::new(&ifd))
+        };
+        assert_eq!(code(None), Some(1));
+        assert_eq!(code(Some(8)), Some(8));
+        assert_eq!(code(Some(65537)), None);
+    }
 
     #[test]
     fn chunk_grid_rejects_zero_tile_dimensions() {

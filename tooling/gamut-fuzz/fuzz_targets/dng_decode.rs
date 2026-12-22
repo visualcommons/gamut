@@ -45,24 +45,49 @@
 //! only *for lossless storage* — so the `Err` arm is simply a case with nothing to compare, and
 //! the target returns instead of panicking.
 //!
+//! ## The third entry point, and the decoded model
+//!
+//! `DngDecoder::metadata`, the entry point the #311 audit (#1273) found no target driving, runs on
+//! every input. Its documented contract is a **differential** against `decode`: for every file
+//! `decode` accepts, it returns `decode`'s `DecodedDng::metadata`, read by the same code over a
+//! shorter walk, so the target asserts the two equal. The decoded raw is also linearised
+//! (`RawImage::to_linear`), since a model parsed from file bytes is itself untrusted input; its
+//! result is the crash oracle's alone.
+//!
+//! The decoder carries a 64 MiB byte budget, as a malloc-limited caller sets the budget it can
+//! afford. The default limits bound a raster by its pixel count only (16384² pixels, up to
+//! 2.5 GiB of samples at five per pixel), which a few bytes of Deflate can legitimately fill and
+//! which libFuzzer's RSS limit would report as a crash. The budget covers the raw image and,
+//! pooled, the sub-images.
+//!
 //! A crash found here is **minimised and promoted into a named deterministic case** in
 //! `gamut-dng`'s own suite. The corpus is a search aid, not the regression record.
 
 #![no_main]
 
-use gamut_dng::{DigestCheck, DngDecoder};
+use gamut_dng::{DecodeLimits, DigestCheck, DngDecoder};
 use libfuzzer_sys::fuzz_target;
 
 fuzz_target!(|data: &[u8]| {
-    let decoder = DngDecoder::new();
+    let decoder = DngDecoder::new().with_limits(DecodeLimits::new().with_max_image_bytes(64 << 20));
 
     // The digest path reads the container and, for losslessly-stored raws, the image — it is a
     // second route through the same tree, and it must be refused rather than crash on its own.
     let verdict = decoder.verify_new_raw_image_digest(data);
+    let metadata = decoder.metadata(data);
 
     let Ok(decoded) = decoder.decode(data) else {
         return;
     };
+
+    // Differential: `metadata` documents that it equals `decode`'s metadata for every file
+    // `decode` accepts.
+    assert_eq!(
+        metadata.as_ref().ok(),
+        Some(&decoded.metadata),
+        "metadata() disagrees with decode()'s metadata"
+    );
+    let _ = decoded.raw.to_linear();
 
     // Structure pin, not a check: both constructors enforce this count and no later stage touches
     // `samples` or `dims`, so no input can fail it while that holds (see the module docs).

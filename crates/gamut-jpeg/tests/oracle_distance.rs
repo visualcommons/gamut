@@ -1,14 +1,16 @@
-//! jpegli's distance quality control (issue #1243), against its two oracles: the DQT tables
-//! `JpegEncoder::with_distance` writes equal the tables `jpegli_set_distance` builds at the same
-//! distance (`tooling/jpegli-oracle`), and libjpeg-turbo decodes every such stream exactly as
-//! gamut's own decoder does (`tooling/libjpeg-oracle`).
+//! jpegli's distance quality control (issues #1243 and #1252), against its two oracles: the DQT
+//! tables `JpegEncoder::with_distance` writes equal the tables `jpegli_set_distance` builds at the
+//! same distance — under jpegli's standard-table mode and each input transfer function too
+//! (`tooling/jpegli-oracle`) — and libjpeg-turbo decodes every such stream exactly as gamut's own
+//! decoder does (`tooling/libjpeg-oracle`). Under jpegli's adaptive quantization (issue #1307) the
+//! quantized coefficients themselves equal the ones jpegli codes for the same frame.
 
 use gamut_core::{DecodeImage, Dimensions, EncodeImage, Gray8, ImageBuf, ImageRef, Rgb8};
 use gamut_jpeg::{
     ChromaSubsampling, JpegColorMode, JpegDecoder, JpegEncoder, Process, ProgressiveScript,
-    jpegli_quality_to_distance,
+    TransferCharacteristics, jpegli_quality_to_distance,
 };
-use jpegli_oracle::TableSpace;
+use jpegli_oracle::{TableOptions, TableSpace};
 
 /// A smooth RGB gradient with a little texture (so every table entry is exercised by real AC).
 fn rgb_source(w: u32, h: u32) -> Vec<u8> {
@@ -55,10 +57,15 @@ fn factors(s: ChromaSubsampling) -> (u8, u8) {
 
 /// gamut's encode of a `w × h` source as `frame` at `distance` under `process`.
 fn encode(frame: Frame, distance: f32, process: Process, w: u32, h: u32) -> Vec<u8> {
-    let dims = Dimensions::new(w, h).unwrap();
     let enc = JpegEncoder::new()
         .with_distance(distance)
         .with_process(process);
+    encode_with(enc, frame, w, h)
+}
+
+/// `enc`'s encode of a `w × h` source as `frame`.
+fn encode_with(enc: JpegEncoder, frame: Frame, w: u32, h: u32) -> Vec<u8> {
+    let dims = Dimensions::new(w, h).unwrap();
     let mut out = Vec::new();
     match frame {
         Frame::Gray => {
@@ -130,12 +137,17 @@ fn component_tables(jpeg: &[u8]) -> Vec<(u8, [u16; 64])> {
 
 /// jpegli's `(Tq, table)` per component for `frame` at `distance`.
 fn jpegli_tables(frame: Frame, distance: f32) -> Vec<(u8, [u16; 64])> {
+    jpegli_tables_with(frame, distance, TableOptions::default())
+}
+
+/// jpegli's `(Tq, table)` per component for `frame` at `distance` under `options`.
+fn jpegli_tables_with(frame: Frame, distance: f32, options: TableOptions) -> Vec<(u8, [u16; 64])> {
     let (space, sampling) = match frame {
         Frame::Gray => (TableSpace::Gray, (1, 1)),
         Frame::Ycbcr(s) => (TableSpace::Ycbcr, factors(s)),
         Frame::Xyb(s) => (TableSpace::Xyb, factors(s)),
     };
-    jpegli_oracle::distance_tables(space, sampling, distance)
+    jpegli_oracle::distance_tables_with(space, sampling, distance, options)
         .expect("jpegli table query")
         .into_iter()
         .map(|c| (c.tq, c.table))
@@ -175,6 +187,48 @@ fn distance_dqt_tables_equal_jpeglis() {
     }
 }
 
+/// The distances the option sweeps cover: both sides of the knee and of each piecewise
+/// breakpoint of the standard-table scaling, plus a coarse distance that saturates entries.
+const OPTION_DISTANCES: [f32; 14] = [
+    0.0, 0.1, 0.11, 0.5, 1.0, 1.49, 1.5, 2.0, 4.6, 4.61, 6.4, 6.41, 10.0, 25.0,
+];
+
+/// The input transfer functions the option sweeps cover: the two jpegli scales, its default and
+/// one other code point it leaves alone.
+const TRANSFERS: [TransferCharacteristics; 4] = [
+    TransferCharacteristics::Unspecified,
+    TransferCharacteristics::Srgb,
+    TransferCharacteristics::Pq,
+    TransferCharacteristics::Hlg,
+];
+
+#[test]
+fn standard_table_and_transfer_dqt_tables_equal_jpeglis() {
+    // jpegli_use_standard_quant_tables × jpegli_set_cicp_transfer_function, for every frame
+    // layout: YCbCr is where both act, and grayscale and XYB must stay on their own tables.
+    for frame in FRAMES {
+        for standard_tables in [false, true] {
+            for transfer in TRANSFERS {
+                let options = TableOptions {
+                    standard_tables,
+                    cicp_transfer: transfer.code_point() as u8,
+                };
+                for d in OPTION_DISTANCES {
+                    let enc = JpegEncoder::new()
+                        .with_distance(d)
+                        .with_standard_tables(standard_tables)
+                        .with_input_transfer(transfer);
+                    assert_eq!(
+                        component_tables(&encode_with(enc, frame, 16, 16)),
+                        jpegli_tables_with(frame, d, options),
+                        "{frame:?} at distance {d}, std {standard_tables}, {transfer:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn libjpeg_turbo_decodes_every_distance_encode_as_gamut_does() {
     let (w, h) = (37u32, 29u32);
@@ -207,4 +261,243 @@ fn libjpeg_turbo_decodes_every_distance_encode_as_gamut_does() {
             }
         }
     }
+}
+
+#[test]
+fn libjpeg_turbo_decodes_every_standard_table_and_hdr_encode_as_gamut_does() {
+    // The options only reach YCbCr tables, so the YCbCr layouts carry the decode check: the
+    // two-table standard pair under every process, and PQ's finest tables.
+    let (w, h) = (37u32, 29u32);
+    let processes = [
+        Process::Baseline,
+        Process::Optimized,
+        Process::Progressive(ProgressiveScript::Libjpeg),
+    ];
+    let decoder = JpegDecoder::new();
+    for frame in &FRAMES[1..5] {
+        for (standard_tables, transfer) in [
+            (true, TransferCharacteristics::Unspecified),
+            (false, TransferCharacteristics::Pq),
+            (false, TransferCharacteristics::Hlg),
+        ] {
+            for d in [0.5, 3.0, 25.0] {
+                for process in processes {
+                    let enc = JpegEncoder::new()
+                        .with_distance(d)
+                        .with_standard_tables(standard_tables)
+                        .with_input_transfer(transfer)
+                        .with_process(process);
+                    let jpeg = encode_with(enc, *frame, w, h);
+                    let theirs = libjpeg_oracle::decode(&jpeg).unwrap_or_else(|e| {
+                        panic!("libjpeg-turbo rejected {frame:?} d={d} {process:?}: {e}")
+                    });
+                    let ours: ImageBuf<Rgb8> = decoder.decode_image(&jpeg).unwrap();
+                    assert_eq!(
+                        theirs.pixels,
+                        ours.as_samples(),
+                        "{frame:?} d={d} std {standard_tables} {transfer:?} {process:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// A textured `w × h` RGB source for the adaptive-quantization checks: smooth gradients beside
+/// busy noise, so jpegli's quant field varies from block to block.
+fn textured_rgb(w: u32, h: u32) -> Vec<u8> {
+    let mut state = 0x2545_f491_u32;
+    let mut out = Vec::with_capacity((w * h * 3) as usize);
+    for y in 0..h {
+        for x in 0..w {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            let noise = if (x / 8 + y / 8) % 2 == 0 {
+                state % 64
+            } else {
+                0
+            };
+            out.push(((x * 255 / w.max(1) + noise) % 256) as u8);
+            out.push(((y * 255 / h.max(1) + noise / 2) % 256) as u8);
+            out.push(((x * 3 + y * 5 + noise) % 256) as u8);
+        }
+    }
+    out
+}
+
+/// The frames adaptive quantization serves: grayscale and every YCbCr layout (not XYB).
+const AQ_FRAMES: [Frame; 5] = [
+    Frame::Gray,
+    Frame::Ycbcr(ChromaSubsampling::Cs444),
+    Frame::Ycbcr(ChromaSubsampling::Cs422),
+    Frame::Ycbcr(ChromaSubsampling::Cs420),
+    Frame::Ycbcr(ChromaSubsampling::Cs440),
+];
+
+/// The fixture sizes: one with partial blocks and partial MCUs in both directions, one whole.
+const AQ_SIZES: [(u32, u32); 2] = [(37, 29), (64, 48)];
+
+/// One adaptive-quantization encode by gamut and the same frame by jpegli, as their quantized
+/// coefficients: `enc` (which sets the distance and table options) codes the textured fixture
+/// as `frame`, and jpegli codes it at `distance` under `options` with adaptive quantization on.
+fn aq_coefficients(
+    enc: JpegEncoder,
+    frame: Frame,
+    (distance, options): (f32, TableOptions),
+    (w, h): (u32, u32),
+) -> [Vec<jpegli_oracle::ComponentCoefficients>; 2] {
+    let dims = Dimensions::new(w, h).unwrap();
+    let rgb = textured_rgb(w, h);
+    let gray: Vec<u8> = rgb
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .map(|p| p[0] / 2 + p[1] / 2)
+        .collect();
+    let enc = enc.with_adaptive_quantization(true);
+    let mut ours = Vec::new();
+    let (source, sampling) = match frame {
+        Frame::Gray => {
+            enc.encode_image(ImageRef::<Gray8>::new(&gray, dims).unwrap(), &mut ours)
+                .unwrap();
+            (jpegli_oracle::DistanceSource::Gray(&gray), (1, 1))
+        }
+        Frame::Ycbcr(s) => {
+            enc.with_subsampling(s)
+                .encode_image(ImageRef::<Rgb8>::new(&rgb, dims).unwrap(), &mut ours)
+                .unwrap();
+            (jpegli_oracle::DistanceSource::Rgb(&rgb), factors(s))
+        }
+        Frame::Xyb(_) => panic!("XYB has no adaptive quantization"),
+    };
+    let theirs =
+        jpegli_oracle::encode_distance(source, (w, h), sampling, distance, true, options).unwrap();
+    [
+        jpegli_oracle::read_coefficients(&ours).unwrap(),
+        jpegli_oracle::read_coefficients(&theirs).unwrap(),
+    ]
+}
+
+#[test]
+fn adaptive_quantization_coefficients_equal_jpeglis() {
+    // Distances on both sides of the zero-bias mix (HQ at 1 and below, LQ from 3) and of the
+    // quant field's dampening (the luma table's entry 1 reaching 9, then 65).
+    for frame in AQ_FRAMES {
+        for d in [0.3, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0, 12.0, 25.0] {
+            for size in AQ_SIZES {
+                let enc = JpegEncoder::new().with_distance(d);
+                let [ours, theirs] =
+                    aq_coefficients(enc, frame, (d, TableOptions::default()), size);
+                assert_eq!(ours, theirs, "{frame:?} at distance {d}, {size:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn adaptive_quantization_coefficients_equal_jpeglis_under_table_options() {
+    // The standard tables and the PQ/HLG scale change the tables the zero-bias distance is
+    // inferred from (`QuantValsToDistance` applies the transfer scale, not the 4:2:0 one).
+    for frame in &AQ_FRAMES[1..] {
+        for (standard_tables, transfer) in [
+            (true, TransferCharacteristics::Unspecified),
+            (false, TransferCharacteristics::Pq),
+            (false, TransferCharacteristics::Hlg),
+        ] {
+            let options = TableOptions {
+                standard_tables,
+                cicp_transfer: transfer.code_point() as u8,
+            };
+            for d in [1.0, 2.0, 4.0] {
+                let enc = JpegEncoder::new()
+                    .with_distance(d)
+                    .with_standard_tables(standard_tables)
+                    .with_input_transfer(transfer);
+                let [ours, theirs] = aq_coefficients(enc, *frame, (d, options), AQ_SIZES[0]);
+                assert_eq!(
+                    ours, theirs,
+                    "{frame:?} d={d} std {standard_tables} {transfer:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn libjpeg_turbo_decodes_every_adaptive_quantization_encode_as_gamut_does() {
+    let (w, h) = AQ_SIZES[0];
+    let dims = Dimensions::new(w, h).unwrap();
+    let rgb = textured_rgb(w, h);
+    let decoder = JpegDecoder::new();
+    for frame in &AQ_FRAMES[1..] {
+        let Frame::Ycbcr(s) = *frame else {
+            unreachable!()
+        };
+        for process in [
+            Process::Baseline,
+            Process::Optimized,
+            Process::Progressive(ProgressiveScript::Libjpeg),
+            Process::Progressive(ProgressiveScript::Mozjpeg),
+        ] {
+            let mut jpeg = Vec::new();
+            JpegEncoder::new()
+                .with_distance(2.0)
+                .with_adaptive_quantization(true)
+                .with_subsampling(s)
+                .with_process(process)
+                .encode_image(ImageRef::<Rgb8>::new(&rgb, dims).unwrap(), &mut jpeg)
+                .unwrap();
+            let theirs = libjpeg_oracle::decode(&jpeg)
+                .unwrap_or_else(|e| panic!("libjpeg-turbo rejected {frame:?} {process:?}: {e}"));
+            let ours: ImageBuf<Rgb8> = decoder.decode_image(&jpeg).unwrap();
+            assert_eq!(theirs.pixels, ours.as_samples(), "{frame:?} {process:?}");
+        }
+    }
+    let gray: Vec<u8> = rgb.as_chunks::<3>().0.iter().map(|p| p[1]).collect();
+    let mut jpeg = Vec::new();
+    JpegEncoder::new()
+        .with_distance(2.0)
+        .with_adaptive_quantization(true)
+        .encode_image(ImageRef::<Gray8>::new(&gray, dims).unwrap(), &mut jpeg)
+        .unwrap();
+    let ours: ImageBuf<Gray8> = decoder.decode_image(&jpeg).unwrap();
+    assert_eq!(
+        libjpeg_oracle::decode(&jpeg).unwrap().pixels,
+        ours.as_samples()
+    );
+}
+
+#[test]
+fn adaptive_quantization_changes_bytes_only_where_it_applies() {
+    let (w, h) = AQ_SIZES[0];
+    let rgb = textured_rgb(w, h);
+    let image = ImageRef::<Rgb8>::new(&rgb, Dimensions::new(w, h).unwrap()).unwrap();
+    let bytes = |enc: JpegEncoder| {
+        let mut out = Vec::new();
+        enc.encode_image(image, &mut out).unwrap();
+        out
+    };
+    // Without a distance, or with caller tables governing, the stream is byte for byte the one
+    // the setting's absence writes.
+    for base in [
+        JpegEncoder::new(),
+        JpegEncoder::new().with_quality(90),
+        JpegEncoder::new()
+            .with_distance(1.0)
+            .with_quant_tables(gamut_jpeg::QuantTables::annex_k()),
+    ] {
+        assert_eq!(
+            bytes(base.clone().with_adaptive_quantization(true)),
+            bytes(base)
+        );
+    }
+    // Under a distance it changes the coefficients, and turning it back off restores the bytes.
+    let distance = JpegEncoder::new().with_distance(1.0);
+    let adaptive = distance.clone().with_adaptive_quantization(true);
+    assert_ne!(bytes(adaptive.clone()), bytes(distance.clone()));
+    assert_eq!(
+        bytes(adaptive.with_adaptive_quantization(false)),
+        bytes(distance)
+    );
 }

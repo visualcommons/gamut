@@ -139,6 +139,7 @@ pub fn walk_segments(data: &[u8]) -> Result<SegmentWalk<'_>> {
             Some(Ok(b)) => {
                 // A second top-level `ftyp` begins the appended foreign stream: everything from
                 // this header to EOF is one opaque segment. The first `ftyp` wins.
+                // `b.offset` is where a box was just read from, so it is inside `data`.
                 if &b.ty == b"ftyp" && seen_ftyp {
                     segments.push(Segment {
                         range: b.offset..data.len(),
@@ -169,6 +170,7 @@ pub fn walk_segments(data: &[u8]) -> Result<SegmentWalk<'_>> {
             Some(Err(e)) => {
                 // A malformed trailing box after both required boxes are seen is retained as a
                 // trailer (matching `read`). Before that, the file itself is malformed: propagate.
+                // `box_start` is the reader's position, which never passes the end of `data`.
                 if seen_ftyp && seen_meta {
                     segments.push(Segment {
                         range: box_start..data.len(),

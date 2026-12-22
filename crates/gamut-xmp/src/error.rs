@@ -81,6 +81,17 @@ pub enum XmpError {
     /// region list, for instance) need about a dozen levels.
     #[error("XMP: element nesting is deeper than {0} levels")]
     NestingTooDeep(usize),
+
+    /// The packet's names copy more namespace-name bytes than the reader allows; the value is that
+    /// limit in bytes, 32 times the length of the packet body.
+    ///
+    /// Raised by [`crate::XmpMeta::parse`], [`crate::XmpPacket::to_meta`] and
+    /// [`crate::XmpMeta::from_sidecar`] (issue #1278). Each name the packet resolves copies its
+    /// namespace name into the property graph, so one long namespace named many times turned a
+    /// 112 KB packet into a 395 MB graph. A packet that names each namespace once is never
+    /// refused, and real packets copy a few times their length at most.
+    #[error("XMP: names copy more than {0} bytes of namespace names")]
+    NamespaceCopiesTooLarge(usize),
 }
 
 /// A specialized [`Result`](core::result::Result) for the XMP read path.
@@ -160,6 +171,10 @@ mod tests {
         // Nesting past the reader's bound is hostile or corrupt input, not a missing feature.
         assert_eq!(
             classified(XmpError::NestingTooDeep(256)),
+            gamut_core::ErrorKind::InvalidInput
+        );
+        assert_eq!(
+            classified(XmpError::NamespaceCopiesTooLarge(32)),
             gamut_core::ErrorKind::InvalidInput
         );
     }

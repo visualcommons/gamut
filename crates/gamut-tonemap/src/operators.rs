@@ -7,17 +7,29 @@
 //! [`map`](crate::ToneCurve::map). Each operator's exact formula and primary source are
 //! recorded in `references/tonemap/README.md`.
 //!
-//! Split by concern: [`Hable`] and [`Drago`] each have their own submodule (their constants,
-//! guards and derivations are operator-specific); the remaining six closed-form operators share
-//! `simple`. Every operator's tests sit beside it; the helpers and f64-oracle bounds they share
-//! live in `test_support`, and only the cross-operator never-NaN sweep stays here.
+//! Split by concern: [`Hable`], [`Drago`] and [`Bt2390`] each have their own submodule (their
+//! constants, guards and derivations are operator-specific); the remaining six closed-form
+//! operators share `simple`. Every operator's tests sit beside it; the helpers and f64-oracle
+//! bounds they share live in `test_support`, and only the cross-operator never-NaN sweep stays
+//! here.
+//!
+//! [`Bt2390`] is the one curve over absolute luminance (cd/m²) rather than a relative scale,
+//! because the EETF it wraps is defined on PQ values.
+//!
+//! [`Bt2446a`], BT.2446 Method A, is not a curve: it tone maps the luma of the gamma-encoded pixel
+//! and corrects its colour differences, so it implements [`ToneMapper`](crate::ToneMapper)
+//! directly, over cd/m² like [`Bt2390`]. It lives here, in its own submodule, as an operator.
 
+mod bt2390;
+mod bt2446a;
 mod drago;
 mod hable;
 mod simple;
 #[cfg(test)]
 mod test_support;
 
+pub use bt2390::Bt2390;
+pub use bt2446a::Bt2446a;
 pub use drago::Drago;
 pub use hable::Hable;
 pub use simple::{Aces, Clamp, Exposure, Linear, Reinhard, ReinhardExtended};
@@ -34,7 +46,7 @@ mod tests {
         // saturate to +inf where the exact value exceeds f32 range (e.g. Exposure), but never NaN,
         // never negative. Drago at 1e20 is deliberately far beyond world_max — out-of-domain, so
         // only the never-NaN/non-negative clauses apply there.
-        let curves: [&dyn ToneCurve; 8] = [
+        let curves: [&dyn ToneCurve; 9] = [
             &Linear,
             &Clamp::default(),
             &Exposure::new(2.0).expect("valid gain"),
@@ -43,6 +55,7 @@ mod tests {
             &Aces,
             &Hable::default(),
             &Drago::new(100.0).expect("valid world max"),
+            &Bt2390::new(1000.0, 100.0).expect("valid luminances"),
         ];
         for (i, curve) in curves.iter().enumerate() {
             for x in [0.0, 1e20, f32::MAX] {

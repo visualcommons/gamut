@@ -313,11 +313,15 @@ impl<'a> C2paSlot<'a> {
     /// The half-open byte range [`store`](Self::store) occupies within the file, or `None` exactly
     /// when that is `None`. The one place a consumer turns the trimmed store into a file range, so
     /// every crate reporting "the store" reports the same bytes (#505).
+    ///
+    /// For a slot [`C2paUuidBox::classify`] produced, the store is a prefix of the slot, so its
+    /// end never passes the slot's. [`range`](Self::range) is a `pub` field, though, so a caller
+    /// can move it: a start within the store's length of `u64::MAX` saturates the end there
+    /// rather than overflowing (#1271).
     #[must_use]
     pub fn store_range(&self) -> Option<Range<u64>> {
         let len = self.store()?.len() as u64;
-        // The store is a prefix of the slot, so its end never passes the slot's.
-        Some(self.range.start..self.range.start + len)
+        Some(self.range.start..self.range.start.saturating_add(len))
     }
 }
 
@@ -906,6 +910,17 @@ mod tests {
         // No store, no store range — whatever the slot's length.
         let b = body(C2PA_UUID, [0; 4], b"manifest", &data(0, &[0; 64]));
         assert_eq!(slot_at(1000, &b).expect("slot").store_range(), None);
+    }
+
+    #[test]
+    fn a_caller_moved_slot_start_saturates_the_store_range_instead_of_overflowing() {
+        // #1271: `range` is a `pub` field, and `start + len` overflowed `u64` (a debug-build
+        // panic, a wrapped end in release) once a caller moved the start near `u64::MAX`.
+        let s = store(b"abc");
+        let b = body(C2PA_UUID, [0; 4], b"manifest", &data(0, &s));
+        let mut slot = slot_at(0, &b).expect("slot");
+        slot.range.start = u64::MAX - 1;
+        assert_eq!(slot.store_range(), Some(u64::MAX - 1..u64::MAX));
     }
 
     #[test]

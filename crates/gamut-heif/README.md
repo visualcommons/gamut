@@ -9,7 +9,7 @@ different coded pictures, and this crate is everything outside the coded picture
   `pixi`, `clli`, `mdcv`, `clap`, and `irot`/`imir` composed into a `gamut_core::Orientation`) off a
   parsed `gamut_isobmff::IsoBmffImage`;
 - **the derivation walk** — `iden` and `grid` resolved down to coded items under a cycle and depth
-  guard and the `DecodeLimits` size and work caps;
+  guard, the workspace's `gamut_core::DecodeLimits` size bounds and the `DecodeOptions` work caps;
 - **presentation** — `iovl` compositing, YCbCr → RGB at 8 or 16 bits per sample with the chosen
   `ChromaUpsampling`, alpha, and the transformative properties, under `DecodeOptions`;
 - **C2PA** — `c2pa_manifest_stores` and `C2paSummary::from_segments` locate and report manifest

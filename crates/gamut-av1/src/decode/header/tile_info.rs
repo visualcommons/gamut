@@ -139,6 +139,22 @@ impl TileInfo {
         // at least one sample, so `sb_cols`/`sb_rows` are at least 1 and each start loop above
         // pushes at least one start before its end.
 
+        // §6.8.14: "It is a requirement of bitstream conformance that TileCols is less than or
+        // equal to MAX_TILE_COLS", and likewise TileRows and MAX_TILE_ROWS. The uniform branch
+        // cannot exceed either (`maxLog2TileCols` is derived from them), but explicit spacing
+        // codes one-superblock tiles as freely as any other, up to one per superblock: 512
+        // columns across a 32768-wide frame. Refusing them stops accepting only non-conformant
+        // streams: an explicit grid of more than 64 tile columns or rows. Neither reference
+        // decoder decodes such a stream as coded either — libaom's `read_tile_info_max_tile` and
+        // dav1d's `parse_frame_hdr` stop their explicit-spacing loops at 64 and stretch the last
+        // tile to the frame edge, reading every later field from a different bit.
+        if tile_cols > MAX_TILE_COLS as usize || tile_rows > MAX_TILE_ROWS as usize {
+            return Err(Error::invalid_input(
+                ORIGIN,
+                "AV1 tile_info: more than 64 tile columns or rows",
+            ));
+        }
+
         let (context_update_tile_id, tile_size_bytes) = if tile_cols_log2 > 0 || tile_rows_log2 > 0
         {
             let id = r.f(tile_rows_log2 + tile_cols_log2)?;
@@ -365,6 +381,66 @@ mod tests {
         let (_, fh) = parse_built(&still);
         assert_eq!(fh.tile_info.tile_rows, 1);
         assert_eq!(fh.tile_info.mi_row_starts, [0, 64]);
+    }
+
+    /// The error `FrameHeader::parse` raises for `still`, which must fail.
+    fn parse_error(still: &crate::decode::testutil::StillBuilder) -> Option<&'static str> {
+        let seq = SequenceHeader::parse(&still.sequence_header()).unwrap();
+        let payload = still.frame_obu();
+        FrameHeader::parse(&mut BitReader::new(&payload), &seq)
+            .unwrap_err()
+            .static_message()
+    }
+
+    #[test]
+    fn explicit_spacing_admits_at_most_64_tile_columns() {
+        // §6.8.14: TileCols <= MAX_TILE_COLS. 65 one-superblock columns across 4160 px is a grid
+        // only explicit spacing can code; 64 across 4096 px is the largest conformant one.
+        let at_cap = crate::decode::testutil::StillBuilder {
+            width: 4096,
+            height: 64,
+            width_bits: 13,
+            height_bits: 7,
+            explicit_tiles: Some((&[1; 64], &[1])),
+            ..crate::decode::testutil::StillBuilder::default()
+        };
+        let (_, fh) = parse_built(&at_cap);
+        assert_eq!(fh.tile_info.tile_cols, 64);
+
+        let past = crate::decode::testutil::StillBuilder {
+            width: 4160,
+            explicit_tiles: Some((&[1; 65], &[1])),
+            ..at_cap
+        };
+        assert_eq!(
+            parse_error(&past),
+            Some("AV1 tile_info: more than 64 tile columns or rows")
+        );
+    }
+
+    #[test]
+    fn explicit_spacing_admits_at_most_64_tile_rows() {
+        // §6.8.14: TileRows <= MAX_TILE_ROWS, the rows' twin of the column case above.
+        let at_cap = crate::decode::testutil::StillBuilder {
+            width: 64,
+            height: 4096,
+            width_bits: 7,
+            height_bits: 13,
+            explicit_tiles: Some((&[1], &[1; 64])),
+            ..crate::decode::testutil::StillBuilder::default()
+        };
+        let (_, fh) = parse_built(&at_cap);
+        assert_eq!(fh.tile_info.tile_rows, 64);
+
+        let past = crate::decode::testutil::StillBuilder {
+            height: 4160,
+            explicit_tiles: Some((&[1], &[1; 65])),
+            ..at_cap
+        };
+        assert_eq!(
+            parse_error(&past),
+            Some("AV1 tile_info: more than 64 tile columns or rows")
+        );
     }
 
     #[test]

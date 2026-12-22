@@ -77,8 +77,20 @@ mod mode;
 mod partition;
 mod recon;
 
+// The decoder reuses the coefficient contexts, the partition fold-down CDFs and the transform-size
+// tables exactly as the encoder codes them: one transcription of each §8.3.2 rule, not two.
+#[cfg(feature = "decode")]
+pub(crate) use coeff::{
+    CoeffCdf, SCANS, coeff_base_ctx, coeff_base_eob_ctx, coeff_br_ctx, eob_pt_class,
+};
+#[cfg(feature = "decode")]
+pub(crate) use intra::{FILTER_INTRA_MODE_TO_INTRA_DIR, ceil_log2, palette_color_context};
 pub(crate) use mode::SEG_ALT_Q;
+#[cfg(feature = "decode")]
+pub(crate) use partition::{split_or_horz_cdf, split_or_vert_cdf};
 pub(crate) use recon::{Reconstruction, chroma_tx_log2};
+#[cfg(feature = "decode")]
+pub(crate) use recon::{chroma_tx_size, max_tx_size_rect};
 
 /// `DC_PRED` (§3): the only mode used for chroma and the lossless path.
 const DC_PRED: u8 = 0;
@@ -263,7 +275,7 @@ impl BlockVariation {
 
 /// The coefficient-CDF quantizer context (§8.3.2) for a quantizer index: `0` if `≤ 20`, `1` if
 /// `≤ 60`, `2` if `≤ 120`, else `3`.
-const fn qctx_for(qindex: i32) -> usize {
+pub(crate) const fn qctx_for(qindex: i32) -> usize {
     if qindex <= 20 {
         0
     } else if qindex <= 60 {

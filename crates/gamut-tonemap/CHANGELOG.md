@@ -20,6 +20,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   is a `Copy` record of the curve parameter, Drago's bias and every `CurveToneMapper` setting,
   and `ToneParams::mapper` builds a `CurveToneMapper<BuiltinCurve>` through the operators' own
   constructors, mapping bit-for-bit as the direct construction.
+- *(gamut-tonemap)* select the BT.2390 EETF through `ToneOperator::Bt2390 = 8` (#1308).
+  `ToneParams` gains `target_white` (default 100 cd/m²), `source_black` and `target_black`
+  (default `0`) with `with_*` setters, the curve parameter being the source white;
+  `BuiltinCurve::Bt2390` wraps the curve, and `ToneParams::mapper` builds `Bt2390::mapper`'s
+  Report-option mapper in the record's mode.
 
 ### Other
 

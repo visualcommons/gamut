@@ -8,10 +8,72 @@
 //! The file itself needs only the decoder, so it is gated on `decode`; the parts that first *produce*
 //! a valid stream to mangle need the libjxl-backed encoder and so are gated additionally on
 //! `all(feature = "encode", any(not(target_arch = "wasm32"), target_os = "emscripten"))`, exactly like the other differential tests.
+//!
+//! "Never allocate unboundedly" is measured, not hoped for: on an overcommitting kernel a gibibyte
+//! request succeeds as untouched virtual memory and the decode still returns. This binary installs
+//! a global allocator that records the largest single request each thread makes, so a case can
+//! assert a bound on it. The allocator needs `unsafe`, which the crate's `#![deny(unsafe_code)]`
+//! keeps out of the lib target — the linkage reason those cases live here rather than inline
+//! (`docs/testing.md`).
 #![cfg(feature = "decode")]
 
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::cell::Cell;
+
 use gamut_core::{DecodeImage, Rgba8};
-use gamut_jxl::{DecodeLimits, JxlDecoder};
+use gamut_jxl::{DecodeLimits, JxlDecoder, JxlRender};
+
+thread_local! {
+    /// The largest single allocation this thread has requested since [`largest_allocation_in`]
+    /// last reset it. Per thread, so the harness's parallel tests do not see each other's.
+    static LARGEST: Cell<usize> = const { Cell::new(0) };
+}
+
+/// Raises the calling thread's [`LARGEST`] to `size`. `try_with` because an allocation can happen
+/// while the thread's locals are being torn down.
+fn note_allocation(size: usize) {
+    let _ = LARGEST.try_with(|largest| largest.set(largest.get().max(size)));
+}
+
+/// Forwards to [`System`], recording each request's size in [`LARGEST`].
+struct MeteredAllocator;
+
+// SAFETY: every method forwards to `System` with the caller's own arguments; recording the size
+// touches only a `const`-initialised thread-local `Cell`, which never allocates.
+unsafe impl GlobalAlloc for MeteredAllocator {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        note_allocation(layout.size());
+        // SAFETY: the caller's `alloc` contract is passed through unchanged.
+        unsafe { System.alloc(layout) }
+    }
+
+    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+        note_allocation(layout.size());
+        // SAFETY: the caller's `alloc_zeroed` contract is passed through unchanged.
+        unsafe { System.alloc_zeroed(layout) }
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        // SAFETY: `ptr` came from this allocator, i.e. from `System`, with this `layout`.
+        unsafe { System.dealloc(ptr, layout) }
+    }
+
+    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        note_allocation(new_size);
+        // SAFETY: `ptr`/`layout` came from `System` via this allocator; the contract is unchanged.
+        unsafe { System.realloc(ptr, layout, new_size) }
+    }
+}
+
+#[global_allocator]
+static ALLOCATOR: MeteredAllocator = MeteredAllocator;
+
+/// Runs `f` on this thread and returns its result with the largest single allocation it made.
+fn largest_allocation_in<T>(f: impl FnOnce() -> T) -> (T, usize) {
+    LARGEST.with(|largest| largest.set(0));
+    let value = f();
+    (value, LARGEST.with(Cell::get))
+}
 
 // Only the stream-producing corpus needs the shared helpers (and the libjxl-backed encoder they use),
 // so the module is pulled in under the same gate. `mod common;` here resolves to `tests/common/mod.rs`.
@@ -148,6 +210,50 @@ fn caller_limits_refuse_a_stream_truncated_after_its_headers() {
     assert_eq!(
         error.static_message(),
         Some("JXL: image exceeds the size limit")
+    );
+}
+
+/// Twelve bytes — a bare codestream declaring 341 × 256 RGB whose frame TOC declares a section of
+/// about 2^30 bytes — found by a 60 s `jxl_decode` smoke run (#1288).
+const TOC_DECLARES_1_GIB: [u8; 12] = [
+    0xFF, 0x0A, 0xFF, 0x0A, 0x0A, 0x01, 0x01, 0xBF, 0x0A, 0x32, 0xFF, 0xFE,
+];
+
+/// The most a decode of [`TOC_DECLARES_1_GIB`] may allocate at once: 1 MiB. The legitimate
+/// allocations are the stream's own 341 × 256 raster (≈ 349 KB as `Rgba8`) and jxl-rs's
+/// small per-frame state; jxl 0.4.3 instead zero-filled the TOC-declared ≈ 1 GiB section before
+/// noticing the input held a dozen bytes.
+const TOC_ALLOCATION_BOUND: usize = 1 << 20;
+
+/// The stream's natural raster, 341 × 256 RGB at 8 bits, which every decode of
+/// [`TOC_DECLARES_1_GIB`] sizes before reading the frame: a floor that proves the meter is live.
+const TOC_STREAM_RASTER: usize = 341 * 256 * 3;
+
+#[test]
+fn a_toc_declared_section_is_not_reserved_past_the_input() {
+    let (outcome, largest) =
+        largest_allocation_in(|| decode_rgba8(&TOC_DECLARES_1_GIB).map(|_| ()));
+    let error = outcome.expect_err("a dozen bytes are not a whole image");
+    assert_eq!(error.static_message(), Some("JXL: truncated codestream"));
+    assert!(largest >= TOC_STREAM_RASTER, "the meter saw the raster");
+    assert!(
+        largest <= TOC_ALLOCATION_BOUND,
+        "decode_image allocated {largest} bytes at once"
+    );
+
+    let (outcome, largest) = largest_allocation_in(|| {
+        JxlDecoder::new()
+            .decode_partial::<Rgba8>(&TOC_DECLARES_1_GIB)
+            .map(|partial| partial.report.render)
+    });
+    assert_eq!(
+        outcome.expect("the headers size a raster"),
+        JxlRender::HeaderOnly
+    );
+    assert!(largest >= TOC_STREAM_RASTER, "the meter saw the raster");
+    assert!(
+        largest <= TOC_ALLOCATION_BOUND,
+        "decode_partial allocated {largest} bytes at once"
     );
 }
 

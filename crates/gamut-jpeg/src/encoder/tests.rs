@@ -158,6 +158,7 @@ fn constant_image_dc_predicts_and_ac_is_empty() {
         data: vec![200u8; 16 * 16],
         width: 16,
         height: 16,
+        coefficients: None,
     };
     let quant = quant::scale(&quant::LUMINANCE, 50);
     let dc = EncTable::from_spec(&huffman::STD_LUMA_DC);
@@ -209,6 +210,7 @@ fn single_horizontal_frequency_lights_one_ac_coefficient() {
         data,
         width: 8,
         height: 8,
+        coefficients: None,
     };
     let quant = quant::scale(&quant::LUMINANCE, 50);
     let dc = EncTable::from_spec(&huffman::STD_LUMA_DC);
@@ -319,6 +321,7 @@ fn grayscale_blocks_match_reference_pipeline() {
         data: (0..16 * 16).map(pattern).collect(),
         width: 16,
         height: 16,
+        coefficients: None,
     };
     let quant = quant::scale(&quant::LUMINANCE, 50);
     let dc = EncTable::from_spec(&huffman::STD_LUMA_DC);
@@ -369,16 +372,19 @@ fn color_444_blocks_match_reference_pipeline() {
             data: vec![0; w * h],
             width: w,
             height: h,
+            coefficients: None,
         },
         Plane {
             data: vec![0; w * h],
             width: w,
             height: h,
+            coefficients: None,
         },
         Plane {
             data: vec![0; w * h],
             width: w,
             height: h,
+            coefficients: None,
         },
     ];
     for py in 0..h {
@@ -445,6 +451,7 @@ fn color_420_multi_mcu_matches_reference_pipeline() {
         data: y,
         width: w,
         height: h,
+        coefficients: None,
     };
     let cb_plane = downsample(&cb, w, h, 2, 2);
     let cr_plane = downsample(&cr, w, h, 2, 2);

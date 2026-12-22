@@ -24,6 +24,9 @@ pub fn forward(packed: &mut [u8], stored_row_bytes: usize, spp: usize) {
 }
 
 /// Reverses horizontal differencing on each row in place (left to right, accumulating).
+///
+/// `stored_row_bytes ≥ 1` on every decode path (a page or tile side is never 0, and `spp ≥ 1`),
+/// so `chunks_mut` cannot panic, and `spp ≤ i < row.len()` keeps both indices in the row.
 pub fn reverse(packed: &mut [u8], stored_row_bytes: usize, spp: usize) {
     for row in packed.chunks_mut(stored_row_bytes) {
         for i in spp..row.len() {
@@ -59,6 +62,9 @@ pub fn forward16(packed: &mut [u8], stored_row_bytes: usize, spp: usize, order: 
 
 /// Reverses horizontal differencing on each row of 16-bit samples in place (left to right,
 /// accumulating).
+///
+/// As for [`reverse`], `stored_row_bytes ≥ 1`. With `samples = row.len() / 2` and
+/// `spp ≤ s < samples`, the last byte [`load`] and [`store`] touch is `2s + 1 < row.len()`.
 pub fn reverse16(packed: &mut [u8], stored_row_bytes: usize, spp: usize, order: ByteOrder) {
     for row in packed.chunks_mut(stored_row_bytes) {
         let samples = row.len() / 2;

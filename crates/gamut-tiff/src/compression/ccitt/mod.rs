@@ -175,12 +175,28 @@ fn decode_code(r: &mut BitReader, white: bool) -> Result<u16> {
     }
 }
 
-/// Decodes a full run (make-up codes + one terminating code) of the given colour.
-fn decode_run(r: &mut BitReader, white: bool) -> Result<usize> {
+/// Decodes a full run (make-up codes + one terminating code) of the given colour, refusing it
+/// as soon as it passes `limit` pixels.
+///
+/// The limit is asked at every code, not once the terminating code arrives (#1314). A strip may
+/// repeat the 12-bit 2560-pixel make-up code without end, and about 2.5 MB of them summed with
+/// `+=` passed a 32-bit `usize`: a debug-build panic, and in release a wrapped run small enough
+/// to pass the row check after it. Held to `limit`, the sum stays below `limit + 2560`, and the
+/// `checked_add` refuses the one case that bound itself overflows, a `limit` within 2560 of
+/// `usize::MAX`. Every caller's `limit` is at most the row width, and a conformant run never
+/// passes the row (TIFF 6.0 §10 makes a line whose runs do not sum to `ImageWidth` an
+/// unrecoverable error), so this refuses nothing conformant.
+fn decode_run(r: &mut BitReader, white: bool, limit: usize) -> Result<usize> {
     let mut total = 0usize;
     loop {
-        let run = decode_code(r, white)? as usize;
-        total += run;
+        let run = usize::from(decode_code(r, white)?);
+        total = total
+            .checked_add(run)
+            .filter(|&sum| sum <= limit)
+            .ok_or_else(|| {
+                Error::invalid_input(env!("CARGO_PKG_NAME"), "CCITT: run overruns the row")
+                    .with_byte_offset((r.bit_position() / 8) as u64)
+            })?;
         if run < 64 {
             return Ok(total);
         }
@@ -211,7 +227,9 @@ pub fn mh_decode_strip(data: &[u8], rows: usize, width: usize) -> Result<Vec<u8>
         let mut white = true;
         let mut previous_run_was_zero = false;
         while pos < width {
-            let run = decode_run(&mut reader, white)?;
+            // `pos < width` here, so the remainder cannot underflow, and a run held to it keeps
+            // `pos + run` within `width` on every pointer width (#1314).
+            let run = decode_run(&mut reader, white, width - pos)?;
             if run == 0 {
                 if previous_run_was_zero {
                     return Err(Error::invalid_input(
@@ -223,13 +241,6 @@ pub fn mh_decode_strip(data: &[u8], rows: usize, width: usize) -> Result<Vec<u8>
                 previous_run_was_zero = true;
             } else {
                 previous_run_was_zero = false;
-            }
-            if pos + run > width {
-                return Err(Error::invalid_input(
-                    env!("CARGO_PKG_NAME"),
-                    "CCITT: run overruns the row",
-                )
-                .with_byte_offset((reader.bit_position() / 8) as u64));
             }
             // Asked as a bool, not as a colour code compared against 1. With `white_bit` in
             // {0, 1}, `1 - white_bit` yields {1, 0} and the mutation `1 + white_bit` yields
@@ -369,6 +380,51 @@ mod tests {
             *b = 1;
         }
         roundtrip(&[pack(&bits)], w);
+    }
+
+    /// `decode_run` refuses a run at the make-up code that takes it past its limit, before the
+    /// terminating code arrives (#1314), and accepts a run of exactly the limit.
+    ///
+    /// `encode_run(5120)` is two 2560 make-up codes and a terminating 0. Held to 5119 the second
+    /// make-up code is refused; the stream is then cut after it, so a sum checked only at the
+    /// terminating code would report truncation instead. Refusing at every code is what keeps
+    /// a strip of repeated make-up codes from summing past a 32-bit `usize`.
+    #[test]
+    fn decode_run_refuses_a_run_as_soon_as_it_passes_the_limit() {
+        let mut stream = BitWriter::new();
+        encode_run(&mut stream, 5120, true).expect("two 2560 make-ups and a terminating 0");
+        stream.align();
+        let whole = stream.into_bytes();
+
+        let run = decode_run(&mut BitReader::new(&whole), true, 5120).expect("exactly the limit");
+        assert_eq!(run, 5120);
+
+        // The 2560 white make-up code is 12 bits, so the two of them end at byte 3.
+        let error = decode_run(&mut BitReader::new(&whole[..3]), true, 5119)
+            .expect_err("a run one past the limit");
+        assert_eq!(error.byte_offset(), Some(3));
+        assert!(
+            error
+                .static_message()
+                .is_some_and(|message| message.contains("run overruns"))
+        );
+    }
+
+    /// A run after the first is held to what is left of the row, so `pos + run` stays within
+    /// `width` (#1314). The row is one white pixel then four black in a width of 4: the black run
+    /// fits the row but not the three pixels after `pos = 1`.
+    #[test]
+    fn a_later_run_is_held_to_the_rest_of_the_row() {
+        let mut stream = BitWriter::new();
+        encode_run(&mut stream, 1, true).expect("one white pixel");
+        encode_run(&mut stream, 4, false).expect("four black pixels");
+        stream.align();
+        let error = mh_decode_strip(&stream.into_bytes(), 1, 4).expect_err("run overrun");
+        assert!(
+            error
+                .static_message()
+                .is_some_and(|message| message.contains("run overruns"))
+        );
     }
 
     #[test]

@@ -9,6 +9,7 @@
 
 use gamut_core::Error;
 use miniz_oxide::inflate::TINFLStatus;
+use miniz_oxide::inflate::core::{DecompressorOxide, decompress, inflate_flags};
 
 /// Inflates the zlib stream `data`, refusing to produce more than `max_out` bytes.
 ///
@@ -18,6 +19,11 @@ use miniz_oxide::inflate::TINFLStatus;
 ///
 /// The output may be shorter than `max_out`; a caller whose format fixes the inflated length
 /// checks it.
+///
+/// The cap bounds memory as well as the result: the output buffer starts at twice `data`'s length
+/// and doubles only when the stream has filled it, each step clamped to `max_out`. No allocation
+/// made for the output exceeds `max_out`, nor the larger of twice `data`'s length and twice the
+/// bytes the stream has produced, so a large cap costs nothing a stream does not use.
 ///
 /// # Errors
 ///
@@ -29,14 +35,60 @@ use miniz_oxide::inflate::TINFLStatus;
 /// - `"corrupt zlib stream"` for every other failure: a bad header, a malformed block, a
 ///   truncated stream or a wrong Adler-32 trailer.
 pub fn inflate_zlib(data: &[u8], max_out: usize, origin: &'static str) -> Result<Vec<u8>, Error> {
-    miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(data, max_out).map_err(|error| {
-        let message = match error.status {
-            TINFLStatus::HasMoreOutput => "zlib stream inflates past the expected size",
-            _ => "corrupt zlib stream",
-        };
-        Error::invalid_input(origin, message)
-            .with_detail(format!("miniz status {:?}", error.status))
-    })
+    // miniz_oxide's own `decompress_to_vec_zlib_with_limit` runs this same loop, but grows its
+    // buffer with `Vec::resize`, whose amortized reservation can double the capacity at the step
+    // that clamps it to the cap: a bomb refused under a 64 KiB cap reserved 130 752 bytes (#1275). This
+    // loop reserves each step exactly, so no allocation exceeds `max_out`, nor twice the bytes the
+    // stream has produced.
+    //
+    // The buffer starts at twice the input, as miniz's does, and doubles. Each step is clamped to
+    // the cap, so once the cap is reached every remaining step is the cap again, and a full
+    // buffer makes miniz return `HasMoreOutput` without progress. The loop is bounded by its own
+    // count: a size that starts at one byte saturates `usize` within `usize::BITS` doublings, so
+    // `usize::BITS + 1` steps always offer the decoder the whole cap. It needs no comparison
+    // against the cap that could stop it short or run it forever.
+    let mut out = Vec::new();
+    let mut state = Box::<DecompressorOxide>::default();
+    let mut input = data;
+    let mut written = 0;
+    let mut size = data.len().saturating_mul(2);
+    for _ in 0..=usize::BITS {
+        let target = size.min(max_out);
+        out.reserve_exact(target - out.len());
+        out.resize(target, 0);
+        let (status, consumed, produced) = decompress(&mut state, input, &mut out, written, FLAGS);
+        written += produced;
+        input = input.get(consumed..).unwrap_or_default();
+        match status {
+            TINFLStatus::Done => {
+                out.truncate(written);
+                return Ok(out);
+            }
+            TINFLStatus::HasMoreOutput => size = size.saturating_mul(2),
+            status => return Err(refusal(origin, status)),
+        }
+    }
+    Err(refusal(origin, TINFLStatus::HasMoreOutput))
+}
+
+/// The decoder flags `inflate_zlib` runs under: a zlib (RFC 1950) wrapper around the DEFLATE
+/// stream, with its Adler-32 checked, and one output buffer holding the whole inflated stream, so
+/// a back-reference reads straight from it.
+///
+/// The two flags are disjoint bits (1 and 4), so their sum is their union. It is written as a sum
+/// because `|` has an equivalent twin on disjoint bits, `^`, that no input can tell apart; `+`
+/// has none (`-` underflows at compile time, `*` drops the zlib header flag).
+const FLAGS: u32 = inflate_flags::TINFL_FLAG_PARSE_ZLIB_HEADER
+    + inflate_flags::TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF;
+
+/// The error `inflate_zlib` returns for miniz's terminal `status`: the cap refusal for
+/// `HasMoreOutput`, the corrupt-stream refusal for every other status.
+fn refusal(origin: &'static str, status: TINFLStatus) -> Error {
+    let message = match status {
+        TINFLStatus::HasMoreOutput => "zlib stream inflates past the expected size",
+        _ => "corrupt zlib stream",
+    };
+    Error::invalid_input(origin, message).with_detail(format!("miniz status {status:?}"))
 }
 
 #[cfg(test)]

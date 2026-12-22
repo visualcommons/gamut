@@ -19,7 +19,6 @@ all_features = true
 # (av2/vvc) contain no function bodies and generate no mutants, so they need no entry here.
 exclude_globs = [
     "crates/gamut-cli/**",
-    "crates/gamut-wasm/**",
     "crates/gamut-ffi/**",
     # gamut-jxl-sys is declarations-only (hand-written `#[repr(C)]` types + `unsafe extern "C"`
     # signatures for libjxl, no function bodies), so it produces no meaningful mutants; its
@@ -166,7 +165,7 @@ exclude_re = [
     # comparison is equivalent. The *stricter* mutations (`==`/`<`, generated separately) skip a
     # real factor-2 deinterleave and are killed by the single-axis interleave goldens. (gamut-webp
     # has a `decode_image_data` too; its comparisons are not this claim and stay in the survey.)
-    '^crates/gamut-dng/src/decoder/image_data\.rs:(286:19|286:37): replace > with >= in decode_image_data$',
+    '^crates/gamut-dng/src/decoder/image_data\.rs:(351:19|351:37): replace > with >= in decode_image_data$',
     # gamut-dng version computation — `if v > *version { *version = v }` (and the analogous
     # `if backward_version > required` pick in encode): at equality both branches produce the
     # same version value, so `>=` cannot change the written tag: equivalent.
@@ -187,41 +186,37 @@ exclude_re = [
     # gamut-av1 filter — equivalents in the in-loop filters (the dav1d oracle pins everything else).
     # constrain: `sign = if diff < 0`, but the magnitude is 0 at `diff == 0` (the only value `<`/`<=`
     # disagree on), so `±0` makes the result identical (same shape as quant::dequant).
-    '^crates/gamut-av1/src/filter\.rs:453:24: replace < with <= in constrain$',
+    '^crates/gamut-av1/src/filter\.rs:473:24: replace < with <= in constrain$',
     # cdef_direction: `while i < 8` steps `i` by 2 from 1, so it only takes odd values and never
     # equals 8 — `<` and `<=` stop at the same place.
-    '^crates/gamut-av1/src/filter\.rs:578:13: replace < with <= in cdef_direction$',
+    '^crates/gamut-av1/src/filter\.rs:598:13: replace < with <= in cdef_direction$',
     # cdef_partials: each directional `partial` enters the cost only as a square, so negating a whole
     # accumulator (any `+=`→`-=`) leaves every `cost += partial²` unchanged. (The `*=`, index math and
     # `- 128` centring mutants are *not* excluded — `cdef_direction_finds_dominant_direction` kills them.)
-    '^crates/gamut-av1/src/filter\.rs:(540:31|541:35|542:27|543:39|544:35|545:39|546:27|547:35): replace \+= with -= in cdef_partials$',
+    '^crates/gamut-av1/src/filter\.rs:(560:31|561:35|562:27|563:39|564:35|565:39|566:27|567:35): replace \+= with -= in cdef_partials$',
     # cdef_disabled: an all-zero-strength CDEF is the identity filter, so the early-return it guards is
     # a pure optimization — taking it or running the (identity) loop produces the same output, making
     # every mutation of the predicate, and the `-> false` body, unobservable. (`-> true` skips real
     # filtering and is caught by `cdef_leaves_flat_unchanged_but_filters_structure`.)
-    '^crates/gamut-av1/src/filter\.rs:(681:11|681:25|681:40|681:55): replace == with != in cdef_disabled$',
-    '^crates/gamut-av1/src/filter\.rs:(681:16|681:30|681:45): replace && with \|\| in cdef_disabled$',
-    '^crates/gamut-av1/src/filter\.rs:681:5: replace cdef_disabled -> bool with false$',
+    '^crates/gamut-av1/src/filter\.rs:(716:11|716:25|716:40|716:55): replace == with != in cdef_disabled$',
+    '^crates/gamut-av1/src/filter\.rs:(716:16|716:30|716:45): replace && with \|\| in cdef_disabled$',
+    '^crates/gamut-av1/src/filter\.rs:716:5: replace cdef_disabled -> bool with false$',
     # sec_dir: the two secondary directions `±2` off the primary are summed symmetrically, so `dir+off`
     # vs `dir-off` selects the same pair. (`&`→`|`/`^` and the body mutants change the direction set and
     # are caught by the dav1d cdef oracle.)
-    '^crates/gamut-av1/src/filter\.rs:605:18: replace \+ with - in sec_dir$',
+    '^crates/gamut-av1/src/filter\.rs:625:18: replace \+ with - in sec_dir$',
     # wide_tap_pos: the wide deblock filter is symmetric in `j` with symmetric taps, so reading row
     # `i+j` vs `i-j` sums identically. (`+`→`*` and the body are caught by the deblock oracle.)
-    '^crates/gamut-av1/src/filter\.rs:219:8: replace \+ with - in wide_tap_pos$',
-    # loop_restore_wiener_luma: `if width == 0 || height == 0` is a defensive guard, but the encoder
-    # never calls it with a zero dimension and a zero-sized plane is a no-op anyway, so `||`→`&&` (both
-    # branches false for the real `≥1` dimensions) cannot change the output.
-    '^crates/gamut-av1/src/filter\.rs:873:19: replace \|\| with && in loop_restore_wiener_luma$',
+    '^crates/gamut-av1/src/filter\.rs:247:8: replace \+ with - in wide_tap_pos$',
     # centred: the §7.15.2 direction search is invariant to a uniform sample offset (each direction
     # cost is a sum of squared partials; the chosen direction is an argmax and the variance a cost
     # *difference*), so flipping the centring `- 128` to `+ 128` cannot change the result. (Verified: the
     # cdef_direction test passes under the mutant for ramp/edge/sparse inputs. `- with /` is NOT masked
     # and is caught.)
-    '^crates/gamut-av1/src/filter\.rs:525:38: replace - with \+ in centred$',
+    '^crates/gamut-av1/src/filter\.rs:545:38: replace - with \+ in centred$',
     # superres_err: see the doc comment — `err` reaches the offset only as `-err/2` and the `& 0x3fff`
     # discards the `2¹⁴`-multiple that `-`→`+` introduces. (The `*`/`<<`/`/` mutants are not masked.)
-    '^crates/gamut-av1/src/filter\.rs:1095:18: replace - with \+ in superres_err$',
+    '^crates/gamut-av1/src/filter\.rs:1129:18: replace - with \+ in superres_err$',
     # gamut-av1 tile::{mode,coder} — equivalents in the segment/entropy helpers (the snapshot + round-trip tests pin
     # everything observable). last_ref: `max - 1` is the largest valid segment ref; a ref is always
     # `< max`, so widening the threshold is never reached and the general neg_interleave path maps
@@ -264,7 +259,7 @@ exclude_re = [
     # *is* lossless (`WebpConfig::default()` = `{ Lossless, 75, Effort::Default, None, 100, Exact::ByMode, ChromaDownsampling::Box, 50 }`); replacing the body with the
     # equivalent `Default::default()` cannot change behaviour, so the mutant is unkillable. (The same
     # replacement on `lossy` *is* caught — it would wrongly produce a lossless encoder.)
-    '^crates/gamut-webp/src/encoder\.rs:120:9: replace WebpEncoder::lossless -> Self with Default::default\(\)$',
+    '^crates/gamut-webp/src/encoder\.rs:146:9: replace WebpEncoder::lossless -> Self with Default::default\(\)$',
     # gamut-webp `transform::fwht4x4` negative-bias correction `x += i32::from(x < 0)`: the only value
     # where `<` and `<=` disagree is x == 0, where the extra +1 is absorbed by the subsequent
     # `(x + 3) >> 3` (both yield 0), so the four `< -> <=` mutations are unobservable. (The `+=`→`-=`,
@@ -273,15 +268,16 @@ exclude_re = [
     '^crates/gamut-webp/src/vp8/transform\.rs:(187:28|188:28|189:28|190:28): replace < with <= in fwht4x4$',
     # gamut-webp `BoolDecoder::get_literal`: `v = (v << 1) | u32::from(get_flag())` ORs a flag bit (0
     # or 1) into a freshly-vacated low bit, so the operands are disjoint and `|` is identical to `^`.
-    '^crates/gamut-webp/src/vp8/bool_coder\.rs:277:26: replace \| with \^ in BoolDecoder<.a>::get_literal$',
+    '^crates/gamut-webp/src/vp8/bool_coder\.rs:298:26: replace \| with \^ in BoolDecoder<.a>::get_literal$',
     # gamut-webp `loop_filter::s2u`: `(c(v) + 128) as u8`. `+ 128` and `- 128` differ by 256, which the
     # `as u8` truncation discards, so the result is identical — the `+ -> -` mutation is unobservable.
     '^crates/gamut-webp/src/vp8/loop_filter\.rs:25:11: replace \+ with - in s2u$',
-    # gamut-webp `alpha::write_alph_with_effort` returns the smaller of the raw and lossless encodings. At an exact
-    # size tie `<` keeps raw and `<=` would keep compressed, but both decode to identical alpha (the
-    # transform is bijective) and real content never ties, so no non-contrived test can distinguish
-    # them. (`< -> >` / `< -> ==` pick the *larger*/wrong encoding and are caught by the round-trip.)
-    '^crates/gamut-webp/src/alpha\.rs:399:28: replace < with <= in write_alph_with_effort$',
+    # gamut-webp `alpha::write_alph` returns the smallest of the raw and lossless encodings. At an exact
+    # size tie `<` keeps the earlier candidate (raw, then the filters in order) and `<=` the later,
+    # but both decode to identical alpha (the transform is bijective) and real content never ties,
+    # so no non-contrived test can distinguish them. (`< -> >` / `< -> ==` pick the *larger*/wrong
+    # encoding and are caught by the round-trip.)
+    '^crates/gamut-webp/src/alpha\.rs:344:28: replace < with <= in write_alph$',
     # gamut-webp VP8 header — behaviourally-equivalent bit packing/branches.
     # write_uncompressed_chunk packs disjoint fields into the frame tag (`version<<1 | 1<<4 |
     # size<<5`, each within its width) and the dimension words (`width | hscale<<14`, width ≤ 0x3FFF);
@@ -339,16 +335,16 @@ exclude_re = [
     #   estimate_color_element / best_predictor_mode — least-squares colour coefficients and the
     #   minimum-residual spatial predictor; any element/mode is reversible and is signalled per block;
     '^crates/gamut-webp/src/vp8l/transform\.rs:\d+:\d+: .* in estimate_color_element$',
-    '^crates/gamut-webp/src/vp8l/transform\.rs:500:5: replace estimate_color_element -> \(i8, i8, i8\) with .*$',
+    '^crates/gamut-webp/src/vp8l/transform\.rs:545:5: replace estimate_color_element -> \(i8, i8, i8\) with .*$',
     '^crates/gamut-webp/src/vp8l/transform\.rs:\d+:\d+: .* in best_predictor_mode$',
-    '^crates/gamut-webp/src/vp8l/transform\.rs:380:5: replace best_predictor_mode -> u8 with .*$',
+    '^crates/gamut-webp/src/vp8l/transform\.rs:425:5: replace best_predictor_mode -> u8 with .*$',
     #   residual_cost — a cheap entropy proxy used only to compare predictor modes;
     '^crates/gamut-webp/src/vp8l/transform\.rs:\d+:\d+: .* in residual_cost$',
-    '^crates/gamut-webp/src/vp8l/transform\.rs:367:5: replace residual_cost -> u64 with .*$',
+    '^crates/gamut-webp/src/vp8l/transform\.rs:407:5: replace residual_cost -> u64 with .*$',
     #   pick_cache_bits / assign_groups — the colour-cache size and the meta-Huffman block grouping
     #   (both deferred-optimization knobs, issue #31; any choice is faithfully signalled);
     '^crates/gamut-webp/src/vp8l/encoder\.rs:\d+:\d+: .* in pick_cache_bits$',
-    '^crates/gamut-webp/src/vp8l/encoder\.rs:695:5: replace pick_cache_bits -> u32 with .*$',
+    '^crates/gamut-webp/src/vp8l/encoder\.rs:733:5: replace pick_cache_bits -> u32 with .*$',
     #   (`assign_groups`' whole-body `-> Default::default()` has no entry: `GroupAssignment` has no
     #   `Default`, so that mutant does not build and scores unviable, not survived. The entry had
     #   been anchored above the body and matched nothing, #1162.)
@@ -364,9 +360,9 @@ exclude_re = [
     #   *optional* §4 transforms; skipping a transform (the `-> vec![]`/`-> ()` body) emits a valid
     #   untransformed stream. (Their per-pixel apply math is asymmetric with the inverse and IS caught
     #   by the round-trip — only the whole-body "don't transform" replacement survives.)
-    '^crates/gamut-webp/src/vp8l/transform\.rs:460:5: replace forward_color -> Vec<u32> with .*$',
-    '^crates/gamut-webp/src/vp8l/transform\.rs:339:5: replace forward_predictor -> \(Vec<u32>, Vec<u32>\) with .*$',
-    '^crates/gamut-webp/src/vp8l/transform\.rs:556:5: replace forward_color_indexing -> \(Vec<u32>, u32\) with .*$',
+    '^crates/gamut-webp/src/vp8l/transform\.rs:505:5: replace forward_color -> Vec<u32> with .*$',
+    '^crates/gamut-webp/src/vp8l/transform\.rs:345:5: replace forward_predictor -> \(Vec<u32>, Vec<u32>\) with .*$',
+    '^crates/gamut-webp/src/vp8l/transform\.rs:601:5: replace forward_color_indexing -> \(Vec<u32>, u32\) with .*$',
     # gamut-webp VP8L — behaviourally-equivalent.
     #   make_argb packs four channels into disjoint byte lanes (`a<<24 | r<<16 | g<<8 | b`), and
     #   reverse_bits ORs a single freshly-shifted bit into a vacated position — disjoint operands, so
@@ -377,7 +373,7 @@ exclude_re = [
     #   inverse_color's `if width == 0 || height == 0` is a defensive guard; for every real (≥1×1)
     #   image both operands are false, so `||`→`&&` cannot change the result (same shape as the av1
     #   loop_restore guard above).
-    '^crates/gamut-webp/src/vp8l/transform\.rs:415:19: replace \|\| with && in inverse_color$',
+    '^crates/gamut-webp/src/vp8l/transform\.rs:460:19: replace \|\| with && in inverse_color$',
     # gamut-webp VP8L — more behaviourally-equivalent / free-choice survivors from the deep survey.
     # (value_to_prefix's offset entries are gone: #110 masks the extra value instead of subtracting
     # an offset, so the slack they argued about no longer exists. So is the pixel_distance_to_code
@@ -397,12 +393,12 @@ exclude_re = [
     '^crates/gamut-webp/src/vp8l/bit_io\.rs:45:19: replace \|\| with && in BitWriter::write_bits$',
     # GroupAssignment::group_at `if num_groups <= 1 || width == 0`: for a single group the function
     # returns 0 anyway (the only group), so skipping the early return via `&&` yields the same 0.
-    '^crates/gamut-webp/src/vp8l/encoder\.rs:495:33: replace \|\| with && in GroupAssignment::group_at$',
+    '^crates/gamut-webp/src/vp8l/encoder\.rs:533:33: replace \|\| with && in GroupAssignment::group_at$',
     # (The write_normal_prefix_code `len < CODE_LENGTH_CODES` entry is gone with the comparison; the
     # encode_block sign test and the encode_spatial `- 2` it duplicated are the walk_block and
     # encode_spatial entries further down.)
     # forward_color_indexing reassembles disjoint bytes -> `|` == `^`.
-    '^crates/gamut-webp/src/vp8l/transform\.rs:574:57: replace \| with \^ in forward_color_indexing$',
+    '^crates/gamut-webp/src/vp8l/transform\.rs:619:57: replace \| with \^ in forward_color_indexing$',
     # gamut-webp VP8L — more correctness-preserving free choices (issue #31 encoder heuristics).
     # Token::green_symbol is, per its doc, "a cheap per-block signature for grouping" — it feeds only
     # assign_groups, so any value just regroups blocks.
@@ -415,12 +411,15 @@ exclude_re = [
     # forward_predictor / forward_color block geometry (`1 << size_bits`, the sub-image index): a
     # mutated block size or write index just makes the encoder choose predictor/colour elements the
     # decoder reads back identically (the per-pixel residual/colour math is asymmetric and IS caught).
-    '^crates/gamut-webp/src/vp8l/transform\.rs:341:49: replace << with >> in forward_predictor$',
-    '^crates/gamut-webp/src/vp8l/transform\.rs:342:51: replace << with >> in forward_predictor$',
-    '^crates/gamut-webp/src/vp8l/transform\.rs:348:26: replace \* with / in forward_predictor$',
-    '^crates/gamut-webp/src/vp8l/transform\.rs:462:49: replace << with >> in forward_color$',
-    '^crates/gamut-webp/src/vp8l/transform\.rs:463:51: replace << with >> in forward_color$',
-    '^crates/gamut-webp/src/vp8l/transform\.rs:464:29: replace << with >> in forward_color$',
+    # (Since #1282 `predict_residuals` derives its own block geometry to read the mode image, so these
+    # forward_predictor entries move only the mode image's write layout, as before; its own
+    # `1 << size_bits` is not excluded: a mutated read layout desyncs from the decoder's.)
+    '^crates/gamut-webp/src/vp8l/transform\.rs:347:49: replace << with >> in forward_predictor$',
+    '^crates/gamut-webp/src/vp8l/transform\.rs:348:51: replace << with >> in forward_predictor$',
+    '^crates/gamut-webp/src/vp8l/transform\.rs:354:26: replace \* with / in forward_predictor$',
+    '^crates/gamut-webp/src/vp8l/transform\.rs:507:49: replace << with >> in forward_color$',
+    '^crates/gamut-webp/src/vp8l/transform\.rs:508:51: replace << with >> in forward_color$',
+    '^crates/gamut-webp/src/vp8l/transform\.rs:509:29: replace << with >> in forward_color$',
     # gamut-webp VP8L prefix/predictor — equivalents confirmed by deep analysis.
     # (from_code_lengths' `[0; MAX_CODE_LENGTH + 2]` entry is gone: the scratch array is no longer
     # sized by hand, so the `+` it argued about does not exist. The two line-anchored copies of the
@@ -504,7 +503,7 @@ exclude_re = [
     # mutant's tables equal jpegli's there too. So no input can distinguish it: equivalent. The
     # branch cannot be removed: below the knee the power law exceeds the distance. Rewriting the
     # comparison would change jpegli's float arithmetic, which the oracle pins bit for bit.
-    '^crates/gamut-jpeg/src/quant/jpegli\.rs:499:17: replace < with <= in jpegli_distance_to_scale$',
+    '^crates/gamut-jpeg/src/quant/jpegli\.rs:507:17: replace < with <= in jpegli_distance_to_scale$',
     # gamut-dng predictor `undo`: `if channels == 0 || group_cols < 2 { return; }`, relaxed to
     # `&&`, is equivalent. `factor` reaches this line only through
     # `x_factor(predictor).filter(|&f| f > 0)`, so `channels = spp * factor` is zero only when
@@ -571,7 +570,7 @@ exclude_re = [
     # its low 8 bits are always zero and never overlap the freshly-read byte (0..=255). Disjoint
     # operands ⇒ `|` is identical to `^`; the `| -> ^` mutant is provably equivalent (same shape as
     # the gamut-ifd `Value::decode` / gamut-iptc `IimBlock::parse` byte-assembly entries above).
-    '^crates/gamut-heic/src/hvcc\.rs:436:49: replace \| with \^ in Reader<.a>::u48$',
+    '^crates/gamut-heic/src/hvcc\.rs:444:49: replace \| with \^ in Reader<.a>::u48$',
     # `NalHeader::parse` (nal.rs) packs `nuh_layer_id` from two disjoint bit fields:
     # `(u16::from(b0 & 0x01) << 5) | u16::from(b1 >> 3)`. The left operand contributes only bit 5
     # (0 or 32); the right only bits 0..=4 (`b1 >> 3` is 0..=31). The operands never share a bit, so
@@ -580,7 +579,7 @@ exclude_re = [
     # `NalUnitIter::next` (nal.rs) accumulates a big-endian length prefix via
     # `(acc << 8) | usize::from(b)`: identical disjoint-byte shape as `Reader::u48`, so `| -> ^` is
     # equivalent.
-    '^crates/gamut-heic/src/nal\.rs:195:48: replace \| with \^ in <impl Iterator for NalUnitIter<.a>>::next$',
+    '^crates/gamut-heic/src/nal\.rs:197:48: replace \| with \^ in <impl Iterator for NalUnitIter<.a>>::next$',
     # (The `seen_ftyp && seen_meta` trailer guard this list used to exclude as unreachable through
     # `HeifContainer::parse` now lives in gamut-isobmff's public `walk_segments`, whose own tests
     # call it directly; #1054's survey scored its `&&` → `||` caught there, so no entry returns.)
@@ -665,13 +664,15 @@ exclude_re = [
     #   `sampled_monotonicity_is_judged_on_entries_not_probes`.)
     '^crates/gamut-cmm/src/curve\.rs:185:13: delete match arm Repr::SampledInverse\{table\} \| Repr::Table\{table\} in IccCurve::is_monotonic$',
     #   reverse_table's no-interval arm (the only bare `<`/`>` in the function): reached only
-    #   when the interval scan fails, and for the monotonic tables reverse_table receives, a
-    #   target exactly equal to table[0] is always bracketed by segment 0 (`table[0] <= y &&
-    #   y <= table[1]` holds at equality in both scan directions), so the boundary the mutation
-    #   changes (y == table[0]) never reaches these comparisons. Equivalent both times; the
-    #   strict sides ARE killed by `reverse_table_out_of_range_targets_clamp_to_domain_ends`.
-    '^crates/gamut-cmm/src/curve\.rs:532:26: replace < with <= in reverse_table$',
-    '^crates/gamut-cmm/src/curve\.rs:533:29: replace > with >= in reverse_table$',
+    #   when `bracket` finds no segment, and for the monotonic tables reverse_table receives, a
+    #   target exactly equal to table[0] is always bracketed (ascending: table[0] <= y puts a
+    #   segment in the searched prefix, and the last one's upper end is >= y; descending:
+    #   table[1] <= table[0] = y makes segment 0 the first of the suffix, and y <= table[0]),
+    #   so the boundary the mutation changes (y == table[0]) never reaches these comparisons.
+    #   Equivalent both times; the strict sides ARE killed by
+    #   `reverse_table_out_of_range_targets_clamp_to_domain_ends`.
+    '^crates/gamut-cmm/src/curve\.rs:528:26: replace < with <= in reverse_table$',
+    '^crates/gamut-cmm/src/curve\.rs:529:29: replace > with >= in reverse_table$',
     # gamut-cmm bpc.rs — float-boundary twins of transcribed lcms2 thresholds (#329). Each
     # threshold comparison is isolated in a tiny named helper precisely so these
     # boundary-equality mutants can be excluded without shadowing the killable mutants that
@@ -724,7 +725,7 @@ exclude_re = [
     # separates the two. The *predictor* transform's identical expression is NOT excluded: plans
     # emit it at 2, 3, 4, 5 and 6, and the effort byte-pins kill it there (the path-and-name anchor
     # this replaced matched it as well).
-    '^crates/gamut-webp/src/vp8l/encoder\.rs:249:37: replace - with / in encode_spatial$',
+    '^crates/gamut-webp/src/vp8l/encoder\.rs:287:37: replace - with / in encode_spatial$',
     # gamut-webp VP8L `single_group` (encoder.rs) — the degenerate assignment puts every
     # meta-block in one prefix-code group, and a `GroupAssignment` with `num_groups == 1` never has
     # its grid consulted: `group_of` returns 0 before touching `grid_width` or `block_group`
@@ -732,8 +733,8 @@ exclude_re = [
     # `block_group` only iterated, when `num_groups > 1`. The grid arithmetic these mutants corrupt
     # is therefore unobservable through any input. The same expressions in `assign_groups`, where
     # the grid *is* read, stay killed by the effort byte-pins.
-    '^crates/gamut-webp/src/vp8l/encoder\.rs:(516:44|517:46): replace << with >> in single_group$',
-    '^crates/gamut-webp/src/vp8l/encoder\.rs:518:44: replace \* with (\+|/) in single_group$',
+    '^crates/gamut-webp/src/vp8l/encoder\.rs:(554:44|555:46): replace << with >> in single_group$',
+    '^crates/gamut-webp/src/vp8l/encoder\.rs:556:44: replace \* with (\+|/) in single_group$',
     # gamut-webp VP8L zero-length-match guard (encoder.rs `nonempty_match`) — the comparison
     # defends the parse cursor against a length `BackwardRefs::find` never returns, so `>` and
     # `>=` admit exactly the same candidates on every input. That is what makes the mutant
@@ -741,7 +742,7 @@ exclude_re = [
     # non-terminating loop, which produces no output to check. Isolated in its own function so it
     # cannot be confused with the observable `>` in the deferral probe, which the lazy-parse tests
     # kill.
-    '^crates/gamut-webp/src/vp8l/encoder\.rs:689:38: replace > with >= in nonempty_match$',
+    '^crates/gamut-webp/src/vp8l/encoder\.rs:727:38: replace > with >= in nonempty_match$',
     # gamut-deflate `Matcher::walk` (lz77.rs) — the improvement test `len > best_len` relaxed to
     # `>=`. Equivalent, because the prune in front of it already rules out `len == best_len`: a
     # candidate is measured only when `data[c + best_len] == data[pos + best_len]`, and
@@ -781,7 +782,7 @@ exclude_re = [
     # `self.value <<= 1` on the line above is the same operator applied to a different field, and
     # reversing *that* one is caught -- so a `<<=`-shaped exclusion would have hidden real
     # coverage.
-    '^crates/gamut-webp/src/vp8/bool_coder\.rs:257:24: replace \*= with /= in BoolDecoder<.a>::get_bool$',
+    '^crates/gamut-webp/src/vp8/bool_coder\.rs:278:24: replace \*= with /= in BoolDecoder<.a>::get_bool$',
     # gamut-webp hang-on-mutation timeouts: cursor advances and loop exits that stop making
     # progress. Each entry carries the paragraph directly above it.
     #
@@ -796,12 +797,12 @@ exclude_re = [
     # the same way by `*= 1`. Its `-=` siblings terminate too -- they underflow and panic -- so they
     # stay in the survey, and one of them is what caught this reasoning being checked rather than
     # assumed.
-    '^crates/gamut-webp/src/vp8l/encoder\.rs:(643:15|654:19|670:15): replace \+= with \*= in tokenize$',
+    '^crates/gamut-webp/src/vp8l/encoder\.rs:(681:15|692:19|708:15): replace \+= with \*= in tokenize$',
     # `BoolDecoder::get_tree_start` descends a tree until it reaches a leaf, which `i <= 0` marks.
     # That test is the descent's only exit, so reversing it keeps the loop going at every leaf --
     # confirmed by applying it against a 120s cap, which the suite exceeds rather than failing. It
     # is the sole `<=` in the function.
-    '^crates/gamut-webp/src/vp8/bool_coder\.rs:303:18: replace <= with > in BoolDecoder<.a>::get_tree_start$',
+    '^crates/gamut-webp/src/vp8/bool_coder\.rs:324:18: replace <= with > in BoolDecoder<.a>::get_tree_start$',
     # `code_length_count` counts down with `count -= 1` under `while count > 4 && ...`. Mutated to
     # `/= 1` the count never changes and the loop spins. (`+=` grows it out of the array's range and
     # panics, so that one is caught and stays.)
@@ -835,7 +836,7 @@ exclude_re = [
     # All whole-body replacements, so every operator mutant in these functions stays in the survey.
     # (gamut-jpeg's `decode_symbol` only: the bare signature used to reach gamut-dng's lossless-JPEG
     # `decode_symbol` as well, which nobody argued for here.)
-    '^crates/gamut-jpeg/src/scan/reader\.rs:328:5: replace decode_symbol -> Result<u8> with Ok\(0\)$',
+    '^crates/gamut-jpeg/src/scan/reader\.rs:353:5: replace decode_symbol -> Result<u8> with Ok\(0\)$',
     '^crates/gamut-jpeg/src/scan/sequential\.rs:52:9: replace Ctx<._>::decode_block -> Result<\(\)> with Ok\(\(\)\)$',
     '^crates/gamut-jpeg/src/huffman\.rs:279:9: replace DecTable::walk -> \(u32, Result<u8>\) with \(0, Ok\(0\)\)$',
     '^crates/gamut-jpeg/src/scan/reader\.rs:171:9: replace BitReader<.a>::consume -> Result<\(\)> with Ok\(\(\)\)$',

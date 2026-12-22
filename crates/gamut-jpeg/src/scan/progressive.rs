@@ -5,7 +5,7 @@
 
 use gamut_core::{Error, Result};
 
-use super::reader::{BitReader, decode_coded, decode_symbol};
+use super::reader::{BitReader, decode_coded, decode_symbol, entropy_len};
 use super::{Plane, buffer_len, write_block};
 use crate::huffman::DecTable;
 use crate::syntax::{Frame, ScanHeader, Tables};
@@ -168,9 +168,9 @@ struct ProgSc<'a> {
 /// # Errors
 ///
 /// An [`ErrorKind::InvalidInput`](gamut_core::ErrorKind::InvalidInput) error for an undefined
-/// referenced table, an out-of-order or overlapping scan,
-/// a corrupt Huffman code, an out-of-band coefficient index, a bad restart sequence, or a truncated
-/// stream.
+/// referenced table, an out-of-order or overlapping scan, a scan whose block grid outnumbers what
+/// its entropy data could code (see `check_scan_work`), a corrupt Huffman code, an out-of-band
+/// coefficient index, a bad restart sequence, or a truncated stream.
 pub fn decode_progressive_scan(
     data: &[u8],
     start: usize,
@@ -234,6 +234,14 @@ pub fn decode_progressive_scan(
     } else {
         (comps[scs[0].frame_index].bw, comps[scs[0].frame_index].bh)
     };
+    // Each MCU codes `Hi × Vi` blocks of every interleaved component, one block otherwise -- the
+    // block walk below, padding blocks included.
+    let blocks_per_mcu: usize = if interleaved {
+        scs.iter().map(|sc| sc.h * sc.v).sum()
+    } else {
+        1
+    };
+    check_scan_work(mcus_x * mcus_y * blocks_per_mcu, entropy_len(data, start))?;
 
     let mut reader = BitReader::new(data, start);
     let restart = usize::from(tables.restart_interval);
@@ -305,6 +313,46 @@ pub fn decode_progressive_scan(
 
     let (_marker, marker_offset) = reader.end_marker()?;
     Ok(marker_offset)
+}
+
+/// The longest EOB run one EOBn symbol codes, in blocks: EOB14's `16 384..32 767` (T.81 §G.1.2.2,
+/// Table G.1).
+const EOB_RUN_MAX_BLOCKS: u128 = 0x7FFF;
+
+/// The fewest bits that run costs: a Huffman code is at least one bit long (the DHT's code counts
+/// `L1..L16` start at length 1, §B.2.4.2), and EOB14 appends 14 bits.
+const EOB_RUN_MIN_BITS: u128 = 1 + 14;
+
+/// Refuses a progressive scan that would visit more blocks than `entropy_bytes` of entropy data
+/// can code (issue #1322). Every scan visits each block of its grid, whatever its data holds, so a
+/// scan of a few bytes whose blocks decode from the `1`-padding past its marker would otherwise
+/// cost a whole-grid pass for nothing.
+///
+/// The bound is the format's own capacity. A DC scan spends at least one bit per block (a
+/// first-pass Huffman code, or a refinement's one raw bit, §G.1.2.1/§G.1.2.3); an AC block is
+/// coded by at least one symbol of a code at least one bit long unless an EOB run covers it, and
+/// the cheapest coverage is EOB14: 32 767 blocks for 15 bits (§G.1.2.2, Table G.1). Refinement
+/// scans code their EOB runs the same way and only add correction bits; restart intervals
+/// (§E.2.5) only end runs early and add bytes. So a conformant scan visits at most
+/// `8 · entropy_bytes · 32 767 / 15` (about 17 476 per byte) blocks, and this refuses no
+/// conformant scan. Over a frame, whose scans' entropy data are disjoint, it holds decode work to
+/// that many block visits per input byte.
+///
+/// **What it stops accepting:** a scan whose entropy data ends at a marker so far short of its
+/// blocks that they could not all be coded -- a corrupt or spliced progressive file, decoded until
+/// now from the `1`-padding the reader supplies past a marker. libjpeg-turbo decodes such a scan
+/// with a "premature end of data segment" warning (`JWRN_HIT_MARKER`) and leaves its remaining
+/// blocks as earlier scans left them; gamut refuses the file.
+///
+/// The products are taken in `u128`, where no `usize` operand can overflow them.
+fn check_scan_work(visits: usize, entropy_bytes: usize) -> Result<()> {
+    if visits as u128 * EOB_RUN_MIN_BITS > entropy_bytes as u128 * 8 * EOB_RUN_MAX_BLOCKS {
+        return Err(Error::invalid_input(
+            env!("CARGO_PKG_NAME"),
+            "JPEG: progressive scan visits more blocks than its entropy data can code",
+        ));
+    }
+    Ok(())
 }
 
 /// Decodes one block's AC band in a first-pass progressive scan (`Ah = 0`, §G.1.2.2, Figure G.3
@@ -500,6 +548,22 @@ mod tests {
         );
         assert_eq!(eobrun, 0);
         assert_eq!(r.read_bits(2).unwrap(), 0b11);
+    }
+
+    /// `check_scan_work` (issue #1322) admits exactly `8 · bytes · 32 767 / 15` block visits: one
+    /// byte codes 17 475 blocks but not 17 476, and 15 bytes -- eight EOB14 runs -- code exactly
+    /// 262 136 and not one more. No entropy data codes no block.
+    #[test]
+    fn check_scan_work_admits_exactly_the_eob_run_capacity() {
+        let msg = |visits, bytes| check_scan_work(visits, bytes).err()?.static_message();
+        assert_eq!(msg(17_475, 1), None);
+        assert_eq!(
+            msg(17_476, 1),
+            Some("JPEG: progressive scan visits more blocks than its entropy data can code")
+        );
+        assert_eq!(msg(262_136, 15), None);
+        assert!(msg(262_137, 15).is_some());
+        assert!(msg(1, 0).is_some());
     }
 
     /// `decode_ac_refine`: a new coefficient whose run of zeros passes the band's end has nowhere

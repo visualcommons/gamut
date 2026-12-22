@@ -3,11 +3,13 @@
 
 mod common;
 
+use std::sync::Arc;
+
 use common::{
-    av01_item, bx, cat, empty_iprp, ftyp, full, hdlr, iinf_v0, image, infe_v2, meta, pitm_v0,
+    av01_item, bx, cat, empty_iprp, ftyp, full, hdlr, iinf_v0, image, infe_v2, item, meta, pitm_v0,
 };
 use gamut_core::ErrorKind;
-use gamut_isobmff::IsoBmffImage;
+use gamut_isobmff::{ColourInformation, IsoBmffImage, Property, PropertyKind};
 
 /// A valid single-item AVIF-style file (written by this crate) to corrupt in place.
 fn valid() -> Vec<u8> {
@@ -111,6 +113,53 @@ fn iloc_extent_out_of_bounds_errors() {
     assert_read_fails(&f, "extent out of bounds");
 }
 
+/// A one-item file whose `iloc` v0 entry has no sized field, so its `extent_count` extents each
+/// run from file offset 0 to the end of the file (14496-12 §8.11.3.3).
+fn whole_file_extents(extent_count: u16) -> Vec<u8> {
+    let iloc = full(
+        b"iloc",
+        0,
+        0,
+        &cat(&[
+            &[0x00u8, 0x00][..],         // every field size 0
+            &1u16.to_be_bytes(),         // item_count
+            &1u16.to_be_bytes(),         // item_ID
+            &0u16.to_be_bytes(),         // data_reference_index
+            &extent_count.to_be_bytes(), // extent_count
+        ]),
+    );
+    let m = meta(&[hdlr(), pitm_v0(1), iloc, iinf_v0(&[infe_v2(1, b"av01")])]);
+    cat(&[ftyp(), m])
+}
+
+#[test]
+fn one_whole_file_extent_fits_the_payload_budget() {
+    // The budget is the input size, and one copy of the whole file spends exactly all of it.
+    let f = whole_file_extents(1);
+    assert_eq!(IsoBmffImage::parse(&f).unwrap().items[0].payload, f);
+}
+
+#[test]
+fn repeated_whole_file_extents_exceed_the_payload_budget() {
+    // Each repeat is charged: 65535 extents that occupy no bytes of the box cannot amplify a small
+    // file into 65535 copies of it. Two copies already exceed the input size.
+    for count in [2, u16::MAX] {
+        assert_read_fails(&whole_file_extents(count), "extents exceed the file size");
+    }
+}
+
+#[test]
+fn zero_length_extent_past_the_end_errors() {
+    // A zero length runs to the end of the source, so its start must still lie inside it.
+    let mut f = valid();
+    let p = find(&f, b"iloc");
+    // extent_offset at body offset 14, extent_length at 18 → absolute p + 18 and p + 22.
+    let past_end = f.len() as u32 + 1;
+    f[p + 18..p + 22].copy_from_slice(&past_end.to_be_bytes());
+    f[p + 22..p + 26].copy_from_slice(&0u32.to_be_bytes());
+    assert_read_fails(&f, "extent out of bounds");
+}
+
 #[test]
 fn external_data_reference_is_unsupported() {
     let mut f = valid();
@@ -196,6 +245,73 @@ fn overlapping_extents_cannot_amplify_the_input() {
     // Pad with an mdat so a 300-byte extent at offset 0 is in bounds but 3 of them exceed the file.
     let f = cat(&[ftyp(), m, bx(b"mdat", &[0x55; 400])]);
     assert_read_fails(&f, "extents exceed the file size");
+}
+
+#[test]
+fn items_sharing_a_property_larger_than_their_payloads_read_back_sharing_it() {
+    // #1271: two items with 8-byte payloads share one 4 KiB ICC `colr`, which the writer
+    // deduplicates into a single `ipco` child. The reader shares that one parsed property between
+    // both associations instead of copying it per item, so the file reads however many items
+    // associate it.
+    let colr = PropertyKind::Colour(ColourInformation::UnrestrictedIcc(vec![0x5A; 4096]));
+    let items = (1..=2)
+        .map(|id| {
+            item(id, *b"av01", vec![0xAB; 8])
+                .with_properties(vec![Property::new(false, colr.clone())])
+        })
+        .collect();
+    let file = image(items).to_bytes().unwrap();
+    let img = IsoBmffImage::parse(&file).unwrap();
+    let (a, b) = (
+        &img.items[0].properties[0].kind,
+        &img.items[1].properties[0].kind,
+    );
+    assert_eq!(**a, colr);
+    assert!(Arc::ptr_eq(a, b));
+}
+
+/// A file whose `infe` entries all repeat `item_ID` 1, which `ipma` associates 255 times with one
+/// 1000-byte property, so each entry reuses that one row.
+fn file_repeating_one_item_id(infe_entries: usize) -> Vec<u8> {
+    let ipco = bx(b"ipco", &bx(b"zzzz", &[0x5A; 1000]));
+    let ipma = full(
+        b"ipma",
+        0,
+        0,
+        &cat(&[
+            &1u32.to_be_bytes()[..], // entry_count
+            &1u16.to_be_bytes(),     // item_ID
+            &[255],                  // association_count
+            &[0x01; 255],            // property_index 1, not essential
+        ]),
+    );
+    let m = meta(&[
+        hdlr(),
+        pitm_v0(1),
+        iinf_v0(&vec![infe_v2(1, b"av01"); infe_entries]),
+        bx(b"iprp", &cat(&[ipco, ipma])),
+    ]);
+    cat(&[ftyp(), m])
+}
+
+#[test]
+fn repeated_item_ids_cannot_multiply_the_property_associations() {
+    // #1271: every `infe` repeating `item_ID` 1 reuses its 255-association `ipma` row, so the
+    // association count grows with the 21-byte `infe` entries while the file barely does. One
+    // entry (255 associations in a ~1.4 KB file) reads; 100 entries make 25 500 associations out
+    // of ~3.5 KB and are refused.
+    assert_eq!(
+        IsoBmffImage::parse(&file_repeating_one_item_id(1))
+            .unwrap()
+            .items[0]
+            .properties
+            .len(),
+        255
+    );
+    assert_read_fails(
+        &file_repeating_one_item_id(100),
+        "property associations exceed the file size",
+    );
 }
 
 #[test]

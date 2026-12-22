@@ -20,7 +20,12 @@ from.
 | File | What it holds | SHA-256 |
 | --- | --- | --- |
 | `quant.cc` (vendored verbatim, 768 lines) | `kBaseQuantMatrixXYB`, `kBaseQuantMatrixYCbCr`, `kBaseQuantMatrixStd`, `kGlobalScaleXYB`, `kGlobalScaleYCbCr`, `k420GlobalScale`, `k420Rescale`, `kExponent`, `kDist0`, `DistanceToScale`, `DistanceToLinearQuality`, `SetQuantMatrices` | `7165b08fdeb1798eaadb2681d652ecdeecc4ef182e06144905a40a33c47f808d` |
-| `lib/jpegli/encode.cc` (not vendored; excerpts below) | `jpegli_set_distance`, `jpegli_quality_to_distance`, the component-to-table assignment in `jpegli_set_colorspace`, and the defaults `force_baseline = true`, `cicp_transfer_function = 2` | `1d53b6b1a49e63ce0dccb57035ccf4e4b4dc895887f0aa8e11453368b7df88fb` (1274 lines) |
+| `adaptive_quantization.cc` (vendored verbatim, 563 lines) | `ComputeAdaptiveQuantField` and its kernels: `ComputePreErosion`, `FuzzyErosion`, `PerBlockModulations` (`ComputeMask`, `HfModulation`, `GammaModulation`), `RatioOfDerivativesOfCubicRootToSimpleGamma`, `MaskingSqrt`, `FastLog2f`, `FastPow2f` | `2fc85fa689678f5634f223dcff198768678d0047418f4b7936169ab983a1423d` |
+| `dct-inl.h` (vendored verbatim, 260 lines) | the `float` DCT (`TransformFromPixels`, `WcMultipliers`), `QuantizeBlock`, `ComputeCoefficientBlock` | `b9248db660fbafcd4fa403a124e1edef247e3ac763c0333ceeb1641e0c3afedc` |
+| `color_transform.cc` (vendored verbatim, 547 lines) | `ExtRGBToYCbCr`, the `float` RGB → YCbCr conversion | `55d70a97a83db4f5e9b0ffbbf9b3bdc298c6dfd9f1a63f29c0718d2745cf0ee1` |
+| `downsample.cc` (vendored verbatim, 357 lines) | `Downsample2x1`, `Downsample1x2`, `Downsample2x2` | `0cb291d462b7edb29f636bb37e6fc483422095e6c3b4c4d7e878ae54bb071968` |
+| `encode_streaming.cc` (vendored verbatim, 259 lines) | `ProcessiMCURow`: the per-block `aq_strength` lookup into the quant field | `548f9154889187963a9056ead8adb1cf2611d52959500143293862f74b3e6534` |
+| `lib/jpegli/encode.cc` (not vendored; excerpts below) | `jpegli_set_distance`, `jpegli_quality_to_distance`, `jpegli_use_standard_quant_tables`, `jpegli_set_cicp_transfer_function`, the component-to-table assignment in `jpegli_set_colorspace`, and the defaults `force_baseline = true`, `cicp_transfer_function = 2` | `1d53b6b1a49e63ce0dccb57035ccf4e4b4dc895887f0aa8e11453368b7df88fb` (1274 lines) |
 
 ## The parts of `encode.cc` gamut-jpeg relies on
 
@@ -57,6 +62,29 @@ under `jpegli_set_xyb_mode`) puts X on 0, Y on 1 and B on 2. A grayscale frame i
 `SetQuantMatrices` takes its third branch: the Annex K luminance table (`kBaseQuantMatrixStd`)
 scaled by `0.01 · DistanceToLinearQuality(distance)`.
 
+The two setters behind `JpegEncoder::with_standard_tables` and `JpegEncoder::with_input_transfer`
+(issue #1252), verbatim. Both must run before `jpegli_set_defaults`, as `EncodeJpeg` calls them
+(`jpegli_use_standard_quant_tables` only outside XYB mode, for `--std_quant`):
+
+```cpp
+void jpegli_set_cicp_transfer_function(j_compress_ptr cinfo, int code) {
+  CheckState(cinfo, jpegli::kEncStart);
+  cinfo->master->cicp_transfer_function = code;
+}
+
+void jpegli_use_standard_quant_tables(j_compress_ptr cinfo) {
+  CheckState(cinfo, jpegli::kEncStart);
+  cinfo->master->use_std_tables = true;
+}
+```
+
+`SetQuantMatrices` reads both in its YCbCr branch, which `use_std_tables` skips: the frame then
+takes the third branch, grayscale's, over both `kBaseQuantMatrixStd` tables (Annex K luminance
+and chrominance), and `jpegli_set_colorspace` leaves Cb and Cr on table 1. Otherwise
+`kGlobalScaleYCbCr` is multiplied by `.4f` when `cicp_transfer_function` is 16 (PQ,
+`kTransferFunctionPQ`) or `.5f` when it is 18 (HLG, `kTransferFunctionHLG`), before the 4:2:0
+factor.
+
 ## How gamut-jpeg reproduces the arithmetic
 
 `SetQuantMatrices` computes in `float` (IEEE binary32). Each entry is
@@ -72,3 +100,28 @@ differently.
 `tooling/jpegli-oracle` checks the result: the tables `jpegli_set_distance` stores in the
 compressor equal the DQT `gamut-jpeg` writes, for every colour mode and sampling layout over a
 sweep of distances.
+
+## Adaptive quantization (issue #1307)
+
+`JpegEncoder::with_adaptive_quantization` reproduces the coefficients jpegli codes with
+`use_adaptive_quantization` (on by default in `cjpegli`). The parts of `encode.cc` that pipeline
+relies on, beyond the files vendored above:
+
+- `ReadUint8Row` (`input.cc`) stores each 8-bit sample as its `float` value, `0..=255`.
+- `PadInputBuffer` repeats the last column out to whole iMCUs plus one, sets column −1 to
+  column 0, and repeats the last row down to whole iMCUs; `ComputeAdaptiveQuantField` copies row
+  0 to row −1 and the last padded row below it. Every border is therefore edge replication.
+- `InitQuantizer` (`quant.cc`, vendored) sets `quant_mul = 8.0f / Q` and, with adaptive
+  quantization, the zero-bias tables: `0.5f` offset and multiplier for every AC coefficient of a
+  frame that is not YCbCr, and for YCbCr `kZeroBiasOffsetYCbCrAC[c]` with the multiplier
+  `mix0 · kZeroBiasMulYCbCrLQ + mix1 · kZeroBiasMulYCbCrHQ` at the distance
+  `QuantValsToDistance` infers from the written tables. Every DC offset and multiplier is `0`, so
+  `ComputeCoefficientBlock`'s DC threshold never fires.
+- `jpegli_set_defaults` disables adaptive quantization for a subsampled luma channel; gamut's
+  frames always sample luma at the largest factors, so it always applies.
+
+Highway evaluates the kernels in eight-lane `float` vectors (`HWY_CAPPED(float, 8)`). `MulAdd` is
+a fused multiply-add and `Round` rounds half to even; `SumOfLanes` on a 256-bit target
+(`hwy/ops/generic_ops-inl.h`, `ReduceAcrossBlocks` then `ReduceWithinBlocks`) adds lane `i` to
+lane `i + 4` and then reduces each four as `(l0 + l3) + (l1 + l2)`. `gamut-jpeg` evaluates each
+lane as scalar code in exactly that order.

@@ -4,9 +4,11 @@
 //! through it, a gamut-encoded VP8 stream must decode in libwebp to the same YUV planes gamut's own
 //! decoder produces, and a libwebp-encoded file must decode identically in gamut. This crate wraps
 //! the libwebp entry points those checks need — decode to YUV/RGBA, lossless and lossy encode
-//! (including the advanced `WebPEncode` path, [`libwebp_encode_lossy_rgba_config`]), the
-//! RGBA→YUV conversion, the `cwebp -z` lossless preset table ([`libwebp_lossless_preset`]), and
-//! libwebpmux's metadata read/write — behind a safe API.
+//! (including the advanced `WebPEncode` path, [`libwebp_encode_lossy_rgba_config`]), the scaled
+//! decode through libwebp's in-decoder rescaler ([`libwebp_decode_rgba_scaled`]), the
+//! RGBA→YUV conversion, the `cwebp -z` lossless preset table ([`libwebp_lossless_preset`]), the
+//! VP8L spatial predictor itself ([`libwebp_predictor_residuals`], an internal libwebp entry point),
+//! and libwebpmux's metadata read/write — behind a safe API.
 //!
 //! All `unsafe` FFI is confined to this crate. That is the point of it being a crate: gamut-webp is
 //! `#![forbid(unsafe_code)]`, which also covers its `#[cfg(test)]` modules, so its differential
@@ -41,6 +43,13 @@ pub struct DecodedYuv {
 /// bitstream decodes to the same integer YUV in any conformant decoder.
 #[must_use]
 pub fn libwebp_decode_yuv(webp: &[u8]) -> DecodedYuv {
+    try_libwebp_decode_yuv(webp).expect("libwebp YUV decode failed")
+}
+
+/// [`libwebp_decode_yuv`], returning `None` where libwebp refuses the file instead of panicking:
+/// the accept/reject verdict a differential robustness test compares.
+#[must_use]
+pub fn try_libwebp_decode_yuv(webp: &[u8]) -> Option<DecodedYuv> {
     let mut width: c_int = 0;
     let mut height: c_int = 0;
     let mut u_ptr: *mut u8 = std::ptr::null_mut();
@@ -61,7 +70,9 @@ pub fn libwebp_decode_yuv(webp: &[u8]) -> DecodedYuv {
             &mut uv_stride,
         )
     };
-    assert!(!y_ptr.is_null(), "libwebp YUV decode failed");
+    if y_ptr.is_null() {
+        return None;
+    }
     let (w, h) = (width as usize, height as usize);
     let (cw, ch) = (w.div_ceil(2), h.div_ceil(2));
     // SAFETY: each plane is valid for `rows * stride` bytes; we copy out `pw` per row, discarding pad.
@@ -78,13 +89,13 @@ pub fn libwebp_decode_yuv(webp: &[u8]) -> DecodedYuv {
     let v = copy_plane(v_ptr, uv_stride as usize, cw, ch);
     // SAFETY: `y_ptr` is the head of the single libwebp allocation backing all three planes.
     unsafe { libwebp_sys::WebPFree(y_ptr.cast::<c_void>()) };
-    DecodedYuv {
+    Some(DecodedYuv {
         width: width as u32,
         height: height as u32,
         y,
         u,
         v,
-    }
+    })
 }
 
 /// Runs libwebp's BT.601 RGB→YUV 4:2:0 conversion — the same one `WebPEncode` applies to lossy input
@@ -230,6 +241,107 @@ pub fn libwebp_cleanup_transparent_area_yuva(
         };
         libwebp_sys::WebPPictureFree(&mut pic);
         out
+    }
+}
+
+/// What libwebp's VP8L spatial predictor (`VP8LResidualImage`) made of an ARGB image: the mode image
+/// it chose and the residual image it coded under it.
+pub struct PredictorResiduals {
+    /// The block-size exponent libwebp settled on (it may coarsen the one asked for when the mode
+    /// image subsamples losslessly, `VP8LOptimizeSampling`).
+    pub bits: u8,
+    /// The mode image, one `0xff00_mm00` pixel per `2^bits` square block (mode `mm` in green).
+    pub modes: Vec<u32>,
+    /// The residual image, `width * height` ARGB pixels in scan order.
+    pub residuals: Vec<u32>,
+}
+
+// libwebp's internal encoder entry points (`src/enc/vp8li_enc.h`, `src/dsp/lossless.h`). They are
+// not public API, but `libwebp-sys2` links the whole static library, so they resolve.
+unsafe extern "C" {
+    fn VP8LEncDspInit();
+    #[allow(clippy::too_many_arguments)]
+    fn VP8LResidualImage(
+        width: c_int,
+        height: c_int,
+        min_bits: c_int,
+        max_bits: c_int,
+        low_effort: c_int,
+        argb: *mut u32,
+        argb_scratch: *mut u32,
+        image: *mut u32,
+        near_lossless_quality: c_int,
+        exact: c_int,
+        used_subtract_green: c_int,
+        pic: *const libwebp_sys::WebPPicture,
+        percent_range: c_int,
+        percent: *mut c_int,
+        best_bits: *mut c_int,
+    ) -> c_int;
+}
+
+/// Runs libwebp's VP8L spatial predictor on `argb` (`width * height` pixels, scan order) at block
+/// size exponent `bits` (`2..=9`) with its full mode search (not `low_effort`), no near-lossless,
+/// and the given `exact` — the predictor the lossless encoder runs, with `exact = 0` zeroing the
+/// colour residual of every `alpha = 0` pixel. Panics (these are tests) on a bad buffer size, a
+/// `bits` out of range, or a libwebp failure.
+#[must_use]
+pub fn libwebp_predictor_residuals(
+    argb: &[u32],
+    width: u32,
+    height: u32,
+    bits: u8,
+    exact: bool,
+) -> PredictorResiduals {
+    let (w, h) = (width as usize, height as usize);
+    assert_eq!(argb.len(), w * h, "argb is not width*height pixels");
+    assert!((2..=9).contains(&bits), "bits outside 2..=9");
+    let tiles = |side: usize| side.div_ceil(1 << bits);
+    let mut residuals = argb.to_vec();
+    // Two scanlines with one extra pixel each plus a scanline of bytes, as libwebp's
+    // `AllocateTransformBuffer` sizes it; one more word of slack for the byte row's rounding.
+    let mut scratch = vec![0u32; 2 * (w + 1) + w.div_ceil(4) + 1];
+    let mut modes = vec![0u32; tiles(w) * tiles(h)];
+    let (mut percent, mut best_bits): (c_int, c_int) = (0, 0);
+    // SAFETY: `VP8LEncDspInit` fills libwebp's function tables once (it is guarded internally).
+    // `residuals` holds `width * height` pixels (asserted), `scratch` is at least the size libwebp's
+    // own encoder allocates for this call, and `modes` holds one entry per block at `bits`, the
+    // finest sampling libwebp can return. `pic` is an initialised picture with no progress hook,
+    // read only for progress reporting; `percent` and `best_bits` are live locals.
+    let ok = unsafe {
+        let mut pic: libwebp_sys::WebPPicture = std::mem::zeroed();
+        assert!(
+            libwebp_sys::WebPPictureInit(&mut pic) != 0,
+            "WebPPictureInit failed"
+        );
+        VP8LEncDspInit();
+        VP8LResidualImage(
+            width as c_int,
+            height as c_int,
+            c_int::from(bits),
+            c_int::from(bits),
+            0,
+            residuals.as_mut_ptr(),
+            scratch.as_mut_ptr(),
+            modes.as_mut_ptr(),
+            100,
+            c_int::from(exact),
+            0,
+            &pic,
+            0,
+            &mut percent,
+            &mut best_bits,
+        )
+    };
+    assert!(ok != 0, "VP8LResidualImage failed");
+    let best_bits = u8::try_from(best_bits).expect("libwebp returned a block size exponent");
+    // A coarsened sampling fills only the front of the buffer.
+    let best_tiles = |side: usize| side.div_ceil(1 << best_bits);
+    modes.truncate(best_tiles(w) * best_tiles(h));
+    PredictorResiduals {
+        bits: best_bits,
+        modes,
+        residuals,
     }
 }
 
@@ -627,6 +739,31 @@ pub fn libwebp_decode_rgba(webp: &[u8]) -> DecodedRgba {
 /// input.
 #[must_use]
 pub fn libwebp_decode_rgba_nofancy(webp: &[u8]) -> DecodedRgba {
+    decode_rgba_advanced(webp, |options| options.no_fancy_upsampling = 1)
+}
+
+/// Decodes a WebP file with libwebp's in-decoder rescaler (`WebPDecoderOptions::use_scaling`, the
+/// path libvips' `webpload` `scale` and `dwebp -scale` take) into interleaved 8-bit RGBA of
+/// `width`×`height`. A zero side is derived from the other by libwebp's
+/// `WebPRescalerGetScaledDimensions` (the source's aspect ratio, rounded up). Panics (these are
+/// tests) if libwebp rejects the input or the size.
+#[must_use]
+pub fn libwebp_decode_rgba_scaled(webp: &[u8], width: u32, height: u32) -> DecodedRgba {
+    let width = c_int::try_from(width).expect("scaled width fits a C int");
+    let height = c_int::try_from(height).expect("scaled height fits a C int");
+    decode_rgba_advanced(webp, |options| {
+        options.use_scaling = 1;
+        options.scaled_width = width;
+        options.scaled_height = height;
+    })
+}
+
+/// Decodes `webp` to RGBA through libwebp's advanced `WebPDecode` API, after `configure` has set
+/// the decoder options it needs. Panics if libwebp rejects the input.
+fn decode_rgba_advanced(
+    webp: &[u8],
+    configure: impl FnOnce(&mut libwebp_sys::WebPDecoderOptions),
+) -> DecodedRgba {
     // SAFETY: an all-zero `WebPDecoderConfig` is a valid starting value (plain integers and null
     // pointers); `WebPInitDecoderConfig` then initializes it for this libwebp's ABI.
     let mut config: libwebp_sys::WebPDecoderConfig = unsafe { std::mem::zeroed() };
@@ -634,7 +771,7 @@ pub fn libwebp_decode_rgba_nofancy(webp: &[u8]) -> DecodedRgba {
         unsafe { libwebp_sys::WebPInitDecoderConfig(&mut config) } != 0,
         "libwebp ABI mismatch"
     );
-    config.options.no_fancy_upsampling = 1;
+    configure(&mut config.options);
     config.output.colorspace = libwebp_sys::MODE_RGBA;
     // SAFETY: `webp` is a valid slice and `config` was initialized above; on success libwebp owns
     // an internal RGBA buffer described by `config.output`, released below.

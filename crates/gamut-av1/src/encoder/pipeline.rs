@@ -471,7 +471,12 @@ impl CodedFrame {
             Some((_, frame_w)) => {
                 let up = |plane: &[u16], g: PlaneGeom| {
                     crate::filter::superres_upscale_plane(
-                        plane, g.coded_w, frame_w, width, height, bit_depth,
+                        plane,
+                        (g.coded_w, g.coded_w),
+                        frame_w,
+                        width,
+                        height,
+                        bit_depth,
                     )
                 };
                 (
@@ -840,7 +845,9 @@ mod tests {
     fn the_block_variation_exercise_codes_delta_lf_both_decoders_follow() {
         // Oracle: each superblock's first block signals a per-SB delta_lf, so the deblocking level
         // varies across superblocks (loop_filter_level + accumulated DeltaLF, §7.14.4). Structured
-        // content gives the deblock real work; multi-superblock sizes exercise several levels.
+        // content gives the deblock real work; multi-superblock sizes exercise several levels,
+        // which `Av1Decoder` must reconstruct too.
+        let decodes_to = crate::decode::testutil::decodes_to;
         let edged = |x: u32, y: u32| {
             let bar = if (x / 3).is_multiple_of(2) { 70 } else { 190 } as u8;
             let ramp = ((x.wrapping_add(y).wrapping_mul(11)) % 256) as u8;
@@ -858,7 +865,9 @@ mod tests {
                     .frame;
                 assert!(frame.delta_lf_present, "{w}x{h} q{q} codes delta_lf");
                 levels.push(frame.loop_filter.level[0]);
-                assert_both_oracles_reconstruct(&coded, &format!("{w}x{h} q{q}"));
+                let case = format!("{w}x{h} q{q}");
+                assert_both_oracles_reconstruct(&coded, &case);
+                decodes_to(&coded.still.obus, &coded.recon.planes, &case);
             }
         }
         // A frame level of 0 switches the loop filter off whatever DeltaLF says (§7.4), so the
@@ -874,12 +883,16 @@ mod tests {
         // Oracle: segmentation_enabled with SEG_LVL_ALT_Q on two segments: every non-skip block is
         // assigned a position-only segment id (coded via neg_interleave under the
         // spatial-prediction context) and quantized at CurrentQIndex + the segment's alt-Q delta.
-        // Textured content keeps blocks non-skip so the ids are actually coded.
+        // Textured content keeps blocks non-skip so the ids are actually coded. `Av1Decoder` must
+        // reconstruct the same planes.
         for q in [8u8, 32, 96, 180] {
             for (w, h) in [(32u32, 32u32), (64, 48), (96, 72)] {
                 let p = planes(w, h, texture);
                 let coded = exercised(&p, &Av1EncodeConfig::new(q));
-                assert_both_oracles_reconstruct(&coded, &format!("{w}x{h} q{q}"));
+                let case = format!("{w}x{h} q{q}");
+                assert_both_oracles_reconstruct(&coded, &case);
+                #[cfg(feature = "decode")]
+                crate::decode::testutil::decodes_to(&coded.still.obus, &coded.recon.planes, &case);
             }
         }
     }

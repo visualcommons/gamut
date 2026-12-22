@@ -257,6 +257,12 @@ pub fn read_header(data: &[u8]) -> Result<Header> {
 /// DNG raw sub-IFD via `SubIFDs`, or an `ExifIFD`). `order` and `variant` come from the enclosing
 /// file's header (via [`read_header`]).
 ///
+/// Each call opens its own [`IfdReader`](crate::IfdReader), so its copy budget — the input's
+/// length in directory bodies and out-of-line values — bounds that call alone. A walk that follows
+/// many pointers (a `SubIFDs` array, a [`resolve_subtree`] walk) should read every directory
+/// through one reader, `reader.read_ifd(offset)` then `reader.decode_ifd(&raw)`, so that the
+/// whole walk copies at most the input's length (#1316).
+///
 /// # Errors
 ///
 /// Returns an [`ErrorKind::InvalidInput`](gamut_core::ErrorKind::InvalidInput) error if the
@@ -388,7 +394,8 @@ pub(crate) fn pointer_offsets(value: &Value) -> Option<Vec<u64>> {
 /// subtree below `ifd`, with a per-level tag list and depth bound ([`SubtreeScope`]).
 ///
 /// `fetch` parses the directory at a file offset, so the walk serves any source: a closure over
-/// [`read_ifd_at`] for a slice, or over [`IfdReader`](crate::IfdReader) for a stream. The guards
+/// one [`IfdReader`](crate::IfdReader), which holds the whole walk to the input's length (see its
+/// copy budget), or over [`read_ifd_at`], which bounds each directory alone. The guards
 /// are the ones [`read_tree`](crate::IfdReader::read_tree) uses — they exist once — and apply to this call's walk: a cycle, two
 /// pointers naming one directory, or nesting past the scope's depth bound fails rather than loops.
 ///
