@@ -24,7 +24,7 @@ exp=experiments/1284
 raw=$exp/raw
 work=target/experiments/1284
 site=crates/gamut-webp/src
-before_sha=9ebefcbffa37a4441a6d584030c62ab09222dfa0
+before_sha=b2fc4c1f013ce4718e618239cbbd52aa7462a09a
 kodak=${EXPERIMENT_KODAK:?set EXPERIMENT_KODAK to the directory holding kodim01.png .. kodim24.png}
 
 images=()
