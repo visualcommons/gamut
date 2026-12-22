@@ -588,6 +588,16 @@ pub struct WebpConfig {
     ///
     /// Applies to [`WebpMode::Lossy`] only.
     pub filter_sharpness: u8,
+    /// The most segments a frame's macroblocks are split into, `1..=4` (libwebp's `segments`,
+    /// cwebp's `-segments`, default `4`); `0` behaves as `1` and values above `4` as `4`.
+    ///
+    /// Segments are what [`sns_strength`](Self::sns_strength) and
+    /// [`filter_strength`](Self::filter_strength) vary the quantizer and the filter level over.
+    /// Those that come out equal in both are merged, so a frame may code fewer than this. With `1`
+    /// the whole frame codes at one quantizer and one filter level.
+    ///
+    /// Applies to [`WebpMode::Lossy`] only.
+    pub segments: u8,
     /// Search each segment's loop-filter level against the source rather than keep the one
     /// [`filter_strength`](Self::filter_strength) derives (libwebp's `autofilter`, cwebp's `-af`,
     /// libvips' `smart_deblock`); default `false`, as in libwebp.
@@ -672,6 +682,7 @@ impl Default for WebpConfig {
             sns_strength: 50,
             filter_strength: 60,
             filter_sharpness: 0,
+            segments: 4,
             autofilter: false,
             target_size: None,
             target_psnr: None,
@@ -723,6 +734,7 @@ mod tests {
         assert_eq!(c.sns_strength, 50, "libwebp's default");
         assert_eq!(c.filter_strength, 60, "libwebp's default");
         assert_eq!(c.filter_sharpness, 0, "libwebp's default");
+        assert_eq!(c.segments, 4, "libwebp's default");
         assert!(!c.autofilter, "libwebp's default");
         assert_eq!(
             (c.target_size, c.target_psnr),

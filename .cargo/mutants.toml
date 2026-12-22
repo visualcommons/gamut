@@ -312,14 +312,14 @@ exclude_re = [
     '^crates/gamut-webp/src/vp8/encoder\.rs:\d+:\d+: .* in block_sad$',
     #   select_luma_mode / select_chroma_mode — lowest-SAD whole-block mode pickers (any mode is legal);
     '^crates/gamut-webp/src/vp8/encoder\.rs:\d+:\d+: .* in select_luma_mode$',
-    '^crates/gamut-webp/src/vp8/encoder\.rs:367:5: replace select_luma_mode -> usize with .*$',
+    '^crates/gamut-webp/src/vp8/encoder\.rs:371:5: replace select_luma_mode -> usize with .*$',
     '^crates/gamut-webp/src/vp8/encoder\.rs:\d+:\d+: .* in select_chroma_mode$',
-    '^crates/gamut-webp/src/vp8/encoder\.rs:393:5: replace select_chroma_mode -> usize with .*$',
+    '^crates/gamut-webp/src/vp8/encoder\.rs:397:5: replace select_chroma_mode -> usize with .*$',
     #   encode_bpred_luma — the submode tie-break (`sad < best`) and the running prediction-cost
     #   accumulator (`total_sad +=`, used only for the B_PRED-vs-whole-block decision); both pick
     #   among valid encodings. (The residual subtraction `-` IS pinned by `encode_bpred_luma_pins_residual`.)
-    '^crates/gamut-webp/src/vp8/encoder\.rs:516:20: replace < with <= in encode_bpred_luma$',
-    '^crates/gamut-webp/src/vp8/encoder\.rs:522:19: replace \+= with \*= in encode_bpred_luma$',
+    '^crates/gamut-webp/src/vp8/encoder\.rs:520:20: replace < with <= in encode_bpred_luma$',
+    '^crates/gamut-webp/src/vp8/encoder\.rs:526:19: replace \+= with \*= in encode_bpred_luma$',
     #   (Line anchors on `SEGMENT_QUANT_DELTAS`' two signs and on `encode_frame_filtered`'s segment
     #   assignment, segment-map index and B_PRED threshold had drifted off their lines and matched
     #   nothing. #1054 re-surveyed those operators where they now stand — the deltas, the `/ 64`
