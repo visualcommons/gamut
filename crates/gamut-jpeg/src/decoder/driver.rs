@@ -189,12 +189,12 @@ impl JpegDecoder {
     }
 }
 
-/// Allocates one progressive coefficient accumulator per frame component, sized to the component's
-/// own block grid `ceil(comp_w/8) × ceil(comp_h/8)` (§A.2.2). The height is known (Y ≠ 0 is enforced
+/// Builds one progressive coefficient accumulator per frame component, for the component's own
+/// block grid `ceil(comp_w/8) × ceil(comp_h/8)` (§A.2.2). The height is known (Y ≠ 0 is enforced
 /// for progressive frames), so the grid is fixed before the first scan.
 ///
-/// The grids are reserved from the header alone, before any scan data: what bounds them is the
-/// frame-level limit check that precedes this call, and [`ProgComp::new`]'s checked length.
+/// Nothing grid-sized is allocated here: each component's coefficients are reserved by its first
+/// scan, once that scan's entropy data has been shown able to code the grid.
 fn build_prog_comps(frame: &Frame) -> Result<Vec<ProgComp>> {
     let hmax = usize::from(frame.hmax());
     let vmax = usize::from(frame.vmax());

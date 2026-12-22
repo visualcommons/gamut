@@ -23,7 +23,10 @@ pub struct ProgComp {
     bw: usize,
     /// Height of the component's block grid in blocks, `ceil(comp_h / 8)`.
     bh: usize,
+    /// `bw · bh · 64`, the coefficient count of the whole grid, checked by [`buffer_len`].
+    len: usize,
     /// `bw · bh` contiguous 64-coefficient blocks in natural (raster) order, zero-initialised.
+    /// Empty until [`Self::reserve`], which the component's first admitted scan calls.
     coeffs: Vec<i32>,
     /// The dequantization table, bound at the component's **first** scan (§B.2.4.1) and thereafter
     /// immune to DQT redefinition, mirroring the reference decoder's latch.
@@ -37,8 +40,9 @@ pub struct ProgComp {
 }
 
 impl ProgComp {
-    /// Allocates an all-zero coefficient buffer for a component with the given sampling factors and
-    /// block-grid dimensions.
+    /// An accumulator for a component with the given sampling factors and block-grid dimensions.
+    /// It holds no coefficients yet: the header declares the grid, and [`Self::reserve`] allocates
+    /// it once a scan's entropy data has been shown able to code it.
     ///
     /// # Errors
     ///
@@ -51,11 +55,21 @@ impl ProgComp {
             v,
             bw,
             bh,
-            coeffs: vec![0i32; buffer_len::<i32>(&[bw, bh, 64])?],
+            len: buffer_len::<i32>(&[bw, bh, 64])?,
+            coeffs: Vec::new(),
             quant: [0u16; 64],
             quant_bound: false,
             coded_al: [None; 64],
         })
+    }
+
+    /// Allocates the all-zero coefficient grid, on the component's first scan only; later scans
+    /// accumulate into it. `vec!` rather than a `resize`, so the zeroed pages stay uncommitted
+    /// until a block is written.
+    fn reserve(&mut self) {
+        if self.coeffs.is_empty() {
+            self.coeffs = vec![0i32; self.len];
+        }
     }
 
     /// Whether the component's DC first pass has been delivered (§G.1.1.1.1 requires it before any
@@ -242,6 +256,11 @@ pub fn decode_progressive_scan(
         1
     };
     check_scan_work(mcus_x * mcus_y * blocks_per_mcu, entropy_len(data, start))?;
+    // Only now is a grid worth its memory: the walk covers every block of each scan component, so
+    // the check above holds what is reserved here to the scan's own bytes, not to the header.
+    for sc in &scs {
+        comps[sc.frame_index].reserve();
+    }
 
     let mut reader = BitReader::new(data, start);
     let restart = usize::from(tables.restart_interval);
@@ -520,6 +539,7 @@ fn refine(coeff: i32, p1: i32, m1: i32) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::syntax::{parse_sof, parse_sos};
 
     /// The table `decode_ac_refine`'s tests decode with: `0x01` (a new coefficient) = `00`,
     /// `0xF0` (ZRL) = `01`, `0x00` (EOB0) = `10`, `0x21` (two zeros, then a new coefficient) =
@@ -564,6 +584,43 @@ mod tests {
         assert_eq!(msg(262_136, 15), None);
         assert!(msg(262_137, 15).is_some());
         assert!(msg(1, 0).is_some());
+    }
+
+    /// `decode_progressive_scan` reserves a component's grid only in a scan whose entropy data could
+    /// code it (issue #1263): the SOF2 header alone reserves nothing, neither does a DC scan of one
+    /// byte over 17 476 blocks, and the same byte over one block reserves that block's 64
+    /// coefficients.
+    #[test]
+    fn a_scan_reserves_the_grid_only_once_its_entropy_data_could_code_it() {
+        let mut tables = Tables::default();
+        tables.quant[0] = Some([1; 64]);
+        tables.dc[0] = Some(
+            DecTable::from_bits(
+                &{
+                    let mut bits = [0u8; 16];
+                    bits[0] = 1; // category 0 = `0`
+                    bits
+                },
+                &[0],
+            )
+            .unwrap(),
+        );
+        // One byte of zero differences, then EOI.
+        let data = [0x00, 0xFF, 0xD9];
+        for (bw, bh, admitted) in [(68u16, 257u16, false), (1, 1, true)] {
+            let mut sof = vec![8];
+            sof.extend((bh * 8).to_be_bytes());
+            sof.extend((bw * 8).to_be_bytes());
+            sof.extend([1, 1, 0x11, 0]);
+            let frame = parse_sof(&sof).unwrap();
+            let scan = parse_sos(&[1, 1, 0, 0, 0, 0], &frame, true).unwrap();
+            let mut comps = [ProgComp::new(1, 1, bw.into(), bh.into()).unwrap()];
+            assert_eq!(comps[0].coeffs.len(), 0, "{bw}x{bh}: before any scan");
+            let result = decode_progressive_scan(&data, 0, &frame, &scan, &tables, &mut comps);
+            assert_eq!(result.is_ok(), admitted, "{bw}x{bh}");
+            let reserved = if admitted { 64 } else { 0 };
+            assert_eq!(comps[0].coeffs.len(), reserved, "{bw}x{bh}: after the scan");
+        }
     }
 
     /// `decode_ac_refine`: a new coefficient whose run of zeros passes the band's end has nowhere

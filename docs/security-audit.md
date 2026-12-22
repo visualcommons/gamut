@@ -148,9 +148,11 @@ list, is in its issue. "Index", "arith" and "cast" are the `indexing_slicing`,
   once the limits are widened to admit a 65535 × 65535 frame; that is fixed too, as are the two
   reservations of the same shape: the lossless samples, which on a 32-bit target a scan of
   128 MiB or more sized past `isize::MAX` bytes (a capacity-overflow panic), and the presented
-  raster a layout conversion goes through. Separately, a
-  progressive frame's 896 permitted scans each walk the whole block grid, a CPU amplification no
-  item covers; #1286 tracks a scan limit.
+  raster a layout conversion goes through. A progressive frame's coefficient grid was reserved at
+  the SOF2, before any scan data; it now waits for a scan whose bytes could code it. Separately,
+  a progressive frame's 896 permitted scans each walked the whole block grid, a CPU amplification
+  no item covers. That is fixed too: `DecodeLimits::max_scans` caps the scans of a frame (#1286),
+  and a scan that walks more blocks than its entropy data could code is refused (#1322).
 
 ### `gamut-jpeg` (#1263)
 
@@ -179,15 +181,17 @@ the pushed-backend path) and `lossless::decode`.
    parser has already proven is not overfull.
 3. **No unbounded allocation.** Of the 32 reservation sites, 12 are the encoder's. Of the decode
    path's 20, 14 are bounded by a constant: four or fewer components, scan components or tables,
-   255 frame components or ICC chunks, or one row's scratch of at most 65535 samples. Five are
-   bounded by item 1's limits: the sequential planes, which grow only as blocks decode, the
-   progressive grids and the planes they reconstruct into, the presented raster, and a pushed
-   backend's raster. The last one is the lossless samples, bounded by the scan's length. The
-   progressive coefficient grid (4 bytes per sample) is reserved at the
-   SOF2 from the header, so the limits bound it but the data does not. That is inherent: a scan
-   that runs out of data before its marker is padded with `1` bits, the libjpeg convention for
-   truncated files that the crate keeps, so there is no smaller grid the data could be said to
-   deliver.
+   255 frame components or ICC chunks, or one row's scratch of at most 65535 samples. The lossless
+   samples are bounded by the scan's length. The other five are bounded by item 1's limits: the
+   sequential planes, the progressive coefficient grids and the planes they reconstruct into, the
+   presented raster, and a pushed backend's raster. A progressive grid (4 bytes per sample) is
+   bounded by the data as well. Until #1263 it was reserved at the SOF2 from the header alone. It
+   is now reserved in the component's first scan, after `check_scan_work` (#1322) has held the
+   scan's block walk to what its entropy bytes could code (T.81 §G.1.2.2, about 17 476 blocks per
+   byte), so a header with no scan behind it reserves nothing. A sequential plane grows a block
+   row at a time as blocks decode, but not only as far as the data goes: a scan that meets its
+   marker early is padded with `1` bits, the libjpeg convention for damaged files that the crate
+   keeps, so there the limits are the bound.
 4. **Checked arithmetic.** Every product of declared sizes is either `checked_mul` (the limit check;
    `buffer_len`, which since #1263 sizes every grid, the lossless samples and the converted raster,
    and refuses more than `isize::MAX` bytes) or a
