@@ -8,6 +8,8 @@
 //! ISO/IEC 23000-22; see `references/heif`). Nothing here reads a codec configuration record or a
 //! coded payload: that is the codec binding's ([`Codestream`](crate::Codestream)).
 
+use std::collections::BTreeMap;
+
 /// The typed `clli`/`mdcv` property values are the workspace's shared HDR static-metadata types,
 /// owned by `gamut-core` (#1244), and re-exported so the accessors here and the [`PropertyKind`]
 /// variants share one type.
@@ -179,6 +181,28 @@ impl HeifImage {
         self.auxiliary_of(item_id, &ALPHA_AUX_URNS)
     }
 
+    /// Every master's [`alpha_auxiliary_of`](Self::alpha_auxiliary_of), as `(master, alpha)` item
+    /// ids: the whole relation in one pass over the items, for a caller that asks about every tile
+    /// of a `grid` and would otherwise scan the items once per tile. Its size is bounded by the
+    /// reference lists the parse already holds.
+    pub(crate) fn alpha_auxiliaries(&self) -> BTreeMap<u32, u32> {
+        let mut alphas = BTreeMap::new();
+        for item in self
+            .items()
+            .filter(|item| item.is_auxiliary(&ALPHA_AUX_URNS))
+        {
+            for reference in &item.inner.references {
+                if &reference.reference_type == b"auxl" {
+                    for &master in &reference.to_item_ids {
+                        // The first in `iinf` order wins, as it does for `alpha_auxiliary_of`.
+                        alphas.entry(master).or_insert(item.id());
+                    }
+                }
+            }
+        }
+        alphas
+    }
+
     /// The depth-map auxiliary of `item_id`, if any: an auxiliary whose `auxC` `aux_type` is
     /// either depth URN — the MIAF/CICP one or the HEVC one (`references/heif` §6).
     #[must_use]
@@ -326,7 +350,7 @@ impl HeifImage {
     fn auxiliary_of(&self, item_id: u32, urns: &[&str]) -> Option<HeifItem<'_>> {
         self.auxiliaries_of(item_id)
             .into_iter()
-            .find(|aux| aux.auxiliary_type().is_some_and(|urn| urns.contains(&urn)))
+            .find(|aux| aux.is_auxiliary(urns))
     }
 
     /// Items carrying an outgoing reference of type `ref_type` whose target list contains
@@ -620,6 +644,11 @@ impl<'a> HeifItem<'a> {
             .iter()
             .find(|r| &r.reference_type == ref_type)
             .map(|r| r.to_item_ids.as_slice())
+    }
+
+    /// Whether the item's `auxC` `aux_type` is one of `urns`.
+    fn is_auxiliary(&self, urns: &[&str]) -> bool {
+        self.auxiliary_type().is_some_and(|urn| urns.contains(&urn))
     }
 
     /// Finds the first property whose kind maps to `Some` under `f`.
@@ -1141,6 +1170,30 @@ mod tests {
             );
             assert_eq!(image.alpha_auxiliary_of(1), None, "{urn}");
         }
+    }
+
+    #[test]
+    fn alpha_auxiliaries_maps_each_master_to_its_first_alpha() {
+        let aux = |id: u32, urn: &str, reference: &[u8; 4], masters: Vec<u32>| {
+            Item::new(id, *b"hvc1")
+                .with_hidden(true)
+                .with_properties(vec![property(PropertyKind::AuxiliaryType {
+                    aux_type: urn.to_owned(),
+                    aux_subtype: Vec::new(),
+                })])
+                .with_references(vec![ItemReference::new(*reference, masters)])
+        };
+        let image = image_with(vec![
+            coded(1, vec![]),
+            coded(2, vec![]),
+            coded(3, vec![]),
+            aux(4, DEPTH_AUX_URNS[0], b"auxl", vec![1]),
+            aux(5, ALPHA_AUX_URNS[0], b"thmb", vec![3]),
+            aux(6, ALPHA_AUX_URNS[0], b"auxl", vec![1, 2]),
+            aux(7, ALPHA_AUX_URNS[1], b"auxl", vec![2]),
+        ]);
+        let alphas: Vec<_> = image.alpha_auxiliaries().into_iter().collect();
+        assert_eq!(alphas, [(1, 6), (2, 6)]);
     }
 
     #[test]

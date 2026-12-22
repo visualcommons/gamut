@@ -63,6 +63,8 @@ fn rgba8_matches_libavifs_default_conversion() {
         ("white_1x1.avif", false),
         // Its alpha auxiliary is a second coded item, decoded by the tail too.
         ("draw_points_idat.avif", true),
+        // A `grid` whose alpha auxiliaries are linked to its tiles, not to the grid.
+        ("color_grid_alpha_nogrid.avif", true),
     ] {
         let data = corpus(name);
         let (width, height, oracle) = libavif_oracle::decode_rgba_default_upsampling(&data)
