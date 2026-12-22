@@ -272,6 +272,10 @@ impl<D: AbiDecoder> JxlCodestreamDecoder for AbiJxlDecoder<D> {
                 "JXL: pixel format is not a JPEG XL coded layout",
             )
         })?;
+        // At most 4: `layout_of`'s table gives 1 or 3 colour channels. `count` is checked, and the
+        // buffers below are sized from `dims` only after the host held them to the caller's
+        // `DecodeLimits` (`JxlDecoder::dispatch_backends`); `JxlStreamInfo` is built by that host
+        // alone, its constructor being crate-private.
         let channels = color_channels + u32::from(has_alpha);
         let count = dims
             .sample_count(channels as usize)
