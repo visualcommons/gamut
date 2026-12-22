@@ -247,6 +247,9 @@ impl Av1Config {
             } else {
                 // Re-emit with obu_has_size_field set: header byte(s) verbatim except the size
                 // bit (0x02), then the minimal leb128 payload size, then the payload.
+                // In range on any input: `ObuIter` yields `payload` as the suffix of `raw` after
+                // the header, and a sizeless OBU has no size field, so `header_len` is that 1- or
+                // 2-byte header and `raw[0]`, `raw[1..header_len]` lie inside it.
                 let header_len = obu.raw.len() - obu.payload.len();
                 // `+ 0x02`, not `| 0x02`: this arm is reached only when `has_size_field` is
                 // false, and 0x02 is that very bit, so it is known clear and `|`/`^` agree (#110).

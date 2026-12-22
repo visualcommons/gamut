@@ -73,26 +73,29 @@ struct BlockState {
     quant: (i32, i32, i32, i32, bool),
 }
 
+/// The probability of partition symbol `k` under the cumulative CDF `p`, 0 when `p` codes no such
+/// symbol — `PARTITION_HORZ_4` and `PARTITION_VERT_4` under the 8-symbol `BLOCK_128X128` CDF, which
+/// §8.3.2 leaves out of both sums below (its `bSize != BLOCK_128X128` term).
+fn partition_prob(p: &[u16], k: usize) -> u16 {
+    p.get(k).map_or(0, |&at| at - p[k - 1])
+}
+
 /// Derives the 2-symbol `split_or_horz` CDF from the partition CDF (§8.2.6): the vertical-ish
 /// partition probabilities are folded into the "split" outcome.
-fn split_or_horz_cdf(p: &[u16]) -> [u16; 2] {
-    let psum = (p[2] - p[1])
-        + (p[3] - p[2])
-        + (p[4] - p[3])
-        + (p[6] - p[5])
-        + (p[7] - p[6])
-        + (p[9] - p[8]);
+pub(crate) fn split_or_horz_cdf(p: &[u16]) -> [u16; 2] {
+    let psum = [2, 3, 4, 6, 7, 9]
+        .map(|k| partition_prob(p, k))
+        .iter()
+        .sum::<u16>();
     [32768 - psum, 32768]
 }
 
 /// Derives the 2-symbol `split_or_vert` CDF from the partition CDF (§8.3.2).
-fn split_or_vert_cdf(p: &[u16]) -> [u16; 2] {
-    let psum = (p[1] - p[0])
-        + (p[3] - p[2])
-        + (p[4] - p[3])
-        + (p[5] - p[4])
-        + (p[6] - p[5])
-        + (p[8] - p[7]);
+pub(crate) fn split_or_vert_cdf(p: &[u16]) -> [u16; 2] {
+    let psum = [1, 3, 4, 5, 6, 8]
+        .map(|k| partition_prob(p, k))
+        .iter()
+        .sum::<u16>();
     [32768 - psum, 32768]
 }
 

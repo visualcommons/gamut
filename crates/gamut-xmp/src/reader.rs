@@ -11,14 +11,16 @@
 //! style, any prefix), and rejects the forms the spec prohibits (`rdf:parseType="Literal"` etc.,
 //! `rdf:_n` array items, a top-level typed node) with a typed [`XmpError`].
 
-use quick_xml::NsReader;
-use quick_xml::events::{BytesRef, BytesStart, Event};
-use quick_xml::name::{LocalName, QName, ResolveResult};
+use std::collections::HashSet;
 
+use self::tree::{Attr, Element, Node, build_tree};
 use crate::error::{Result, XmpError};
 use crate::model::{XmpArray, XmpItem, XmpMeta, XmpProperty, XmpValue};
 use crate::namespace::{RDF_NAMESPACE, XML_NAMESPACE, XMPMETA_NAMESPACE};
 use crate::packet::XmpPacket;
+
+mod scope;
+mod tree;
 
 impl XmpMeta {
     /// Parses an XMP packet into a property graph.
@@ -36,8 +38,9 @@ impl XmpMeta {
     /// byte-order mark — only UTF-8 packets are supported), the bytes hold more than one
     /// `<?xpacket?>` packet ([`XmpError::MultiplePackets`]: a container hands over one packet, so a
     /// catenation is refused rather than read as its first), the XML is malformed or nests more
-    /// than 256 elements ([`XmpError::NestingTooDeep`]), there is no `rdf:RDF` element, or the
-    /// RDF/XML uses a construct XMP does not permit.
+    /// than 256 elements ([`XmpError::NestingTooDeep`]), its names copy over 32 times its length in
+    /// namespace names ([`XmpError::NamespaceCopiesTooLarge`]), there is no `rdf:RDF` element, or
+    /// the RDF/XML uses a construct XMP does not permit.
     pub fn parse(bytes: &[u8]) -> Result<XmpMeta> {
         XmpPacket::scan(bytes)?.to_meta()
     }
@@ -68,195 +71,12 @@ impl XmpPacket {
     /// # Errors
     ///
     /// Returns an [`XmpError`] if the body is malformed XML, nests more than 256 elements
-    /// ([`XmpError::NestingTooDeep`]), has no `rdf:RDF` element, or uses an RDF/XML construct XMP
-    /// does not permit.
+    /// ([`XmpError::NestingTooDeep`]), copies over 32 times its length in namespace names
+    /// ([`XmpError::NamespaceCopiesTooLarge`]), has no `rdf:RDF` element, or uses an RDF/XML
+    /// construct XMP does not permit.
     pub fn to_meta(&self) -> Result<XmpMeta> {
         interpret(&build_tree(&self.body)?)
     }
-}
-
-// ---------------------------------------------------------------------------------------------------
-// Phase 1: a small owned XML tree.
-// ---------------------------------------------------------------------------------------------------
-
-/// An XML element with namespace-resolved names, owned so phase 2 needs no `quick-xml` lifetimes.
-struct Element {
-    /// The element's namespace URI, or `None` if it is in no namespace.
-    ns: Option<String>,
-    /// The element's local name.
-    local: String,
-    /// Resolved attributes, excluding `xmlns` declarations.
-    attrs: Vec<Attr>,
-    /// Child nodes in document order.
-    children: Vec<Node>,
-}
-
-/// A child of an [`Element`]: a nested element or a run of text.
-enum Node {
-    /// A nested element.
-    Element(Element),
-    /// Character data (text, CDATA, and resolved entity references, concatenated).
-    Text(String),
-}
-
-/// A namespace-resolved attribute.
-struct Attr {
-    /// The attribute's namespace URI, or `None` for an unprefixed attribute.
-    ns: Option<String>,
-    /// The attribute's local name.
-    local: String,
-    /// The attribute's (unescaped) value.
-    value: String,
-}
-
-/// The most elements [`build_tree`] lets be open at once, the outermost counting as one; the
-/// 257th nested start tag is refused with [`XmpError::NestingTooDeep`] (issue #1260).
-///
-/// XMP Part 1 sets no depth limit, so this narrows what the reader accepts. It bounds two things the
-/// input otherwise controls: the native stack the recursive phase-2 walk (and the drop of the
-/// [`Element`] tree) uses, one frame set per level — a 5 000-level packet aborted the process with
-/// a stack overflow — and `quick-xml`'s `u16` nesting counter, which overflows past 65 535 open
-/// elements. **What it stops accepting:** a packet with more than 256 elements open at once, which
-/// previously parsed (up to the stack's limit). Standard-schema XMP stays near a dozen levels — an
-/// MWG region's `stArea:x` sits at nine with `rdf:parseType="Resource"`, about twelve with explicit
-/// `rdf:Description` nodes — so the bound leaves twentyfold headroom for real files.
-const MAX_ELEMENT_DEPTH: usize = 256;
-
-/// Lexes `xml` into the top-level [`Element`] (`x:xmpmeta` or `rdf:RDF`).
-fn build_tree(xml: &str) -> Result<Element> {
-    let mut reader = NsReader::from_str(xml);
-    // `<x/>` and `<x></x>` then look the same to phase 2; whitespace is preserved (default config)
-    // because it is significant inside a simple value (Part 1 §7.5).
-    reader.config_mut().expand_empty_elements = true;
-
-    let mut stack: Vec<Element> = Vec::new();
-    let mut root: Option<Element> = None;
-
-    loop {
-        let event = reader.read_event().map_err(xml_error)?;
-        if matches!(event, Event::Eof) {
-            break;
-        }
-        match event {
-            // The stack grows by exactly one per start tag, so it reaches the bound before it
-            // can pass it.
-            Event::Start(_) if stack.len() == MAX_ELEMENT_DEPTH => {
-                return Err(XmpError::NestingTooDeep(MAX_ELEMENT_DEPTH));
-            }
-            Event::Start(e) => stack.push(start_element(&reader, &e)?),
-            Event::End(_) => {
-                let done = stack
-                    .pop()
-                    .ok_or_else(|| XmpError::Xml("unbalanced end tag".into()))?;
-                match stack.last_mut() {
-                    Some(parent) => parent.children.push(Node::Element(done)),
-                    None if root.is_some() => {
-                        return Err(XmpError::Xml("multiple root elements".into()));
-                    }
-                    None => root = Some(done),
-                }
-            }
-            Event::Text(t) => {
-                let text = t.decode().map_err(|e| XmpError::Xml(e.to_string()))?;
-                push_text(&mut stack, &text);
-            }
-            Event::CData(c) => {
-                let text = c.decode().map_err(|e| XmpError::Xml(e.to_string()))?;
-                push_text(&mut stack, &text);
-            }
-            Event::GeneralRef(r) => push_text(&mut stack, &resolve_entity(&r)?),
-            // Declaration, processing instructions, comments, and DOCTYPE carry no XMP data
-            // (Eof exited above).
-            _ => {}
-        }
-    }
-
-    root.ok_or(XmpError::MissingRdf)
-}
-
-/// Builds an owned [`Element`] from a start tag, resolving its name and attributes.
-fn start_element<R>(reader: &NsReader<R>, e: &BytesStart) -> Result<Element> {
-    let (ns, local) = resolve_element(reader, e.name())?;
-    let mut attrs = Vec::new();
-    for attr in e.attributes() {
-        let attr = attr.map_err(|err| XmpError::Xml(err.to_string()))?;
-        // `xmlns`/`xmlns:*` are namespace declarations, not data; the resolver already consumed them.
-        if attr.key.0 == b"xmlns" || attr.key.0.starts_with(b"xmlns:") {
-            continue;
-        }
-        let (ans, alocal) = resolve_attribute(reader, attr.key)?;
-        // XML normalizes attribute values (entities resolved, tab/CR/LF → space); XMP packets are
-        // XML 1.0 with no explicit declaration.
-        let value = attr
-            .normalized_value(quick_xml::XmlVersion::Implicit1_0)
-            .map_err(|err| XmpError::Xml(err.to_string()))?
-            .into_owned();
-        attrs.push(Attr {
-            ns: ans,
-            local: alocal,
-            value,
-        });
-    }
-    Ok(Element {
-        ns,
-        local,
-        attrs,
-        children: Vec::new(),
-    })
-}
-
-/// Resolves an element's qualified name to `(namespace URI, local name)`.
-fn resolve_element<R>(reader: &NsReader<R>, name: QName) -> Result<(Option<String>, String)> {
-    let (resolved, local) = reader.resolver().resolve_element(name);
-    finish_resolve(resolved, local)
-}
-
-/// Resolves an attribute's qualified name. Unlike elements, an unprefixed attribute is in no
-/// namespace (the default namespace does not apply to attributes).
-fn resolve_attribute<R>(reader: &NsReader<R>, name: QName) -> Result<(Option<String>, String)> {
-    let (resolved, local) = reader.resolver().resolve_attribute(name);
-    finish_resolve(resolved, local)
-}
-
-/// Turns a resolution result into owned strings, surfacing an undeclared prefix as a typed error.
-fn finish_resolve(resolved: ResolveResult, local: LocalName) -> Result<(Option<String>, String)> {
-    let ns = match resolved {
-        ResolveResult::Bound(ns) => Some(decode(ns.as_ref())),
-        ResolveResult::Unbound => None,
-        ResolveResult::Unknown(prefix) => return Err(XmpError::UnknownPrefix(decode(&prefix))),
-    };
-    Ok((ns, decode(local.as_ref())))
-}
-
-/// Resolves a general/character entity reference (`&amp;`, `&#x41;`, …) to its text.
-fn resolve_entity(reference: &BytesRef) -> Result<String> {
-    let name = reference
-        .decode()
-        .map_err(|e| XmpError::Xml(e.to_string()))?;
-    quick_xml::escape::unescape(&format!("&{name};"))
-        .map(|cow| cow.into_owned())
-        .map_err(|e| XmpError::Xml(e.to_string()))
-}
-
-/// Appends a text run to the innermost open element. Consecutive runs (split by entity references)
-/// stay as separate nodes; [`text_content`] concatenates them, so the split is invisible.
-fn push_text(stack: &mut [Element], text: &str) {
-    if text.is_empty() {
-        return;
-    }
-    if let Some(elem) = stack.last_mut() {
-        elem.children.push(Node::Text(text.to_owned()));
-    }
-}
-
-/// UTF-8 bytes → `String`. The packet is validated as UTF-8 before lexing, so this never loses data.
-fn decode(bytes: &[u8]) -> String {
-    String::from_utf8_lossy(bytes).into_owned()
-}
-
-/// Maps a `quick-xml` lexing error into an [`XmpError`] without exposing the `quick-xml` type.
-fn xml_error(err: quick_xml::Error) -> XmpError {
-    XmpError::Xml(err.to_string())
 }
 
 // ---------------------------------------------------------------------------------------------------
@@ -266,10 +86,11 @@ fn xml_error(err: quick_xml::Error) -> XmpError {
 /// Walks the parsed tree into an [`XmpMeta`].
 fn interpret(root: &Element) -> Result<XmpMeta> {
     let rdf = find_rdf(root)?;
-    let mut meta = XmpMeta::new();
+    // Every description's properties in document order, merged once: one index, one lookup each.
+    let mut properties = Vec::new();
     for desc in rdf.children.iter().filter_map(node_element) {
         if is(desc, RDF_NAMESPACE, "Description") {
-            parse_description(desc, &mut meta)?;
+            parse_description(desc, &mut properties)?;
         } else {
             // A top-level typed node is prohibited in XMP (Part 1 §7.9.2.5).
             return Err(XmpError::Prohibited(format!(
@@ -278,6 +99,8 @@ fn interpret(root: &Element) -> Result<XmpMeta> {
             )));
         }
     }
+    let mut meta = XmpMeta::new();
+    meta.merge(properties);
     Ok(meta)
 }
 
@@ -298,16 +121,14 @@ fn find_rdf(root: &Element) -> Result<&Element> {
     Err(XmpError::MissingRdf)
 }
 
-/// Reads one `rdf:Description`'s properties (both attribute and element forms) into `meta`.
-fn parse_description(desc: &Element, meta: &mut XmpMeta) -> Result<()> {
+/// Appends one `rdf:Description`'s properties (both attribute and element forms) to `properties`,
+/// in document order.
+fn parse_description(desc: &Element, properties: &mut Vec<XmpProperty>) -> Result<()> {
     // Simple unqualified properties may be written as attributes on the Description (Part 1
     // §7.9.2.2); `rdf:about`/`rdf:ID` and `xml:lang` are not data and are skipped.
-    for prop in desc.attrs.iter().filter_map(data_attr_property) {
-        meta.set(prop);
-    }
+    properties.extend(desc.attrs.iter().filter_map(data_attr_property));
     for child in desc.children.iter().filter_map(node_element) {
-        let property = parse_property(child)?;
-        meta.set(property);
+        properties.push(parse_property(child)?);
     }
     Ok(())
 }
@@ -510,15 +331,16 @@ fn data_attr_property(attr: &Attr) -> Option<XmpProperty> {
 }
 
 /// Rejects an `rdf:Alt` with two items sharing an `xml:lang` (Part 1 §8.2.2.4 requires uniqueness).
+///
+/// The languages seen are a hash set: scanning a list of them was quadratic in the items, and
+/// 40 000 took 1.1 s (#1278).
 fn check_unique_langs(items: &[XmpItem]) -> Result<()> {
-    let mut seen: Vec<String> = Vec::new();
+    let mut seen = HashSet::new();
     for item in items {
-        if let Some(lang) = item.lang() {
-            let normalized = lang.to_ascii_lowercase();
-            if seen.contains(&normalized) {
-                return Err(XmpError::DuplicateLang(lang.to_owned()));
-            }
-            seen.push(normalized);
+        if let Some(lang) = item.lang()
+            && !seen.insert(lang.to_ascii_lowercase())
+        {
+            return Err(XmpError::DuplicateLang(lang.to_owned()));
         }
     }
     Ok(())
@@ -575,6 +397,22 @@ mod tests {
              xmlns:foo=\"{FOO}\">\
              <rdf:Description rdf:about=\"\">{body}</rdf:Description></rdf:RDF>"
         )
+    }
+
+    #[test]
+    fn two_prefixes_bound_to_one_namespace_name_one_local_name() {
+        // Namespaces in XML 1.0 §6.3's own example: `a:x` and `b:x` with `a` and `b` both bound to
+        // one URI are one expanded name twice, though their raw names differ.
+        let xml = format!(
+            "<rdf:RDF xmlns:rdf=\"{RDF_NAMESPACE}\" xmlns:a=\"{FOO}\" xmlns:b=\"{FOO}\">\
+             <rdf:Description rdf:about=\"\" a:x=\"1\" b:x=\"2\"/></rdf:RDF>"
+        );
+        assert_eq!(
+            XmpMeta::parse(xml.as_bytes()).err(),
+            Some(XmpError::Xml(format!(
+                "attribute `x` in namespace `{FOO}` appears twice"
+            )))
+        );
     }
 
     #[test]

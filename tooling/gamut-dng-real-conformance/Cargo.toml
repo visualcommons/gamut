@@ -4,7 +4,7 @@
 #
 # It decodes the real camera DNGs in the `gamut-dng-samples` submodule (issue #174) and checks them
 # in four layers: byte-completeness, decode against the manifest's expectations, an Adobe DNG SDK
-# differential, and the preserving rewrite. Those files are ~178 MiB and the SDK oracle is a slow
+# differential, and the preserving rewrite. Those files are ~212 MiB and the SDK oracle is a slow
 # native build, which is exactly why this tier is kept off the per-PR path — see the `real-dng` job
 # in `.github/workflows/extended.yml`.
 [package]
@@ -35,6 +35,10 @@ gamut-ifd = { path = "../../crates/gamut-ifd", features = ["bigtiff"] }
 # The EXIF reader, for the real-camera half of its laziness contract (issue #521): a DNG is a TIFF
 # stream from byte 0, so `ExifReader::parse_from` reads one through a file-backed source.
 gamut-exif = { path = "../../crates/gamut-exif" }
+# The MakerNote oracle for the in-camera Pentax DNG (issue #1325): exiv2 reads a `PENTAX \0` block
+# in `DNGPrivateData` into its `Exif.PentaxDng.*` keys, as `crates/gamut-exif/tests/oracle_pentax.rs`
+# holds the synthetic one to.
+exiv2-oracle = { path = "../exiv2-oracle" }
 # Authoritative differential oracle: the headless-built Adobe DNG SDK 1.7.1.
 gamut-dng-oracle = { path = "../gamut-dng-oracle" }
 

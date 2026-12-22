@@ -199,11 +199,16 @@ float oracle_jpegli_quality_to_distance(int quality) { return jpegli_quality_to_
 // a 4:2:0 YCbCr frame scales its tables differently: component 0 — and in XYB mode component 1 too,
 // gamut's layout — takes `h0 x v0`, every other component 1x1.
 //
+// `std_tables != 0` calls `jpegli_use_standard_quant_tables` and `cicp_transfer` is handed to
+// `jpegli_set_cicp_transfer_function` (2, "unspecified", is jpegli's own default), both before
+// `jpegli_set_defaults`, the order their documentation requires and `EncodeJpeg` follows.
+//
 // Writes the component count to `*num_components`, each component's table destination to `tq[c]`
 // and its table, natural order, to `tables[c * 64 .. c * 64 + 64]` (room for three components).
 // Returns 0 on success, 1 on a jpegli error.
-int oracle_jpegli_distance_tables(int space, int h0, int v0, float distance, int* num_components,
-                                  int* tq, uint16_t* tables) {
+int oracle_jpegli_distance_tables(int space, int h0, int v0, float distance, int std_tables,
+                                  int cicp_transfer, int* num_components, int* tq,
+                                  uint16_t* tables) {
   jpeg_compress_struct cinfo;
   OracleErrorMgr jerr;
 
@@ -220,6 +225,8 @@ int oracle_jpegli_distance_tables(int space, int h0, int v0, float distance, int
   cinfo.input_components = space == 0 ? 1 : 3;
   cinfo.in_color_space = space == 0 ? JCS_GRAYSCALE : JCS_RGB;
   if (space == 2) jpegli_set_xyb_mode(&cinfo);
+  if (std_tables) jpegli_use_standard_quant_tables(&cinfo);
+  jpegli_set_cicp_transfer_function(&cinfo, cicp_transfer);
   jpegli_set_defaults(&cinfo);
   for (int c = 0; c < cinfo.num_components; ++c) {
     const bool full = c == 0 || (space == 2 && c == 1);
@@ -234,6 +241,118 @@ int oracle_jpegli_distance_tables(int space, int h0, int v0, float distance, int
     memcpy(&tables[c * DCTSIZE2], cinfo.quant_tbl_ptrs[t]->quantval, DCTSIZE2 * sizeof(uint16_t));
   }
   jpegli_destroy_compress(&cinfo);
+  return 0;
+}
+
+// Encodes `samples` (`channels` = 1 for grayscale or 3 for interleaved sRGB, converted to YCbCr)
+// the way `cjpegli --distance` codes coefficients: `jpegli_set_distance(distance, TRUE)` with
+// component 0 sampled `h0 x v0` and every other component 1x1 (set first, as `EncodeJpeg` does),
+// adaptive quantization `aq != 0`, sequential (progressive level 0) with optimized Huffman coding.
+// `std_tables` and `cicp_transfer` are set before `jpegli_set_defaults`, as in
+// `oracle_jpegli_distance_tables`. The coefficients are what any scan script would carry; a
+// sequential stream keeps the decode that reads them back simple.
+//
+// Returns 0 on success (malloc'd `*out`), 1 on a jpegli error.
+int oracle_jpegli_encode_distance(const uint8_t* samples, unsigned width, unsigned height,
+                                  int channels, int h0, int v0, float distance, int aq,
+                                  int std_tables, int cicp_transfer, uint8_t** out,
+                                  size_t* out_len) {
+  jpeg_compress_struct cinfo;
+  OracleErrorMgr jerr;
+  unsigned char* volatile mem = nullptr;
+  unsigned long mem_size = 0;  // NOLINT: jpegli_mem_dest's out-param type.
+
+  cinfo.err = jpegli_std_error(&jerr.pub);
+  jerr.pub.error_exit = OracleErrorExit;
+  jerr.pub.emit_message = OracleEmitMessage;
+  if (setjmp(jerr.env)) {
+    jpegli_destroy_compress(&cinfo);
+    free(mem);
+    return 1;
+  }
+  jpegli_create_compress(&cinfo);
+  jpegli_mem_dest(&cinfo, const_cast<unsigned char**>(&mem), &mem_size);
+  cinfo.image_width = width;
+  cinfo.image_height = height;
+  cinfo.input_components = channels;
+  cinfo.in_color_space = channels == 1 ? JCS_GRAYSCALE : JCS_RGB;
+  if (std_tables) jpegli_use_standard_quant_tables(&cinfo);
+  jpegli_set_cicp_transfer_function(&cinfo, cicp_transfer);
+  jpegli_set_defaults(&cinfo);
+  for (int c = 0; c < cinfo.num_components; ++c) {
+    cinfo.comp_info[c].h_samp_factor = c == 0 ? h0 : 1;
+    cinfo.comp_info[c].v_samp_factor = c == 0 ? v0 : 1;
+  }
+  jpegli_enable_adaptive_quantization(&cinfo, aq ? TRUE : FALSE);
+  jpegli_set_distance(&cinfo, distance, TRUE);
+  jpegli_set_progressive_level(&cinfo, 0);
+  cinfo.optimize_coding = TRUE;
+  jpegli_start_compress(&cinfo, TRUE);
+  const size_t stride = static_cast<size_t>(width) * channels;
+  for (unsigned y = 0; y < height; ++y) {
+    JSAMPROW rows[1] = {const_cast<JSAMPROW>(samples + y * stride)};
+    jpegli_write_scanlines(&cinfo, rows, 1);
+  }
+  jpegli_finish_compress(&cinfo);
+  jpegli_destroy_compress(&cinfo);
+  *out = mem;
+  *out_len = mem_size;
+  return 0;
+}
+
+// Reads the quantized DCT coefficients of `data` with `jpegli_read_coefficients`: for each
+// component (at most three) its `width_in_blocks x height_in_blocks` blocks — the blocks the image
+// covers, without the MCU padding — row-major, each block's 64 coefficients in natural order, all
+// components concatenated. Writes the component count and each component's block grid.
+//
+// Returns 0 on success (malloc'd `*coeffs`, `*coeffs_len` coefficients), 1 on a jpegli error, 2 on
+// allocation failure.
+int oracle_jpegli_read_coefficients(const uint8_t* data, size_t len, int* num_components,
+                                    unsigned* wb, unsigned* hb, int16_t** coeffs,
+                                    size_t* coeffs_len) {
+  jpeg_decompress_struct cinfo;
+  OracleErrorMgr jerr;
+  int16_t* volatile buf = nullptr;
+
+  cinfo.err = jpegli_std_error(&jerr.pub);
+  jerr.pub.error_exit = OracleErrorExit;
+  jerr.pub.emit_message = OracleEmitMessage;
+  if (setjmp(jerr.env)) {
+    jpegli_destroy_decompress(&cinfo);
+    free(buf);
+    return 1;
+  }
+  jpegli_create_decompress(&cinfo);
+  jpegli_mem_src(&cinfo, data, static_cast<unsigned long>(len));
+  jpegli_read_header(&cinfo, TRUE);
+  jvirt_barray_ptr* arrays = jpegli_read_coefficients(&cinfo);
+  const int nc = cinfo.num_components < 3 ? cinfo.num_components : 3;
+  size_t total = 0;
+  for (int c = 0; c < nc; ++c) {
+    wb[c] = cinfo.comp_info[c].width_in_blocks;
+    hb[c] = cinfo.comp_info[c].height_in_blocks;
+    total += static_cast<size_t>(wb[c]) * hb[c] * DCTSIZE2;
+  }
+  buf = static_cast<int16_t*>(malloc(total ? total * sizeof(int16_t) : 1));
+  if (buf == nullptr) {
+    jpegli_destroy_decompress(&cinfo);
+    return 2;
+  }
+  int16_t* dst = buf;
+  for (int c = 0; c < nc; ++c) {
+    for (unsigned by = 0; by < hb[c]; ++by) {
+      JBLOCKARRAY row = (*cinfo.mem->access_virt_barray)(reinterpret_cast<j_common_ptr>(&cinfo),
+                                                         arrays[c], by, 1, FALSE);
+      for (unsigned bx = 0; bx < wb[c]; ++bx) {
+        for (int k = 0; k < DCTSIZE2; ++k) *dst++ = row[0][bx][k];
+      }
+    }
+  }
+  jpegli_finish_decompress(&cinfo);
+  jpegli_destroy_decompress(&cinfo);
+  *num_components = nc;
+  *coeffs = buf;
+  *coeffs_len = total;
   return 0;
 }
 

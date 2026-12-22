@@ -8,7 +8,7 @@
 
 use gamut_core::{Error, Result};
 
-use crate::chunk::{CHUNK_HEADER_LEN, Chunk, RIFF_HEADER_LEN, pad_len};
+use crate::chunk::Chunk;
 use crate::fourcc::FourCc;
 use crate::reader::RiffReader;
 use crate::vp8x::Vp8xHeader;
@@ -157,9 +157,8 @@ impl<'a> WebpLayout<'a> {
         };
         // Rank of the last reconstruction chunk seen; the sequence must never regress.
         let mut last_rank = 0;
-        let mut offset = RIFF_HEADER_LEN;
-        for chunk in reader {
-            let chunk = chunk?;
+        for located in reader.located() {
+            let (offset, chunk) = located?;
             let id = WebpChunkId::from(chunk.fourcc);
             if let Some(rank) = reconstruction_rank(id) {
                 if rank < last_rank {
@@ -206,7 +205,6 @@ impl<'a> WebpLayout<'a> {
                 }
                 WebpChunkId::Unknown(_) => layout.unknown.push(chunk),
             }
-            offset += CHUNK_HEADER_LEN + chunk.payload.len() + pad_len(chunk.payload.len() as u32);
         }
         Ok(layout)
     }
@@ -264,6 +262,7 @@ mod tests {
     use gamut_core::ErrorKind;
 
     use super::*;
+    use crate::chunk::{CHUNK_HEADER_LEN, pad_len};
     use crate::test_support::{chunk, raw_file, span_in, vp8x};
     use crate::vp8x::{
         write_extended_preserving, write_extended_with_metadata, write_simple_lossless,
@@ -437,7 +436,7 @@ mod tests {
             let error = WebpLayout::parse(&file).expect_err("out of order");
             assert_eq!(error.origin(), Some("gamut-riff"));
             assert_eq!(error.kind(), ErrorKind::InvalidInput);
-            // The offset is asserted by VALUE, not merely `is_some()`. The walk advances by
+            // The offset is asserted by VALUE, not merely `is_some()`. The reader's walk advances by
             // `CHUNK_HEADER_LEN + payload + pad_len(payload)` per chunk, and `is_some()` holds for
             // every arithmetic mutation of that sum -- `+` to `-` or `*` alike -- because the
             // offending chunk is still reached and still reported, just at a nonsense position

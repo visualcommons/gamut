@@ -1,6 +1,8 @@
 //! Encoder configuration: lossless vs. lossy selection, the quality knob, the compression effort
 //! ladder, and the `cwebp -z` lossless presets.
 
+use core::num::NonZeroUsize;
+
 use gamut_color::ChromaDownsampling;
 
 /// Compression effort: the encode-time/output-size trade-off, from fastest ([`Effort::Fastest`])
@@ -265,6 +267,51 @@ impl NearLossless {
     }
 }
 
+/// A peak signal-to-noise ratio, in hundredths of a decibel — the unit of
+/// [`WebpConfig::target_psnr`] (libwebp's `target_PSNR`, cwebp's `-psnr`).
+///
+/// Held as an integer so [`WebpConfig`] stays `Eq` and crosses a C or FFI boundary as a plain
+/// `u16`; [`from_db`](Self::from_db) and [`db`](Self::db) convert to and from decibels. The
+/// range is `0.00..=655.35` dB, far above the `99` dB libwebp reports for an exact
+/// reconstruction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct Psnr(u16);
+
+impl Psnr {
+    /// The ratio `hundredths / 100` dB.
+    #[must_use]
+    pub const fn from_hundredths(hundredths: u16) -> Self {
+        Self(hundredths)
+    }
+
+    /// The ratio nearest `db` decibels, or `None` if `db` is not a finite value in
+    /// `0.0..=655.35`.
+    #[must_use]
+    pub fn from_db(db: f64) -> Option<Self> {
+        let hundredths = (db * 100.0).round();
+        (0.0..=f64::from(u16::MAX))
+            .contains(&hundredths)
+            // Kept only when in range, where the (saturating) cast is exact.
+            .then_some(Self(hundredths as u16))
+    }
+
+    /// The ratio in hundredths of a decibel.
+    #[must_use]
+    pub const fn hundredths(self) -> u16 {
+        self.0
+    }
+
+    /// The ratio in decibels.
+    #[must_use]
+    pub fn db(self) -> f64 {
+        f64::from(self.0) / 100.0
+    }
+}
+
+/// The default [`WebpConfig::passes`]: the number of encodes a rate target may spend, libvips'
+/// default once a target is set.
+pub(crate) const DEFAULT_PASSES: u8 = 3;
+
 /// Which WebP bitstream the encoder produces.
 ///
 /// `#[non_exhaustive]`: modes are an open set — variants for deferred coding strategies are added
@@ -289,7 +336,10 @@ pub enum WebpMode {
 /// of libwebp's `WebPCleanupTransparentArea` on the YUV planes (each fully transparent 8×8 block is
 /// flattened, and the transparent samples of a partly visible block take the mean luma of its
 /// visible ones); a lossless encode sets every `alpha = 0` pixel to transparent black
-/// (`WebPReplaceTransparentPixels(pic, 0x000000)`). No pixel with `alpha > 0` is ever rewritten.
+/// (`WebPReplaceTransparentPixels(pic, 0x000000)`) and then, as libwebp's VP8L predictor does,
+/// codes a zero colour residual for each such pixel wherever the spatial predictor runs, so it
+/// decodes to its prediction's colour — not necessarily black — under `alpha = 0`. No pixel with
+/// `alpha > 0` is ever rewritten.
 /// **Preserving** codes the colour as given, so a lossless decode returns it bit-exactly.
 ///
 /// The default, [`Exact::ByMode`], resolves per [`WebpMode`] (see [`preserves`](Self::preserves)):
@@ -298,12 +348,10 @@ pub enum WebpMode {
 /// including the colour an `Rgba8` decode exposes under `alpha = 0`. That lossless default departs
 /// from libwebp, whose `exact = 0` default cleans lossless input too.
 ///
-/// Two consequences worth knowing. Cleaning changes only invisible samples, but VP8's transform and
+/// One consequence worth knowing: cleaning changes only invisible samples, but VP8's transform and
 /// loop filter mix neighbours, so a cleaned lossy file's visible pixels may decode marginally
-/// differently from an uncleaned one, exactly as libwebp's do. And with `exact` off libwebp's
-/// lossless encoder additionally zeroes the predictor residual of transparent pixels inside VP8L,
-/// which gamut does not yet do (issue #1282), so a cleaned lossless file can still be larger
-/// than libwebp's.
+/// differently from an uncleaned one, exactly as libwebp's do. A pushed lossless backend receives
+/// the host-side clear only; the predictor's residual zeroing is the built-in coder's.
 ///
 /// The discriminants are permanent and append-only, so the setting crosses a C or FFI boundary as
 /// its `u8`.
@@ -330,6 +378,71 @@ impl Exact {
             Self::Clean => false,
         }
     }
+}
+
+/// Which `ALPH` pre-filters (RFC 9649 §2.7.1, field `F`) a transparent lossy encode tries —
+/// libwebp's `alpha_filtering` (cwebp's `-alpha_filter`), plus the effort-driven default.
+///
+/// The filter predicts each alpha value from its neighbours (left, top, or the clipped gradient)
+/// and stores the residual. It is lossless whatever is chosen, so **the decoded alpha never
+/// depends on this setting** — only the `ALPH` payload's size and the time spent finding it do.
+/// Where several filters are tried the smallest payload wins, ties going to the earlier filter in
+/// the order *none, horizontal, vertical, gradient*.
+///
+/// A raw ([`AlphaCompression::Raw`]) plane is the same size under every filter, so there the
+/// filter is chosen by estimate instead: the one whose residuals have the least total magnitude
+/// (as signed bytes), which is what a later general-purpose compressor would see. Under
+/// [`None`](Self::None) a raw plane is stored unfiltered.
+///
+/// | Setting | Raw candidate | Lossless (`VP8L`) candidates |
+/// | --- | --- | --- |
+/// | [`ByEffort`](Self::ByEffort) | estimated | none below [`Effort::Slower`]; all four at `Slower` and `Slowest` |
+/// | [`None`](Self::None) | none | none |
+/// | [`Fast`](Self::Fast) | estimated | none, then the estimated one |
+/// | [`Best`](Self::Best) | estimated | all four |
+///
+/// So the payload is non-increasing from `None` through `Fast` to `Best`: each tries everything
+/// the one before it does. libwebp's `fast` uses its own estimator and adds the unfiltered
+/// candidate only above `method` 3 or for many-coloured planes; gamut's `Fast` always tries it.
+///
+/// The discriminants are permanent and append-only, so the setting crosses a C or FFI boundary as
+/// its `u8`; they are **not** libwebp's `alpha_filtering` numbers, which have no slot for
+/// [`ByEffort`](Self::ByEffort).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[repr(u8)]
+pub enum AlphaFilter {
+    /// The pre-filters the [`Effort`] ladder picks (the default): the unfiltered `VP8L` candidate
+    /// below [`Effort::Slower`], every filter at `Slower` and `Slowest`.
+    #[default]
+    ByEffort = 0,
+    /// No filtering — libwebp's `alpha_filtering = 0`.
+    None = 1,
+    /// The unfiltered plane and one estimated filter — libwebp's `alpha_filtering = 1` (its
+    /// default).
+    Fast = 2,
+    /// Every filter — libwebp's `alpha_filtering = 2`.
+    Best = 3,
+}
+
+/// How a transparent lossy encode stores its `ALPH` plane (RFC 9649 §2.7.1, field `C`) —
+/// libwebp's `alpha_compression` (cwebp's `-alpha_method 0` for raw).
+///
+/// Both storage methods are lossless, so the decoded alpha does not depend on this setting.
+///
+/// The discriminants are permanent and append-only, so the setting crosses a C or FFI boundary as
+/// its `u8`; they are **not** libwebp's `alpha_compression` numbers (where `0` is raw).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[repr(u8)]
+pub enum AlphaCompression {
+    /// Code the plane as a headerless `VP8L` image (`C = 1`) — or store it raw where that is no
+    /// larger, which only a tiny or incompressible plane reaches (the default; libwebp's
+    /// `alpha_compression = 1`).
+    #[default]
+    Lossless = 0,
+    /// Store the filtered plane uncompressed (`C = 0`): one byte per pixel and no `VP8L` encode —
+    /// libwebp's `alpha_compression = 0`. For a container that compresses the file again, or a
+    /// caller trading size for encode time.
+    Raw = 1,
 }
 
 /// Configuration for a [`WebpEncoder`](crate::WebpEncoder).
@@ -413,6 +526,14 @@ pub struct WebpConfig {
     /// predictors already code almost for free, can grow when quantized into steps. libwebp shares
     /// both behaviours.
     pub alpha_quality: u8,
+    /// Which pre-filters the `ALPH` plane tries (libwebp's `alpha_filtering`); default
+    /// [`AlphaFilter::ByEffort`]. Applies to [`WebpMode::Lossy`] only, like
+    /// [`alpha_quality`](Self::alpha_quality), and never changes the decoded alpha.
+    pub alpha_filter: AlphaFilter,
+    /// How the `ALPH` plane is stored (libwebp's `alpha_compression`); default
+    /// [`AlphaCompression::Lossless`]. Applies to [`WebpMode::Lossy`] only, and never changes the
+    /// decoded alpha.
+    pub alpha_compression: AlphaCompression,
     /// Whether the colour under fully transparent pixels is preserved or cleaned before coding
     /// (libwebp's `exact`). The default [`Exact::ByMode`] cleans a [`WebpMode::Lossy`] encode and
     /// preserves a [`WebpMode::Lossless`] one; see [`Exact`].
@@ -439,9 +560,101 @@ pub struct WebpConfig {
     /// effort and strength code every macroblock at libwebp's quantizer. `0` leaves every segment
     /// at the base quantizer, which codes a single segment.
     ///
-    /// Applies to [`WebpMode::Lossy`] only. Per-segment loop-filter strength is not derived yet
-    /// (issue #1205); every segment filters at the frame's level.
+    /// Applies to [`WebpMode::Lossy`] only. Each segment also gets its own loop-filter level (see
+    /// [`filter_strength`](Self::filter_strength)), and segments equal in quantizer but not in
+    /// filter level stay apart, as in libwebp — so a strength of `0` codes a single segment only
+    /// when the filter levels agree too (always, at a `filter_strength` of `0`).
     pub sns_strength: u8,
+    /// Loop-filter (deblocking) strength, `0..=100` (libwebp's `filter_strength`, cwebp's `-f`,
+    /// default `60` as in libwebp); values above `100` behave as `100`. `0` turns the loop filter
+    /// off.
+    ///
+    /// Each segment's filter level is libwebp's `SetupFilterStrength`:
+    /// `⌊min(ac_step(q_s) / 4, 63) · 5·strength / (256 + beta_s)⌋`, clipped to `63` and coded as
+    /// `0` below `2`, where `q_s` is the segment's quantizer and `beta_s` (`0..=255`) its
+    /// complexity among the frame's segments — flatter segments filter more gently. The frame
+    /// header's level is the largest segment level. With SNS off and one segment the header
+    /// carries libwebp's level for the same quality, strength and sharpness. From
+    /// [`Effort::Moderate`] up libwebp can raise a level further by an edge statistic its
+    /// rate-distortion mode search gathers, which gamut's encoder has no equivalent of.
+    ///
+    /// Applies to [`WebpMode::Lossy`] only.
+    pub filter_strength: u8,
+    /// Loop-filter sharpness, `0..=7` (libwebp's `filter_sharpness`, cwebp's `-sharpness`,
+    /// default `0`); values above `7` behave as `7`. Written to the frame header's
+    /// `sharpness_level`: a sharper setting lowers the decoder's interior-edge limits (RFC 6386
+    /// §15.4), so fine detail is filtered less. It does not change the filter level — libwebp
+    /// derives the level before it installs the configured sharpness, and gamut follows it.
+    ///
+    /// Applies to [`WebpMode::Lossy`] only.
+    pub filter_sharpness: u8,
+    /// Search each segment's loop-filter level against the source rather than keep the one
+    /// [`filter_strength`](Self::filter_strength) derives (libwebp's `autofilter`, cwebp's `-af`,
+    /// libvips' `smart_deblock`); default `false`, as in libwebp.
+    ///
+    /// The search loop-filters trial copies of the finished, unfiltered reconstruction at a grid
+    /// of levels and then around each segment's best, and keeps the levels whose decoded frame has
+    /// the lowest squared error against the encoder's YUV source, which is what PSNR measures. It
+    /// starts from the derived levels and replaces them only by measuring strictly lower, so the
+    /// decoded frame's YUV PSNR is never below the one without the search, at the cost of sixteen
+    /// extra loop-filter passes over the frame. Only the levels change: the coded
+    /// macroblocks stay the same, so the file differs only in its loop-filter and segment
+    /// headers, by a few bytes at most.
+    ///
+    /// libwebp scores candidates by SSIM over each macroblock's interior edges while it codes,
+    /// and its result reaches the bitstream only through the segment header; gamut measures the
+    /// whole filtered frame, and sets the frame level too when the frame has one segment.
+    ///
+    /// Applies to [`WebpMode::Lossy`] only.
+    pub autofilter: bool,
+    /// A byte budget for the whole file, or `None` (the default) to encode once at
+    /// [`quality`](Self::quality) — libwebp's `target_size` (cwebp's `-size`, libvips'
+    /// `target_size`).
+    ///
+    /// With a target set, a [`WebpMode::Lossy`] encode searches the quality over at most
+    /// [`passes`](Self::passes) full encodes, starting at [`quality`](Self::quality), and keeps the
+    /// **largest file that fits the budget**; when no pass fits, it keeps the smallest it reached.
+    /// The search holds a bracket — the highest quality seen to fit and the lowest seen not to —
+    /// and each pass encodes a quality strictly inside it: where the line through the two latest
+    /// measured sizes meets the budget (the bracket's two ends, once both are measured), or its
+    /// midpoint when no such line exists. Every pass narrows the bracket, and the search stops
+    /// early once its ends are adjacent qualities. That is the tolerance: a search that runs to
+    /// completion has measured a quality `q` that fits with `q + 1` measured not to (or
+    /// `q = 100`), and keeps a file at least as large as `q`'s — larger only when an earlier pass
+    /// fit with more bytes, which a file size that is not monotone in quality allows. The choice is
+    /// by measured size, never by which pass came last. Fewer passes keep the best file found so
+    /// far, which need not fit; on small
+    /// synthetic images the default three land within 15% under a budget some quality meets.
+    ///
+    /// The budget counts every byte the encoder writes — the RIFF header, the `ALPH` chunk and
+    /// any metadata included — not only the `VP8 ` bitstream libwebp's estimate counts. Applies to
+    /// [`WebpMode::Lossy`] only; a lossless encode, whose size is not a quality dial, ignores it.
+    /// It takes precedence over [`target_psnr`](Self::target_psnr), as in libwebp.
+    pub target_size: Option<u32>,
+    /// A fidelity target, or `None` (the default) to encode once at [`quality`](Self::quality) —
+    /// libwebp's `target_PSNR` (cwebp's `-psnr`).
+    ///
+    /// The PSNR is measured as libwebp measures it, over the Y′CbCr 4:2:0 planes the encoder codes
+    /// (every luma and chroma sample counted once, an exact reconstruction reporting `99` dB),
+    /// against the reconstruction the coded stream decodes to. The search is
+    /// [`target_size`](Self::target_size)'s, keeping the **smallest file that reaches the target**,
+    /// or the highest-PSNR file it reached when none does, chosen by measured size and PSNR rather
+    /// than pass order. Its tolerance is the same one quality step: run to completion, it has
+    /// measured a quality `q` that reaches the target with `q − 1` measured not to (or `q = 0`),
+    /// and keeps a file no larger than `q`'s. Applies to [`WebpMode::Lossy`] only, and is ignored when a `target_size` is set.
+    pub target_psnr: Option<Psnr>,
+    /// The most encodes a [`target_size`](Self::target_size) or
+    /// [`target_psnr`](Self::target_psnr) search may run (libwebp's `pass`, libvips' `passes`);
+    /// default `3`. `0` behaves as `1`, which encodes once at [`quality`](Self::quality). The
+    /// search may stop sooner (see `target_size`). Without a target it is unused: the encoder
+    /// runs exactly once.
+    pub passes: u8,
+    /// The most threads an encode may use (libwebp's `thread_level`, as a count) — the workspace's
+    /// thread type, shared with `gamut-avif`, so [`std::thread::available_parallelism`] passes
+    /// straight in. Defaults to one, which spawns no thread. **The output does not depend on it**;
+    /// see [`WebpEncoder::with_threads`](crate::WebpEncoder::with_threads) for what runs in
+    /// parallel.
+    pub threads: NonZeroUsize,
 }
 
 impl Default for WebpConfig {
@@ -452,9 +665,18 @@ impl Default for WebpConfig {
             effort: Effort::Default,
             near_lossless: None,
             alpha_quality: 100,
+            alpha_filter: AlphaFilter::ByEffort,
+            alpha_compression: AlphaCompression::Lossless,
             exact: Exact::ByMode,
             chroma_downsampling: ChromaDownsampling::Box,
             sns_strength: 50,
+            filter_strength: 60,
+            filter_sharpness: 0,
+            autofilter: false,
+            target_size: None,
+            target_psnr: None,
+            passes: DEFAULT_PASSES,
+            threads: NonZeroUsize::MIN,
         }
     }
 }
@@ -492,9 +714,23 @@ mod tests {
         assert_eq!(c.effort, Effort::Default);
         assert_eq!(c.near_lossless, None);
         assert_eq!(c.alpha_quality, 100, "alpha is lossless by default");
+        assert_eq!(c.alpha_filter, AlphaFilter::ByEffort);
+        assert_eq!(c.alpha_compression, AlphaCompression::Lossless);
+        assert_eq!(AlphaFilter::default(), AlphaFilter::ByEffort);
+        assert_eq!(AlphaCompression::default(), AlphaCompression::Lossless);
         assert_eq!(c.exact, Exact::ByMode);
         assert_eq!(c.chroma_downsampling, ChromaDownsampling::Box);
         assert_eq!(c.sns_strength, 50, "libwebp's default");
+        assert_eq!(c.filter_strength, 60, "libwebp's default");
+        assert_eq!(c.filter_sharpness, 0, "libwebp's default");
+        assert!(!c.autofilter, "libwebp's default");
+        assert_eq!(
+            (c.target_size, c.target_psnr),
+            (None, None),
+            "no rate target"
+        );
+        assert_eq!(c.passes, 3, "libvips' default once a target is set");
+        assert_eq!(c.threads, NonZeroUsize::MIN, "one thread: nothing spawned");
         assert_eq!(Exact::default(), Exact::ByMode);
         assert_eq!(WebpMode::default(), WebpMode::Lossless);
     }
@@ -518,6 +754,16 @@ mod tests {
         assert_eq!(Exact::ByMode as u8, 0);
         assert_eq!(Exact::Preserve as u8, 1);
         assert_eq!(Exact::Clean as u8, 2);
+    }
+
+    #[test]
+    fn alpha_filter_and_compression_discriminants_are_permanent() {
+        assert_eq!(AlphaFilter::ByEffort as u8, 0);
+        assert_eq!(AlphaFilter::None as u8, 1);
+        assert_eq!(AlphaFilter::Fast as u8, 2);
+        assert_eq!(AlphaFilter::Best as u8, 3);
+        assert_eq!(AlphaCompression::Lossless as u8, 0);
+        assert_eq!(AlphaCompression::Raw as u8, 1);
     }
 
     #[test]
@@ -565,6 +811,19 @@ mod tests {
                 1u16 << (bits - 1),
                 "strength {strength}"
             );
+        }
+    }
+
+    #[test]
+    fn psnr_converts_between_hundredths_and_decibels() {
+        assert_eq!(Psnr::from_db(42.5), Some(Psnr::from_hundredths(4250)));
+        assert_eq!(Psnr::from_db(0.004), Some(Psnr::from_hundredths(0)));
+        assert_eq!(Psnr::from_db(30.126), Some(Psnr::from_hundredths(3013)));
+        assert_eq!(Psnr::from_db(655.35), Some(Psnr::from_hundredths(u16::MAX)));
+        assert_eq!(Psnr::from_hundredths(4250).hundredths(), 4250);
+        assert_eq!(Psnr::from_hundredths(4250).db(), 42.5);
+        for refused in [-0.01, 655.36, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert_eq!(Psnr::from_db(refused), None, "{refused}");
         }
     }
 

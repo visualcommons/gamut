@@ -66,6 +66,9 @@ impl Palette8 {
             ));
         }
         let mut entries = [[0u8; 3]; 256];
+        // `i < 256` and the length is exactly 768, so `512 + i` is in range. A `ColorMap` is
+        // `SHORT` (TIFF 6.0 §8), so `>> 8` leaves the high byte. A `LONG` map with a value past
+        // `u16::MAX`, which no conformant file has, truncates to a wrong colour, never a panic.
         for (i, e) in entries.iter_mut().enumerate() {
             *e = [
                 (colormap[i] >> 8) as u8,

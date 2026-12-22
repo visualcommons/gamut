@@ -199,11 +199,41 @@ impl<S: ReadAt> ReadAt for Tracked<S> {
     fn len(&mut self) -> Result<u64> {
         self.inner.len()
     }
+
+    fn readable(&mut self, offset: u64, len: u64) -> Result<bool> {
+        self.inner.readable(offset, len)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A source that reports every span unreadable, though its length admits them.
+    struct NothingReadable;
+
+    impl ReadAt for NothingReadable {
+        fn read_exact_at(&mut self, _offset: u64, _buf: &mut [u8]) -> Result<()> {
+            Ok(())
+        }
+
+        fn len(&mut self) -> Result<u64> {
+            Ok(u64::MAX)
+        }
+
+        fn readable(&mut self, _offset: u64, _len: u64) -> Result<bool> {
+            Ok(false)
+        }
+    }
+
+    /// Tracking changes nothing a reader asks before it reads: `readable` is the inner source's.
+    #[test]
+    fn tracked_forwards_readable() {
+        let mut tracked = Tracked::new(NothingReadable);
+        assert!(!tracked.readable(0, 1).expect("readable"));
+        let mut slice = Tracked::new(&[1u8, 2][..]);
+        assert!(slice.readable(0, 2).expect("readable"));
+    }
 
     /// Half-open ranges from `(start, len)` pairs.
     fn spans(pairs: &[(u64, u64)]) -> Vec<Range<u64>> {

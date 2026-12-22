@@ -22,7 +22,7 @@
 //! This module is the test oracle, not the system under test, so `.cargo/mutants.toml` excludes
 //! `crates/*/src/invariants.rs` from mutation.
 
-use crate::{CurveToneMapper, ToneCurve, ToneMapper};
+use crate::{Bt2390, CurveToneMapper, ToneCurve, ToneMapper};
 
 /// The largest magnitude a normalised input can take.
 ///
@@ -404,6 +404,123 @@ pub fn source_peak_grey_maps_to_target_peak<C: ToneCurve>(
             LAW,
             format!("map_rgb([{peak:e}; 3]) == {out:?}, want {target:e}"),
         ));
+    }
+    Ok(())
+}
+
+// ---- the BT.2390 EETF ------------------------------------------------------------------------
+//
+// `Bt2390` is held to the curve laws above like every built-in (non-negative and never NaN
+// everywhere, monotonic wherever `Bt2390::is_monotonic` says so). What it adds is where its ends
+// go, which the Report fixes rather than a normalization.
+
+/// Law: an unlifted EETF maps the source white onto the target white — onto itself when the
+/// target is the brighter, since there is then no knee — and every input above the source white
+/// onto exactly the same value.
+///
+/// "Unlifted" is a target black equal to the source black, so `b = minLum = 0`; the caller checks
+/// only such curves, because a lift raises the white end by `b·(1 − maxLum)⁴` by design. At
+/// `E1 = 1` the spline ends at `maxLum`, so the output is `EOTF(EOTF⁻¹(min(Lmax, LW)))`: the PQ
+/// round trip in `f64` and one narrowing to `f32`, held here to four `f32` ULPs. Above the source
+/// white `E1` is clamped to the same `1`, so those outputs must agree bit for bit.
+///
+/// # Errors
+///
+/// Returns the source white's output if it misses the target, or the first input above the
+/// source white whose output differs from it.
+pub fn eetf_source_white_maps_to_target_white(curve: &Bt2390, xs: &[f32]) -> Result<(), Violation> {
+    const LAW: &str = "eetf_source_white_maps_to_target_white";
+
+    let white = curve.source_white();
+    let target = curve.target_white().min(white);
+    let y = curve.map(white);
+    if (y - target).abs() > target * 4.0 * f32::EPSILON {
+        return Err(Violation::new(
+            LAW,
+            format!("map({white:e}) == {y:e}, want {target:e}"),
+        ));
+    }
+    for &x in xs.iter().filter(|&&x| x > white) {
+        let above = curve.map(x);
+        if above.to_bits() != y.to_bits() {
+            return Err(Violation::new(
+                LAW,
+                format!("map({x:e}) == {above:e} above the source white, map({white:e}) == {y:e}"),
+            ));
+        }
+    }
+    Ok(())
+}
+
+// ---- BT.2446 Method A ------------------------------------------------------------------------
+//
+// `Bt2446a` is a `ToneMapper`, so it is held to the mapper laws above (never NaN or negative,
+// `map_rgb_slice` pixelwise). What it adds is how it treats a pixel with no colour: Table 3's
+// correction scales colour differences, so a grey has none to scale and stays grey.
+
+/// Law: a grey pixel maps to a grey pixel — three bit-identical channels.
+///
+/// A grey's channels are equal, so are its gamma-encoded channels and their differences from the
+/// luma, and an operator that rescales those differences by one factor leaves them equal. Bit
+/// equality, not approximate: every channel runs the identical computation on identical inputs.
+///
+/// # Errors
+///
+/// Returns the first grey level whose output channels differ.
+pub fn grey_stays_grey(mapper: &dyn ToneMapper, levels: &[f32]) -> Result<(), Violation> {
+    const LAW: &str = "grey_stays_grey";
+
+    for &level in levels {
+        let out = mapper.map_rgb([level; 3]);
+        if out[1].to_bits() != out[0].to_bits() || out[2].to_bits() != out[0].to_bits() {
+            return Err(Violation::new(
+                LAW,
+                format!("map_rgb([{level:e}; 3]) == {out:?}"),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Law: a grey at `peak` maps onto `target` in every channel, and every grey above `peak` onto
+/// exactly the same pixel.
+///
+/// The caller holds [`Bt2446a`](crate::Bt2446a) to it with its own peaks. At `L_HDR` the normalized signal is
+/// `1`, its luma `1` up to the rounding of the weights' sum, so `Y′p`, `Y′c` and `Y′SDR` are all
+/// `1` and the output is `L_SDR`: held to eight `f32` ULPs for the `f64` round trip through
+/// `log`, `exp` and the BT.1886 power. Above the peak each normalized channel is clamped to the
+/// same `1`, so those outputs must agree bit for bit.
+///
+/// # Errors
+///
+/// Returns the peak's output if it misses the target, or the first level above the peak whose
+/// output differs from it.
+pub fn grey_saturates_at_source_peak(
+    mapper: &dyn ToneMapper,
+    peak: f32,
+    target: f32,
+    levels: &[f32],
+) -> Result<(), Violation> {
+    const LAW: &str = "grey_saturates_at_source_peak";
+
+    let out = mapper.map_rgb([peak; 3]);
+    if out
+        .iter()
+        .any(|c| (c - target).abs() > target * 8.0 * f32::EPSILON)
+    {
+        return Err(Violation::new(
+            LAW,
+            format!("map_rgb([{peak:e}; 3]) == {out:?}, want {target:e}"),
+        ));
+    }
+    for &level in levels.iter().filter(|&&level| level > peak) {
+        let above = mapper.map_rgb([level; 3]);
+        if above.map(f32::to_bits) != out.map(f32::to_bits) {
+            return Err(Violation::new(
+                LAW,
+                format!("map_rgb([{level:e}; 3]) == {above:?} above the peak, {out:?} at it"),
+            ));
+        }
     }
     Ok(())
 }

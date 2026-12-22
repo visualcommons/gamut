@@ -1499,6 +1499,44 @@ mod tests {
         ));
     }
 
+    /// An `ExifIFD` pointer back to the 0th IFD decodes that directory a second time on the same
+    /// reader. The first, recovering decode skipped the blob copy past the copy budget, so it paid
+    /// for only part of the directory's values and the second decode is charged in full: it skips
+    /// both blob entries rather than copying them free (#1274 review, D1).
+    #[test]
+    fn recovery_does_not_pay_for_a_directory_decoded_again_through_a_pointer() {
+        // IFD0 at 8: two UNDEFINED entries naming one 64-byte blob at 50, then ExifIFD -> 8.
+        let mut tiff = b"II\x2a\x00\x08\x00\x00\x00\x03\x00".to_vec();
+        for tag in [0x8000u16, 0x8001] {
+            tiff.extend(tag.to_le_bytes());
+            tiff.extend(7u16.to_le_bytes());
+            tiff.extend(64u32.to_le_bytes());
+            tiff.extend(50u32.to_le_bytes());
+        }
+        tiff.extend(EXIF_IFD_POINTER.to_le_bytes());
+        tiff.extend(4u16.to_le_bytes());
+        tiff.extend(1u32.to_le_bytes());
+        tiff.extend(8u32.to_le_bytes());
+        tiff.extend(0u32.to_le_bytes());
+        tiff.extend(0..64u8);
+        let mut data = MARKER.to_vec();
+        data.extend(tiff);
+        let ReadOutcome { report, .. } = ExifReader::new()
+            .with_entry_recovery(true)
+            .parse_with_report(&data)
+            .expect("recovers");
+        let skipped = |kind| -> Vec<u16> {
+            report
+                .dropped_entries()
+                .iter()
+                .filter(|entry| entry.ifd() == kind)
+                .map(|entry| entry.tag())
+                .collect()
+        };
+        assert_eq!(skipped(IfdKind::Image), [0x8001], "{report:?}");
+        assert_eq!(skipped(IfdKind::Exif), [0x8000, 0x8001], "{report:?}");
+    }
+
     /// On blobs with nothing to recover, recovery changes nothing — including the trailing
     /// directory `deep_blob` carries, which the recovering walk names from its own single pass.
     #[test]

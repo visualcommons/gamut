@@ -1760,7 +1760,7 @@ const SAMPLED_SRGB_ENTRIES: u16 = 1024;
 fn srgb_v2_sampled() -> IccProfile {
     use gamut_color::transfer::srgb_eotf;
     use gamut_icc::{
-        BuiltinProfile, Curve, KnownTag, ProfileVersion, Signature, Tag, TagData, TextDescription,
+        BuiltinProfile, Curve, KnownTag, ProfileVersion, Signature, TagData, TextDescription,
     };
     let mut profile = IccProfile::builtin(BuiltinProfile::Srgb).unwrap();
     profile.header.version = ProfileVersion {
@@ -1789,23 +1789,20 @@ fn srgb_v2_sampled() -> IccProfile {
             &[KnownTag::ChromaticAdaptation, KnownTag::Cicp],
         )
     });
-    for Tag {
-        signature: sig,
-        data,
-    } in &mut profile.tags
-    {
+    for tag in &mut profile.tags {
+        let sig = tag.signature;
         if is(
-            *sig,
+            sig,
             &[KnownTag::RedTrc, KnownTag::GreenTrc, KnownTag::BlueTrc],
         ) {
-            *data = trc.clone();
-        } else if is(*sig, &[KnownTag::ProfileDescription]) {
-            *data = TagData::TextDescription(TextDescription {
+            *tag.data_mut() = trc.clone();
+        } else if is(sig, &[KnownTag::ProfileDescription]) {
+            *tag.data_mut() = TagData::TextDescription(TextDescription {
                 ascii: "sRGB (v2, sampled TRC)".to_owned(),
                 ..TextDescription::default()
             });
-        } else if is(*sig, &[KnownTag::Copyright]) {
-            *data = TagData::Text("No copyright, use freely".to_owned());
+        } else if is(sig, &[KnownTag::Copyright]) {
+            *tag.data_mut() = TagData::Text("No copyright, use freely".to_owned());
         }
     }
     profile

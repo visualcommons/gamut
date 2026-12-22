@@ -38,7 +38,7 @@
 use gamut_core::{Error, Result};
 
 pub use self::jpegli::jpegli_quality_to_distance;
-pub(crate) use self::jpegli::{JpegliFrame, jpegli_tables};
+pub(crate) use self::jpegli::{JpegliFrame, ZeroBias, jpegli_tables, quant_vals_to_distance};
 use crate::marker::{self, code, pack_nibbles};
 use crate::zigzag::ZIGZAG;
 

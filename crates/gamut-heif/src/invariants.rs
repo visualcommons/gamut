@@ -20,11 +20,11 @@ use std::sync::{Arc, Mutex};
 
 use gamut_codec_abi::Registry;
 use gamut_color::ChromaSubsampling;
-use gamut_core::{Cicp, Dimensions, Error, Result as CoreResult};
+use gamut_core::{Cicp, DecodeLimits, Dimensions, Error, Result as CoreResult};
 use gamut_isobmff::IsoBmffImage;
 
 use crate::{
-    AlphaChroma, Codestream, DECODED_ITEM_LIMIT, DERIVED_ITEM_LIMIT, DIMENSION_LIMIT, DecodeLimits,
+    AlphaChroma, Codestream, DECODED_ITEM_LIMIT, DERIVED_ITEM_LIMIT, DIMENSION_LIMIT,
     DecodeOptions, DecodedFrame, HeifImage, PIXEL_LIMIT,
 };
 
@@ -221,7 +221,9 @@ pub(crate) fn runs_agree_within_limits(
     match (tight, loose) {
         (Ok(tight), Ok(loose)) => {
             let (w, h, _) = tight;
-            if w.max(h) > limits.max_dimension || u64::from(w) * u64::from(h) > limits.max_pixels {
+            // The limits hold the image as decoded; a quarter-turn `irot` may then swap its axes.
+            let fits = |w: u32, h: u32| w <= limits.max_width() && h <= limits.max_height();
+            if !(fits(w, h) || fits(h, w)) || u64::from(w) * u64::from(h) > limits.max_pixels() {
                 return Err(Violation::new(
                     LAW,
                     format!("{surface} item {id}: {w}x{h} returned under {limits:?}"),
@@ -254,53 +256,54 @@ pub(crate) fn runs_agree_within_limits(
     }
 }
 
-/// The law: decoding any item of `file` on any surface under `limits` either refuses or returns
-/// an image within `limits` — the very image a decode under `ceiling` returns — and any refusal
-/// `limits` add over `ceiling` is a limit refusal. See [the module docs](self).
+/// The law: decoding any item of `file` on any surface under `options` either refuses or returns
+/// an image within `options.limits` — the very image a decode under `ceiling` returns — and any
+/// refusal `options` add over `ceiling` is a limit refusal. See [the module docs](self).
 ///
-/// `limits` are clamped into `ceiling` field by field, so a driver may pass any pair. A file that
-/// does not parse satisfies the law vacuously; parsing is `gamut-isobmff`'s subject.
+/// The dimensional limits and the work caps of `options` are clamped into `ceiling`'s field by
+/// field, so a driver may pass any pair; every other field is `ceiling`'s. A file that does not
+/// parse satisfies the law vacuously; parsing is `gamut-isobmff`'s subject.
 pub fn decoding_stays_within_limits(
     file: &[u8],
-    limits: DecodeLimits,
-    ceiling: DecodeLimits,
+    options: DecodeOptions,
+    ceiling: DecodeOptions,
 ) -> Result<(), Violation> {
     let Ok(image) = IsoBmffImage::parse(file).and_then(HeifImage::new) else {
         return Ok(());
     };
-    let limits = DecodeLimits::new(
-        limits.max_dimension.min(ceiling.max_dimension),
-        limits.max_pixels.min(ceiling.max_pixels),
-    )
-    .with_item_limits(
-        limits.max_decoded_items.min(ceiling.max_decoded_items),
-        limits.max_derived_items.min(ceiling.max_derived_items),
+    let (l, c) = (options.limits, ceiling.limits);
+    let limits = c
+        .with_max_width(l.max_width().min(c.max_width()))
+        .with_max_height(l.max_height().min(c.max_height()))
+        .with_max_pixels(l.max_pixels().min(c.max_pixels()));
+    let tight = ceiling.with_limits(limits).with_item_limits(
+        options.max_decoded_items.min(ceiling.max_decoded_items),
+        options.max_derived_items.min(ceiling.max_derived_items),
     );
     let backends = StubBackend::registry();
-    let options = |l| DecodeOptions::default().with_limits(l);
     for item in image.items() {
         let id = item.id();
-        let planar = |l| {
+        let planar = |o| {
             image
-                .decode_item_planar::<StubCodec>(id, &backends, l)
+                .decode_item_planar::<StubCodec>(id, &backends, o)
                 .map(|f| (f.width(), f.height(), [f.y(), f.cb(), f.cr()].concat()))
         };
-        runs_agree_within_limits("planar", id, limits, planar(limits), planar(ceiling))?;
-        let rgba8 = |l| {
+        runs_agree_within_limits("planar", id, limits, planar(tight), planar(ceiling))?;
+        let rgba8 = |o| {
             image
-                .decode_item_rgba8::<StubCodec>(id, &backends, options(l))
+                .decode_item_rgba8::<StubCodec>(id, &backends, o)
                 .map(|b| {
                     let samples = b.as_samples().iter().map(|&s| u16::from(s)).collect();
                     (b.width(), b.height(), samples)
                 })
         };
-        runs_agree_within_limits("rgba8", id, limits, rgba8(limits), rgba8(ceiling))?;
-        let rgba16 = |l| {
+        runs_agree_within_limits("rgba8", id, limits, rgba8(tight), rgba8(ceiling))?;
+        let rgba16 = |o| {
             image
-                .decode_item_rgba16::<StubCodec>(id, &backends, options(l))
+                .decode_item_rgba16::<StubCodec>(id, &backends, o)
                 .map(|b| (b.width(), b.height(), b.as_samples().to_vec()))
         };
-        runs_agree_within_limits("rgba16", id, limits, rgba16(limits), rgba16(ceiling))?;
+        runs_agree_within_limits("rgba16", id, limits, rgba16(tight), rgba16(ceiling))?;
     }
     Ok(())
 }
@@ -318,7 +321,10 @@ mod tests {
         DECODED_ITEM_LIMIT, DERIVED_ITEM_LIMIT, DIMENSION_LIMIT, DecodeLimits, PIXEL_LIMIT,
     };
 
-    const LIMITS: DecodeLimits = DecodeLimits::new(4, 12);
+    const LIMITS: DecodeLimits = DecodeLimits::new()
+        .with_max_width(4)
+        .with_max_height(4)
+        .with_max_pixels(12);
 
     #[test]
     fn an_image_past_the_limits_violates_the_decode_law() {

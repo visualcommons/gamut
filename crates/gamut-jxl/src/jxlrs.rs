@@ -1,20 +1,17 @@
 //! The **built-in decode tail**: a safe front end over the pure-Rust jxl-rs decoder (the [`jxl`]
 //! crate), tried last by [`JxlDecoder`](crate::JxlDecoder) after every pushed backend.
 //!
-//! Decoding drives jxl-rs's typestate API (`Initialized → WithImageInfo → WithFrameInfo`) once per
-//! call, requesting the stream's *natural* colour layout at the caller's requested bit width, then
+//! Decoding drives jxl-rs's event API (`BasicInfo → FrameHeader → FrameComplete`) once per call,
+//! requesting the stream's *natural* colour layout at the caller's requested bit width, then
 //! reconciling channels to the requested [`gamut_core::Pixel`] layout in [`crate::convert`]. All of
 //! that is 100% safe Rust: this module contains no `unsafe`.
 
 use gamut_core::convert::{ConvertPolicy, LumaPolicy, RawImage, convert_from_raw};
 use gamut_core::{DecodeLimits, Dimensions, Error, ImageBuf, Pixel, PixelFormat, Result};
-use jxl::api::states::Initialized;
 use jxl::api::{
-    Endianness, JxlBitDepth, JxlColorProfile, JxlColorType, JxlDataFormat,
-    JxlDecoder as JxlRsDecoder, JxlDecoderOptions, JxlOutputBuffer, JxlPixelFormat,
-    ProcessingResult,
+    Endianness, Event, ExtraChannel, JxlBasicInfo, JxlBitDepth, JxlColorProfile, JxlColorType,
+    JxlDataFormat, JxlDecoder as JxlRsDecoder, JxlDecoderOptions, JxlOutputBuffer, JxlPixelFormat,
 };
-use jxl::headers::extra_channels::ExtraChannel;
 
 use crate::backend::layout_of;
 use crate::convert::{ConvSample, native_format, reassemble};
@@ -22,7 +19,7 @@ use crate::decoder::check_limits;
 use crate::error::map_decode_error;
 
 /// Upper bound on decoded size, in **pixels × channels**, enforced by jxl-rs's
-/// [`JxlDecoderOptions::pixel_limit`]. `1 << 28` (≈268M) samples caps a hostile stream's memory use
+/// [`JxlDecoderOptions::sample_limit`]. `1 << 28` (≈268M) samples caps a hostile stream's memory use
 /// (a 16-bit RGBA image at this limit is ~512 MiB of output) while comfortably admitting every
 /// realistic still image. The limit is deliberately generous and fixed: it is the ceiling, and a
 /// caller with a smaller budget tightens below it through
@@ -31,19 +28,47 @@ use crate::error::map_decode_error;
 /// [`decode_raw`] checks against the parsed header.
 const PIXEL_LIMIT: usize = 1 << 28;
 
+/// A jxl-rs decoder carrying gamut's fixed [`PIXEL_LIMIT`], driven once over `data` towards the
+/// stream's image headers, together with the input it has not yet consumed.
+///
+/// `JxlDecoderOptions` is `#[non_exhaustive]`, so it is built from its `Default` and then the one
+/// field we care about is set. The rest of the default stands deliberately: nothing in it differs
+/// between the rejecting and the best-effort policy, so a complete stream decodes identically
+/// through both.
+///
+/// Nothing is decoded before the image headers, so the only events this first call can return are
+/// `BasicInfo` and `NeedMoreInput`. Whether the headers arrived is not read from the event but
+/// asked of the decoder, once, by [`basic_info`].
+fn decoder_at_basic_info(data: &[u8]) -> Result<(JxlRsDecoder, &[u8])> {
+    let mut options = JxlDecoderOptions::default();
+    options.sample_limit = Some(PIXEL_LIMIT);
+    let mut decoder = JxlRsDecoder::new(options);
+    let mut input: &[u8] = data;
+    decoder
+        .process(&mut input, None, None)
+        .map_err(map_decode_error)?;
+    Ok((decoder, input))
+}
+
+/// The stream's basic info, or the truncation error when the input ended inside the image headers.
+fn basic_info(decoder: &JxlRsDecoder) -> Result<&JxlBasicInfo> {
+    decoder.basic_info().ok_or_else(truncated)
+}
+
+/// Whether jxl-rs's default output colour type for the stream is grayscale.
+///
+/// The default pixel format's colour type reflects the stream's colour space (grayscale vs RGB)
+/// and never carries alpha, so it is the cleanest signal of "is this a colour image?".
+fn stream_is_gray(decoder: &JxlRsDecoder) -> bool {
+    decoder
+        .current_pixel_format()
+        .is_some_and(|format| format.color_type.is_grayscale())
+}
+
 /// Parses the stream's headers and returns its basic properties without decoding any pixels.
 pub(crate) fn info(data: &[u8]) -> Result<JxlInfo> {
-    let mut options = JxlDecoderOptions::default();
-    options.pixel_limit = Some(PIXEL_LIMIT);
-    let mut input: &[u8] = data;
-
-    let decoder = JxlRsDecoder::<Initialized>::new(options);
-    let decoder = match decoder.process(&mut input).map_err(map_decode_error)? {
-        ProcessingResult::Complete { result } => result,
-        ProcessingResult::NeedsMoreInput { .. } => return Err(truncated()),
-    };
-
-    let basic = decoder.basic_info();
+    let (decoder, _) = decoder_at_basic_info(data)?;
+    let basic = basic_info(&decoder)?;
     let (Ok(width), Ok(height)) = (u32::try_from(basic.size.0), u32::try_from(basic.size.1)) else {
         return Err(Error::invalid_input(
             env!("CARGO_PKG_NAME"),
@@ -58,11 +83,7 @@ pub(crate) fn info(data: &[u8]) -> Result<JxlInfo> {
         dimensions: Dimensions::new(width, height)?,
         bits_per_sample: basic.bit_depth.bits_per_sample(),
         is_float: matches!(basic.bit_depth, JxlBitDepth::Float { .. }),
-        color_channels: if decoder.current_pixel_format().color_type.is_grayscale() {
-            1
-        } else {
-            3
-        },
+        color_channels: if stream_is_gray(&decoder) { 1 } else { 3 },
         has_alpha,
         animated: basic.animation.is_some(),
         uses_original_profile: basic.uses_original_profile,
@@ -72,19 +93,9 @@ pub(crate) fn info(data: &[u8]) -> Result<JxlInfo> {
 /// Returns the ICC profile embedded in the stream's metadata, or `None` for a structured
 /// (enumerated) colour encoding.
 pub(crate) fn embedded_icc_profile(data: &[u8]) -> Result<Option<Vec<u8>>> {
-    // `JxlDecoderOptions` is `#[non_exhaustive]`; build from `Default` and set what we use.
-    let mut options = JxlDecoderOptions::default();
-    options.pixel_limit = Some(PIXEL_LIMIT);
-    let mut input: &[u8] = data;
-
-    // Initialized -> WithImageInfo: parse the file headers, which include the colour profile.
-    let decoder = JxlRsDecoder::<Initialized>::new(options);
-    let decoder = match decoder.process(&mut input).map_err(map_decode_error)? {
-        ProcessingResult::Complete { result } => result,
-        ProcessingResult::NeedsMoreInput { .. } => return Err(truncated()),
-    };
-
-    match decoder.embedded_color_profile() {
+    // The image headers include the colour profile.
+    let (decoder, _) = decoder_at_basic_info(data)?;
+    match decoder.embedded_color_profile().ok_or_else(truncated)? {
         JxlColorProfile::Icc(bytes) => Ok(Some(bytes.clone())),
         JxlColorProfile::Simple(_) => Ok(None),
     }
@@ -170,13 +181,12 @@ pub enum JxlRender {
 pub struct JxlPartialReport {
     /// How much of the image the returned buffer carries.
     pub render: JxlRender,
-    /// Passes fully decoded for the frame, as jxl-rs counts them after the flush.
+    /// Passes fully decoded for the frame. **Always `0`**: the jxl-rs release this crate decodes
+    /// with (0.8) no longer exposes its per-group pass count, which earlier releases reported as
+    /// the minimum over all groups after a flush.
     ///
-    /// This is the **minimum over all groups**, so it is a progressive-refinement counter rather
-    /// than a coverage metric: a single-pass stream (what this crate's encoder produces) reports
-    /// `0` for every truncation, and a non-zero count does not mean every pixel is final. It is
-    /// also `0` on a [`JxlRender::Complete`] decode, where jxl-rs no longer exposes the count.
-    /// Never infer completeness from it — use [`is_complete`](JxlPartialReport::is_complete).
+    /// Kept so the report's shape does not change while the count is unavailable. Never infer
+    /// completeness from it — use [`is_complete`](JxlPartialReport::is_complete).
     pub completed_passes: u32,
     /// jxl-rs's estimate of how many further bytes it wanted, or `None` on a complete decode.
     ///
@@ -198,6 +208,15 @@ impl JxlPartialReport {
             render: JxlRender::Complete,
             completed_passes: 0,
             additional_bytes_hint: None,
+        }
+    }
+
+    /// The report for a stream that ended after `render` was reached, `size_hint` bytes short.
+    fn truncated(render: JxlRender, size_hint: usize) -> Self {
+        Self {
+            render,
+            completed_passes: 0,
+            additional_bytes_hint: Some(saturating_u64(size_hint)),
         }
     }
 }
@@ -226,14 +245,6 @@ struct RawOptions {
     dst_bytes_per_pixel: usize,
 }
 
-/// Narrows a jxl-rs `usize` count to `u32`, saturating rather than wrapping.
-///
-/// Only ever applied to diagnostic counters, where a saturated value is a better answer than a
-/// wrapped one and neither is worth failing a decode over.
-fn saturating_u32(n: usize) -> u32 {
-    u32::try_from(n).unwrap_or(u32::MAX)
-}
-
 /// Widens (or saturates) a jxl-rs `usize` byte hint to `u64`.
 fn saturating_u64(n: usize) -> u64 {
     u64::try_from(n).unwrap_or(u64::MAX)
@@ -260,8 +271,8 @@ struct RawFrame {
 impl RawFrame {
     /// The used byte region.
     fn samples(&self) -> &[u8] {
-        // In range by construction: both `RawFrame`s `decode_raw` builds take `bytes` and `offset`
-        // from one `aligned_backing(len, _)` call, whose buffer is at least `offset + len` long
+        // In range by construction: the one `RawFrame` `decode_raw` builds takes `bytes` and
+        // `offset` from one `aligned_backing(len, _)` call, whose buffer is at least `offset + len` long
         // (`aligned_backing_*` tests), and that sum cannot overflow, being at most that length.
         &self.bytes[self.offset..self.offset + self.len]
     }
@@ -323,25 +334,12 @@ fn decode_raw<S: ConvSample>(
     data_format: JxlDataFormat,
     options: RawOptions,
 ) -> Result<(RawFrame, JxlPartialReport)> {
-    // `JxlDecoderOptions` is `#[non_exhaustive]`, so it is built from its `Default` and then the
-    // one public field we care about is set. The rest of the default stands deliberately: in
-    // particular `progressive_mode` stays `Pass`, so a complete stream decodes identically whether
-    // it arrived through the rejecting or the best-effort policy.
-    let mut jxl_options = JxlDecoderOptions::default();
-    jxl_options.pixel_limit = Some(PIXEL_LIMIT);
-
-    let mut input: &[u8] = data;
-
-    // Initialized -> WithImageInfo: parse the file/frame headers.
-    let decoder = JxlRsDecoder::<Initialized>::new(jxl_options);
-    let mut decoder = match decoder.process(&mut input).map_err(map_decode_error)? {
-        ProcessingResult::Complete { result } => result,
-        ProcessingResult::NeedsMoreInput { .. } => return Err(truncated()),
-    };
+    // Parse the image headers.
+    let (mut decoder, mut input) = decoder_at_basic_info(data)?;
 
     // Read everything we need from the image info, then drop the borrows before reconfiguring.
     let (size, num_extra, stream_is_gray, stream_has_alpha, premultiplied, stream_int_bits) = {
-        let basic = decoder.basic_info();
+        let basic = basic_info(&decoder)?;
         if basic.animation.is_some() {
             return Err(Error::unsupported(
                 env!("CARGO_PKG_NAME"),
@@ -353,9 +351,7 @@ fn decode_raw<S: ConvSample>(
             .iter()
             .find(|c| c.ec_type == ExtraChannel::Alpha);
         let premultiplied = alpha.is_some_and(|c| c.alpha_associated);
-        // The default pixel format's colour type reflects the stream's colour space (grayscale vs
-        // RGB) and never carries alpha, so it is the cleanest signal of "is this a colour image?".
-        let stream_is_gray = decoder.current_pixel_format().color_type.is_grayscale();
+        let stream_is_gray = stream_is_gray(&decoder);
         // The declared integer precision (None for float streams, which keep full-range output).
         let stream_int_bits = match basic.bit_depth {
             JxlBitDepth::Int { bits_per_sample } => Some(bits_per_sample),
@@ -417,15 +413,18 @@ fn decode_raw<S: ConvSample>(
         (false, false) => JxlColorType::Rgb,
         (false, true) => JxlColorType::Rgba,
     };
-    decoder.set_pixel_format(JxlPixelFormat {
-        color_type,
-        color_data_format: Some(data_format),
-        // Every extra channel is ignored (`None`): alpha, when wanted, arrives interleaved via the
-        // colour type above. The vector length must still match the stream's extra-channel count.
-        extra_channel_format: vec![None; num_extra],
-    });
+    decoder
+        .set_pixel_format(JxlPixelFormat {
+            color_type,
+            color_data_format: Some(data_format),
+            // Every extra channel is ignored (`None`): alpha, when wanted, arrives interleaved via
+            // the colour type above. The vector length must still match the stream's extra-channel
+            // count.
+            extra_channel_format: vec![None; num_extra],
+        })
+        .map_err(map_decode_error)?;
 
-    // The caller's limits, before anything is sized: the zero-filled buffer below is what a stream
+    // The caller's limits, before the raster is sized: the zero-filled buffer below is what a stream
     // truncated after its headers comes back as, so it is the allocation a few hostile header bytes
     // can otherwise make arbitrarily large. `src_channels` is at most 4 (`src_color` is the
     // constant 1 or 3) and `S::BYTES` at most 2, so neither product below can overflow.
@@ -448,44 +447,25 @@ fn decode_raw<S: ConvSample>(
         Error::invalid_input(env!("CARGO_PKG_NAME"), "JXL: image dimensions overflow")
     })?;
 
-    // WithImageInfo -> WithFrameInfo: parse the frame header. The raster is sized only after it
-    // (in both arms below), so a stream that ends after its image header costs the rejecting path
-    // no allocation at all: the header alone may declare up to the caller's limits.
-    let decoder = match decoder.process(&mut input).map_err(map_decode_error)? {
-        ProcessingResult::Complete { result } => result,
-        ProcessingResult::NeedsMoreInput { size_hint, .. } => {
-            if options.truncation == Truncation::Reject {
-                return Err(truncated());
-            }
-            // No frame header yet, so there is nothing to draw: flushing here would re-enter
-            // jxl-rs's header parser on empty input, hit its out-of-input error, and write
-            // nothing. A zeroed buffer is the honest answer — the blank raster `HeaderOnly`
-            // promises, bounded by the limits checked above — and skipping the call keeps the
-            // flush machinery out of a stage that cannot benefit from it.
-            let (backing, offset) = aligned_backing(total, needs_row_alignment(S::BYTES));
-            return Ok((
-                RawFrame {
-                    dims,
-                    bytes: backing,
-                    offset,
-                    len: total,
-                    src_color,
-                    src_alpha,
-                },
-                JxlPartialReport {
-                    render: JxlRender::HeaderOnly,
-                    completed_passes: 0,
-                    additional_bytes_hint: Some(saturating_u64(size_hint)),
-                },
-            ));
-        }
-    };
+    // The frame header and TOC, read before the raster is sized: jxl-rs writes no pixel before the
+    // sections, and the image header alone may declare up to the caller's limits, so a stream that
+    // ends here costs the rejecting path no raster at all.
+    let shortfall = missing_input(
+        decoder
+            .process(&mut input, None, None)
+            .map_err(map_decode_error)?,
+        options.truncation,
+    )?;
 
-    // WithFrameInfo -> WithImageInfo: render pixels into our buffer. jxl-rs renders into a caller
-    // buffer of the full raster, and a few dozen coded bytes can legitimately describe a raster of
-    // any size up to the limits, so from here the bound is the caller's limits, not the input length.
+    // jxl-rs renders into a caller buffer of the full raster, and a few dozen coded bytes can
+    // legitimately describe one of any size up to the limits, so from here the bound is the
+    // caller's limits and `PIXEL_LIMIT`, not the input's length.
     let (mut backing, offset) = aligned_backing(total, needs_row_alignment(S::BYTES));
-    let report = {
+    let report = if let Some(size_hint) = shortfall {
+        // No frame yet, so there is nothing to draw. The zeroed buffer is the honest answer, and
+        // skipping the flush keeps its machinery out of a stage that cannot benefit from it.
+        JxlPartialReport::truncated(JxlRender::HeaderOnly, size_hint)
+    } else {
         // `offset..offset + total` is in range: `aligned_backing(total, _)`'s postcondition (see
         // `RawFrame::samples`).
         let buf = JxlOutputBuffer::new(
@@ -493,34 +473,7 @@ fn decode_raw<S: ConvSample>(
             height as usize,
             bytes_per_row,
         );
-        let mut buffers = [buf];
-        match decoder
-            .process(&mut input, &mut buffers)
-            .map_err(map_decode_error)?
-        {
-            ProcessingResult::Complete { .. } => JxlPartialReport::complete(),
-            ProcessingResult::NeedsMoreInput {
-                size_hint,
-                mut fallback,
-            } => {
-                if options.truncation == Truncation::Reject {
-                    return Err(truncated());
-                }
-                // Draw every group the stream did deliver. A failure here means jxl-rs refused
-                // the render outright, which is a corrupt stream rather than a short one —
-                // propagate it instead of laundering it into a valid-looking blank image.
-                fallback
-                    .flush_pixels(&mut buffers)
-                    .map_err(map_decode_error)?;
-                JxlPartialReport {
-                    render: JxlRender::BestEffort,
-                    // Read after the flush: it re-runs the section parser, which can complete a
-                    // pass from data already buffered.
-                    completed_passes: saturating_u32(fallback.num_completed_passes()),
-                    additional_bytes_hint: Some(saturating_u64(size_hint)),
-                }
-            }
-        }
+        render_sections(&mut decoder, &mut input, &mut [buf], options.truncation)?
     };
 
     Ok((
@@ -536,9 +489,53 @@ fn decode_raw<S: ConvSample>(
     ))
 }
 
+/// How many more bytes jxl-rs asked for when `event` reports that the input ended before the stage
+/// did, or `None` when the stage was reached.
+///
+/// jxl-rs reports each stage reached as an [`Event`], and an input that ends first as
+/// [`Event::NeedMoreInput`] instead; since the decoder is fed the whole buffer at once, that event
+/// is the stream's truncation, which is an error unless `truncation` tolerates it.
+fn missing_input(event: Event, truncation: Truncation) -> Result<Option<usize>> {
+    match (event, truncation) {
+        (Event::NeedMoreInput { .. }, Truncation::Reject) => Err(truncated()),
+        (Event::NeedMoreInput { size_hint }, Truncation::BestEffort) => Ok(Some(size_hint)),
+        _ => Ok(None),
+    }
+}
+
+/// Drives `decoder`, already past the frame header, through the frame's sections, rendering into
+/// `buffers`.
+///
+/// A still image's first visible frame is the image (previews are skipped and coalescing hides
+/// every other frame), so the event after the frame header is `FrameComplete` and nothing else
+/// needs telling apart from it.
+fn render_sections(
+    decoder: &mut JxlRsDecoder,
+    input: &mut &[u8],
+    buffers: &mut [JxlOutputBuffer<'_>],
+    truncation: Truncation,
+) -> Result<JxlPartialReport> {
+    let event = decoder
+        .process(input, Some(&mut *buffers), None)
+        .map_err(map_decode_error)?;
+    let Some(size_hint) = missing_input(event, truncation)? else {
+        return Ok(JxlPartialReport::complete());
+    };
+    // Draw every group the stream did deliver. A failure here means jxl-rs refused the render
+    // outright, which is a corrupt stream rather than a short one — propagate it instead of
+    // laundering it into a valid-looking blank image.
+    decoder
+        .flush_pixels(buffers, None)
+        .map_err(map_decode_error)?;
+    Ok(JxlPartialReport::truncated(
+        JxlRender::BestEffort,
+        size_hint,
+    ))
+}
+
 /// The error for a codestream that ends before a full image could be decoded. jxl-rs signals this as
-/// `NeedsMoreInput`; since the decoder is fed the whole buffer at once, needing more means the input
-/// was truncated.
+/// [`Event::NeedMoreInput`], which [`missing_input`] matches; since the decoder is fed the whole buffer at
+/// once, needing more means the input was truncated.
 fn truncated() -> Error {
     Error::invalid_input(env!("CARGO_PKG_NAME"), "JXL: truncated codestream")
 }
@@ -780,12 +777,8 @@ mod tests {
     }
 
     #[test]
-    fn the_diagnostic_narrowings_saturate_rather_than_wrap() {
-        assert_eq!(saturating_u32(7), 7);
+    fn the_diagnostic_widening_saturates_rather_than_wraps() {
         assert_eq!(saturating_u64(7), 7);
-        // A count wider than the field saturates; on a 32-bit host `usize::MAX` is exactly
-        // `u32::MAX`, which is the saturation point either way.
-        assert_eq!(saturating_u32(usize::MAX), u32::MAX);
         assert_eq!(saturating_u64(usize::MAX), usize::MAX as u64);
     }
 

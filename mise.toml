@@ -185,12 +185,12 @@ run = "cargo test --workspace --all-features"
 description = "Fetch the aom/dav1d submodules (~440 MiB; needed by the AV1/AVIF oracle tests)"
 run = "git submodule update --init --checkout third_party/aom third_party/dav1d"
 
-# Real camera DNGs (issue #174). The corpus is the `gamut-dng-samples` submodule — ~178 MiB of
+# Real camera DNGs (issue #174). The corpus is the `gamut-dng-samples` submodule — ~212 MiB of
 # CC0 files written by actual cameras — and the harness is `tooling/gamut-dng-real-conformance`,
 # excluded from the workspace so `test` above never drags either in. Off the per-PR path by
 # design; the `real-dng` job in `.github/workflows/extended.yml` runs it on master and on demand.
 [tasks.fetch-dng-samples]
-description = "Fetch the real-camera DNG corpus submodule (~178 MiB; needed by test-dng-real)"
+description = "Fetch the real-camera DNG corpus submodule (~212 MiB; needed by test-dng-real)"
 run = "git submodule update --init --checkout third_party/gamut-dng-samples"
 
 # Coverage-guided fuzzing of the `invariants` laws (issues #264, #311). Deliberately NOT in the
@@ -293,6 +293,23 @@ run = "cargo test --locked --manifest-path tooling/c2pa-oracle/Cargo.toml"
 [tasks.check-c2pa]
 description = "Compile the C2PA differential oracle (no signing, no corpus)"
 run = "cargo check --locked --manifest-path tooling/c2pa-oracle/Cargo.toml --all-targets"
+
+# The shared rate-distortion toolkit (issue #1215). It is workspace-excluded and only a path
+# dev-dependency of gamut-av1 and gamut-jpeg, so `clippy --workspace` compiles it without linting
+# it (Clippy lints workspace members only) and `test --workspace` never runs its own tests -- among
+# them `tests/experiment_29_records.rs`, the drift guard that recomputes every recorded experiment
+# #29 BD-rate table from its recorded measurements. Unlike the tiers above, its tests are cheap
+# enough for the per-PR lane: pure Rust (the crate and `ssimulacra2`), no corpus, no submodule, no
+# C toolchain, and no encode -- the guard reads CSVs already committed under `experiments/29/raw/`.
+# So this one task runs both halves, Clippy under `-D warnings` (#615) and then the tests, and
+# ci.yml's `lint` job calls it beside `check-dng-real`. No `--locked`: like
+# `tooling/gamut-dng-real-conformance` it commits no lockfile (`tooling/*/Cargo.lock` is ignored).
+[tasks.check-rd-harness]
+description = "Lint the shared RD toolkit with Clippy and run its tests, including the experiment #29 BD-rate drift guard"
+run = """
+cargo clippy --manifest-path tooling/rd-harness/Cargo.toml --all-targets -- -D warnings
+cargo test --manifest-path tooling/rd-harness/Cargo.toml
+"""
 
 # The interactive ICC sandbox (issue #247), the flagship gamut-icc/gamut-cmm example: an egui/eframe
 # app under `examples/icc-sandbox`, workspace-excluded so egui stays out of `test --workspace` and
@@ -425,19 +442,19 @@ description = "Regenerate one experiment's raw data and provenance, e.g. `mise r
 usage = 'arg "<issue>" help="The issue number naming the experiments/ directory"'
 run = './experiments/${usage_issue?}/run.sh'
 
-# Bindings/binary crates (cli, wasm, ffi), the declarations-only `gamut-jxl-sys` FFI crate, and the
+# Bindings/binary crates (cli, ffi), the declarations-only `gamut-jxl-sys` FFI crate, and the
 # dev-only `tooling/` oracles are excluded — their entry points are not meaningfully unit-testable
 # (jxl-sys has no function bodies at all) and would otherwise skew the gate.
 [tasks.coverage]
 description = "Run tests with coverage (enforces 80% line coverage)"
-run = "cargo llvm-cov --workspace --all-features --ignore-filename-regex '(crates/gamut-(cli|wasm|ffi|jxl-sys)|tooling)/' --fail-under-lines 80"
+run = "cargo llvm-cov --workspace --all-features --ignore-filename-regex '(crates/gamut-(cli|ffi|jxl-sys)|tooling)/' --fail-under-lines 80"
 
 # What CI runs: `coverage` plus an lcov artifact. Kept as a task rather than inlined in ci.yml so
 # the exclusion regex and the 80% threshold live in exactly one place — when CI spelled its own
 # invocation, the two copies could drift silently. Keep the flags in sync with `coverage` above.
 [tasks.coverage-lcov]
 description = "Run the coverage gate and write lcov.info (what CI runs)"
-run = "cargo llvm-cov --workspace --all-features --ignore-filename-regex '(crates/gamut-(cli|wasm|ffi|jxl-sys)|tooling)/' --fail-under-lines 80 --lcov --output-path lcov.info"
+run = "cargo llvm-cov --workspace --all-features --ignore-filename-regex '(crates/gamut-(cli|ffi|jxl-sys)|tooling)/' --fail-under-lines 80 --lcov --output-path lcov.info"
 
 # Mutation testing. Every entry point — this task, the mutants CI workflow, and an agent's tight
 # debug loop — goes through `tooling/mutants/run.sh`, so the dials cannot drift between them.

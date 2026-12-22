@@ -25,7 +25,7 @@
 // like `1..16`), where explicit indices read closer to the spec than iterator adaptors.
 #![allow(clippy::needless_range_loop)]
 
-pub(crate) use super::decoder::decode_frame;
+pub(crate) use super::decoder::{decode_frame, decode_frame_with_loop_filter, pad_byte_follows};
 #[cfg(test)]
 pub(crate) use super::encoder::encode_frame;
 pub(crate) use super::encoder::{EncodeOptions, Sns, encode_frame_filtered};
@@ -589,7 +589,9 @@ mod tests {
             mb_cols: w / 16,
             mb_rows: h / 16,
         };
-        let plan = crate::vp8::analysis::plan_segments(&source, sns.quality, sns.strength, false);
+        let filter = EncodeOptions::default().filter_strength;
+        let plan =
+            crate::vp8::analysis::plan_segments(&source, sns.quality, sns.strength, filter, false);
         assert!(plan.count > 1, "segmentation must be on");
         assert_eq!(plan.map.iter().filter(|&&s| s != 0).count(), 1);
 

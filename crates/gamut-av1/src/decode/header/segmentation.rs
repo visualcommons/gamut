@@ -1,10 +1,8 @@
 //! `segmentation_params()` (§5.9.14) and the segment-aware `get_qindex()` (§7.12.2) the header's
-//! lossless derivation reads it through.
+//! lossless derivation and the tile's dequantization read it through.
 
 use gamut_bitstream::BitReader;
 use gamut_core::Result;
-
-use super::QuantizationParams;
 
 /// `MAX_SEGMENTS` (§3).
 pub(crate) const MAX_SEGMENTS: usize = 8;
@@ -12,8 +10,12 @@ pub(crate) const MAX_SEGMENTS: usize = 8;
 pub(crate) const SEG_LVL_MAX: usize = 8;
 /// `SEG_LVL_ALT_Q` (§3).
 pub(crate) const SEG_LVL_ALT_Q: usize = 0;
+/// `SEG_LVL_ALT_LF_Y_V` (§3), the first of the four loop-filter level features.
+pub(crate) const SEG_LVL_ALT_LF_Y_V: usize = 1;
 /// `SEG_LVL_REF_FRAME` (§3).
 const SEG_LVL_REF_FRAME: usize = 5;
+/// `SEG_LVL_SKIP` (§3).
+pub(crate) const SEG_LVL_SKIP: usize = 6;
 /// `MAX_LOOP_FILTER` (§3).
 const MAX_LOOP_FILTER: i32 = 63;
 
@@ -56,7 +58,7 @@ pub struct SegmentationParams {
 
 impl SegmentationParams {
     /// All features off — the §5.9.14 `segmentation_enabled == 0` branch.
-    pub(super) const fn disabled() -> Self {
+    pub(crate) const fn disabled() -> Self {
         Self {
             enabled: false,
             update_map: false,
@@ -120,18 +122,23 @@ impl SegmentationParams {
     }
 }
 
-/// `get_qindex( 1, segmentId )` (§7.12.2) — the `ignoreDeltaQ` form the header's `CodedLossless`
-/// derivation uses, before any per-block `CurrentQIndex` exists.
-pub(super) fn get_qindex_ignoring_delta(
+/// `get_qindex( ignoreDeltaQ, segmentId )` (§7.12.2).
+///
+/// `current_qindex` is `Some(CurrentQIndex)` exactly when the spec's `ignoreDeltaQ == 0 &&
+/// delta_q_present` holds, and `None` for the `ignoreDeltaQ` form — the one the header's
+/// `CodedLossless` derivation and `transform_type`'s coded-or-not test read, which sees only
+/// `base_q_idx`.
+pub(crate) fn get_qindex(
     seg: &SegmentationParams,
-    quant: &QuantizationParams,
+    base_q_idx: i32,
     segment: usize,
+    current_qindex: Option<i32>,
 ) -> i32 {
-    let base = i32::from(quant.base_q_idx);
+    let qindex = current_qindex.unwrap_or(base_q_idx);
     if seg.feature_active(segment, SEG_LVL_ALT_Q) {
-        (base + seg.feature_data[segment][SEG_LVL_ALT_Q]).clamp(0, 255)
+        (qindex + seg.feature_data[segment][SEG_LVL_ALT_Q]).clamp(0, 255)
     } else {
-        base
+        qindex
     }
 }
 
@@ -171,31 +178,35 @@ mod tests {
 
     #[test]
     fn get_qindex_applies_the_segment_delta_and_clips() {
-        let quant = QuantizationParams {
-            base_q_idx: 100,
-            delta_q_y_dc: 0,
-            delta_q_u_dc: 0,
-            delta_q_u_ac: 0,
-            delta_q_v_dc: 0,
-            delta_q_v_ac: 0,
-            using_qmatrix: false,
-            qm: [0; 3],
-        };
         let mut seg = SegmentationParams::disabled();
-        assert_eq!(get_qindex_ignoring_delta(&seg, &quant, 0), 100);
+        assert_eq!(get_qindex(&seg, 100, 0, None), 100);
 
         seg.enabled = true;
         seg.feature_enabled[0][SEG_LVL_ALT_Q] = true;
         seg.feature_data[0][SEG_LVL_ALT_Q] = -30;
-        assert_eq!(get_qindex_ignoring_delta(&seg, &quant, 0), 70);
+        assert_eq!(get_qindex(&seg, 100, 0, None), 70);
 
         // Clipping at both ends.
         seg.feature_data[0][SEG_LVL_ALT_Q] = -255;
-        assert_eq!(get_qindex_ignoring_delta(&seg, &quant, 0), 0);
+        assert_eq!(get_qindex(&seg, 100, 0, None), 0);
         seg.feature_data[0][SEG_LVL_ALT_Q] = 255;
-        assert_eq!(get_qindex_ignoring_delta(&seg, &quant, 0), 255);
+        assert_eq!(get_qindex(&seg, 100, 0, None), 255);
 
         // An inactive segment ignores the data even when the array holds a value.
-        assert_eq!(get_qindex_ignoring_delta(&seg, &quant, 1), 100);
+        assert_eq!(get_qindex(&seg, 100, 1, None), 100);
+    }
+
+    #[test]
+    fn get_qindex_starts_from_current_qindex_when_delta_q_applies() {
+        // §7.12.2: with `ignoreDeltaQ == 0 && delta_q_present` the segment delta lands on
+        // `CurrentQIndex`, and without an active ALT_Q feature `CurrentQIndex` is the answer.
+        let mut seg = SegmentationParams::disabled();
+        assert_eq!(get_qindex(&seg, 100, 0, Some(140)), 140);
+        seg.enabled = true;
+        seg.feature_enabled[2][SEG_LVL_ALT_Q] = true;
+        seg.feature_data[2][SEG_LVL_ALT_Q] = 20;
+        assert_eq!(get_qindex(&seg, 100, 2, Some(140)), 160);
+        assert_eq!(get_qindex(&seg, 100, 2, Some(250)), 255);
+        assert_eq!(get_qindex(&seg, 100, 2, None), 120);
     }
 }

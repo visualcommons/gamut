@@ -7,7 +7,8 @@
 //!
 //! * [`decode_primary_rgba`] — libheif decodes the primary image to interleaved 8-bit RGBA. The
 //!   pixel-conformance oracle. [`decode_primary_rgba_with`] forces one chroma upsampling
-//!   algorithm the way `heif-dec -C` does.
+//!   algorithm the way `heif-dec -C` does; [`decode_primary_rgba_with_options`] additionally sets
+//!   `ignore_transformations` / `convert_hdr_to_8bit` ([`OracleDecodeOptions`]).
 //! * [`introspect`] — a small typed [`OracleStructure`] describing the container (primary item id,
 //!   all items and their 4cc types, per-image dimensions / alpha / thumbnails, Exif/XMP blocks).
 //! * [`decode_hevc_intra`] — feeds raw HEVC NAL units (config + picture, **no** start codes)
@@ -98,6 +99,49 @@ pub fn decode_primary_rgba_with(
     heic: &[u8],
     upsampling: OracleUpsampling,
 ) -> Result<(u32, u32, Vec<u8>), String> {
+    decode_primary_rgba_with_options(
+        heic,
+        OracleDecodeOptions {
+            upsampling,
+            ..OracleDecodeOptions::default()
+        },
+    )
+}
+
+/// The `heif_decoding_options` fields an oracle decode sets. The default is libheif's own
+/// default decode: no options struct is passed at all.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OracleDecodeOptions {
+    /// The chroma upsampling to force, if any.
+    pub upsampling: OracleUpsampling,
+    /// `ignore_transformations`: skip the `clap`/`irot`/`imir` presentation transforms and return
+    /// the image as coded (`heif-dec --ignore-transformations`).
+    pub ignore_transformations: bool,
+    /// `convert_hdr_to_8bit`: narrow a deeper-than-8-bit image to 8 bits. libheif narrows by
+    /// truncation (a right shift); the interleaved RGBA output this crate requests is 8-bit
+    /// either way, so the flag only changes which conversion path libheif takes.
+    pub convert_hdr_to_8bit: bool,
+}
+
+impl Default for OracleDecodeOptions {
+    fn default() -> Self {
+        Self {
+            upsampling: OracleUpsampling::LibraryDefault,
+            ignore_transformations: false,
+            convert_hdr_to_8bit: false,
+        }
+    }
+}
+
+/// [`decode_primary_rgba`] with the given `heif_decoding_options` fields set.
+///
+/// # Errors
+///
+/// Returns libheif's message if the bytes cannot be parsed or the primary image cannot be decoded.
+pub fn decode_primary_rgba_with_options(
+    heic: &[u8],
+    options: OracleDecodeOptions,
+) -> Result<(u32, u32, Vec<u8>), String> {
     // SAFETY: the context/handle/image handles below are released on every return path; the input
     // slice outlives the (copying) read call.
     unsafe {
@@ -114,7 +158,7 @@ pub fn decode_primary_rgba_with(
             ))?;
             let mut handle: *mut sys::heif_image_handle = ptr::null_mut();
             heif_check(sys::heif_context_get_primary_image_handle(ctx, &mut handle))?;
-            let out = decode_handle_rgba(handle, upsampling);
+            let out = decode_handle_rgba(handle, options);
             sys::heif_image_handle_release(handle);
             out
         })();
@@ -126,31 +170,35 @@ pub fn decode_primary_rgba_with(
 /// Decodes one image handle to tightly packed interleaved RGBA.
 unsafe fn decode_handle_rgba(
     handle: *const sys::heif_image_handle,
-    upsampling: OracleUpsampling,
+    wanted: OracleDecodeOptions,
 ) -> Result<(u32, u32, Vec<u8>), String> {
     // SAFETY: `handle` is a live libheif image handle; `img` is released before returning, and
     // `options` (when allocated) is freed right after the decode call that reads it.
     unsafe {
-        let forced = match upsampling {
+        let forced = match wanted.upsampling {
             OracleUpsampling::LibraryDefault => None,
             OracleUpsampling::ForceNearest => Some(sys::heif_chroma_upsampling_nearest_neighbor),
             OracleUpsampling::ForceBilinear => Some(sys::heif_chroma_upsampling_bilinear),
         };
-        let options = match forced {
-            None => ptr::null_mut(),
-            Some(algorithm) => {
-                let options = sys::heif_decoding_options_alloc();
-                if options.is_null() {
-                    return Err("heif_decoding_options_alloc returned null".into());
-                }
+        // The library default passes no options struct at all, exactly as `heif-dec` does.
+        let options = if wanted == OracleDecodeOptions::default() {
+            ptr::null_mut()
+        } else {
+            let options = sys::heif_decoding_options_alloc();
+            if options.is_null() {
+                return Err("heif_decoding_options_alloc returned null".into());
+            }
+            if let Some(algorithm) = forced {
                 (*options)
                     .color_conversion_options
                     .preferred_chroma_upsampling_algorithm = algorithm;
                 (*options)
                     .color_conversion_options
                     .only_use_preferred_chroma_algorithm = 1;
-                options
             }
+            (*options).ignore_transformations = u8::from(wanted.ignore_transformations);
+            (*options).convert_hdr_to_8bit = u8::from(wanted.convert_hdr_to_8bit);
+            options
         };
         let mut img: *mut sys::heif_image = ptr::null_mut();
         let decoded = heif_check(sys::heif_decode_image(

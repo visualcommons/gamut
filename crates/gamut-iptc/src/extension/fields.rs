@@ -6,6 +6,8 @@
 //! stated in the [`extension`](crate::extension) module docs. The structures in that module and
 //! the [`PhotoMetadata`](crate::PhotoMetadata) accessors both call into this one copy.
 
+use std::collections::{HashMap, VecDeque};
+
 use gamut_xmp::{XML_NAMESPACE, XmpArray, XmpItem, XmpProperty, XmpValue};
 
 // --- Reading a structure's field list, keeping only what the writer can reproduce -------------
@@ -190,10 +192,7 @@ fn same_value(read: &XmpValue, emitted: &XmpValue) -> bool {
         }
         (XmpValue::Uri(read), XmpValue::Uri(emitted)) => read == emitted,
         (XmpValue::Structured(read), XmpValue::Structured(emitted)) => {
-            read.len() == emitted.len()
-                && read
-                    .iter()
-                    .all(|field| emitted.iter().any(|other| reproduces(field, other)))
+            same_namesakes(read, emitted, reproduces)
         }
         (XmpValue::Array(read), XmpValue::Array(emitted)) => same_array(read, emitted),
         _ => false,
@@ -218,15 +217,46 @@ fn same_array(read: &XmpArray, emitted: &XmpArray) -> bool {
 /// Whether two qualifier lists hold the same qualifiers, matching an `xml:lang` tag
 /// case-insensitively (XMP Part 1 §8.2.2.4).
 fn same_qualifiers(read: &[XmpProperty], emitted: &[XmpProperty]) -> bool {
-    read.len() == emitted.len()
-        && read.iter().all(|qualifier| {
-            emitted
-                .iter()
-                .any(|other| match (lang(qualifier), lang(other)) {
-                    (Some(read), Some(emitted)) => read.eq_ignore_ascii_case(emitted),
-                    _ => reproduces(qualifier, other),
-                })
-        })
+    same_namesakes(read, emitted, |qualifier, other| {
+        match (lang(qualifier), lang(other)) {
+            (Some(read), Some(emitted)) => read.eq_ignore_ascii_case(emitted),
+            _ => reproduces(qualifier, other),
+        }
+    })
+}
+
+/// Whether `read` and `emitted` hold as many properties, and each property of `read` `matches` the
+/// property of `emitted` that has its expanded name and its rank among that name's namesakes.
+///
+/// XMP Part 1 §6.3.3 makes a structure's field names unique within it and §6.4 a value's qualifier
+/// names unique on it, so for a conformant value this pairs each property with its one namesake,
+/// in whatever order the two lists hold them. Pairing through a hash map keeps a list of n
+/// properties at n lookups and n `matches`; searching `emitted` for each property of `read`, as
+/// this did before #1279, took n²/2 name comparisons, 3.2 s for a structure of 40 000 fields in an
+/// 858 KB packet. A non-conformant list that repeats a name pairs those namesakes in the order
+/// each list holds them, which every list the writer reproduces does: a field the read leaves
+/// unconsumed is written back in the order it was read.
+fn same_namesakes(
+    read: &[XmpProperty],
+    emitted: &[XmpProperty],
+    mut matches: impl FnMut(&XmpProperty, &XmpProperty) -> bool,
+) -> bool {
+    if read.len() != emitted.len() {
+        return false;
+    }
+    let mut namesakes: HashMap<(&str, &str), VecDeque<&XmpProperty>> = HashMap::new();
+    for property in emitted {
+        namesakes
+            .entry((&property.namespace, &property.name))
+            .or_default()
+            .push_back(property);
+    }
+    read.iter().all(|property| {
+        namesakes
+            .get_mut(&(property.namespace.as_str(), property.name.as_str()))
+            .and_then(VecDeque::pop_front)
+            .is_some_and(|other| matches(property, other))
+    })
 }
 
 /// The tag `qualifier` carries if it is an `xml:lang` qualifier.
@@ -578,6 +608,59 @@ mod tests {
         };
         assert!(reproduces(&creator("Human"), &creator("Human")));
         assert!(!reproduces(&creator("Human"), &creator("Another")));
+    }
+
+    fn field(name: &str, text: &str) -> XmpProperty {
+        XmpProperty::new(WellKnownNs::Iptc4XmpExt.uri(), name, text_value(text))
+    }
+
+    #[test]
+    fn same_namesakes_matches_each_property_once_whatever_the_order() {
+        // #1279: pairing by name is one lookup per property, so a structure of n fields costs n
+        // comparisons, where searching the emitted list for each read field cost n²/2.
+        let read: Vec<XmpProperty> = (0..1000).map(|i| field(&format!("f{i}"), "x")).collect();
+        let emitted: Vec<XmpProperty> = read.iter().rev().cloned().collect();
+        let mut calls = 0usize;
+        assert!(same_namesakes(&read, &emitted, |read, emitted| {
+            calls += 1;
+            read.name == emitted.name
+        }));
+        assert_eq!(calls, read.len());
+    }
+
+    #[test]
+    fn a_list_of_another_length_is_a_difference() {
+        // Every property read is matched, but the emitted list holds one more, which the writer
+        // would add to the value.
+        assert!(!same_namesakes(
+            &[field("a", "x")],
+            &[field("a", "x"), field("b", "y")],
+            reproduces
+        ));
+        assert!(!reproduces(
+            &field("CiAdrCity", "Paris"),
+            &qualified(field("CiAdrCity", "Paris"), "fr")
+        ));
+    }
+
+    #[test]
+    fn repeated_names_pair_in_the_order_each_list_holds_them() {
+        // XMP Part 1 §6.3.3 forbids two fields of one name; a list that has them anyway pairs them
+        // by rank, so each emitted property answers for exactly one read property.
+        let same = [field("a", "1"), field("a", "2")];
+        assert!(same_namesakes(&same, &same, reproduces));
+        assert!(!same_namesakes(
+            &same,
+            &[field("a", "2"), field("a", "1")],
+            reproduces
+        ));
+        // Both read fields find an `a = 1` to match, but the writer would emit an `a = 2` nobody
+        // read.
+        assert!(!same_namesakes(
+            &[field("a", "1"), field("a", "1")],
+            &[field("a", "1"), field("a", "2")],
+            reproduces
+        ));
     }
 
     #[test]

@@ -45,8 +45,10 @@ whole IFD *tree* — [`Ifd::set_sub_ifd`](src/entry.rs) attaches children under 
 side closed with v1 (issue #181): [`read_tree`](src/stream.rs) follows caller-named pointer tags
 (the generic [`read`] cannot know which `LONG` tags are offsets) with depth and cycle guards,
 rebuilding the tree `write` flattens; [`read_ifd_at`](src/reader.rs) stays as the per-pointer escape
-hatch for lenient decoders (gamut-dng skips unparseable children while hunting the raw IFD,
-gamut-exif tolerates malformed sub-IFDs in lenient mode).
+hatch for a single directory. Lenient decoders that follow many pointers by hand (gamut-dng skips
+unparseable children while hunting the raw IFD, gamut-exif tolerates malformed sub-IFDs in lenient
+mode) read them through one `IfdReader`, so the walk shares its copy budget (see the decoder
+security audit below).
 
 P6's corpus ([`tests/robustness.rs`](tests/robustness.rs)) drives `read`/`read_tree` over specific
 malformed inputs, a full truncation sweep, an LCG byte-flip fuzz, and an exhaustive single-byte
@@ -123,6 +125,10 @@ shape. P9 adds the streaming layer **additively** — the frozen v1 slice surfac
   `StreamSource<R: Read + Seek>`, and `Rebased<S>` (the offset-shifting adapter maker-note
   mini-IFDs and embedded TIFF blocks need). Transport failures surface as the new
   `gamut_core::ErrorKind::Io`; a stream that ends early stays `InvalidInput`, like a short slice.
+  Since #1277 a defaulted `readable(offset, len)` lets a source deny a span its length admits
+  (a maker note placed at its file offset holds nothing before itself), asked before a value is
+  charged or allocated; the default is the span check `len` implies, and `&mut S`, `Rebased` and
+  `Tracked` forward it.
 - [`IfdReader`](src/stream.rs) — lazy walker: `read_ifd` fetches one directory body into raw
   entries (value/offset words verbatim, in file byte order); `value` fetches/decodes one value
   on demand, span-checked against the source length *before* allocating; `ifds()` iterates the
@@ -287,3 +293,42 @@ header bound as `MIN_STORE_LEN` here. The dependency graph gives the two no shar
 `gamut-ifd` sits *below* `gamut-heic` and neither may depend on the other — and both cite the
 same clause (C2PA 2.4 §8.4.2.3's incidental description, recorded in
 `references/c2pa/README.md`). Factoring it out would mean a new crate for one integer.
+
+## Decoder security audit (issue #1274)
+
+The #311 checklist's verdicts and their evidence are gamut-ifd's row of
+[`docs/security-audit.md`](../../docs/security-audit.md). What the audit changed here:
+
+- **The copy budget (#1316). A reader bound narrowed.** An `IfdReader` copies at most its
+  source's length in directory bodies (charged once per offset) and out-of-line values (charged
+  once per directory, by the first decode that keeps every entry: a failed decode, or a lenient
+  one that skipped an entry, leaves the next decode of that offset charged in full; since #1277
+  a value the source denies through `ReadAt::readable` is refused before it is charged or
+  allocated, and one whose read fails after the source admitted it stays charged, so failed
+  reads allocate at most the budget in total);
+  [`IfdReader::value`](src/stream.rs) stays per call. Before, entries
+  naming one blob copied it once each, and directories at distinct but overlapping offsets
+  re-parsed one run of records, so the copies were bounded by the entry count times the input.
+  **Clause:** TIFF 6.0 §7, "No Duplicate Pointers" (p. 26): no data *should* be referenced from
+  more than one place, for field value offsets and offset fields alike, and readers are under no
+  obligation to detect it. The "should" permits a reader to refuse shared values; it does not
+  promise that no file shares them. **What it stops accepting:** a file whose directories and
+  values, counted each time one is named, need more bytes than the file holds. That happens only
+  when the bytes counted more than once exceed the bytes the reader never charges (the 8-byte
+  header and the pixel and thumbnail data the directories point at), so a file sharing a few
+  small values stays inside it; overlap short of it still parses, report-not-reject (#262). The
+  bound is the input's length rather
+  than shared storage because sharing would change `Value`'s representation, which the whole
+  workspace constructs and matches.
+- **A caller-set cap on the copy budget (#1319).** A source can address more bytes than it holds:
+  a maker note read in its enclosing file's offsets reports a length of its offset plus its
+  size, and that offset can be file-chosen (a DNG's `Adobe\0MakN` original offset), so the budget
+  above scaled with it — about 4 GiB from an 850 KB note. `IfdReader::with_copy_limit` caps the
+  budget at the bytes the source does hold. It only lowers it: the limit is the smaller of the cap
+  and the source's length, and a second call keeps the smaller cap. gamut-exif's note views adopt
+  it under #1277.
+- **One sort per directory.** The decode builds each `Ifd` with `Ifd::from_fields`, one stable
+  sort, where it had inserted every entry into a sorted list: a directory of descending tags
+  cost 0.84 s per 786 KB.
+- **The record walk.** `read_ifd_body` walks its body with `chunks_exact`, so no loop or cast is
+  sized by the declared entry count.

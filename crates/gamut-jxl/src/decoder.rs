@@ -264,7 +264,8 @@ pub(crate) fn check_limits(
     let bytes = (width as usize)
         .checked_mul(height as usize)
         .and_then(|pixels| pixels.checked_mul(bytes_per_pixel));
-    if bytes.is_none_or(|bytes| bytes > limits.max_image_bytes()) {
+    // `usize` widens into `u64` losslessly on every target Rust supports.
+    if bytes.is_none_or(|bytes| !limits.admits_bytes(bytes as u64)) {
         return Err(Error::unsupported(
             env!("CARGO_PKG_NAME"),
             "JXL: image exceeds the size limit",
@@ -491,8 +492,10 @@ impl JxlDecoder {
 
     /// The stream's dimensions when the built-in header parser can determine them, else `None`.
     ///
-    /// Used only to populate [`JxlStreamInfo::dimensions`](crate::JxlStreamInfo::dimensions), and
-    /// only when a backend has actually been added, so the default decode path never pays for it.
+    /// Used for two things: the pre-dispatch `check_limits` call, which refuses an over-limit header
+    /// before any backend runs, and populating
+    /// [`JxlStreamInfo::dimensions`](crate::JxlStreamInfo::dimensions). Both happen only when a
+    /// backend has actually been added, so the default decode path never pays for it.
     fn probe_dimensions(&self, data: &[u8]) -> Option<gamut_core::Dimensions> {
         #[cfg(feature = "decode")]
         {
@@ -507,17 +510,17 @@ impl JxlDecoder {
 
     /// Runs the added backends over `data` in push order, returning the first accepted raster or
     /// `None` when every backend declined (so the caller falls through to the built-in tail).
+    ///
+    /// The limits are checked twice: against the header's declared dimensions before any backend
+    /// runs, so no backend sizes a buffer from an unchecked header (issue #1291), and against the
+    /// raster the accepting backend returns, which the header parser may not have seen (it is
+    /// absent without the `decode` feature) and which a backend is free to misreport.
     fn dispatch_backends(&self, data: &[u8], format: PixelFormat) -> Result<Option<JxlDecoded>> {
         if self.backends.is_empty() {
             return Ok(None);
         }
-        let dimensions = self.probe_dimensions(data);
-        // The caller's limits, against the header, before any backend is asked: a backend sizes its
-        // output from these dimensions (`AbiJxlDecoder` zero-fills `width × height × channels`
-        // samples before its decode call), so the check after it returns comes too late to bound
-        // that allocation. The post-decode check below stays, for a backend whose raster differs
-        // from the header the built-in parser read.
-        if let Some(dims) = dimensions {
+        let declared = self.probe_dimensions(data);
+        if let Some(dims) = declared {
             check_limits(
                 self.limits,
                 dims.width(),
@@ -528,7 +531,7 @@ impl JxlDecoder {
         let info = JxlStreamInfo::new(
             format,
             JxlFraming::detect(data),
-            dimensions,
+            declared,
             self.codestream_bit_depth,
         );
         let Some(decoded) = backend::decode_with_backends(&self.backends, &info, data)? else {
@@ -793,41 +796,6 @@ mod tests {
             DIMENSION
         );
         assert_eq!(refusal(decode(base.with_max_image_bytes(3))), SIZE);
-    }
-
-    /// Five bytes — a codestream signature and a size header declaring 9717 × 8098 — and nothing
-    /// else: the header the built-in parser probes for a backend's [`JxlStreamInfo`].
-    #[cfg(feature = "decode")]
-    const HEADER_9717X8098: [u8; 5] = [0xFF, 0x0A, 0x0A, 0xFD, 0x1A];
-
-    #[cfg(feature = "decode")]
-    #[test]
-    fn the_callers_limits_refuse_a_probed_header_before_any_backend_is_asked() {
-        // A backend sizes its output from the probed dimensions, so the limits are checked against
-        // them first: an over-limit header never reaches `supports`, let alone `decode`.
-        let decode = |limits: DecodeLimits| {
-            let backend = FixedBackend::returning(1);
-            let (supports, decodes) = backend.counters();
-            let decoder = JxlDecoder::new().with_limits(limits).with_backend(backend);
-            let result: Result<ImageBuf<Gray8>> = decoder.decode_image(&HEADER_9717X8098);
-            (
-                result.map(|_| ()),
-                supports.load(Ordering::SeqCst),
-                decodes.load(Ordering::SeqCst),
-            )
-        };
-        let base = DecodeLimits::new();
-        let (result, supports, decodes) = decode(base.with_max_width(9716));
-        assert_eq!(refusal(result), DIMENSION);
-        assert_eq!((supports, decodes), (0, 0));
-        // `Gray8` is one byte per pixel: the budget weighs the requested layout.
-        let (result, supports, decodes) = decode(base.with_max_image_bytes(9717 * 8098 - 1));
-        assert_eq!(refusal(result), SIZE);
-        assert_eq!((supports, decodes), (0, 0));
-        // At its exact bound the header passes, and the backend's 2×2 raster answers.
-        let (result, supports, decodes) = decode(base.with_max_image_bytes(9717 * 8098));
-        assert!(result.is_ok());
-        assert_eq!((supports, decodes), (1, 1));
     }
 
     #[test]

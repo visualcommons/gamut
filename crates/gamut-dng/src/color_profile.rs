@@ -97,9 +97,15 @@ impl HsvTable {
         {
             return None;
         }
-        // Value outermost, hue in the middle, saturation innermost (DNG 1.7.1 p. 49).
-        let plane = value as usize * self.hue_divisions as usize + hue as usize;
-        let index = plane * self.saturation_divisions as usize + saturation as usize;
+        // Value outermost, hue in the middle, saturation innermost (DNG 1.7.1 p. 49). The fields
+        // are `pub`, so the divisions need not match `entries`: the index is checked, and one
+        // that overflows `usize` is a miss like any other past the table's end.
+        let plane = (value as usize)
+            .checked_mul(self.hue_divisions as usize)?
+            .checked_add(hue as usize)?;
+        let index = plane
+            .checked_mul(self.saturation_divisions as usize)?
+            .checked_add(saturation as usize)?;
         self.entries.get(index).copied()
     }
 }
@@ -604,6 +610,19 @@ mod tests {
         assert_eq!(table.entry(2, 0, 0), None);
         assert_eq!(table.entry(0, 2, 0), None);
         assert_eq!(table.entry(0, 0, 2), None);
+    }
+
+    #[test]
+    fn entry_misses_where_caller_set_divisions_overflow_the_index() {
+        // `(2^32 - 2) * (2^32 - 1) + 1` fits a 64-bit `usize`; times `2^32 - 1` it does not, so
+        // the unchecked index panicked in a debug build (and wrapped in a release one).
+        let table = HsvTable {
+            hue_divisions: u32::MAX,
+            saturation_divisions: u32::MAX,
+            value_divisions: u32::MAX,
+            ..HsvTable::default()
+        };
+        assert_eq!(table.entry(1, 1, u32::MAX - 1), None);
     }
 
     #[test]

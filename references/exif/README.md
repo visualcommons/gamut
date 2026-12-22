@@ -68,6 +68,8 @@ dialects:
 | Panasonic | `Panasonic` | 12, no next pointer | outer | TIFF header |
 | Pentax (also Ricoh, Samsung) | `AOC\0` | 6 | mark at 4, else outer | TIFF header |
 | Pentax DNG (also Ricoh, Samsung) | `PENTAX \0` | 10 | mark at 8, else outer | note start |
+| Samsung DNG (also Pentax, Ricoh) | `SAMSUNG\0` | 10 | mark at 8, else outer | note start |
+| Ricoh DNG (also Pentax, Samsung) | `RICOH\0` + `II`/`MM` | 8 | the mark | note start |
 | Sigma | `SIGMA\0\0\0` or `FOVEON\0\0` | 10 | outer | TIFF header |
 | Casio 2 | `QVC\0\0\0` | 6 | big-endian | TIFF header |
 | Apple | `Apple iOS\0` | 14 | mark at 12, else outer | note start |
@@ -107,12 +109,29 @@ The vendor tags themselves are staked per vendor in a subdirectory, before that 
 implemented: [`canon/`](canon/README.md) (issue #977), [`leica/`](leica/README.md)
 (issue #978), [`sony/`](sony/README.md) (issue #980), [`fujifilm/`](fujifilm/README.md)
 (issue #981), [`apple/`](apple/README.md) (issue #976, after ExifTool's `Apple.pm`, since exiv2
-has no Apple module), [`nikon/`](nikon/README.md) (issue #979) and [`olympus/`](olympus/README.md)
-(issue #982, Olympus and OM System).
+has no Apple module), [`nikon/`](nikon/README.md) (issue #979), [`olympus/`](olympus/README.md)
+(issue #982, Olympus and OM System), [`panasonic/`](panasonic/README.md) (issue #983, Leica's
+Panasonic-format `Leica10` included) and [`pentax/`](pentax/README.md) (issue #984, Ricoh and
+the Pentax-built Samsung bodies included).
+Samsung's own note is staked in [`samsung/`](samsung/README.md) (issue #985).
+[`sigma/`](sigma/README.md) (issue #986) stakes Sigma's, Foveon's signature included.
+[`casio/`](casio/README.md) (issue #987) stakes Casio's, both of its dialects included.
+[`minolta/`](minolta/README.md) (issue #988) stakes Minolta's and Konica Minolta's.
 
 Other vendors that exiv2 does not cover (Kodak and the rest) have no dialect yet. Each one is
-staked here by its vendor's sub-issue of #418 before it is implemented. A Canon note that Adobe DNG Converter moved into `DNGPrivateData` (`Adobe\0MakN`)
-is outside the `0x927C` tag. That is its own sub-issue, #989.
+staked here by its vendor's sub-issue of #418 before it is implemented.
+
+A note that Adobe DNG Converter moved out of `0x927C` into the DNG's `DNGPrivateData`
+(`Adobe\0MakN`) is staked in [`dng-makn/`](dng-makn/README.md) (issue #989), after Adobe's DNG
+SDK and ExifTool, since exiv2 has no reader for it. The record keeps the raw file's byte order
+and the note's original offset. These stand in for the outer order and the note's position, so
+the dialects above apply to it unchanged. The note a Pentax, Samsung or Ricoh body puts straight
+into `DNGPrivateData`, with no `MakN` wrapper (issue #1306), is the whole block in the Pentax DNG,
+Samsung DNG or Ricoh DNG shape above, staked after the same SDK and ExifTool in
+[`pentax/`](pentax/README.md#the-note-in-a-dngs-dngprivatedata-issue-1306),
+[`samsung/`](samsung/README.md#the-pentax-format-note-under-samsung0-issue-1306) and
+[`ricoh/`](ricoh/README.md). The Samsung DNG and Ricoh DNG rows are not exiv2's, which reads
+neither shape.
 
 ## Conformance
 

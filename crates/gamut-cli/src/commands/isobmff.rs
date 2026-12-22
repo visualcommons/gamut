@@ -259,7 +259,7 @@ fn print_item(img: &IsoBmffImage, item: &Item) {
 
 /// Renders one property as a single human-readable line.
 fn render_property(p: &Property) -> String {
-    let body = match &p.kind {
+    let body = match &*p.kind {
         PropertyKind::ImageSpatialExtents { width, height } => format!("ispe  {width}x{height}"),
         PropertyKind::PixelInformation { bits_per_channel } => format!(
             "pixi  {} bpc",

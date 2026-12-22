@@ -52,7 +52,8 @@ internal encode→decode round-trips guard every lossless path.
 | P24 | Ch2-4   | **Real camera conformance** (#174): the `gamut-dng-samples` corpus + `tooling/gamut-dng-real-conformance`; `Predictor`/`PlanarConfiguration` honoured, byte accounting and the preserving rewrite fixed for real files, optional camera profile | ✅ done |
 | P25 | Ch6     | **Colour projection** (#353): the camera-profile colour tags `CameraProfile` does not model — hue/sat and look tables (dims/data/encoding), `ProfileToneCurve`, `BaselineExposureOffset`, the DNG 1.6 third calibration set, `ReductionMatrix1/2/3` — as a typed read-direction `ColorProfileInfo`, plus the raw IFD's `NoiseProfile` as a typed `NoiseProfile`; a value outside the spec's domain stays in the extras | ✅ done |
 | P26 | C2PA §A.3.6, §18.5.5 | **C2PA manifest store** (#442): typed on both sides (`DngEncoder::with_c2pa` / `DecodedDng::c2pa` since #1087), entry in IFD 0 with the value last in the file, a zero-filled reservation (`with_c2pa_reserved`), both exclusion ranges reported (`encode`'s `DngEncodeReport` / `DecodedDng::c2pa_exclusions`), bytes verbatim in either byte order, Adobe-validated | ✅ done |
-| P27 | —       | **Decode limits** (#1107): `DngDecoder::with_limits(DecodeLimits)`, defaulting to the workspace's shared `DecodeLimits::new()` (each side ≤ 32768, ≤ 16384² pixels, no byte budget). The raw image, every sub-image and each tile (decoded whole) are held to the side and pixel caps and to the byte budget — counted as decoded `u16` samples, two bytes each — before any strip or tile is decoded, so a Deflate bomb its geometry admits is refused by a budget before it inflates. A raw past a limit fails `decode` (and the lossless `verify_new_raw_image_digest`) as `Unsupported`; a sub-image past one is carried as verbatim chunks, as an out-of-scope scheme is. The default narrows what decodes: a raw declaring a side past 32768 or more than 16384² pixels (a stitched panorama DNG, not a single capture) now needs widened limits, passed through `DngDecoder::with_limits` — or, for a preserving rewrite, to `DngRewrite::decode_with`, since `DngRewrite::decode` uses the defaults. A JPEG XL chunk stays bounded by its own geometry, which the limits already hold; a lossless-JPEG chunk's transient frame is still bounded by its scan's bytes (#758), not by the limits | ✅ done |
+| P27 | —       | **Decode limits** (#1107): `DngDecoder::with_limits(DecodeLimits)`, defaulting to the workspace's shared `DecodeLimits::new()` (each side ≤ 32768, ≤ 16384² pixels, no byte budget). The raw image, every sub-image and each tile (decoded whole) are held to the side and pixel caps and to the byte budget — counted as decoded `u16` samples, two bytes each — before any strip or tile is decoded, so a Deflate bomb its geometry admits is refused by a budget before it inflates. A raw past a limit fails `decode` (and the lossless `verify_new_raw_image_digest`) as `Unsupported`; a sub-image past one is carried as verbatim chunks, as an out-of-scope scheme is. Since #1273 the sub-images share one set of limits between them (P28). The default narrows what decodes: a raw declaring a side past 32768 or more than 16384² pixels (a stitched panorama DNG, not a single capture) now needs widened limits, passed through `DngDecoder::with_limits` — or, for a preserving rewrite, to `DngRewrite::decode_with`, since `DngRewrite::decode` uses the defaults. A JPEG XL chunk stays bounded by its own geometry, which the limits already hold; a lossless-JPEG chunk's transient frame is still bounded by its scan's bytes (#758), not by the limits | ✅ done |
+| P28 | —       | **Decoder security audit** (#1273, the #311 checklist; verdicts in `docs/security-audit.md`). What it narrows, each bound cited at its site: an image IFD of `BitsPerSample` outside `1..=16` or `SamplesPerPixel` outside `1..=5` (the SDK's `kMaxSamplesPerPixel`) is refused before any chunk decodes — the raw image refused both before, only after decoding the raster, and a sub-image of either is now carried as its chunks rather than decoded (a zero width decoded to zeros from no bytes); a `LONG` `SamplesPerPixel`, `BitsPerSample`, `CFARepeatPatternDim` or `Compression` past 65535 (each a `SHORT` in TIFF 6.0 / TIFF-EP) is refused on the raw image, and leaves a sub-image to the verbatim channels, where `as` used to read its low 16 bits (`CFARepeatPatternDim = 65538 × 2` decoded as `2 × 2`). Sub-images share one set of the decoder's limits, in walk order, where each was held to them alone: one past what earlier ones left is carried as its chunks. That is a trade, not only a bound: a conformant raw of about 150 MP with two decodable full-size sub-images (an uncompressed preview and a transparency mask) sums to about 300 MP, past the default 2²⁸-pixel cap, so the second is now carried as its chunks where it decoded before; raising the pixel cap decodes both. Undecoded chunks are ranges of one buffer shared by every undecoded sub-image of the decode (`SubImageChunks`, which replaced `Vec<Vec<u8>>`), holding each byte some chunk names once, so chunks sharing bytes never copy them twice and no sub-image is demoted to make room. A sub-image IFD the reader leaves (a `BitsPerSample`, `SamplesPerPixel` or `Compression` past `u16`, malformed geometry or extents) returns every tag it consumed, so its channel carries them verbatim. The `SubIFDs` walk follows a directory only while the directories walked could each occupy bytes of their own (6 + 12 per field, at most the input's length): only overlapping directories reach that, and one past it is skipped as an unreadable sub-IFD is. No file is refused by the pooled limits, the shared chunks or the walk's bound. | ✅ done |
 
 ## Apple ProRAW (DNG 1.7 + JPEG XL): fully covered for decode
 
@@ -85,14 +86,14 @@ Every input above is either synthetic or Adobe-authored. **Real camera files are
 population**, and running six of them through the decoder found four defects nothing else could
 have: two produced silently wrong output, one dropped 651 KB, one refused a valid file outright.
 
-**Corpus:** the `gamut-dng-samples` submodule at `third_party/gamut-dng-samples` — six CC0 files
+**Corpus:** the `gamut-dng-samples` submodule at `third_party/gamut-dng-samples` — eight CC0 files
 from raw.pixls.us, each verified CC0 by SHA-256 against the upstream index, kept byte-identical
 to upstream (cropping would destroy the byte-completeness and digest properties they exist to
 test). `MANIFEST.toml` carries provenance plus *measured* expectations, so drift fails rather
 than passes quietly.
 
 **Harness:** `tooling/gamut-dng-real-conformance`, excluded from the workspace so
-`cargo test --workspace` never pulls in ~178 MiB of camera files. Run it with `mise run
+`cargo test --workspace` never pulls in ~212 MiB of camera files. Run it with `mise run
 fetch-dng-samples && mise run test-dng-real`; CI runs it in `extended.yml`'s `real-dng` job, not
 on the per-PR path. Five layers per file: byte accounting (including the exact inventory of
 unaccounted runs), decode against the manifest, the stored digest under the storage-correct rule,
@@ -106,6 +107,8 @@ the Adobe SDK stage-2 differential at ±1 code, and the preserving rewrite.
 | Canon 5D3 lossy | `Compression = 34892`, a deferral that must be a *typed* refusal; the only file whose digest uses the compressed-chunk rule, so its integrity verifies even though its image does not decode |
 | Leica M Monochrom | DNG 1.0.0.0 monochrome carrying **no colour calibration at all** — must decode with no profile rather than fail |
 | Leica M10 | Raw in IFD 0 itself, previews with no `RowsPerStrip`, and a **651 KB appended trailer** the rewrite must carry |
+| Pentax K-50 | Written in camera: the body's own MakerNote is the whole of `DNGPrivateData`, opening `PENTAX \0MM` — `gamut-exif`'s in-camera note reader held to exiv2 on it (#1325, `tests/dng_maker_note.rs`) |
+| Ricoh GR IIIx | Written in camera: the Pentax-format note as the whole of `DNGPrivateData`, opening `RICOH\0II` (IFD at byte 8, little-endian) (#1325) |
 
 What the corpus fixed:
 
@@ -439,7 +442,7 @@ so it needs no sample corpus and runs by default.
 Beside the matrix, `decode_dng_file` (#556) times gamut and the SDK as an adjacent pair over DNGs
 gamut's encoder did not write: Adobe's `01_jxl_linear_raw_integer.dng`, which the oracle
 extracts, and — only when `third_party/gamut-dng-samples/MANIFEST.toml` exists — the three
-largest real-camera `*.dng` files both implementations decode. The ~178 MiB corpus behind `mise
+largest real-camera `*.dng` files both implementations decode. The ~212 MiB corpus behind `mise
 run fetch-dng-samples` is not a prerequisite: an absent corpus, or a file either decoder refuses,
 prints a `skipped:` line under the fixture table rather than failing. These rows carry no
 preview correction (each arm counts its own raw volume) and run at `sample_count = 20`.

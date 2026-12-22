@@ -88,6 +88,7 @@
 #[doc = include_str!("../README.md")]
 struct ReadmeDoctests;
 
+mod budget;
 mod builtin;
 mod bytes;
 mod cicp;

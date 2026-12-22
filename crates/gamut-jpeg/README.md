@@ -52,7 +52,14 @@ let info = JpegDecoder::new().info(jpeg)?; // dimensions / components / process,
 each side up to 32768 and at most 16384 × 16384 pixels (libavif's defaults), with no byte budget.
 That refuses a frame with a side between 32769 and the format's 65535 ceiling unless the limits are
 widened. An opt-in byte budget, `with_max_image_bytes`, counts the JPEG frame's own components,
-independently of the requested presentation type. Tighten any of them for your domain:
+independently of the requested presentation type. A frame may carry at most 500 scans
+(`with_max_scans`, libjpeg-turbo's fuzzer scan limit), since every progressive scan walks the whole
+block grid: a progressive JPEG with more scans is refused by default, though no known encoder
+writes one. That caps the scan count, not the work: each admitted scan still walks the grid. A scan
+that walks more blocks than its entropy data could code (about 17 476 per byte, T.81 §G.1.2.2's
+longest EOB run per its cheapest code) is refused as invalid, so the work stays proportional to the
+input, but a few hundred conformant bytes still cover a 16384² grid: untrusted input wants a lower
+pixel bound or `max_scans` too. Tighten any of them for your domain:
 
 ```rust
 # use gamut_core::{DecodeImage, ImageBuf, Rgb8};
@@ -109,7 +116,7 @@ APP0 / Adobe APP14 hints), interleaved or non-interleaved scans, spectral select
 approximation, restart intervals, and (for sequential frames) DNL-defined heights — and never panics
 on malformed input. Progressive frames with a deferred (`Y = 0` / DNL) height are rejected as
 unsupported, and a partial progressive stream renders what it has (matching libjpeg).
-`JpegDecoder` bounds hostile input by default (32768 per side, 16384 × 16384 pixels), and
+`JpegDecoder` bounds hostile input by default (32768 per side, 16384 × 16384 pixels, 500 scans), and
 `with_limits(DecodeLimits)` tightens or lifts those guards; known SOF geometry is rejected before
 frame-sized allocation, and a sequential DNL-deferred height is bounded while its first scan grows.
 

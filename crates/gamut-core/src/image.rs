@@ -176,11 +176,27 @@ impl<P: Pixel> ImageBuf<P> {
     /// # Errors
     ///
     /// Returns an [`ErrorKind::InvalidInput`](crate::ErrorKind::InvalidInput) error if the sample
-    /// count overflows `usize`.
+    /// count overflows `usize`, if the buffer's byte size exceeds `isize::MAX` (the most any
+    /// allocation may hold — reachable on 32-bit targets), or if the allocator refuses it.
     pub fn zeroed(dims: Dimensions) -> Result<Self> {
         let want = expected_len::<P>(dims)?;
+        // `try_reserve_exact` sizes the reservation as `want * size_of::<P::Sample>()` bytes with a
+        // checked `Layout`, so a byte count past `isize::MAX` and an out-of-memory refusal both
+        // come back as an error here, where `vec![_; want]` would panic or abort.
+        //
+        // Cost accepted: `vec![0; n]` lowers to `alloc_zeroed` (calloc), whose fresh pages arrive
+        // lazily zeroed by the OS; reserve-then-`resize` instead makes one explicit zero-fill pass
+        // over the whole buffer. Safe Rust has no fallible calloc and gamut-core forbids `unsafe`,
+        // so a fallible allocation costs that pass. The hot callers (`convert_from_raw`,
+        // gamut-jpeg's `present_decoded`) overwrite every sample next, so the pages are touched
+        // regardless; only the extra write pass is paid.
+        let mut data = Vec::new();
+        data.try_reserve_exact(want).map_err(|_| {
+            Error::invalid_input(env!("CARGO_PKG_NAME"), "image buffer too large to allocate")
+        })?;
+        data.resize(want, P::Sample::default());
         Ok(Self {
-            data: vec![P::Sample::default(); want],
+            data,
             dims,
             _p: PhantomData,
         })
@@ -389,5 +405,21 @@ mod tests {
         let buf = ImageBuf::<Rgb8>::zeroed(dims(4, 3)).unwrap();
         assert_eq!(buf.as_samples().len(), 4 * 3 * 3);
         assert!(buf.as_samples().iter().all(|&s| s == 0));
+    }
+
+    #[test]
+    #[cfg(target_pointer_width = "64")]
+    fn zeroed_refuses_impossible_allocation_instead_of_panicking() {
+        // Both sample counts fit `usize`, so `expected_len` passes; both byte counts exceed
+        // `isize::MAX`, so the reservation is refused by its `Layout` check before any memory is
+        // requested from the allocator. `vec![_; n]` panicked with "capacity overflow" here.
+        let too_large = Some("image buffer too large to allocate");
+        // Gray8: (2^32 - 1)^2 one-byte samples, just under 2^64 bytes.
+        let gray = ImageBuf::<Gray8>::zeroed(dims(u32::MAX, u32::MAX)).unwrap_err();
+        assert_eq!(gray.static_message(), too_large);
+        // Rgb16: 3 * 2^61 samples fit `usize`; at two bytes each, 3 * 2^62 bytes do not fit
+        // `isize` — the sample-vs-byte gap a `u16` layout opens.
+        let rgb16 = ImageBuf::<Rgb16>::zeroed(dims(1 << 31, 1 << 30)).unwrap_err();
+        assert_eq!(rgb16.static_message(), too_large);
     }
 }

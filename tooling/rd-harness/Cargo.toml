@@ -1,0 +1,30 @@
+# Dev-only rate–distortion toolkit: NOT a member of the gamut workspace (listed under
+# `[workspace].exclude` in the root manifest, pulled in only as a path `dev-dependency`). It owns
+# rate–distortion measurement for every codec experiment (issue #1215): the RD point and curve
+# types, the one BD-rate definition, a convex hull over (rate, score), and the metric adapters —
+# PSNR over sample planes and SSIMULACRA 2 through `tooling/perceptual-oracle`.
+#
+# It is codec-agnostic by construction: it takes byte counts and pixel buffers and depends on no
+# gamut crate. A codec crate dev-depending on a tool that itself reached that codec (through
+# `gamut-avif`, say) would build two copies of the codec whose types do not unify. It stays
+# `publish = false`, so a publishable crate may dev-depend on it (`mise run check-release-deps`;
+# `perceptual-oracle` is the precedent).
+[package]
+name = "rd-harness"
+version = "0.0.0"
+edition = "2024"
+publish = false
+description = "Dev-only rate-distortion toolkit: RD curves, BD-rate, convex hull and metric adapters for gamut's codec experiments."
+license = "MIT OR Apache-2.0"
+
+[lib]
+doctest = false
+
+[dependencies]
+# SSIMULACRA 2 behind the oracle's fixed sRGB input contract, so the metric is configured once.
+perceptual-oracle = { path = "../perceptual-oracle" }
+
+# Its own workspace root, so cargo never walks further up looking for one: a checkout nested
+# inside another gamut checkout (a worktree under `.claude/worktrees/`) would otherwise find the
+# outer manifest, which does not exclude this path.
+[workspace]
