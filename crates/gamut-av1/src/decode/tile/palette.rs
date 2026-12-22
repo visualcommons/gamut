@@ -31,6 +31,12 @@ struct NeighbourPalette {
 /// within an MI row: the last block written at column `c` before `(r, c)` is the one covering
 /// `(r - 1, c)`, and the last at row `r` the one covering `(r, c - 1)`. Entries for positions
 /// outside the tile are never read (`AvailU`/`AvailL` are tile-local), so none is reset.
+///
+/// The `q16-128x128-2x2tiles-palette` fixture of `tests/decode_profile0.rs` codes palette blocks on
+/// both sides of a tile column and a tile row edge. It fails only when a read ignores the tile
+/// bound *and* one context is shared across tiles: `TileDecoder::new` builds a fresh context per
+/// tile, and the fixture's tiles are one superblock each, so there an unguarded read alone finds an
+/// empty entry and decodes unchanged.
 pub(super) struct PaletteContext {
     /// Indexed by absolute MI column, padded to whole superblocks.
     above: Vec<NeighbourPalette>,
