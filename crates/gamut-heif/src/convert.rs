@@ -973,13 +973,14 @@ mod tests {
             [vec![0, 511, 1023, 511], vec![], vec![]],
         );
         let alphas = |premultiplied| {
-            let mut rgba = vec![9u8; 36];
+            let mut rgba = vec![9u16; 36];
             apply_tile_alpha(&mut rgba, 3, (2, 1), &alpha, premultiplied);
             rgba
         };
-        let mut expected = vec![9u8; 36];
+        let mut expected = vec![9u16; 36];
         expected[5 * 4 + 3] = 0;
-        expected[8 * 4 + 3] = 255;
+        // The 10-bit white level is the surface's exactly.
+        expected[8 * 4 + 3] = 65535;
         assert_eq!(alphas(false), expected);
         // Premultiplied, the transparent pixel blacks out; those outside the tile keep their
         // colour though their alpha is not opaque.

@@ -1350,20 +1350,21 @@ mod tests {
 
     #[test]
     fn a_grid_without_its_own_alpha_takes_its_tiles_alphas() {
-        // A 2×2 grid of 2×1 tiles cropped to 3×2; the tile at column 0, row 1 has no alpha.
+        // A 2×2 grid of 2×2 tiles cropped to 3×4; the tile at column 0, row 1 has no alpha.
         let items = || {
             vec![
-                grid(1, (2, 2), (3, 2), &[2, 3, 4, 5]),
-                coded(2, &[1, 0]),
-                coded(3, &[1, 0]),
-                coded(4, &[1, 0]),
-                coded(5, &[1, 0]),
-                alpha_of(6, 2, &[17, 0], hvcc(3, 1)),
-                alpha_of(7, 3, &[33, 0], hvcc(3, 1)),
-                alpha_of(8, 5, &[49, 0], hvcc(3, 1)),
+                grid(1, (2, 2), (3, 4), &[2, 3, 4, 5]),
+                coded(2, &[1, 1]),
+                coded(3, &[1, 1]),
+                coded(4, &[1, 1]),
+                coded(5, &[1, 1]),
+                alpha_of(6, 2, &[17, 1], hvcc(3, 1)),
+                alpha_of(7, 3, &[33, 1], hvcc(3, 1)),
+                alpha_of(8, 5, &[49, 1], hvcc(3, 1)),
             ]
         };
-        let expected = [(1, 17), (0, 0), (1, 33), (1, 255), (0, 255), (1, 49)];
+        let (top, bottom) = ([(1, 17), (1, 1), (1, 33)], [(1, 255), (1, 255), (1, 49)]);
+        let expected = [top, top, bottom, bottom].concat();
         let tiled = image(items());
         assert_eq!(
             rgba8(&tiled, 1).unwrap().as_samples(),
@@ -1378,7 +1379,7 @@ mod tests {
         assert_eq!(refusal(capped(6)).1, Some(DECODED_ITEM_LIMIT));
         // An alpha of the grid itself wins over its tiles'.
         let mut own = items();
-        own.push(alpha_of(9, 1, &[2, 1, 7], hvcc(3, 1)));
+        own.push(alpha_of(9, 1, &[2, 3, 7], hvcc(3, 1)));
         let alphas: Vec<u8> = rgba8(&image(own), 1)
             .unwrap()
             .as_samples()
@@ -1387,7 +1388,7 @@ mod tests {
             .step_by(4)
             .copied()
             .collect();
-        assert_eq!(alphas, [2, 1, 7, 2, 1, 7]);
+        assert_eq!(alphas, [2, 3, 7].repeat(4));
     }
 
     #[test]
