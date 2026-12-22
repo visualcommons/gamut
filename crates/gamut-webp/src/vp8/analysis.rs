@@ -248,15 +248,16 @@ fn k_means(
         let mut dist_accum = [0i64; NUM_SEGMENTS];
         let mut n = 0;
         for a in min_a..=max_a {
+            // libwebp skips an alpha no macroblock has. Visiting it changes nothing: it weighs 0,
+            // its map entry is never read, and the centres ascend, so any step it takes the next
+            // occupied alpha would take too.
             let count = i64::from(histogram[a as usize]);
-            if count > 0 {
-                while n + 1 < segments && (a - centers[n + 1]).abs() < (a - centers[n]).abs() {
-                    n += 1;
-                }
-                map[a as usize] = n;
-                dist_accum[n] += i64::from(a) * count;
-                accum[n] += count;
+            while n + 1 < segments && (a - centers[n + 1]).abs() < (a - centers[n]).abs() {
+                n += 1;
             }
+            map[a as usize] = n;
+            dist_accum[n] += i64::from(a) * count;
+            accum[n] += count;
         }
         let mut displaced = 0;
         let (mut weighted, mut total_weight) = (0i64, 0i64);
