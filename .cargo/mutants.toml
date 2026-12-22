@@ -313,14 +313,14 @@ exclude_re = [
     '^crates/gamut-webp/src/vp8/encoder\.rs:\d+:\d+: .* in block_sad$',
     #   select_luma_mode / select_chroma_mode — lowest-SAD whole-block mode pickers (any mode is legal);
     '^crates/gamut-webp/src/vp8/encoder\.rs:\d+:\d+: .* in select_luma_mode$',
-    '^crates/gamut-webp/src/vp8/encoder\.rs:330:5: replace select_luma_mode -> usize with .*$',
+    '^crates/gamut-webp/src/vp8/encoder\.rs:343:5: replace select_luma_mode -> usize with .*$',
     '^crates/gamut-webp/src/vp8/encoder\.rs:\d+:\d+: .* in select_chroma_mode$',
-    '^crates/gamut-webp/src/vp8/encoder\.rs:356:5: replace select_chroma_mode -> usize with .*$',
+    '^crates/gamut-webp/src/vp8/encoder\.rs:369:5: replace select_chroma_mode -> usize with .*$',
     #   encode_bpred_luma — the submode tie-break (`sad < best`) and the running prediction-cost
     #   accumulator (`total_sad +=`, used only for the B_PRED-vs-whole-block decision); both pick
     #   among valid encodings. (The residual subtraction `-` IS pinned by `encode_bpred_luma_pins_residual`.)
-    '^crates/gamut-webp/src/vp8/encoder\.rs:466:20: replace < with <= in encode_bpred_luma$',
-    '^crates/gamut-webp/src/vp8/encoder\.rs:472:19: replace \+= with \*= in encode_bpred_luma$',
+    '^crates/gamut-webp/src/vp8/encoder\.rs:479:20: replace < with <= in encode_bpred_luma$',
+    '^crates/gamut-webp/src/vp8/encoder\.rs:485:19: replace \+= with \*= in encode_bpred_luma$',
     #   (Line anchors on `SEGMENT_QUANT_DELTAS`' two signs and on `encode_frame_filtered`'s segment
     #   assignment, segment-map index and B_PRED threshold had drifted off their lines and matched
     #   nothing. #1054 re-surveyed those operators where they now stand — the deltas, the `/ 64`
@@ -522,7 +522,7 @@ exclude_re = [
     # guard is an optimisation, not a behaviour. Equivalent. (This one comparison only: the bare
     # name used to reach every `>` in every function whose name begins `decode`, nineteen others
     # across gamut-dng, gamut-icc, gamut-jpeg and gamut-webp that nobody argued for.)
-    '^crates/gamut-jpeg/src/lossless\.rs:1033:11: replace > with >= in decode$',
+    '^crates/gamut-jpeg/src/lossless\.rs:1047:11: replace > with >= in decode$',
     # gamut-dng predictor `x_factor`: deleting the `Predictor::None => Some(0)` arm drops it to
     # `_ => None`, and neither caller can tell the two apart.
     #

@@ -567,9 +567,53 @@ pub struct WebpConfig {
     /// effort and strength code every macroblock at libwebp's quantizer. `0` leaves every segment
     /// at the base quantizer, which codes a single segment.
     ///
-    /// Applies to [`WebpMode::Lossy`] only. Per-segment loop-filter strength is not derived yet
-    /// (issue #1205); every segment filters at the frame's level.
+    /// Applies to [`WebpMode::Lossy`] only. Each segment also gets its own loop-filter level (see
+    /// [`filter_strength`](Self::filter_strength)), and segments equal in quantizer but not in
+    /// filter level stay apart, as in libwebp — so a strength of `0` codes a single segment only
+    /// when the filter levels agree too (always, at a `filter_strength` of `0`).
     pub sns_strength: u8,
+    /// Loop-filter (deblocking) strength, `0..=100` (libwebp's `filter_strength`, cwebp's `-f`,
+    /// default `60` as in libwebp); values above `100` behave as `100`. `0` turns the loop filter
+    /// off.
+    ///
+    /// Each segment's filter level is libwebp's `SetupFilterStrength`:
+    /// `⌊min(ac_step(q_s) / 4, 63) · 5·strength / (256 + beta_s)⌋`, clipped to `63` and coded as
+    /// `0` below `2`, where `q_s` is the segment's quantizer and `beta_s` (`0..=255`) its
+    /// complexity among the frame's segments — flatter segments filter more gently. The frame
+    /// header's level is the largest segment level. With SNS off and one segment the header
+    /// carries libwebp's level for the same quality, strength and sharpness. From
+    /// [`Effort::Moderate`] up libwebp can raise a level further by an edge statistic its
+    /// rate-distortion mode search gathers, which gamut's encoder has no equivalent of.
+    ///
+    /// Applies to [`WebpMode::Lossy`] only.
+    pub filter_strength: u8,
+    /// Loop-filter sharpness, `0..=7` (libwebp's `filter_sharpness`, cwebp's `-sharpness`,
+    /// default `0`); values above `7` behave as `7`. Written to the frame header's
+    /// `sharpness_level`: a sharper setting lowers the decoder's interior-edge limits (RFC 6386
+    /// §15.4), so fine detail is filtered less. It does not change the filter level — libwebp
+    /// derives the level before it installs the configured sharpness, and gamut follows it.
+    ///
+    /// Applies to [`WebpMode::Lossy`] only.
+    pub filter_sharpness: u8,
+    /// Search each segment's loop-filter level against the source rather than keep the one
+    /// [`filter_strength`](Self::filter_strength) derives (libwebp's `autofilter`, cwebp's `-af`,
+    /// libvips' `smart_deblock`); default `false`, as in libwebp.
+    ///
+    /// The search loop-filters trial copies of the finished, unfiltered reconstruction at a grid
+    /// of levels and then around each segment's best, and keeps the levels whose decoded frame has
+    /// the lowest squared error against the encoder's YUV source, which is what PSNR measures. It
+    /// starts from the derived levels and replaces them only by measuring strictly lower, so the
+    /// decoded frame's YUV PSNR is never below the one without the search, at the cost of sixteen
+    /// extra loop-filter passes over the frame. Only the levels change: the coded
+    /// macroblocks stay the same, so the file differs only in its loop-filter and segment
+    /// headers, by a few bytes at most.
+    ///
+    /// libwebp scores candidates by SSIM over each macroblock's interior edges while it codes,
+    /// and its result reaches the bitstream only through the segment header; gamut measures the
+    /// whole filtered frame, and sets the frame level too when the frame has one segment.
+    ///
+    /// Applies to [`WebpMode::Lossy`] only.
+    pub autofilter: bool,
     /// A byte budget for the whole file, or `None` (the default) to encode once at
     /// [`quality`](Self::quality) — libwebp's `target_size` (cwebp's `-size`, libvips'
     /// `target_size`).
@@ -633,6 +677,9 @@ impl Default for WebpConfig {
             exact: Exact::ByMode,
             chroma_downsampling: ChromaDownsampling::Box,
             sns_strength: 50,
+            filter_strength: 60,
+            filter_sharpness: 0,
+            autofilter: false,
             target_size: None,
             target_psnr: None,
             passes: DEFAULT_PASSES,
@@ -681,6 +728,9 @@ mod tests {
         assert_eq!(c.exact, Exact::ByMode);
         assert_eq!(c.chroma_downsampling, ChromaDownsampling::Box);
         assert_eq!(c.sns_strength, 50, "libwebp's default");
+        assert_eq!(c.filter_strength, 60, "libwebp's default");
+        assert_eq!(c.filter_sharpness, 0, "libwebp's default");
+        assert!(!c.autofilter, "libwebp's default");
         assert_eq!(
             (c.target_size, c.target_psnr),
             (None, None),

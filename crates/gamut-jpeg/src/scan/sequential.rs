@@ -92,11 +92,10 @@ impl Ctx<'_> {
         // Inverse DCT, level shift and clamp (§A.3.1). A block that coded no AC coefficient is
         // flat, and its one value comes from the kernel's DC shortcut without a transform.
         if last == 0 {
-            write_flat(inverse_dct8x8_int_dc(zz[0]), &mut self.plane, bx, by);
+            write_flat(inverse_dct8x8_int_dc(zz[0]), &mut self.plane, bx, by)
         } else {
-            write_block(&mut zz, &mut self.plane, bx, by);
+            write_block(&mut zz, &mut self.plane, bx, by)
         }
-        Ok(())
     }
 }
 

@@ -72,6 +72,7 @@ fn encode(encoder: Encoder, quality: u8, rgb: &[u8], w: u32, h: u32) -> Result<V
                 segments: 4,
                 method: i32::from(method),
                 filter_strength: 60,
+                filter_sharpness: 0,
                 sns_strength: 50,
             };
             Ok(libwebp_encode_lossy_rgba_config(&rgba, w, h, &config))
