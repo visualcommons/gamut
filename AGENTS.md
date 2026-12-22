@@ -88,7 +88,7 @@ The list is the one place edges are written; each crate's oracle is kept in the 
 - **gamut-avif** — the AV1 binding over gamut-heif. ← av1, bitstream (the `leb128()` writer
   `full_stream` re-frames a sizeless OBU with), isobmff, core, color, codec-abi
   (the `Av1CodestreamEncoder`/`Av1CodestreamDecoder` seams; `gamut-av1` is the implicit
-  software encode tail), heif (the shared item model, derivation walk and RGBA presentation),
+  software tail of both), heif (the shared item model, derivation walk and RGBA presentation),
   metadata (optional, `metadata` feature).
 - **gamut-webp** — WebP codec. ← core, bitstream (the length-limited Huffman builder and canonical
   codes of the VP8L prefix coder, and the LSB-first reader VP8L reads through), codec-abi, color,
