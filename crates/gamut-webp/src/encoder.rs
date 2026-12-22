@@ -263,9 +263,10 @@ impl WebpEncoder {
 
     /// Sets the compression [`Effort`] — libwebp's `method` dial, `0..=6`.
     ///
-    /// Applies to both modes. Higher effort spends more time searching for a smaller file; it
-    /// never changes what a lossless encode reproduces (still bit-exact) nor a lossy encode's
-    /// [`quality`](WebpConfig::quality) target. Calling this twice keeps the last value.
+    /// Applies to both modes. Higher effort spends more time searching for a smaller file. A
+    /// lossless encode stays bit-exact; at a given [`quality`](WebpConfig::quality) a lossy one
+    /// trades distortion for rate from level 4 up (see [`Effort`]). Calling this twice keeps the
+    /// last value.
     #[must_use]
     pub fn with_effort(mut self, effort: Effort) -> Self {
         self.config.effort = effort;

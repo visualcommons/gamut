@@ -53,8 +53,9 @@ a typed `ImageRef` and returning a typed `ImageBuf`, for RGB and RGBA:
   its prediction's colour — not necessarily black — under `alpha = 0`. Pixels with `alpha > 0` are
   never touched.
 - **Compression effort** — `WebpEncoder::with_effort(Effort)` is libwebp's `method` dial, `0..=6`,
-  defaulting to `4`. It applies to both codestreams and never changes what the format guarantees:
-  lossless stays bit-exact at every rung, lossy keeps its quality target. The lossless rungs race
+  defaulting to `4`. It applies to both codestreams. Lossless stays bit-exact at every rung; lossy
+  rungs 4–6 trade distortion for rate, so at a given quality they write a smaller file that usually
+  also scores lower, and what improves is the size at an equal score. The lossless rungs race
   candidate encodings (transform chain, palette ordering, colour-cache size, entropy grouping, LZ77
   depth) and keep the smallest — each rung's candidates are a superset of the rung below's, so
   **size is non-increasing in effort by construction**. The lossy rungs add 4×4 prediction search,

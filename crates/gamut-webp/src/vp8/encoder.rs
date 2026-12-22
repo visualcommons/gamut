@@ -703,11 +703,12 @@ pub fn encode_frame(yuv: &Vp8Planes, quant_index: u8) -> Result<(Vec<u8>, FrameB
 /// or a non-final token partition past [`MAX_TOKEN_PARTITION_SIZE`] (24 bits, §9.5). Both are
 /// format ceilings a large, highly detailed frame can genuinely reach — the mode records of a
 /// `B_PRED`-heavy frame are what fill the control partition — and neither can be encoded, so the
-/// alternative to reporting them is emitting a stream no decoder accepts. libwebp reports the same
-/// condition (`VP8_ENC_ERROR_PARTITION0_OVERFLOW`) rather than degrading quality behind the
-/// caller's back, and neither does this. The lever is [`EncodeOptions::effort`]: `B_PRED` is what
-/// fills partition 0, so [`Effort::Fastest`] (which never emits it) encodes the whole WebP canvas
-/// range, up to 16383x16383, at any detail level.
+/// alternative to reporting them is emitting a stream no decoder accepts. libwebp first codes the
+/// frame again with fewer `B_PRED` macroblocks (`VP8EncTokenLoop` halves `max_i4_header_bits_`) and
+/// reports `VP8_ENC_ERROR_PARTITION0_OVERFLOW` only when that fails; this encoder has no such
+/// fallback and reports the overflow at once. The lever is [`EncodeOptions::effort`]: `B_PRED` is
+/// what fills partition 0, so [`Effort::Fastest`] (which never emits it) encodes the whole WebP
+/// canvas range, up to 16383x16383, at any detail level.
 ///
 /// `yuv` is 4:2:0, the only layout VP8 codes (RFC 6386 §9.2), by the construction of
 /// [`Vp8Planes`], so its chroma planes are read at that geometry without a check here.

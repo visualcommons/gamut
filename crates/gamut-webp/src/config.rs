@@ -9,10 +9,16 @@ use gamut_color::ChromaDownsampling;
 /// to densest ([`Effort::Slowest`]).
 ///
 /// Maps one-to-one onto libwebp's `WebPConfig::method` levels `0..=6` (`cwebp -m N`): higher
-/// effort spends more time searching for a smaller file at the **same** decoded quality. Effort
-/// never changes what the format guarantees — a lossless encode stays bit-exact at every level,
-/// and a lossy encode keeps its [`quality`](WebpConfig::quality) target — so it is a free choice
-/// that only trades time for size.
+/// effort spends more time searching for a smaller file.
+///
+/// * **Lossless** — the decoded pixels are bit-exact at every level, so effort only trades time
+///   for size.
+/// * **Lossy** — effort keeps the base quantizer [`quality`](WebpConfig::quality) selects, not
+///   the decoded quality. Levels 4 to 6 trade distortion for rate, as libwebp does: at a given
+///   `quality` they write a smaller file that usually also scores lower than level 3's, most
+///   visibly at low qualities, and level 6 usually scores a little below level 4. What they
+///   improve is the size at an **equal score**, so raise `quality` to get a lower level's score
+///   back.
 ///
 /// The default is [`Effort::Default`] (level 4), matching libwebp's `WebPConfigInit`.
 ///
@@ -497,10 +503,11 @@ pub struct WebpConfig {
     /// ([`sns_strength`](Self::sns_strength) `0`); at the default strength each segment's
     /// quantizer is modulated around it, as libwebp's are.
     pub quality: u8,
-    /// Compression effort (libwebp's `method`, `0..=6`). Applies to **both** modes; it never
-    /// changes the decoded pixels of a lossless encode nor the quality target of a lossy one,
-    /// only how hard the encoder searches and therefore how long it takes and how small the
-    /// result is.
+    /// Compression effort (libwebp's `method`, `0..=6`): how hard the encoder searches, and
+    /// therefore how long it takes and how small the result is. Applies to **both** modes. It
+    /// never changes the decoded pixels of a lossless encode; at a given [`quality`](Self::quality)
+    /// a lossy one decodes differently, and levels 4 to 6 trade distortion for rate (see
+    /// [`Effort`]).
     pub effort: Effort,
     /// Near-lossless preprocessing strength, or `None` (the default) for off — bit-exact.
     ///

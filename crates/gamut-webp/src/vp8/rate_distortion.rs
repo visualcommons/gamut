@@ -342,9 +342,12 @@ impl<'a> Search<'a> {
     /// The best submode of every subblock, reconstructed in place, or `None` as soon as the
     /// running score reaches `rival` (`PickBestIntra4`).
     ///
-    /// libwebp also gives up past 65536 of mode cost (`max_i4_header_bits_`). No sixteen submodes
-    /// can cost that much: over every arrangement of the key-frame submode contexts the dearest
-    /// come to 54960, so that test is left out.
+    /// libwebp also gives up past a cap on the mode cost (`max_i4_header_bits_`), which gamut leaves
+    /// out. At its initial 65536 the cap never fires: over every arrangement of the key-frame
+    /// submode contexts the dearest sixteen submodes come to 54960. But when partition 0 outgrows
+    /// its size field `VP8EncTokenLoop` halves the cap and codes the frame again, until the modes
+    /// fit. gamut has no such fallback: that frame is the partition-size error
+    /// [`encode_frame_filtered`](super::encoder::encode_frame_filtered) documents.
     fn pick_bpred(
         &self,
         recon: &mut FrameBuffers,

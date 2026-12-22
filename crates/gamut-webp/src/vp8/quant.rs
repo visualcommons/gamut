@@ -204,7 +204,8 @@ impl QuantMatrix {
         for k in first..16 {
             // The spec defines only dequantization, so the rounding is the encoder's own choice:
             // `floor(magnitude / factor + bias / 256)` in 17-bit fixed point (`QUANTDIV`). A
-            // magnitude is at most `2^13` and a reciprocal `2^15`, so the product fits. Sharpening
+            // magnitude is under `2^14` (the largest is a Y2 DC of 16320: sixteen luma DCs of 2040,
+            // halved by `fwht4x4`) and a reciprocal at most `2^15`, so the product fits. Sharpening
             // alone, under a twentieth of a step, never lifts a zero coefficient.
             let magnitude = u32::from(coeffs[k].unsigned_abs() + self.sharpen[k]);
             let level = (magnitude * self.reciprocal[k] + self.bias[k] * 512) >> 17;
