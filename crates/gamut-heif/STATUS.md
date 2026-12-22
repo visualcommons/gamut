@@ -9,6 +9,7 @@ bind onto it — `gamut-avif` with `Av1` (#1085), `gamut-heic` with `Hevc` (#108
 | --- | --- | --- |
 | Role-typed item model (`HeifImage`, `HeifItem`, `ItemKind`) | ISO/IEC 23008-12 §6, §9; MIAF §7 | ✅ |
 | Alpha / depth auxiliaries (MIAF/CICP and HEVC URNs) | ISO/IEC 23008-12 §6.5.8; MIAF §7.3.5 | ✅ |
+| Alpha of a `grid` linked to its tiles rather than to the grid: merged tile by tile on the RGBA surfaces, a tile without one opaque (libheif's reading; libavif then drops every tile's) | ISO/IEC 23008-12 §6.5.8, §6.6.2.3 | ✅ |
 | `irot`/`imir` composed into an EXIF `Orientation` | ISO/IEC 23008-12:2022 §6.5 (`imir` §6.5.12) | ✅ |
 | Derivation walk (`iden`, `grid`), cycle/depth guard | ISO/IEC 23008-12 §6.6.2 | ✅ |
 | `iovl` compositing (RGBA surfaces only) | ISO/IEC 23008-12 §6.6.2.4 | ✅ |
@@ -25,4 +26,4 @@ bind onto it — `gamut-avif` with `Av1` (#1085), `gamut-heic` with `Hevc` (#108
 | Typed metadata (`gamut-metadata` facade) over the item model | — | ☐ — stays in the codec crates |
 | Fuzz driver for `invariants::decoding_stays_within_limits` | — | ☐ — the law and its pinned-seed property ship |
 | Image sequences (`moov` tracks) | — | OOS — gamut is image-first |
-| Coded-picture decode (AV1, HEVC) | — | OOS — the codec crates' backends |
+| Coded-picture decode (AV1, HEVC) | — | OOS — the codec crates' backends and built-in tails |

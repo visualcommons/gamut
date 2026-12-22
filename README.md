@@ -68,8 +68,8 @@ agents, used correctly, speed the work up considerably.
 compatibility tradeoff today:
 
 - **AVIF**, **WebP**, **JPEG** and **PNG** — clean-slate encoders and decoders. AVIF decode parses
-  the container natively and hands the AV1 codestream to a pluggable backend, since `gamut-av1`
-  reconstructs only part of the AV1 tool set so far and is not wired in as its software tail.
+  the container natively and decodes the AV1 codestream with `gamut-av1`, which refuses the coding
+  tools it does not reconstruct yet with a typed error; a pluggable backend can go ahead of it.
 - **JPEG XL** — uniquely, a wrapper over the format's reference implementations (libjxl for
   encode, the pure-Rust jxl-rs for decode) rather than clean-slate, a maintainer decision
   documented in `gamut-jxl`.
@@ -157,7 +157,7 @@ no version (`mise run versions` lists them). **Stable** means 1.0 or later: unde
 | `gamut-riff`      | RIFF container utilities (WebP)                                        | stable (#186)                      |
 | `gamut-av1`       | AV1 still-image (intra-frame) encoder + decoder — the codec layer beneath AVIF | encoder: lossless and lossy intra keyframes; decoder (default Cargo feature `decode`): 8/10/12-bit 4:2:0/4:2:2/4:4:4/monochrome intra frames, samples reconstructed with deblocking, CDEF, superres and loop restoration, quantizer matrices and other tools refused (#259) |
 | `gamut-av2`       | AV2 still-image (intra-frame) encoder/decoder — AV1's successor        | placeholder                            |
-| `gamut-avif`      | AVIF encoder + container decoder — AV1 still frames in ISOBMFF         | encoder (8/10/12-bit) + `AvifDecoder` over `gamut-heif`; AV1 codestream decode via the `Av1CodestreamDecoder` seam |
+| `gamut-avif`      | AVIF encoder + decoder — AV1 still frames in ISOBMFF                   | encoder (8/10/12-bit) + `AvifDecoder` over `gamut-heif`; AV1 codestream decode by `gamut-av1` or a pushed `Av1CodestreamDecoder` |
 | `gamut-jxl`       | JPEG XL encoder (libjxl wrap) + decoder (pure-Rust jxl-rs)             | encoder + decoder (#243)               |
 | `gamut-jxl-sys`   | Static libjxl 0.12.0 FFI declarations — native core of `gamut-jxl` encode | encoder backend (#243)                 |
 | `gamut-jpeg`      | JPEG-1 (ISO/IEC 10918-1) encoder + decoder — baseline & progressive; the jpegli-style XYB colour mode encodes natively and decodes to sRGB through `gamut-cmm` behind the `cmm` feature | encoder + decoder (#28, P1–P17) |

@@ -24,7 +24,8 @@ use gamut_isobmff::ColourInformation;
 
 use crate::codestream::{self, Codestream};
 use crate::convert::{
-    Rgba, RgbaSample, apply_alpha, apply_transforms, composite_over, frame_to_rgba, unpremultiply,
+    Rgba, RgbaSample, apply_alpha, apply_tile_alpha, apply_transforms, check_alpha, composite_over,
+    frame_to_rgba, unpremultiply,
 };
 use crate::frame::DecodedFrame;
 use crate::image::{HeifImage, HeifItem, ItemKind};
@@ -72,8 +73,8 @@ impl HeifImage {
     /// [`ErrorKind::Unsupported`](gamut_core::ErrorKind::Unsupported) error for an `iovl`, a coded
     /// item of another codec, an item with an unrecognised essential property, a non-uniform
     /// grid, a derivation nested past the depth limit, an image past the limits or a count past a
-    /// work cap, an allocation the system refuses, or no backend accepting the item
-    /// ([`NO_BACKEND`](crate::NO_BACKEND)). The binding's and the backend's own errors propagate
+    /// work cap, an allocation the system refuses, or no backend accepting an item whose binding
+    /// has no built-in decoder ([`NO_BACKEND`](crate::NO_BACKEND)). The binding's and the backend's own errors propagate
     /// unchanged.
     pub fn decode_item_planar<C: Codestream>(
         &self,
@@ -120,7 +121,10 @@ impl HeifImage {
     /// **Alpha.** The item's alpha auxiliary (if any) is decoded through the same planar path,
     /// must match the master's **pre-transform** dimensions, and its luma plane is rescaled to
     /// the surface; [`C::ALPHA`](Codestream::ALPHA) says whether a coloured auxiliary is
-    /// accepted. An absent alpha is opaque. Colour the item declares premultiplied
+    /// accepted. A `grid` with no alpha auxiliary of its own takes its tiles': each tile's
+    /// auxiliary, held to that tile's dimensions, fills the tile's rectangle, and a tile without
+    /// one is opaque, as libheif has it (libavif drops the alpha of every tile as soon as one has
+    /// none). An absent alpha is opaque. Colour the item, or the tile, declares premultiplied
     /// ([`is_premultiplied`](Self::is_premultiplied)) is un-premultiplied after the merge, as
     /// libavif does, unless `options.unpremultiply` is `false`.
     ///
@@ -297,10 +301,7 @@ impl<'a, C: Codestream> Walk<'a, C> {
                 self.charge_derivation()?;
                 self.planar(*source)
             }
-            ItemKind::Grid => {
-                self.charge_derivation()?;
-                self.grid(id, item)
-            }
+            ItemKind::Grid => Ok(self.grid(id, item)?.0),
             ItemKind::Overlay => Err(Self::unsupported(
                 "HEIF: overlay compositing is not available on the planar surface (use the RGBA \
                  path)",
@@ -341,7 +342,9 @@ impl<'a, C: Codestream> Walk<'a, C> {
         Ok(frame)
     }
 
-    fn grid(&mut self, id: u32, item: HeifItem<'a>) -> Result<DecodedFrame> {
+    /// The assembled `grid`, and the dimensions its tiles share.
+    fn grid(&mut self, id: u32, item: HeifItem<'a>) -> Result<(DecodedFrame, Dimensions)> {
+        self.charge_derivation()?;
         // `grid_for` validates the payload and that the tile count equals rows * columns.
         let grid = self.image.grid_for(id, C::ORIGIN)?;
         let cols = usize::from(grid.columns);
@@ -368,7 +371,9 @@ impl<'a, C: Codestream> Walk<'a, C> {
             }
             tiles.push(tile);
         }
-        assemble_grid(&tiles, cols, output, C::ORIGIN)
+        // In range: a grid has at least one tile.
+        let tile = tiles[0].dimensions();
+        Ok((assemble_grid(&tiles, cols, output, C::ORIGIN)?, tile))
     }
 
     /// Checks a grid's tiled canvas — `columns·tile_w × rows·tile_h`, the samples its tiles hold
@@ -418,7 +423,12 @@ impl<'a, C: Codestream> Walk<'a, C> {
             // frame it returns is within the dimensional ones, so the RGBA buffer sized from it is
             // too. Its bytes are not: four samples a pixel can outgrow a budget the planar frame
             // fits, so the buffer is charged before the conversion allocates it.
-            let frame = self.planar(id)?;
+            let (frame, tile) = if item.kind() == ItemKind::Grid {
+                let (frame, tile) = self.nested(id, |walk| walk.grid(id, item))?;
+                (frame, Some(tile))
+            } else {
+                (self.planar(id)?, None)
+            };
             self.check_rgba_bytes::<T>(frame.width(), frame.height())?;
             let colour = self.presentation_colour(item, &frame)?;
             let mut rgba = frame_to_rgba::<T>(
@@ -437,6 +447,8 @@ impl<'a, C: Codestream> Walk<'a, C> {
                 if self.options.unpremultiply && self.image.is_premultiplied(id) {
                     unpremultiply(&mut rgba);
                 }
+            } else if let Some(tile) = tile {
+                self.merge_tile_alphas(&mut rgba, id, item, tile)?;
             }
             (rgba, size.0, size.1)
         };
@@ -447,6 +459,35 @@ impl<'a, C: Codestream> Walk<'a, C> {
         };
         let (rgba, w, h) = apply_transforms(transforms, decoded, C::ORIGIN)?;
         Ok((rgba, Dimensions::new(w, h)?))
+    }
+
+    /// Merges the alpha auxiliaries of a `grid`'s tiles into its opaque RGBA buffer, each over the
+    /// rectangle its `tile`-sized master fills. They are decoded and merged one at a time, so no
+    /// more than one is held.
+    fn merge_tile_alphas<T: RgbaSample>(
+        &mut self,
+        rgba: &mut [T],
+        id: u32,
+        item: HeifItem<'a>,
+        tile: Dimensions,
+    ) -> Result<()> {
+        let alphas = self.image.alpha_auxiliaries();
+        let grid = self.image.grid_for(id, C::ORIGIN)?;
+        let cols = usize::from(grid.columns);
+        let (tw, th) = (tile.width(), tile.height());
+        for (i, &tile_id) in item.derivation_target_ids().iter().enumerate() {
+            let Some(&alpha_id) = alphas.get(&tile_id) else {
+                continue;
+            };
+            let alpha = self.planar(alpha_id)?;
+            check_alpha((tw, th), &alpha, C::ALPHA, C::ORIGIN)?;
+            // Inside the canvas `check_grid_canvas` held to `u32` sides.
+            let at = ((i % cols) * tw as usize, (i / cols) * th as usize);
+            let premultiplied = self.options.unpremultiply
+                && (self.image.is_premultiplied(id) || self.image.is_premultiplied(tile_id));
+            apply_tile_alpha(rgba, grid.output_width as usize, at, &alpha, premultiplied);
+        }
+        Ok(())
     }
 
     fn overlay<T: RgbaSample>(&mut self, id: u32, item: HeifItem<'a>) -> Result<Rgba<T>> {
@@ -1299,6 +1340,111 @@ mod tests {
         assert_eq!(
             refusal(rgba8(&image(vec![master, small]), 1)).1,
             Some("HEIF: alpha auxiliary dimensions do not match the master image")
+        );
+    }
+
+    /// The interleaved RGBA of opaque-or-not gray `(luma, alpha)` pixels.
+    fn gray_alpha(pixels: &[(u8, u8)]) -> Vec<u8> {
+        pixels.iter().flat_map(|&(y, a)| [y, y, y, a]).collect()
+    }
+
+    #[test]
+    fn a_grid_without_its_own_alpha_takes_its_tiles_alphas() {
+        // A 2×2 grid of 2×2 tiles cropped to 3×4; the tile at column 0, row 1 has no alpha.
+        let items = || {
+            vec![
+                grid(1, (2, 2), (3, 4), &[2, 3, 4, 5]),
+                coded(2, &[1, 1]),
+                coded(3, &[1, 1]),
+                coded(4, &[1, 1]),
+                coded(5, &[1, 1]),
+                alpha_of(6, 2, &[17, 1], hvcc(3, 1)),
+                alpha_of(7, 3, &[33, 1], hvcc(3, 1)),
+                alpha_of(8, 5, &[49, 1], hvcc(3, 1)),
+            ]
+        };
+        let (top, bottom) = ([(1, 17), (1, 1), (1, 33)], [(1, 255), (1, 255), (1, 49)]);
+        let expected = [top, top, bottom, bottom].concat();
+        let tiled = image(items());
+        assert_eq!(
+            rgba8(&tiled, 1).unwrap().as_samples(),
+            gray_alpha(&expected)
+        );
+        // The tiles' alphas draw on the same work budget: seven coded items in all.
+        let capped = |decoded| {
+            let options = DecodeOptions::default().with_item_limits(decoded, 1);
+            tiled.decode_item_rgba8::<StubCodec>(1, &StubBackend::registry(), options)
+        };
+        assert!(capped(7).is_ok());
+        assert_eq!(refusal(capped(6)).1, Some(DECODED_ITEM_LIMIT));
+        // An alpha of the grid itself wins over its tiles'.
+        let mut own = items();
+        own.push(alpha_of(9, 1, &[2, 3, 7], hvcc(3, 1)));
+        let alphas: Vec<u8> = rgba8(&image(own), 1)
+            .unwrap()
+            .as_samples()
+            .iter()
+            .skip(3)
+            .step_by(4)
+            .copied()
+            .collect();
+        assert_eq!(alphas, [2, 3, 7].repeat(4));
+    }
+
+    #[test]
+    fn a_tile_alpha_is_held_to_its_tiles_size_and_the_bindings_policy() {
+        let refused = |alpha| {
+            let items = vec![
+                grid(1, (2, 1), (4, 1), &[2, 3]),
+                coded(2, &[1, 0]),
+                coded(3, &[1, 0]),
+                alpha,
+            ];
+            refusal(rgba8(&image(items), 1)).1
+        };
+        assert_eq!(
+            refused(alpha_of(4, 3, &[0, 0], hvcc(3, 1))),
+            Some("HEIF: alpha auxiliary dimensions do not match the master image")
+        );
+        assert_eq!(
+            refused(alpha_of(4, 3, &[1, 0], hvcc(0, 1))),
+            Some("HEIF: alpha auxiliary must be monochrome")
+        );
+    }
+
+    #[test]
+    fn premultiplied_tiles_are_divided_by_their_own_alpha() {
+        // 1×1 tiles of gray 64 under alpha 128; `premultiplied` names the items carrying `prem`.
+        let present = |premultiplied: &[u32], options: DecodeOptions| {
+            let items = vec![
+                grid(1, (2, 1), (2, 1), &[2, 3]),
+                coded(2, &[64, 0]),
+                coded(3, &[64, 0]),
+                alpha_of(4, 2, &[128, 0], hvcc(3, 1)),
+                alpha_of(5, 3, &[128, 0], hvcc(3, 1)),
+            ];
+            let items = items
+                .into_iter()
+                .map(|mut item| {
+                    if premultiplied.contains(&item.id) {
+                        item.references.push(ItemReference::new(*b"prem", vec![4]));
+                    }
+                    item
+                })
+                .collect();
+            let rgba = image(items)
+                .decode_item_rgba8::<StubCodec>(1, &StubBackend::registry(), options)
+                .unwrap();
+            rgba.as_samples().to_vec()
+        };
+        let options = DecodeOptions::default();
+        let (kept, divided) = ((64, 128), (128, 128));
+        assert_eq!(present(&[], options), gray_alpha(&[kept, kept]));
+        assert_eq!(present(&[2], options), gray_alpha(&[divided, kept]));
+        assert_eq!(present(&[1], options), gray_alpha(&[divided, divided]));
+        assert_eq!(
+            present(&[1, 2], options.with_unpremultiply(false)),
+            gray_alpha(&[kept, kept])
         );
     }
 

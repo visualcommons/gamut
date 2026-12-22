@@ -324,6 +324,47 @@ pub(crate) fn apply_alpha<T: RgbaSample>(
     policy: AlphaChroma,
     origin: &'static str,
 ) -> Result<()> {
+    check_alpha((w, h), alpha, policy, origin)?;
+    let max = (1u32 << alpha.bit_depth()) - 1;
+    for (px, &a) in rgba.as_chunks_mut::<4>().0.iter_mut().zip(alpha.y()) {
+        // Depth 8 onto the `u8` surface needs no special case: `(s * 255 + 127) / 255 == s` for
+        // every `s` in `0..=255`, so the general rescale is already the identity there.
+        px[3] = rescale::<T>(a, max);
+    }
+    Ok(())
+}
+
+/// Merges one grid tile's alpha auxiliary into the assembled grid's RGBA buffer, `canvas_w`
+/// pixels wide, with the tile's top-left corner at `(x, y)`: [`apply_alpha`] over the tile's
+/// rectangle, whatever of it the grid's output crop kept. Under `premultiplied` that rectangle's
+/// colour is also divided by it ([`unpremultiply`]). The caller has run [`check_alpha`].
+pub(crate) fn apply_tile_alpha<T: RgbaSample>(
+    rgba: &mut [T],
+    canvas_w: usize,
+    (x, y): (usize, usize),
+    alpha: &DecodedFrame,
+    premultiplied: bool,
+) {
+    let max = (1u32 << alpha.bit_depth()) - 1;
+    let alpha_rows = alpha.y().chunks_exact(alpha.width() as usize);
+    for (row, alphas) in rgba.chunks_exact_mut(canvas_w * 4).skip(y).zip(alpha_rows) {
+        for (px, &a) in row.as_chunks_mut::<4>().0.iter_mut().skip(x).zip(alphas) {
+            px[3] = rescale::<T>(a, max);
+            if premultiplied {
+                unpremultiply(px);
+            }
+        }
+    }
+}
+
+/// Refuses an alpha auxiliary `policy` does not accept, or one whose dimensions are not its
+/// `w × h` master's.
+pub(crate) fn check_alpha(
+    (w, h): (u32, u32),
+    alpha: &DecodedFrame,
+    policy: AlphaChroma,
+    origin: &'static str,
+) -> Result<()> {
     if policy == AlphaChroma::Monochrome && alpha.chroma() != ChromaSubsampling::Cs400 {
         return Err(Error::invalid_input(
             origin,
@@ -335,12 +376,6 @@ pub(crate) fn apply_alpha<T: RgbaSample>(
             origin,
             "HEIF: alpha auxiliary dimensions do not match the master image",
         ));
-    }
-    let max = (1u32 << alpha.bit_depth()) - 1;
-    for (px, &a) in rgba.as_chunks_mut::<4>().0.iter_mut().zip(alpha.y()) {
-        // Depth 8 onto the `u8` surface needs no special case: `(s * 255 + 127) / 255 == s` for
-        // every `s` in `0..=255`, so the general rescale is already the identity there.
-        px[3] = rescale::<T>(a, max);
     }
     Ok(())
 }
@@ -926,6 +961,31 @@ mod tests {
         let mut wide = vec![0u16; 8];
         apply_alpha(&mut wide, (2, 1), &alpha, AlphaChroma::Monochrome, ORIGIN).unwrap();
         assert_eq!((wide[3], wide[7]), (0, 65535));
+    }
+
+    #[test]
+    fn a_tiles_alpha_fills_only_its_rectangle_of_the_canvas() {
+        // A 2×2 tile at (2, 1) of a 3×3 canvas: the crop keeps its left column only.
+        let alpha = frame(
+            (2, 2),
+            10,
+            ChromaSubsampling::Cs400,
+            [vec![0, 511, 1023, 511], vec![], vec![]],
+        );
+        let alphas = |premultiplied| {
+            let mut rgba = vec![9u16; 36];
+            apply_tile_alpha(&mut rgba, 3, (2, 1), &alpha, premultiplied);
+            rgba
+        };
+        let mut expected = vec![9u16; 36];
+        expected[5 * 4 + 3] = 0;
+        // The 10-bit white level is the surface's exactly.
+        expected[8 * 4 + 3] = 65535;
+        assert_eq!(alphas(false), expected);
+        // Premultiplied, the transparent pixel blacks out; those outside the tile keep their
+        // colour though their alpha is not opaque.
+        expected[5 * 4..5 * 4 + 3].fill(0);
+        assert_eq!(alphas(true), expected);
     }
 
     #[test]

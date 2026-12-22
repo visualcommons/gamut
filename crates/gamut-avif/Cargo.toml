@@ -1,6 +1,6 @@
 [package]
 name = "gamut-avif"
-description = "Pure-Rust AVIF still-image encoder and container decoder — lossless and lossy AV1 intra frames in an ISOBMFF/MIAF container, with a pluggable AV1 codestream-decoder hook."
+description = "Pure-Rust AVIF still-image encoder and decoder — lossless and lossy AV1 intra frames in an ISOBMFF/MIAF container, with pluggable AV1 codestream backends."
 version = "2.0.0"
 edition.workspace = true
 rust-version.workspace = true

@@ -19,7 +19,8 @@ It reads no coded picture. A codec crate implements the `Codestream` binding —
 its configuration record, the colour its codestream signals, and how to call one of its backends
 — and every decode surface is generic over it. The backends sit in a
 `gamut_codec_abi::Registry` of the codec's own typed backend trait, so the registry's contract
-(push order; `supports` the only fall-through; an accepting backend's error returned unchanged) is
+(push order; `supports` the only fall-through; an accepting backend's error returned unchanged; a
+binding's own built-in decoder, if it has one, tried last through `Codestream::decode_tail`) is
 the workspace's one contract.
 
 Errors raised on a binding's behalf carry its `Codestream::ORIGIN`, so a caller sees the format it
