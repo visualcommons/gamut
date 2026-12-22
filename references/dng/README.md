@@ -7,4 +7,4 @@ are Adobe-authored; files that real cameras wrote live in the separate `gamut-dn
 submodule at `third_party/gamut-dng-samples` (CC0, from raw.pixls.us) and back the conformance
 tier in `tooling/gamut-dng-real-conformance` — see issue #174 and `crates/gamut-dng/STATUS.md`.
 Fetch it with `mise run fetch-dng-samples`; it is marked `update = none` in `.gitmodules`, so a
-normal `git submodule update --init --recursive` does not pull its ~212 MiB.
+normal `git submodule update --init --recursive` does not pull its ~228 MiB.

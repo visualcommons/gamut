@@ -158,8 +158,9 @@ bodies the SDK and ExifTool name (Pentax, the Pentax-built Samsung GX10/GX20, th
 write it. It is kept narrow because the same names are matched by `MakerNoteLayout::detect` under
 `0x927C`, where a looser prefix or case match would also claim notes that are not Pentax-format
 (Ricoh's own pre-Pentax notes open `Ricoh`/`RICOH` in either case), and because no sample shows a
-body writing any other spelling. The real-sample check of issue #1325 confirms the exact spelling on
-two bodies' own files: a Pentax K-50 DNG opens `PENTAX \0MM` and a Ricoh GR IIIx DNG `RICOH\0II`.
+body writing any other spelling. The real-sample checks of issues #1325 and #1334 confirm the
+exact spelling on three bodies' own files: a Pentax K-50 DNG opens `PENTAX \0MM`, a Ricoh GR IIIx
+DNG `RICOH\0II` and a Samsung GX10 DNG `SAMSUNG\0MM`.
 
 `MakerNote::from_dng_private_data` takes the whole private data as the note when it opens one of
 those names, takes the note's vendor from the name (the DNG specification's rule that the block's
@@ -175,13 +176,13 @@ builds it in exiv2's `PentaxDng` group (`tags_int.cpp` line 146), so its keys ar
 `Exif.PentaxDng.*` and it reads the same `tagInfo_[]` table. `crates/gamut-exif/tests/oracle_pentax.rs`
 holds a synthetic in-camera DNG's `PENTAX \0` block, read through `Exif::dng_maker_note`, to those
 keys. The `SAMSUNG\0` and `RICOH\0` shapes have no exiv2 reader (see their files) and are held by
-unit tests. Since issue #1325, `third_party/gamut-dng-samples` also carries two CC0 in-camera DNGs,
-and `tooling/gamut-dng-real-conformance/tests/dng_maker_note.rs` reads each one's note through
-`Exif::dng_maker_note`. The Pentax K-50's `PENTAX \0` note is held to exiv2's `Exif.PentaxDng.*`
+unit tests. Since issues #1325 and #1334, `third_party/gamut-dng-samples` also carries three CC0
+in-camera DNGs, and `tooling/gamut-dng-real-conformance/tests/dng_maker_note.rs` reads each one's
+note through `Exif::dng_maker_note`. The Pentax K-50's `PENTAX \0` note is held to exiv2's `Exif.PentaxDng.*`
 on the file: every entry by tag number, and every typed accessor by its staked name, `AFPoint`
 (stored as `SHORT[2]`) and `ExposureCompensation` (stored as `SSHORT`) by the first value exiv2
 reports, as the *Types* note above takes them (issue #1333). `oracle_pentax.rs` holds the same
-two shapes to exiv2 in its synthetic `PENTAX \0` notes. The Ricoh GR IIIx's `RICOH\0`
-note, which exiv2 does not read, is held to the DNG's own `Model` (its `ModelID` `0x1329a` is
-exiv2's `GR IIIx`, `pentaxmn_int.cpp` line 168) and `DateTime` (`Date`, `Time`). No `SAMSUNG\0`
-DNG is in the corpus, so that shape stays held to synthetic fixtures only (issue #1334).
+two shapes to exiv2 in its synthetic `PENTAX \0` notes. The Ricoh GR IIIx's `RICOH\0` and the
+Samsung GX10's `SAMSUNG\0` notes, which exiv2 does not read, are held to the DNG's own `Model`
+(their `ModelID`s `0x1329a` and `0x12c20` are exiv2's `GR IIIx` and `Samsung GX10`,
+`pentaxmn_int.cpp` lines 168 and 73) and `DateTime` (`Date`, `Time`).
