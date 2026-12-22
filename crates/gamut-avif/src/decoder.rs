@@ -30,7 +30,9 @@ use crate::container::AvifContainer;
 /// ```
 /// use std::sync::{Arc, Mutex};
 ///
-/// use gamut_avif::{Av1, Av1CodestreamDecoder, Av1Config, AvifContainer, AvifEncoder, DecodeOptions};
+/// use gamut_avif::{
+///     Av1, Av1CodestreamDecoder, Av1Config, AvifContainer, AvifEncoder, DecodeLimits, DecodeOptions,
+/// };
 /// use gamut_codec_abi::Registry;
 /// use gamut_color::ChromaSubsampling;
 /// use gamut_core::{Dimensions, EncodeImage, ImageRef, Result, Rgb8};
@@ -42,7 +44,7 @@ use crate::container::AvifContainer;
 ///     fn supports(&mut self, _config: &Av1Config) -> bool {
 ///         true
 ///     }
-///     fn decode_still(&mut self, config: &Av1Config, _payload: &[u8]) -> Result<DecodedFrame> {
+///     fn decode_still(&mut self, config: &Av1Config, _payload: &[u8], _limits: DecodeLimits) -> Result<DecodedFrame> {
 ///         let size = Dimensions::new(2, 2)?;
 ///         let chroma = config.chroma_subsampling();
 ///         let (cw, ch) = chroma.chroma_dimensions(2, 2);
@@ -100,8 +102,9 @@ impl Codestream for Av1 {
         backend: &mut Self::Backend,
         config: &Av1Config,
         payload: &[u8],
+        limits: DecodeLimits,
     ) -> Result<DecodedFrame> {
-        backend.decode_still(config, payload)
+        backend.decode_still(config, payload, limits)
     }
 }
 
@@ -128,10 +131,15 @@ impl Codestream for Av1 {
 /// # Resource limits
 ///
 /// Every surface decodes under [`DecodeLimits`] ([`with_limits`](Self::with_limits)) — libavif's
-/// default dimension and pixel caps, checked against each `grid`/`iovl` canvas, `ispe` and decoded
-/// frame before the buffer it sizes is allocated — plus per-call caps on backend decodes and
-/// derived-item evaluations ([`with_item_limits`](Self::with_item_limits)), so a hostile file is
-/// refused with a typed error rather than exhausting memory or time.
+/// default dimension and pixel caps, checked against each `grid`/`iovl` canvas and `ispe` before
+/// the buffer it sizes is allocated, and against each frame a backend returns before anything is
+/// derived from it — plus per-call caps on backend decodes and derived-item evaluations
+/// ([`with_item_limits`](Self::with_item_limits)), so a hostile file is refused with a typed error
+/// rather than exhausting memory or time.
+///
+/// A backend allocates its frame itself, so it is handed the limits too, and is expected to hold
+/// the frame size its codestream states to them before it allocates
+/// ([`Av1CodestreamDecoder::decode_still`]).
 ///
 /// # Cloning shares backends
 ///
@@ -187,7 +195,7 @@ impl AvifDecoder {
     /// Replaces the image-size limits every decode runs under. Of [`DecodeLimits`], the side and
     /// pixel-count bounds and the byte budget apply — each output buffer held to the budget on
     /// its own, its bytes counted as [`DecodeOptions`](gamut_heif::DecodeOptions) documents — and
-    /// the scan bound is not consulted.
+    /// the scan bound is not consulted. Every backend is handed these limits with the codestream.
     #[must_use]
     pub fn with_limits(mut self, limits: DecodeLimits) -> Self {
         self.options = self.options.with_limits(limits);
@@ -321,7 +329,12 @@ mod tests {
             self.accept
         }
 
-        fn decode_still(&mut self, config: &Av1Config, payload: &[u8]) -> Result<DecodedFrame> {
+        fn decode_still(
+            &mut self,
+            config: &Av1Config,
+            payload: &[u8],
+            _limits: DecodeLimits,
+        ) -> Result<DecodedFrame> {
             let header = config.sequence_header(payload)?;
             let (w, h) = (header.max_frame_width, header.max_frame_height);
             let chroma = config.chroma_subsampling();

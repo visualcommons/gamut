@@ -49,7 +49,9 @@ const UNSIGNALLED_COLOUR: Cicp = Cicp {
 /// use gamut_codec_abi::Registry;
 /// use gamut_color::ChromaSubsampling;
 /// use gamut_core::{Dimensions, Result};
-/// use gamut_heic::{DecodeOptions, DecodedFrame, HeifContainer, Hevc, HevcCodestreamDecoder, HevcConfig};
+/// use gamut_heic::{
+///     DecodeLimits, DecodeOptions, DecodedFrame, HeifContainer, Hevc, HevcCodestreamDecoder, HevcConfig,
+/// };
 /// use gamut_isobmff::{IsoBmffImage, Item, Property, PropertyKind};
 ///
 /// /// A stand-in for a real HEVC decoder: a mid-grey monochrome frame.
@@ -58,7 +60,7 @@ const UNSIGNALLED_COLOUR: Cicp = Cicp {
 ///     fn supports(&mut self, _config: &HevcConfig) -> bool {
 ///         true
 ///     }
-///     fn decode_still(&mut self, _config: &HevcConfig, _payload: &[u8]) -> Result<DecodedFrame> {
+///     fn decode_still(&mut self, _config: &HevcConfig, _payload: &[u8], _limits: DecodeLimits) -> Result<DecodedFrame> {
 ///         DecodedFrame::new(Dimensions::new(2, 2)?, 8, ChromaSubsampling::Cs400, vec![128; 4], vec![], vec![])
 ///     }
 /// }
@@ -125,8 +127,9 @@ impl Codestream for Hevc {
         backend: &mut Self::Backend,
         config: &HevcConfig,
         payload: &[u8],
+        limits: DecodeLimits,
     ) -> Result<DecodedFrame> {
-        backend.decode_still(config, payload)
+        backend.decode_still(config, payload, limits)
     }
 }
 
@@ -158,10 +161,10 @@ impl Codestream for Hevc {
 /// on backend decodes and derived-item evaluations ([`with_item_limits`](Self::with_item_limits))
 /// — so a hostile file is refused with a typed error rather than exhausting memory or time.
 ///
-/// A backend allocates its frame itself, before these limits see it, and is not passed them
-/// (#1312): an [`AbiHevcDecoder`](crate::AbiHevcDecoder) holds the codestream's picture size to
-/// limits of its own ([`DecodeLimits::default`] unless set), so a caller who lowers these must
-/// lower the adapter's too, and a backend of your own must bound its frame itself.
+/// A backend allocates its frame itself, so it is handed the limits too: an
+/// [`AbiHevcDecoder`](crate::AbiHevcDecoder) holds the codestream's picture size to them, and to
+/// its own, before it reserves a plane, and a backend of your own is expected to do the same
+/// ([`HevcCodestreamDecoder::decode_still`]).
 ///
 /// # Cloning shares backends
 ///
@@ -224,14 +227,12 @@ impl HeifDecoder {
     /// Replaces the image-size limits every decode runs under. Of [`DecodeLimits`], the side and
     /// pixel-count bounds and the byte budget apply — each output buffer held to the budget on
     /// its own, its bytes counted as [`DecodeOptions`](gamut_heif::DecodeOptions) documents — and
-    /// the scan bound is not consulted. An
-    /// [`AbiHevcDecoder`] backend checks the codestream's own picture size against limits of its
-    /// own before it allocates (see its [Resource limits](crate::AbiHevcDecoder#resource-limits)),
-    /// which these do not reach (#1312): set both to the same limits, whether raising or lowering
-    /// them. An adapter left at [`DecodeLimits::default`] allocates a frame up to those defaults
-    /// before these limits refuse it.
+    /// the scan bound is not consulted.
     ///
-    /// [`AbiHevcDecoder`]: crate::AbiHevcDecoder
+    /// Every backend is handed these limits with the codestream. An
+    /// [`AbiHevcDecoder`](crate::AbiHevcDecoder) applies the stricter of them and its own (see its
+    /// [Resource limits](crate::AbiHevcDecoder#resource-limits)), so raising these past
+    /// [`DecodeLimits::default`] takes raising the adapter's as well.
     #[must_use]
     pub fn with_limits(mut self, limits: DecodeLimits) -> Self {
         self.options = self.options.with_limits(limits);
@@ -367,7 +368,12 @@ mod tests {
             self.accept
         }
 
-        fn decode_still(&mut self, config: &HevcConfig, _payload: &[u8]) -> Result<DecodedFrame> {
+        fn decode_still(
+            &mut self,
+            config: &HevcConfig,
+            _payload: &[u8],
+            _limits: DecodeLimits,
+        ) -> Result<DecodedFrame> {
             let chroma = config.chroma_subsampling();
             let (cw, ch) = chroma.chroma_dimensions(3, 2);
             let c = vec![self.level; (cw * ch) as usize];

@@ -111,6 +111,9 @@ pub struct StubBackend {
     pub declines: bool,
     /// How many frames this backend has decoded.
     pub decoded: u32,
+    /// The limits the last decode was handed, which it records and does not apply: the pipeline's
+    /// own checks are what the law exercises.
+    pub handed: Option<DecodeLimits>,
     /// The colour every frame it decodes reports ([`DecodedFrame::with_colour`]), if any.
     pub reports: Option<Cicp>,
 }
@@ -180,8 +183,10 @@ impl Codestream for StubCodec {
         backend: &mut StubBackend,
         config: &StubConfig,
         payload: &[u8],
+        limits: DecodeLimits,
     ) -> CoreResult<DecodedFrame> {
         backend.decoded += 1;
+        backend.handed = Some(limits);
         let side = u32::from(STUB_MAX_SIDE);
         let byte = |i: usize| payload.get(i).map_or(0, |&b| u32::from(b));
         let dimensions = Dimensions::new(1 + byte(0) % side, 1 + byte(1) % side)?;

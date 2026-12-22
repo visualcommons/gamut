@@ -99,7 +99,9 @@
 //! ```
 //! use gamut_color::ChromaSubsampling;
 //! use gamut_core::{DecodeImage, Dimensions, ImageBuf, Result, Rgba8};
-//! use gamut_heic::{DecodedFrame, HeifContainer, HeifDecoder, HevcCodestreamDecoder, HevcConfig};
+//! use gamut_heic::{
+//!     DecodeLimits, DecodedFrame, HeifContainer, HeifDecoder, HevcCodestreamDecoder, HevcConfig,
+//! };
 //! use gamut_isobmff::{IsoBmffImage, Item, Property, PropertyKind};
 //!
 //! // A stub HEVC decoder: ignores the codestream and returns a 2x2 solid-grey monochrome frame.
@@ -108,7 +110,7 @@
 //!     fn supports(&mut self, _config: &HevcConfig) -> bool {
 //!         true
 //!     }
-//!     fn decode_still(&mut self, _config: &HevcConfig, _payload: &[u8]) -> Result<DecodedFrame> {
+//!     fn decode_still(&mut self, _config: &HevcConfig, _payload: &[u8], _limits: DecodeLimits) -> Result<DecodedFrame> {
 //!         DecodedFrame::new(Dimensions::new(2, 2)?, 8, ChromaSubsampling::Cs400, vec![128; 4], vec![], vec![])
 //!     }
 //! }

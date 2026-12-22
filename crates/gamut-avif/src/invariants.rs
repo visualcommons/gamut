@@ -174,7 +174,12 @@ impl Av1CodestreamDecoder for StubDecoder {
         true
     }
 
-    fn decode_still(&mut self, config: &Av1Config, payload: &[u8]) -> CoreResult<DecodedFrame> {
+    fn decode_still(
+        &mut self,
+        config: &Av1Config,
+        payload: &[u8],
+        _limits: DecodeLimits,
+    ) -> CoreResult<DecodedFrame> {
         let from_end = |back: usize| {
             payload
                 .len()

@@ -38,7 +38,10 @@
 //! use gamut_codec_abi::Registry;
 //! use gamut_color::ChromaSubsampling;
 //! use gamut_core::{Cicp, Dimensions, Result};
-//! use gamut_heif::{AlphaChroma, Codestream, DecodeOptions, DecodedFrame, HeifImage};
+//! use gamut_heif::{
+//!     AlphaChroma, Codestream, DecodeLimits, DecodeOptions, DecodedFrame, HeifImage,
+//!     check_dimensions,
+//! };
 //! use gamut_isobmff::{IsoBmffImage, Item, Property, PropertyKind};
 //!
 //! /// A toy codec: `av01` items whose one-byte `tstC` configuration is the gray level they
@@ -69,8 +72,10 @@
 //!     fn supports(_: &mut Backend, _: &u8) -> bool {
 //!         true
 //!     }
-//!     fn decode(_: &mut Backend, gray: &u8, _: &[u8]) -> Result<DecodedFrame> {
+//!     fn decode(_: &mut Backend, gray: &u8, _: &[u8], limits: DecodeLimits) -> Result<DecodedFrame> {
 //!         let size = Dimensions::new(2, 2)?;
+//!         // The picture is held to the caller's limits before its planes are allocated.
+//!         check_dimensions(limits, size.width(), size.height(), Self::ORIGIN)?;
 //!         let y = vec![u16::from(*gray); 4];
 //!         DecodedFrame::new(size, 8, ChromaSubsampling::Cs400, y, vec![], vec![])
 //!     }

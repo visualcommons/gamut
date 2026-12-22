@@ -10,8 +10,8 @@
 use gamut_color::{ColorRange, bt601_ycbcr_to_rgb};
 use gamut_core::{Cicp, DecodeImage, Error, ErrorKind, ImageBuf, Result, Rgba16};
 use gamut_heic::{
-    ChromaSubsampling, DecodedFrame, HeifContainer, HeifDecoder, HevcCodestreamDecoder, HevcConfig,
-    iter_nal_units,
+    ChromaSubsampling, DecodeLimits, DecodedFrame, HeifContainer, HeifDecoder,
+    HevcCodestreamDecoder, HevcConfig, iter_nal_units,
 };
 
 mod common;
@@ -85,7 +85,12 @@ impl HevcCodestreamDecoder for Mock {
         true
     }
 
-    fn decode_still(&mut self, config: &HevcConfig, payload: &[u8]) -> Result<DecodedFrame> {
+    fn decode_still(
+        &mut self,
+        config: &HevcConfig,
+        payload: &[u8],
+        _limits: DecodeLimits,
+    ) -> Result<DecodedFrame> {
         let nal = iter_nal_units(payload, config.nal_length_size())
             .next()
             .transpose()?
@@ -115,7 +120,12 @@ impl HevcCodestreamDecoder for NeverCalled {
     fn supports(&mut self, _config: &HevcConfig) -> bool {
         true
     }
-    fn decode_still(&mut self, _c: &HevcConfig, _p: &[u8]) -> Result<DecodedFrame> {
+    fn decode_still(
+        &mut self,
+        _c: &HevcConfig,
+        _p: &[u8],
+        _limits: DecodeLimits,
+    ) -> Result<DecodedFrame> {
         panic!("decoder must not be invoked");
     }
 }

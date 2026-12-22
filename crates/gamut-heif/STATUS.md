@@ -18,7 +18,7 @@ bind onto it — `gamut-avif` with `Av1` (#1085), `gamut-heic` with `Hevc` (#108
 | `clap` crop, `irot`, `imir` on RGBA | ISO/IEC 14496-12 §12.1.4; ISO/IEC 23008-12 §6.5 | ✅ |
 | `DecodeOptions` presentation switches: `unpremultiply` (default on, libavif's `alphaPremultiplied = false`), `ignore_transformations` (default off, libheif's `ignore_transformations`) and `narrow_to_8bit` (default off; libavif's `depth = 8` rounding after colour conversion, not libheif's `convert_hdr_to_8bit` per-plane truncation before it) | ISO/IEC 23008-12 (`prem` item reference; `clap`/`irot`/`imir`) | ✅ |
 | `iscl` image scaling (`TransformativeProperty` is `#[non_exhaustive]` to admit it) | ISO/IEC 23008-12 (`iscl` property) | ☐ |
-| `Codestream` binding over a `gamut_codec_abi::Registry` | — | ✅ |
+| `Codestream` binding over a `gamut_codec_abi::Registry`, its `decode` handed the caller's `DecodeLimits` so a backend can refuse a codestream before it allocates the frame (#1312) | — | ✅ |
 | C2PA manifest-store locator and summary | C2PA 2.4 §A.5 | ✅ |
 | YCgCo and chromaticity-derived matrices (8, 12, 13, 14) on RGBA | ITU-T H.273 §8.3 | ☐ |
 | ICC-only `colr` on the RGBA surfaces (needs a CMM) | ISO/IEC 14496-12 §12.1.5 | ☐ |

@@ -1,7 +1,7 @@
 //! [`Codestream`]: how a codec crate binds its coded items into the shared decode pipeline.
 
 use gamut_codec_abi::{Registry, RegistryError};
-use gamut_core::{Cicp, Error, Result};
+use gamut_core::{Cicp, DecodeLimits, Error, Result};
 
 use crate::frame::DecodedFrame;
 
@@ -85,7 +85,14 @@ pub trait Codestream {
     /// fall-through signal.
     fn supports(backend: &mut Self::Backend, config: &Self::Config) -> bool;
 
-    /// Decodes one still picture through `backend`.
+    /// Decodes one still picture through `backend`, under the calling decode's `limits`.
+    ///
+    /// The pipeline holds an item's `ispe` to `limits` before this call and the returned frame
+    /// after it, but only the backend knows the size its codestream states before it allocates
+    /// that frame: an item may carry no `ispe`, or one that understates the picture. A binding
+    /// therefore hands `limits` on to its typed backend trait, and a backend checks its picture
+    /// against them ([`check_dimensions`](crate::check_dimensions),
+    /// [`DecodeLimits::admits_bytes`]) before it reserves a plane.
     ///
     /// # Errors
     ///
@@ -94,6 +101,7 @@ pub trait Codestream {
         backend: &mut Self::Backend,
         config: &Self::Config,
         payload: &[u8],
+        limits: DecodeLimits,
     ) -> Result<DecodedFrame>;
 }
 
@@ -109,17 +117,18 @@ pub enum AlphaChroma {
     Any,
 }
 
-/// Runs one coded-item decode through `backends` under `C`'s contract, turning a registry
-/// failure into `C`'s error.
+/// Runs one coded-item decode through `backends` under `C`'s contract and the caller's `limits`,
+/// turning a registry failure into `C`'s error.
 pub(crate) fn run<C: Codestream>(
     backends: &Registry<C::Backend>,
     config: &C::Config,
     payload: &[u8],
+    limits: DecodeLimits,
 ) -> Result<DecodedFrame> {
     backends
         .run(
             |backend| C::supports(backend, config),
-            |backend| C::decode(backend, config, payload),
+            |backend| C::decode(backend, config, payload, limits),
         )
         .map_err(|error| match error {
             RegistryError::Backend(error) => error,

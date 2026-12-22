@@ -325,7 +325,8 @@ impl<'a, C: Codestream> Walk<'a, C> {
         C::validate_still_payload(&config, payload)?;
         // The declared size is refused before a backend is asked to allocate it, and the
         // delivered one before anything is derived from it: a backend need not honour `ispe` (or
-        // the file need not carry one), so the second check is not redundant.
+        // the file need not carry one), so the second check is not redundant. Between the two,
+        // the backend is handed the limits for the size only it can read, the codestream's.
         if let Some(declared) = item.dimensions() {
             self.check(declared.width(), declared.height())?;
         }
@@ -335,7 +336,7 @@ impl<'a, C: Codestream> Walk<'a, C> {
             DECODED_ITEM_LIMIT,
             C::ORIGIN,
         )?;
-        let frame = codestream::run::<C>(self.backends, &config, payload)?;
+        let frame = codestream::run::<C>(self.backends, &config, payload, self.options.limits)?;
         self.check(frame.width(), frame.height())?;
         self.check_planar_bytes(frame.width(), frame.height(), frame.chroma())?;
         Ok(frame)
@@ -1030,6 +1031,18 @@ mod tests {
         // A delivered frame past the limits is refused too, whatever `ispe` said.
         let result = planar(&image(vec![coded(1, &[10, 0])]), 1, bounded(10, 100));
         assert_eq!(refusal(result).1, Some(DIMENSION_LIMIT));
+    }
+
+    #[test]
+    fn the_backend_is_handed_the_callers_limits() {
+        let backend = slot(false);
+        let mut backends = Registry::new();
+        backends.push(Arc::clone(&backend));
+        let options = bounded(10, 99);
+        image(vec![coded(1, &[0, 0])])
+            .decode_item_planar::<StubCodec>(1, &backends, options)
+            .unwrap();
+        assert_eq!(backend.lock().unwrap().handed, Some(options.limits));
     }
 
     /// The default options under a byte budget of `bytes`.
