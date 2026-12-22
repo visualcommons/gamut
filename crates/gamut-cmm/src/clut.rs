@@ -899,6 +899,36 @@ mod tests {
         f64::from(v) / 65535.0
     }
 
+    #[test]
+    fn axis_keeps_both_nodes_on_the_grid_for_every_node_count() {
+        // The node lookups index `upper` unchecked, so it must stay below `nodes` for every input.
+        // The largest input below 1.0 is the worst case: a rounded product is monotone in its
+        // operand, and that one still rounds below `nodes − 1` at both float widths.
+        for nodes in 1..=u8::MAX {
+            let n = usize::from(nodes);
+            for (lower, upper) in [
+                axis(1.0_f64.next_down(), nodes),
+                axis(1.0_f64, nodes),
+                axis(f64::INFINITY, nodes),
+            ]
+            .map(|(l, u, _)| (l, u))
+            .into_iter()
+            .chain([axis(1.0_f32.next_down(), nodes), axis(1.0_f32, nodes)].map(|(l, u, _)| (l, u)))
+            {
+                assert!(
+                    lower <= upper && upper < n,
+                    "nodes {nodes}: {lower}..{upper}"
+                );
+            }
+            if nodes >= 2 {
+                for v in [0xFFFE, 0xFFFF] {
+                    let (lower, upper, _) = axis16(v, nodes);
+                    assert!(lower <= upper && upper < n, "nodes {nodes}, code {v:#x}");
+                }
+            }
+        }
+    }
+
     /// A deterministic 64-bit LCG (Knuth's MMIX constants) for seeded random tables.
     struct Lcg(u64);
 

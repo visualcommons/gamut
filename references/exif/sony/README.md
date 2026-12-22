@@ -28,15 +28,16 @@ asks of every vendor.
 
 ## What the view decodes
 
-The view reads the `Sony2` dialect only. A `Sony1` note gets its layout but no view yet:
-`gamut-ifd` cannot read a directory that has no next-IFD pointer (#1032), and the `Sony1` view is
-issue #1033.
+The view reads both dialects through the one tag table, as exiv2 does. A `Sony1` note's IFD ends at
+its last entry with no next-IFD pointer, which `gamut-ifd` reads since #1032 and the shared note
+reader since the Panasonic view (#983); the view reads it since #1033, and a `Sony1` note that ends
+exactly at its last entry reads as exiv2's does.
 
 The view keeps every entry of the note's IFD as a `gamut_ifd::Value` (`SonyMakerNote::ifd`), so
 any tag is reachable by number. These sixteen have typed accessors; each is checked against exiv2
-tag by tag in `crates/gamut-exif/tests/oracle_sony.rs`:
+tag by tag, in both dialects, in `crates/gamut-exif/tests/oracle_sony.rs`:
 
-| Tag | exiv2 key (`Exif.Sony2.` +) | exiv2 type (`sonymn_int.cpp`) | Accessor |
+| Tag | exiv2 key (`Exif.Sony2.` or `Exif.Sony1.` +) | exiv2 type (`sonymn_int.cpp`) | Accessor |
 | --- | --- | --- | --- |
 | `0x0102` | `Quality` | `unsignedLong` (line 1423) | `quality` |
 | `0x0104` | `FlashExposureComp` | `signedRational` (line 1425) | `flash_exposure_comp` |
@@ -73,7 +74,7 @@ Notes on reading them:
   whole TIFF stream, as exiv2 does.
 
 Not decoded, and not promised: the interpretation of any value (exiv2's `exif_print` names
-`SonyModelID` 358 "ILCE-9"; the view returns the number), the `Sony1` dialect (#1033), the binary
+`SonyModelID` 358 "ILCE-9"; the view returns the number), the binary
 arrays exiv2 splits (`CameraSettings` `0x0114`, `0x2010`, `0x3000`, and `0x9400`–`0x9404`, which
 Sony enciphers; `tiffimage_int.cpp` lines 1876–1899), the Minolta-format subdirectory at `0xb028`, and the embedded `PreviewImage`
 (`0x2001`).

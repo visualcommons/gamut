@@ -13,6 +13,7 @@
 
 use gamut_av1::{Av1EncodeConfig, Effort, ReconImage, StillWithRecon, encode_still_with_recon};
 use gamut_color::Planar8;
+use rd_harness::{BdRate, NotComparable, RdCurve, RdPoint, psnr_planes};
 
 /// Side of the square corpus images.
 const SIDE: u32 = 128;
@@ -74,19 +75,15 @@ fn screen() -> Planar8 {
     })
 }
 
-/// PSNR over all three planes of `recon` against `src`, in dB.
+/// PSNR over all three planes of `recon` against `src`, pooled, in dB: measured at the AV1 level,
+/// on the coded identity planes (Y=G, U=B, V=R) the encoder sees, not on a presented image.
 fn psnr(src: &Planar8, recon: &ReconImage) -> f64 {
-    let mut sse = 0u64;
-    let mut n = 0u64;
-    for (src_plane, recon_plane) in src.planes().iter().zip(&recon.planes) {
-        for (&s, &r) in src_plane.iter().zip(recon_plane) {
-            let d = i64::from(s) - i64::from(r);
-            sse += (d * d) as u64;
-            n += 1;
-        }
-    }
-    let mse = sse as f64 / n as f64;
-    10.0 * (255.0 * 255.0 / mse.max(1e-9)).log10()
+    psnr_planes(
+        &src.planes(),
+        &recon.planes.each_ref().map(Vec::as_slice),
+        8,
+    )
+    .unwrap()
 }
 
 /// One preset's rate–distortion curve: `(PSNR, bytes)` per ladder rung.
@@ -101,37 +98,14 @@ fn curve(src: &Planar8, effort: Effort) -> Vec<(f64, f64)> {
         .collect()
 }
 
-/// `log(rate)` at `psnr` on the piecewise-linear curve through `points` (sorted by PSNR).
-fn log_rate_at(points: &[(f64, f64)], psnr: f64) -> f64 {
-    let seg = points
-        .windows(2)
-        .find(|w| psnr <= w[1].0)
-        .unwrap_or(&points[points.len() - 2..]);
-    let (p0, r0) = (seg[0].0, seg[0].1.ln());
-    let (p1, r1) = (seg[1].0, seg[1].1.ln());
-    r0 + (r1 - r0) * (psnr - p0) / (p1 - p0)
-}
-
-/// The Bjøntegaard-delta rate of `test` against `anchor`, in percent: the average bit-rate
-/// difference at equal PSNR over the PSNR range both curves cover, from piecewise-linear
-/// interpolation of `log(rate)`. Negative means `test` needs fewer bits.
-fn bd_rate(anchor: &[(f64, f64)], test: &[(f64, f64)]) -> f64 {
-    let sorted = |c: &[(f64, f64)]| {
-        let mut c = c.to_vec();
-        c.sort_by(|a, b| a.0.total_cmp(&b.0));
-        c
-    };
-    let (anchor, test) = (sorted(anchor), sorted(test));
-    let lo = anchor[0].0.max(test[0].0);
-    let hi = anchor[anchor.len() - 1].0.min(test[test.len() - 1].0);
-    assert!(hi > lo, "the two curves share no PSNR range");
-    const STEPS: usize = 256;
-    let mut diff = 0.0;
-    for i in 0..=STEPS {
-        let p = lo + (hi - lo) * i as f64 / STEPS as f64;
-        diff += log_rate_at(&test, p) - log_rate_at(&anchor, p);
-    }
-    ((diff / (STEPS + 1) as f64).exp() - 1.0) * 100.0
+/// The Bjøntegaard-delta rate of `test` against `anchor` (`(PSNR, bytes)` curves), through
+/// `rd_harness::bd_rate`, the one definition every codec experiment shares: the mean `log(rate)`
+/// difference at equal PSNR over the PSNR range both curves cover. Negative means `test` needs
+/// fewer bits.
+fn bd_rate(anchor: &[(f64, f64)], test: &[(f64, f64)]) -> Result<BdRate, NotComparable> {
+    let curve =
+        |c: &[(f64, f64)]| RdCurve::new(c.iter().map(|&(psnr, bytes)| RdPoint::new(bytes, psnr)));
+    rd_harness::bd_rate(&curve(anchor), &curve(test))
 }
 
 /// PSNR at `bytes` on the curve through `points`, piecewise-linear in `log(rate)` and extended
@@ -188,7 +162,11 @@ fn the_full_search_is_not_below_any_pruned_preset_at_the_coarsest_rung() {
 /// that grows past its bound fails, and so does one that is gone, so the list cannot outlive the
 /// defect it records. The loss against `Fast` (bound 0.75%) went once the default layout became
 /// one tile (#1227): the 128-sample corpus had been coded in two tile columns, and at one tile the
-/// full search beats `Fast` by 1.02%.
+/// full search beats `Fast` by 1.02%. Those figures, and the `Balanced` loss of +0.22% the bound
+/// was last measured against (#1227), were computed by this harness's former BD-rate, which
+/// averaged 257 samples including both ends of the overlap; since #1215 it reports the shared
+/// `rd_harness` definition (200 midpoints), which can move a value near zero by a tenth of a
+/// percent or so.
 const KNOWN_LOSSES: [(&str, Effort, f64); 1] = [("screen", Effort::Balanced, 0.5)];
 
 #[test]
@@ -209,8 +187,18 @@ fn the_full_search_needs_no_more_bits_than_any_pruned_preset() {
         }
         let (_, thorough) = curves.iter().find(|(s, _)| *s == Effort::Thorough).unwrap();
         for (speed, points) in curves.iter().filter(|(s, _)| *s != Effort::Thorough) {
-            let bd = bd_rate(points, thorough);
-            eprintln!("{name:6} BD-rate Thorough vs {speed:?}: {bd:+.2}%");
+            let bd = match bd_rate(points, thorough) {
+                Ok(bd) => bd,
+                Err(not_comparable) => {
+                    losses.push(format!("{name} vs {speed:?}: {not_comparable}"));
+                    continue;
+                }
+            };
+            eprintln!(
+                "{name:6} BD-rate Thorough vs {speed:?}: {:+.2}% over {:.2}..{:.2} dB",
+                bd.percent, bd.overlap_lo, bd.overlap_hi
+            );
+            let bd = bd.percent;
             let known = KNOWN_LOSSES
                 .iter()
                 .find(|&&(image, preset, _)| image == name && preset == *speed);

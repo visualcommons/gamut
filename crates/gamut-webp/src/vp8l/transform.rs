@@ -329,12 +329,18 @@ pub fn inverse_predictor(
 /// residual `pixel - prediction`. Returns `(residuals, mode_sub_image)`; the sub-image's green
 /// channel carries the chosen mode per block (RFC 9649 §4.1). Mode selection minimizes the summed
 /// residual magnitude — a simple heuristic; optimal selection is deferred to issue #31.
+///
+/// With `exact` off, the colour under `alpha = 0` is free: such a pixel codes a zero RGB residual
+/// and takes its prediction's RGB, as libwebp's predictor does at `exact = 0` (see
+/// [`predict_residuals`]). `pixels` is the working image the predictions read, so it is left
+/// holding what the decoder will reconstruct — the input itself when `exact` is on.
 #[must_use]
 pub fn forward_predictor(
-    pixels: &[u32],
+    pixels: &mut [u32],
     width: u32,
     height: u32,
     size_bits: u8,
+    exact: bool,
 ) -> (Vec<u32>, Vec<u32>) {
     let w = width as usize;
     let h = height as usize;
@@ -348,17 +354,51 @@ pub fn forward_predictor(
             sub_image[by * transform_width + bx] = make_argb(0xff, 0, mode, 0);
         }
     }
+    let residuals = predict_residuals(pixels, w, h, size_bits, &sub_image, exact);
+    (residuals, sub_image)
+}
 
+/// The residual the predictor codes for `value` against `pred`: `value - pred`, except that with
+/// `exact` off an `alpha = 0` pixel keeps only its alpha residual — its colour is invisible, so the
+/// zero RGB residual libwebp's `GetResidual` chooses at `exact = 0` codes it for free.
+#[inline]
+fn coded_residual(value: u32, pred: u32, exact: bool) -> u32 {
+    let residual = sub_residual(value, pred);
+    if exact || alpha(value) != 0 {
+        residual
+    } else {
+        residual & 0xff00_0000
+    }
+}
+
+/// Returns the residual image of the `w`×`h` `pixels` under the mode image `sub_image` — a port of
+/// libwebp's `CopyImageWithPrediction` at full quality (`predictor_enc.c`) — leaving in `pixels`
+/// what the decoder reconstructs: the input, but for the colour under `alpha = 0` when `exact` is
+/// off, which becomes its prediction's. Pixels are visited in scan order and each prediction reads
+/// the working image, so a replaced colour, not the source's, feeds every later prediction — as
+/// libwebp's `current_row` / `upper_row` update does, including the rightmost column's top-right
+/// wrap to this row's first pixel.
+fn predict_residuals(
+    pixels: &mut [u32],
+    w: usize,
+    h: usize,
+    size_bits: u8,
+    sub_image: &[u32],
+    exact: bool,
+) -> Vec<u32> {
+    let transform_width = div_round_up(w as u32, 1 << size_bits) as usize;
     let mut residuals = vec![0u32; pixels.len()];
     for y in 0..h {
         for x in 0..w {
-            let mode = block_mode(&sub_image, transform_width, size_bits, x, y);
+            let mode = block_mode(sub_image, transform_width, size_bits, x, y);
             let pred = predicted_value(pixels, w, x, y, mode);
             let idx = y * w + x;
-            residuals[idx] = sub_residual(pixels[idx], pred);
+            residuals[idx] = coded_residual(pixels[idx], pred, exact);
+            // What the decoder rebuilds: the pixel itself unless its colour residual was cut.
+            pixels[idx] = add_residual(residuals[idx], pred);
         }
     }
-    (residuals, sub_image)
+    residuals
 }
 
 /// Channel-wise "distance from zero modulo 256" — a cheap proxy for residual entropy.
@@ -369,6 +409,11 @@ fn residual_cost(res: u32) -> u64 {
 }
 
 /// Picks the predictor mode that minimizes the summed residual magnitude over a block.
+///
+/// The score is the source's full residual whatever `exact` is: scoring the cut residual
+/// [`coded_residual`] codes instead, as libwebp's histogram search does, made the issue-#1282
+/// fixture in `tests/oracle_exact.rs` code *larger* than the host-side clear alone (2910 bytes against
+/// 2860): a magnitude sum is no histogram cost, so libwebp's choice does not carry over to it.
 fn best_predictor_mode(
     pixels: &[u32],
     width: usize,
@@ -609,6 +654,9 @@ pub fn inverse_color_indexing(
     }
     out
 }
+
+#[cfg(test)]
+mod exact_tests;
 
 #[cfg(test)]
 mod tests {
@@ -893,7 +941,7 @@ mod tests {
         let orig: Vec<u32> = (0..(w * h))
             .map(|i| make_argb(0xff, (i * 3) as u8, (i ^ 0x2a) as u8, (i * 5) as u8))
             .collect();
-        let (residual, sub) = forward_predictor(&orig, w, h, 2);
+        let (residual, sub) = forward_predictor(&mut orig.clone(), w, h, 2, true);
         let mut recon = residual;
         inverse_predictor(&mut recon, w, h, 2, &sub);
         assert_eq!(recon, orig);

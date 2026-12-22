@@ -8,6 +8,6 @@ aom_codec_err_t aomshim_dec_init(aom_codec_ctx_t *ctx, aom_codec_iface_t *iface)
 }
 
 aom_codec_err_t aomshim_enc_init(aom_codec_ctx_t *ctx, aom_codec_iface_t *iface,
-                                 const aom_codec_enc_cfg_t *cfg) {
-  return aom_codec_enc_init(ctx, iface, cfg, 0);
+                                 const aom_codec_enc_cfg_t *cfg, aom_codec_flags_t flags) {
+  return aom_codec_enc_init(ctx, iface, cfg, flags);
 }

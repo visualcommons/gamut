@@ -29,7 +29,8 @@
 //! [`Process::Optimized`], tables fitted to the image's own symbol statistics
 //! (Annex K.2), a few percent smaller for the same decoded pixels — a quality→quantization mapping
 //! (or caller-supplied [`QuantTables`] via [`JpegEncoder::with_quant_tables`], or jpegli's
-//! distance-scaled tables via [`JpegEncoder::with_distance`]), opt-in
+//! distance-scaled tables via [`JpegEncoder::with_distance`], with its standard-table mode,
+//! PQ/HLG scaling and adaptive quantization, [`JpegEncoder::with_adaptive_quantization`]), opt-in
 //! rate–distortion optimized coefficient selection ([`JpegEncoder::with_rd_optimization`]:
 //! per-block AC trellis, optionally with per-block adaptive quantization), an opt-in jpegli-style
 //! **XYB colour mode** ([`JpegEncoder::with_color_mode`]: scaled-XYB samples, no JFIF APP0, Adobe
@@ -45,8 +46,8 @@
 //! approximation, restart intervals, and (for sequential frames) DNL-defined heights — presenting
 //! it as `Rgb8`, `Gray8`, or `Cmyk8` (with [`gamut_core::DecodeImage::decode_image_into`] reusing
 //! the destination's allocation when dimensions match), within the workspace's shared
-//! [`DecodeLimits`] ([`JpegDecoder::with_limits`]). [`JpegDecoder::info`] reads the frame header
-//! alone.
+//! [`DecodeLimits`] ([`JpegDecoder::with_limits`]), whose scan bound refuses a progressive frame
+//! of more than 500 scans by default. [`JpegDecoder::info`] reads the frame header alone.
 //!
 //! Embedded **APP-segment metadata** ships both ways: [`JpegDecoder::metadata`] reads APP1 EXIF,
 //! APP1 XMP, and multi-segment APP2 `ICC_PROFILE` payloads into the shared [`RawMetadata`]
@@ -160,7 +161,7 @@ pub use encoder::{
 };
 // The shared vocabulary types this crate's signatures take and return, so a caller needs no direct
 // dependency on gamut-color or gamut-core to name them.
-pub use gamut_color::{ChromaSubsampling, ChromaUpsampling};
+pub use gamut_color::{ChromaSubsampling, ChromaUpsampling, TransferCharacteristics};
 pub use gamut_core::{DecodeLimits, RawMetadata};
 // The facade types named in the `metadata`-feature surface, so a caller can spell
 // `JpegEncoder::with_metadata` and read a `RawMetadata` as a `Metadata` without a direct

@@ -1028,6 +1028,11 @@ impl AvifEncoder {
     /// mark. They are carried **verbatim** as a `mime` item whose `content_type` is
     /// `application/rdf+xml`, with a `cdsc` reference to the primary image. Calling this twice
     /// keeps the **last** payload.
+    ///
+    /// An **empty** packet is accepted but writes **no** item: libavif refuses to decode a file
+    /// carrying an empty item, however its extents encode it (an item of total size 0 fails with
+    /// "read has overflowing offset", and one with no extent with "has zero extents"), so leaving
+    /// the item out is the only way to write an empty packet that libavif accepts.
     #[must_use]
     pub fn with_xmp(mut self, xmp: &[u8]) -> Self {
         self.xmp = Some(xmp.to_vec());
@@ -1462,7 +1467,9 @@ impl AvifEncoder {
             payload.extend_from_slice(exif);
             items.push(metadata_item(next_item_id(&items), *b"Exif", None, payload));
         }
-        if let Some(xmp) = &self.xmp {
+        // The Exif payload above always carries its 4-byte prefix; an empty XMP packet writes no
+        // item (see `with_xmp`), since libavif rejects every empty item.
+        if let Some(xmp) = self.xmp.as_ref().filter(|xmp| !xmp.is_empty()) {
             items.push(metadata_item(
                 next_item_id(&items),
                 *b"mime",
@@ -1639,7 +1646,7 @@ fn pixi_channels(c: &Av1StillConfig) -> Vec<u8> {
 fn av1_profile_level(item: &Item) -> Option<(u8, u8)> {
     /// The four-CC of the AV1 item configuration property (AV1-ISOBMFF v1.3.0 §2.2.1).
     const AV1C: [u8; 4] = *b"av1C";
-    item.properties.iter().find_map(|p| match &p.kind {
+    item.properties.iter().find_map(|p| match &*p.kind {
         PropertyKind::CodecConfiguration { kind: AV1C, data } => {
             data.get(1).map(|&b| (b >> 5, b & 0x1f))
         }
@@ -2676,12 +2683,12 @@ mod tests {
             let item = &img.items[0];
             assert_eq!(item.item_type, *b"av01");
             let props = &item.properties;
-            let ispe = props.iter().find_map(|p| match p.kind {
+            let ispe = props.iter().find_map(|p| match *p.kind {
                 PropertyKind::ImageSpatialExtents { width, height } => Some((width, height)),
                 _ => None,
             });
             assert_eq!(ispe, Some((34, 18)), "ispe = display dimensions");
-            let pixi = props.iter().find_map(|p| match &p.kind {
+            let pixi = props.iter().find_map(|p| match &*p.kind {
                 PropertyKind::PixelInformation { bits_per_channel } => {
                     Some(bits_per_channel.clone())
                 }
@@ -2690,7 +2697,7 @@ mod tests {
             assert_eq!(pixi, Some(vec![8u8, 8, 8]), "three 8-bit channels (4:4:4)");
             let nclx = props
                 .iter()
-                .find_map(|p| match &p.kind {
+                .find_map(|p| match &*p.kind {
                     PropertyKind::Colour(ColourInformation::Nclx(n)) => Some(n),
                     _ => None,
                 })
@@ -2722,7 +2729,7 @@ mod tests {
         let colrs: Vec<&ColourInformation> = img.items[0]
             .properties
             .iter()
-            .filter_map(|p| match &p.kind {
+            .filter_map(|p| match &*p.kind {
                 PropertyKind::Colour(c) => Some(c),
                 _ => None,
             })
@@ -2759,7 +2766,7 @@ mod tests {
             4,
         ))
         .expect("parses");
-        let icc = img.items[0].properties.iter().find_map(|p| match &p.kind {
+        let icc = img.items[0].properties.iter().find_map(|p| match &*p.kind {
             PropertyKind::Colour(ColourInformation::UnrestrictedIcc(icc)) => Some(icc.clone()),
             _ => None,
         });
@@ -2840,6 +2847,15 @@ mod tests {
         assert_eq!(img.items[1].id, 2);
         assert_eq!(img.items[1].item_type, *b"mime");
         assert_eq!(img.items[1].references[0].to_item_ids, vec![1]);
+    }
+
+    #[test]
+    fn an_empty_xmp_packet_writes_no_mime_item() {
+        // libavif refuses to decode any empty item, so none is written.
+        let img = IsoBmffImage::parse(&encode_with(AvifEncoder::new().with_xmp(&[]), 4, 4))
+            .expect("parses");
+        assert_eq!(img.items.len(), 1, "primary only");
+        assert_eq!(img.items[0].item_type, *b"av01");
     }
 
     #[test]

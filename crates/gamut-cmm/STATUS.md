@@ -54,8 +54,10 @@ that add behaviour (#325 onward).
   parametric types 1–4 with `g > 0`, `a > 0` (types 3–4 also `c > 0`, `d ∈ [0, 1]`); everything
   else — sampled tables, degenerate-but-monotonic parameterizations — reverses numerically into
   a 4096-entry table shaped after `cmsReverseToneCurveEx` (same entry count, interval-scan
-  directions, and flat-run convention as the oracle). Non-monotonic and constant curves are
-  rejected with `CmmError::NonMonotonicCurve`.
+  directions, and flat-run convention as the oracle). Each target's interval is found by
+  binary search, which picks the segment the oracle's linear scan picks on a monotonic table,
+  so reversing an `n`-entry table costs `O(n + 4096 · log n)` rather than lcms2's `4096 · n`
+  (#1281). Non-monotonic and constant curves are rejected with `CmmError::NonMonotonicCurve`.
 - **Flat segments:** a flat run's value maps to the run edge adjoining the curve's larger values
   (lcms2's `y2`-for-ascending / `y1`-for-descending choice). One deliberate deviation: a
   reversal target below a *descending* table's minimum maps to the correct domain end `1`,

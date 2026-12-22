@@ -530,6 +530,102 @@ fn a_transport_failure_under_a_subdirectory_is_an_error() {
     assert!(OlympusMakerNote::read(&bytes[..], 0, layout).is_ok_and(|n| n.is_some()));
 }
 
+/// A source over `bytes` that counts every byte read out of it.
+struct Counting<'a> {
+    bytes: &'a [u8],
+    read: u64,
+}
+
+impl ReadAt for Counting<'_> {
+    fn read_exact_at(&mut self, offset: u64, buf: &mut [u8]) -> gamut_core::Result<()> {
+        self.read += buf.len() as u64;
+        self.bytes.read_exact_at(offset, buf)
+    }
+
+    fn len(&mut self) -> gamut_core::Result<u64> {
+        Ok(self.bytes.len() as u64)
+    }
+}
+
+/// #1274 review D4: all sixteen subdirectory pointers naming one subdirectory of four 64-byte
+/// values re-read it once each (198 + 16 × 310 = 5 158 bytes of a 520-byte note) and held
+/// sixteen copies, because the reader decodes an offset it has charged again for free. Each
+/// distinct offset is read once: the note's 198-byte IFD (count, 16 entries, next pointer, every
+/// value inline), then the subdirectory's 54-byte IFD and its 256 bytes of values, once.
+#[test]
+fn sixteen_pointers_naming_one_subdirectory_read_it_once() {
+    let o = LE;
+    let sub_at = 12 + 2 + 12 * 16 + 4;
+    let pointers: Vec<Entry> = SUBDIRECTORIES
+        .iter()
+        .map(|&tag| entry(tag, FieldType::Ifd, 1, o.pack_u32(sub_at).into()))
+        .collect();
+    let values: Vec<Entry> = (0..4)
+        .map(|i| raw(0x0001 + i, FieldType::Undefined, &[i as u8; 64]))
+        .collect();
+    let mut bytes = header(o).to_vec();
+    bytes.extend_from_slice(&ifd(&pointers, o, 12));
+    bytes.extend_from_slice(&ifd(&values, o, sub_at));
+    assert_eq!(bytes.len(), 520);
+    let layout = MakerNoteLayout::detect(MakerNoteVendor::Olympus, &bytes, o).expect("layout");
+    let mut source = Counting {
+        bytes: &bytes,
+        read: 0,
+    };
+    let note = OlympusMakerNote::read(&mut source, 0, layout)
+        .expect("reads")
+        .expect("Olympus");
+    assert_eq!(source.read, 198 + 54 + 256);
+    for tag in SUBDIRECTORIES {
+        let sub = note.subdirectory(tag).expect("read");
+        assert_eq!(sub.fields().len(), 4, "{tag:#06x}");
+    }
+    assert!(note.unreadable_tags().is_empty());
+}
+
+/// A note whose `Equipment` and `CameraSettings` pointers share one offset, read from bytes.
+fn shared_pointers() -> OlympusMakerNote {
+    let o = LE;
+    let sub_at = 12 + 2 + 12 * 2 + 4;
+    let pointers: Vec<Entry> = [EQUIPMENT, CAMERA_SETTINGS]
+        .iter()
+        .map(|&tag| entry(tag, FieldType::Ifd, 1, o.pack_u32(sub_at).into()))
+        .collect();
+    let mut bytes = header(o).to_vec();
+    bytes.extend_from_slice(&ifd(&pointers, o, 12));
+    bytes.extend_from_slice(&ifd(&equipment_tags(o), o, sub_at));
+    view(bytes, o, 0)
+}
+
+/// #1274 review D5: which slots share a stored directory is how the read deduplicated offsets,
+/// so equality compares what each tag resolves to, not the slot indices.
+#[test]
+fn shared_pointers_equal_distinct_offsets_of_equal_contents() {
+    let shared = shared_pointers();
+    assert_eq!(shared.directories.len(), 1);
+    let mut distinct = shared.clone();
+    distinct.directories.push(distinct.directories[0].clone());
+    distinct.subdirectories[1] = Some(1);
+    assert_eq!(shared, distinct);
+}
+
+/// Each part the equality reads, changed alone, tells two notes apart.
+#[test]
+fn each_compared_part_alone_tells_notes_apart() {
+    let shared = shared_pointers();
+    let mut dialect = shared.clone();
+    dialect.dialect = MakerNoteDialect::OmSystem;
+    let mut ifd = shared.clone();
+    ifd.ifd = Ifd::new();
+    let mut unreadable = shared.clone();
+    unreadable.unreadable.push(EQUIPMENT);
+    let mut subdirectory = shared.clone();
+    subdirectory.subdirectories[1] = None;
+    for changed in [dialect, ifd, unreadable, subdirectory] {
+        assert_ne!(shared, changed);
+    }
+}
+
 #[test]
 fn only_an_olympus_layout_is_read() {
     let bytes = olympus2(LE, main_tags(LE), vec![]);

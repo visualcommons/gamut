@@ -82,6 +82,33 @@ progressive-stream walker (scan script, per-scan DHTs, restart cadence, EOBn-run
   `JpegDecoder::with_limits(DecodeLimits)` overrides them (the workspace's shared limits type,
   issue #1083), enforced before built-in frame allocations and backend selection, while bounding
   sequential DNL-deferred sample-plane growth until the exact height arrives.
+- Decoder scan bound (issue #1286): `DecodeLimits::max_scans` caps the scans one frame may carry
+  at 500 by default (`DecodeLimits::DEFAULT_MAX_SCANS`, the scan limit libjpeg-turbo's fuzzers
+  set through `TJPARAM_SCANLIMIT` / `djpeg -maxscans`). The built-in decoder counts scans as it
+  reaches them and refuses the first past the bound as `Unsupported`, before decoding it. Every
+  progressive scan walks the component's whole block grid whatever its entropy data holds, so
+  without the cap a 9 KB stream of 896 empty scan headers (T.81 §G.1.1.1's per-component maximum)
+  cost 896 full-grid passes. **What it stops accepting:** progressive JPEGs with more than 500
+  scans, by default — T.81 sets no maximum. No known encoder emits that many (libjpeg's default
+  script is about ten scans, jpegtran/mozjpeg scripts tens); `with_max_scans` raises it. A
+  sequential frame codes each component once, so it never reaches the default. The cap bounds
+  the scan count, not the work; the work bound below holds it to the input.
+- Decoder work bound (issue #1322): the progressive decoder refuses, as `InvalidInput` and before
+  walking it, a scan whose block walk (the component's block grid, or the interleaved MCU grid
+  times `Σ Hi × Vi`) exceeds `8 · entropy bytes · 32 767 / 15` — about 17 476 blocks per byte of
+  the scan's entropy-coded data, restart markers included. That is the format's own capacity:
+  every DC block costs at least one bit, and an AC block at least one code bit unless an EOB run
+  covers it, the cheapest being EOB14's 32 767 blocks for a 1-bit code plus 14 appended bits
+  (T.81 §G.1.2.2, Table G.1); refinement scans only add correction bits. So no conformant scan is
+  refused, and over a frame, whose scans' entropy data are disjoint, decode work is at most that
+  many block visits per input byte. It is no `DecodeLimits` field: the ratio is the spec's, not a
+  policy, and `max_scans` stays the count bound. **What it stops accepting:** a progressive scan
+  whose entropy data ends at a marker so far short of its blocks that they could not all have been
+  coded — a corrupt or spliced file, decoded until now from the `1`-padding the reader supplies
+  past a marker. libjpeg-turbo decodes such a scan with its "premature end of data segment"
+  warning (`JWRN_HIT_MARKER`) and leaves the remaining blocks as earlier scans left them. The ratio still lets a
+  conformant scan of about 240 bytes cover a 16384² component, so callers decoding untrusted
+  input still lower the pixel bound or `max_scans` to cap absolute time.
 - XYB colour mode (P13, issue #334): `with_color_mode(JpegColorMode::Xyb)` — jpegli-style
   scaled-XYB samples (via `gamut_color::xyb`; stored channels X, Y, B−Y), a no-JFIF-APP0 / Adobe
   APP14 `transform = 0` prologue with component ids `R`,`G`,`B` (either signal alone keeps a
@@ -173,9 +200,50 @@ progressive-stream walker (scan script, per-scan DHTs, restart cadence, EOBn-run
   4:4:4/4:2:2/4:2:0/4:4:0 and XYB 4:2:0/4:4:4 across 32 distances that straddle every branch of
   jpegli's scaling, plus the distance of every `cjpegli -q` quality. The mapping matches
   `jpegli_quality_to_distance` bit for bit at every `u8`. libjpeg-turbo decodes every
-  layout × distance × process to exactly the pixels gamut's own decoder produces. Only the tables
-  are jpegli's: jpegli's adaptive quantization (its per-block zero-bias) is not reproduced (see
-  below).
+  layout × distance × process to exactly the pixels gamut's own decoder produces. On its own the
+  distance sets only the tables; jpegli's coefficients come with adaptive quantization (P21).
+- jpegli standard-table mode and PQ/HLG scaling (P20, issue #1252): two opt-ins that refine
+  `with_distance`'s YCbCr tables as jpegli does and change nothing without a distance.
+  `with_standard_tables(true)` is `jpegli_use_standard_quant_tables` (`cjpegli --std_quant`): YCbCr
+  takes the Annex K luminance and chrominance tables scaled by `DistanceToLinearQuality`
+  (grayscale's branch) at destinations 0 and 1, Cb and Cr sharing destination 1, with no 4:2:0
+  rescale. `with_input_transfer(TransferCharacteristics)` is `jpegli_set_cicp_transfer_function`:
+  PQ multiplies the YCbCr global scale by 0.4 and HLG by 0.5, before the 4:2:0 factor, as
+  `SetQuantMatrices` orders them; every other code point leaves the tables alone. It only tunes
+  the tables and writes nothing to the stream. Like jpegli, neither reaches grayscale or XYB, and
+  the transfer does not reach the standard tables. `TransferCharacteristics` is re-exported.
+  Oracle (`tests/oracle_distance.rs`): DQT equal to jpegli's (`TableOptions` on
+  `tooling/jpegli-oracle`) for every layout × {own, standard} tables × {unspecified, sRGB, PQ,
+  HLG} × 14 branch-straddling distances; libjpeg-turbo decodes the YCbCr layouts under each
+  option and process exactly as gamut's decoder does.
+- jpegli adaptive quantization (P21, issue #1307): the opt-in
+  `with_adaptive_quantization(true)` (`jpegli_enable_adaptive_quantization`, on in `cjpegli`)
+  replaces the coefficient stage under `with_distance` with jpegli's own: `float` RGB → YCbCr
+  (`ExtRGBToYCbCr`), edge-replicating padding to whole iMCUs, `float` box downsampling, jpegli's
+  `float` DCT, and quantization against `zero_bias_offset + aq · zero_bias_mul` per coefficient,
+  where `aq` is the per-block field `ComputeAdaptiveQuantField` derives from the luma plane
+  (pre-erosion, fuzzy erosion, mask/HF/gamma modulation) and the YCbCr zero-bias multipliers mix
+  jpegli's LQ/HQ tables by the distance `QuantValsToDistance` infers from the written tables
+  (grayscale: 0.5/0.5). Transcribed in `src/encoder/jpegli.rs` and `src/quant/jpegli/zero_bias.rs`
+  from libjxl v0.11.2 `lib/jpegli` (`adaptive_quantization.cc`, `dct-inl.h`,
+  `color_transform.cc`, `downsample.cc`, `encode_streaming.cc`, vendored and hashed in
+  `references/jpegli/`), each Highway lane evaluated as scalar code with `MulAdd` fused and
+  `SumOfLanes` in Highway's 256-bit order. Grayscale and YCbCr 4:4:4/4:2:2/4:2:0/4:4:0 under
+  every process; the tables are unchanged, and it changes nothing without a distance or under
+  caller tables (pinned exact-byte). XYB is refused (`Unsupported`: jpegli's XYB path takes
+  `float` input that gamut's 8-bit XYB planes do not reproduce) and so is a combination with
+  `with_rd_optimization` (`InvalidInput`: both choose the coefficients). MCU-padding blocks the
+  image does not cover are coded from the replicated edge at the nearest covered luma block's
+  strength, where jpegli codes them as a repeat of the previous DC with no AC; both are invisible
+  after decode.
+  The `float` work makes the opt-in several times the integer path's cost, and its bytes are not
+  promised stable across platforms (it relies on `f32::mul_add`, `powf` and IEEE `f32`). Oracle
+  (`tests/oracle_distance.rs`): the quantized coefficients, read back with
+  `jpegli_read_coefficients` (`tooling/jpegli-oracle`), **equal jpegli's** for grayscale and every
+  YCbCr layout at 9 distances straddling the zero-bias mix (1 and 3) and the field's dampening,
+  on a partial-MCU 37×29 and a whole 64×48 textured fixture, and under the standard tables and
+  PQ/HLG scaling; libjpeg-turbo decodes every layout × process exactly as gamut's decoder does.
+  Measured divergence on those fixtures: none, so no residual gap is recorded.
 
 **Deferred / out of scope** (documented, with reasons):
 
@@ -240,19 +308,12 @@ progressive-stream walker (scan script, per-scan DHTs, restart cadence, EOBn-run
   bit-reproducible across platforms; XYB tests are tolerance/structure based and the vendored ICC
   bytes are static. Not a contract change: the frozen quality/byte contracts bind the default
   path only.
-- **jpegli's adaptive quantization.** jpegli's `use_adaptive_quantization` (on by default in
-  `cjpegli`) varies a per-block zero-bias from its own image analysis
-  (`lib/jpegli/adaptive_quantization.cc`, and the `kZeroBiasMul*` tables in the vendored
-  `quant.cc`). `with_distance` reproduces jpegli's tables, not that quantizer. Coefficients come
-  from this encoder's rounding or its own trellis (`RdOptimization::TrellisAdaptive` is gamut's
-  adaptive λ, not jpegli's adaptive quantization), so the coded bytes differ from `cjpegli`'s at
-  the same distance. jpegli's PQ/HLG global-scale adjustment (`cicp_transfer_function`) is
-  likewise not offered, because the encoder has no setting that names the input's transfer
-  function. Nor is jpegli's YCbCr standard-table mode (`jpegli_use_standard_quant_tables`, which
-  swaps `kBaseQuantMatrixYCbCr` for the Annex K luminance/chrominance tables scaled linearly by
-  `DistanceToLinearQuality`): it is an opt-in beside jpegli's default, and `with_distance`
-  reproduces that default; grayscale already takes this branch. All three are additive later,
-  tracked in issue #1252.
+- **jpegli's adaptive quantization in the XYB colour mode.** P21 reproduces it for grayscale and
+  YCbCr. jpegli's XYB mode feeds it `float` scaled-XYB samples, while gamut's XYB path rounds them
+  to 8-bit planes first, so the field and coefficients would not be jpegli's; the combination is
+  refused (`Unsupported`) rather than approximated. Additive later by carrying the XYB planes as
+  `float`. jpegli's non-adaptive zero bias (the `kZeroBiasOffsetYCbCrAC` threshold it applies to
+  YCbCr with adaptive quantization off) is likewise not offered on its own.
 - **Alternate built-in base tables beyond jpegli's (flat, mozjpeg psychovisual).** Every built-in
   constant table is a citation obligation under the `references/` policy. jpegli's are vendored
   and reachable through `with_distance` (P19), and no other table set has a vendored source here
@@ -409,4 +470,6 @@ progressive-stream walker (scan script, per-scan DHTs, restart cadence, EOBn-run
 | P16 | T.81 §A.2 NOTE; libjpeg-turbo `jdsample.c`; issue #1016 | **Reference chroma upsampling:** the built-in decoder's default `ChromaUpsampling::Interpolated` is libjpeg-turbo's fancy upsampling (h2v1/h1v2/h2v2 triangle filters with the alternating rounding bias and the narrow-component replication fallback, from `gamut_dsp::upsample::libjpeg`); `with_chroma_upsampling(ChromaUpsampling::Nearest)` keeps replication. Oracle: byte-identical to libjpeg-turbo's default decode at 4:2:2/4:2:0/4:4:0 and to `djpeg -nosmooth` under `Nearest` (`tests/oracle.rs`) | ✅ done |
 | P17 | libjxl v0.11.2 `lib/jpegli/encode.cc` (`jpegli_set_colorspace`), `lib/extras/enc/jpegli.cc`; issue #1015 | **XYB parity with jpegli:** `with_subsampling` in XYB mode subsamples the stored B−Y plane alone (X/Y carry the ratio as sampling factors, B stays 1×1), so the default 4:2:0 is jpegli's X 2×2 / Y 2×2 / B 1×1 (a released-behaviour change: XYB output was 4:4:4-only); `JpegDecoder::decode_srgb` behind the opt-in `cmm` feature (embedded RGB profile → gamut-icc's built-in sRGB through gamut-cmm, relative colorimetric, no BPC; profile-less streams pass through). Oracle: `tooling/jpegli-oracle` (jpegli from libjxl v0.11.2 via `jpegxl-src` 0.11.4 — 0.12 no longer carries jpegli — encoding the way `cjpegli --xyb` does, libjxl's own XYB profile included); gamut XYB → jpegli + lcms2 and → `decode_srgb` both reproduce the source and each other, and `decode_srgb` reads jpegli's XYB streams. Kodak SSIMULACRA2/size measurements recorded on the delivering pull request (linked from #1015) | ✅ done |
 | P18 | T.81 Annex H; issue #1083 (pre-freeze, D11/D3/D7/D8/D10/D21) | **Workspace vocabulary and lossless JPEG:** `gamut_color::ChromaSubsampling` (`Cs440` included) replaces the crate's own enum, `with_process(Process)` replaces three setters, `with_limits(DecodeLimits)` the two limit setters, `JpegDecoder::info` / `metadata` (returning `RawMetadata`) the free functions and `JpegMetadata`, `with_convert_policy` / `with_backend` the bare and `&mut` setters; the backend seam runs on `gamut-codec-abi`'s `Registry` with `supports()` as the only fall-through (the late-decline sentinel is gone), behind `JpegCodestreamDecoder` / `JpegCodestreamEncoder` and the `AbiJpegDecoder` / `AbiJpegEncoder` adapters, all at the crate root; `JpegEncoder` is a `MetadataSink`; `JpegInfo::height` / `JpegStreamInfo::height` are `Option<u32>` (`None` = DNL-deferred). The `lossless` module (SOF3) moved in from `gamut-dng` on the shared entropy layer, output pinned byte-for-byte across the move and the Adobe DNG SDK differential suite with it | ✅ done |
-| P19 | libjxl v0.11.2 `lib/jpegli/quant.cc`, `encode.cc` (`references/jpegli/`); issue #1243 | **jpegli distance quality control:** opt-in `JpegEncoder::with_distance(f32)` writing the tables `jpegli_set_distance(.., TRUE)` builds (YCbCr Y/Cb/Cr at destinations 0/1/2 with the 4:2:0 rescale, XYB X/Y/B at 0/1/2, grayscale on the linearly scaled Annex K luminance table), plus `jpegli_quality_to_distance`; the encoder's per-frame table plan (`frame_quant`) replaces the luma/chroma chokepoints. Oracle: DQT equal to jpegli's across every layout and branch-straddling distance, the mapping bit-equal at every `u8`, libjpeg-turbo decoding every layout × distance × process as gamut does. Default path byte-identical; adaptive quantization, PQ/HLG scaling and YCbCr standard-table mode deferred (#1252) | ✅ done |
+| P19 | libjxl v0.11.2 `lib/jpegli/quant.cc`, `encode.cc` (`references/jpegli/`); issue #1243 | **jpegli distance quality control:** opt-in `JpegEncoder::with_distance(f32)` writing the tables `jpegli_set_distance(.., TRUE)` builds (YCbCr Y/Cb/Cr at destinations 0/1/2 with the 4:2:0 rescale, XYB X/Y/B at 0/1/2, grayscale on the linearly scaled Annex K luminance table), plus `jpegli_quality_to_distance`; the encoder's per-frame table plan (`frame_quant`) replaces the luma/chroma chokepoints. Oracle: DQT equal to jpegli's across every layout and branch-straddling distance, the mapping bit-equal at every `u8`, libjpeg-turbo decoding every layout × distance × process as gamut does. Default path byte-identical; PQ/HLG scaling and YCbCr standard-table mode followed in P20 (#1252), adaptive quantization deferred (#1307) | ✅ done |
+| P20 | libjxl v0.11.2 `lib/jpegli/quant.cc` (`SetQuantMatrices`), `encode.cc` (`jpegli_use_standard_quant_tables`, `jpegli_set_cicp_transfer_function`) (`references/jpegli/`); issue #1252 | **jpegli standard-table mode and PQ/HLG scaling:** opt-in `JpegEncoder::with_standard_tables(bool)` (YCbCr on the linearly scaled Annex K pair, Cb/Cr sharing destination 1) and `with_input_transfer(TransferCharacteristics)` (PQ ×0.4, HLG ×0.5 on the YCbCr global scale), both inert without a distance and for grayscale/XYB. Oracle: DQT equal to jpegli's across every layout × option × branch-straddling distance; libjpeg-turbo decodes every YCbCr layout × option × process as gamut does. Adaptive quantization split to #1307 | ✅ done |
+| P21 | libjxl v0.11.2 `lib/jpegli/adaptive_quantization.cc`, `dct-inl.h`, `color_transform.cc`, `downsample.cc`, `encode_streaming.cc`, `quant.cc` (`references/jpegli/`); issue #1307 | **jpegli adaptive quantization:** opt-in `JpegEncoder::with_adaptive_quantization(bool)` under `with_distance` — jpegli's `float` colour conversion, iMCU padding, box downsampling and DCT, quantized against the zero-bias threshold raised per block by `ComputeAdaptiveQuantField`'s luma field, the multipliers mixed by `QuantValsToDistance`. Grayscale and every YCbCr layout and process; XYB refused (`Unsupported`), beside `with_rd_optimization` refused (`InvalidInput`). Oracle: quantized coefficients equal jpegli's (`jpegli_read_coefficients` via `tooling/jpegli-oracle`) across layouts × straddling distances × fixtures, standard tables and PQ/HLG; libjpeg-turbo decodes every layout × process as gamut does. Default path byte-identical | ✅ done |

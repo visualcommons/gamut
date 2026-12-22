@@ -8,7 +8,9 @@
 //! - **Lossy** ([`cleanup_yuva`]): `WebPCleanupTransparentArea`'s YUV branch
 //!   (`src/enc/picture_tools_enc.c`), on the 4:2:0 planes after the RGB→YUV conversion.
 //! - **Lossless** ([`clear_transparent_argb`]): `WebPReplaceTransparentPixels(pic, 0x000000)`, on
-//!   the ARGB pixels before VP8L coding.
+//!   the ARGB pixels before VP8L coding. libwebp's second lossless rewrite, the zero colour
+//!   residual its predictor codes under `alpha = 0`, lives in the VP8L predictor
+//!   (`vp8l::transform::forward_predictor`), since it needs the prediction.
 //!
 //! Neither ever touches a pixel whose alpha is non-zero. The lossy rewrite moves only luma and
 //! chroma samples *under* transparency, but the VP8 transform and loop filter mix neighbouring

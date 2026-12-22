@@ -69,7 +69,7 @@ pub(crate) fn chroma_tx_log2(bw: usize, bh: usize, ss: ChromaSubsampling) -> Opt
     Some((tx.log2_width(), tx.log2_height()))
 }
 
-pub(super) fn max_tx_size_rect(w: usize, h: usize) -> TxSize {
+pub(crate) fn max_tx_size_rect(w: usize, h: usize) -> TxSize {
     // The 128-sample axes clamp to 64: there is no transform wider or taller than that, which is
     // why `Max_Tx_Size_Rect` maps BLOCK_64X128/128X64/128X128 all onto TX_64X64. Written as `min`
     // rather than a comparison: both arms agree at exactly 64, so any `<`/`<=` spelling of it is

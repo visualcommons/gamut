@@ -56,6 +56,17 @@ pub const ZLIB_CODEC_ID: u32 = codec_id(*b"zlib");
 /// packed samples per row), not pixels in any layout, and their meaning is [`ZLIB_CODEC_ID`]'s.
 pub const PIXEL_FORMAT_FILTERED_BYTES: u32 = pixel_format::OPAQUE_BYTES;
 
+/// The most bytes one byte of zlib stream can inflate to: 1032.
+///
+/// The densest DEFLATE output is a run of length-258 matches (RFC 1951 §3.2.5: literal/length
+/// code 285, no extra bits), each coded in two bits at best — a literal/length alphabet always
+/// holds at least end-of-block and one length, so its codes take at least one bit, and RFC 1951
+/// §3.2.7 codes even a lone distance code in one bit, "not zero bits", with distance code 0
+/// carrying no extra bits. That is 258 bytes per 2 bits, 1032 per byte, and the zlib header, the Adler-32 and
+/// every block header only add input. So no conformant stream inflates past 1032 times its length,
+/// and a buffer bounded by that refuses nothing a conformant file needs.
+const DEFLATE_MAX_RATIO: usize = 1032;
+
 /// The error a non-OK, non-`UNSUPPORTED` status becomes. Terminal: the host propagates it.
 fn backend_failed() -> Error {
     Error::invalid_input(
@@ -158,6 +169,15 @@ impl<D: Decoder> ZlibInflater for AbiZlibInflater<D> {
             return Err(Error::invalid_input(
                 env!("CARGO_PKG_NAME"),
                 "PNG: IDAT is larger than the decoder's output budget",
+            ));
+        }
+        // The buffer is sized from IHDR before the backend has read a byte, so bound it by what
+        // `zlib` can deliver as well as by the budget: a few-byte IDAT under a header that fits the
+        // budget would otherwise zero-fill the whole of it first.
+        if len > zlib.len().saturating_mul(DEFLATE_MAX_RATIO) {
+            return Err(Error::invalid_input(
+                env!("CARGO_PKG_NAME"),
+                "PNG: IDAT is shorter than the image",
             ));
         }
         let mut out = vec![0u8; len];

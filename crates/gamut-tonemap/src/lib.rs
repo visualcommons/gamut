@@ -13,17 +13,22 @@
 //! - [`ToneCurve`] — the trait every operator implements, with an in-place slice helper and a
 //!   blanket impl so a plain `Fn(f32) -> f32` closure is itself a curve.
 //! - The built-in curves: [`Reinhard`] / [`ReinhardExtended`], the filmic [`Aces`] and [`Hable`],
-//!   [`Drago`] logarithmic mapping, [`Exposure`] pre-scaling, the [`Linear`] passthrough, and
-//!   [`Clamp`].
+//!   [`Drago`] logarithmic mapping, [`Exposure`] pre-scaling, the [`Linear`] passthrough,
+//!   [`Clamp`], and the BT.2390 EETF, [`Bt2390`] — the reference PQ display mapping, over
+//!   absolute luminance in cd/m², with [`Bt2390::mapper`] applying it to whole pixels as the
+//!   Report's R′G′B′, YRGB or maxRGB option.
 //! - [`ToneMapper`] — the RGB-aware counterpart: a map from a whole linear-light pixel, and
 //!   [`CurveToneMapper`], which applies any [`ToneCurve`] to a pixel per channel, from its
 //!   luminance, or from its brightest channel ([`ApplyMode`]), between explicit source and target
 //!   peaks and with ffmpeg `tonemap`'s desaturation ([`DEFAULT_DESAT`]).
+//! - [`Bt2446a`] — ITU-R BT.2446 Method A, a [`ToneMapper`] that is not a curve in a mode: it tone
+//!   maps the luma of the gamma-encoded BT.2020 pixel in a perceptually linearized domain and
+//!   rescales the colour differences by how far the luma moved, from linear cd/m² to linear cd/m².
 //! - [`ToneOperator`] / [`ToneParams`] — the plain-data route to the same operators for a caller
 //!   that selects one at run time (a C caller, a config file): a fieldless `#[repr(u8)]` selector
 //!   plus a `Copy` record of every operator's parameters and the [`CurveToneMapper`] settings,
 //!   built by [`ToneParams::mapper`] into a mapper over [`BuiltinCurve`], which maps exactly as the
-//!   direct construction does.
+//!   direct construction does ([`Bt2390::mapper`]'s Report options, for the EETF).
 //! - Per-operator parameter defaults: [`SDR_WHITE_NORMALIZED`], [`DEFAULT_REINHARD_WHITE`],
 //!   [`DEFAULT_HABLE_WHITE`] and [`DEFAULT_DRAGO_BIAS`]. (Absolute reference luminances in nits
 //!   live in [`gamut_core::luminance`].)
@@ -99,5 +104,7 @@ pub use constants::{
 };
 pub use curve::ToneCurve;
 pub use mapper::{ApplyMode, CurveToneMapper, DEFAULT_DESAT, ToneMapper};
-pub use operators::{Aces, Clamp, Drago, Exposure, Hable, Linear, Reinhard, ReinhardExtended};
+pub use operators::{
+    Aces, Bt2390, Bt2446a, Clamp, Drago, Exposure, Hable, Linear, Reinhard, ReinhardExtended,
+};
 pub use selector::{BuiltinCurve, ToneOperator, ToneParams};

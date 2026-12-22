@@ -27,7 +27,6 @@ mod segmentation;
 mod tile_info;
 
 use gamut_bitstream::BitReader;
-use gamut_color::{BitDepth, ChromaSubsampling};
 use gamut_core::{Error, Result};
 
 pub use self::cdef::CdefParams;
@@ -35,7 +34,7 @@ pub use self::loop_filter::LoopFilterParams;
 pub use self::quantization::QuantizationParams;
 pub use self::restoration::{LrParams, RestorationType};
 pub use self::segmentation::SegmentationParams;
-use self::segmentation::{MAX_SEGMENTS, get_qindex_ignoring_delta};
+pub(crate) use self::segmentation::{MAX_SEGMENTS, SEG_LVL_ALT_LF_Y_V, SEG_LVL_SKIP, get_qindex};
 pub use self::tile_info::TileInfo;
 // The decode test fixtures size a synthetic tile grid with the parser's own `tile_log2`.
 #[cfg(test)]
@@ -268,7 +267,7 @@ impl FrameHeader {
         let mut lossless_array = [false; MAX_SEGMENTS];
         let mut coded_lossless = true;
         for (segment, lossless) in lossless_array.iter_mut().enumerate() {
-            let qindex = get_qindex_ignoring_delta(&segmentation, &quant, segment);
+            let qindex = get_qindex(&segmentation, i32::from(quant.base_q_idx), segment, None);
             *lossless = qindex == 0
                 && quant.delta_q_y_dc == 0
                 && quant.delta_q_u_ac == 0
@@ -393,7 +392,7 @@ impl FrameHeader {
     ///
     /// Returns an [`ErrorKind::Unsupported`](gamut_core::ErrorKind::Unsupported) error naming the
     /// first unimplemented tool the header signals.
-    pub(crate) fn reject_unsupported_tools(&self, seq: &SequenceHeader) -> Result<()> {
+    pub(crate) fn reject_unsupported_tools(&self) -> Result<()> {
         if self.allow_intrabc {
             return Err(Error::unsupported(
                 ORIGIN,
@@ -404,26 +403,6 @@ impl FrameHeader {
             return Err(Error::unsupported(
                 ORIGIN,
                 "AV1 decode: film grain synthesis is not implemented",
-            ));
-        }
-        if seq.color.bit_depth != BitDepth::Eight {
-            return Err(Error::unsupported(
-                ORIGIN,
-                "AV1 decode: only 8-bit streams are implemented",
-            ));
-        }
-        // Monochrome carries no chroma at all, so a subsampling diagnostic would name the wrong
-        // reason for a stream this crate's own encoder can emit.
-        if seq.color.subsampling == ChromaSubsampling::Cs400 {
-            return Err(Error::unsupported(
-                ORIGIN,
-                "AV1 decode: monochrome streams are not implemented",
-            ));
-        }
-        if seq.color.subsampling != ChromaSubsampling::Cs444 {
-            return Err(Error::unsupported(
-                ORIGIN,
-                "AV1 decode: only 4:4:4 chroma is implemented",
             ));
         }
         Ok(())
@@ -524,7 +503,7 @@ mod tests {
 
     #[test]
     fn parses_the_encoders_lossless_frame_header() {
-        let (seq, fh) = parse_encoder_headers(64, 64, 0, None);
+        let (_, fh) = parse_encoder_headers(64, 64, 0, None);
         assert!(fh.coded_lossless, "base_q_idx 0 must be CodedLossless");
         assert!(fh.all_lossless);
         assert_eq!(fh.tx_mode, TxMode::Only4x4);
@@ -542,13 +521,13 @@ mod tests {
         assert_eq!(fh.mi_cols, 16);
         assert_eq!(fh.mi_rows, 16);
         assert!(!fh.allow_intrabc);
-        fh.reject_unsupported_tools(&seq).unwrap();
+        fh.reject_unsupported_tools().unwrap();
     }
 
     #[test]
     fn parses_the_encoders_lossy_frame_header() {
         for q in [20u8, 60, 120, 200] {
-            let (seq, fh) = parse_encoder_headers(128, 96, q, None);
+            let (_, fh) = parse_encoder_headers(128, 96, q, None);
             assert!(!fh.coded_lossless, "q={q} must not be CodedLossless");
             assert_eq!(fh.tx_mode, TxMode::Select);
             assert_eq!(fh.quant.base_q_idx, q);
@@ -577,7 +556,7 @@ mod tests {
             );
             assert!(fh.lr.uses_lr);
             assert_eq!(fh.lr.loop_restoration_size[0], 256);
-            fh.reject_unsupported_tools(&seq).unwrap();
+            fh.reject_unsupported_tools().unwrap();
         }
     }
 
@@ -611,7 +590,7 @@ mod tests {
     #[test]
     fn the_block_variation_exercise_signals_segmentation_delta_q_and_delta_lf() {
         for q in [20u8, 60, 120, 200] {
-            let (seq, fh) = parse_encoder_headers_with(
+            let (_, fh) = parse_encoder_headers_with(
                 128,
                 96,
                 q,
@@ -628,7 +607,7 @@ mod tests {
             assert!(!fh.delta_lf_multi);
             // The fields after the deltas still read back as signalled.
             assert_eq!(fh.loop_filter.level, [ENCODER_FILTERS.deblock_level; 4]);
-            fh.reject_unsupported_tools(&seq).unwrap();
+            fh.reject_unsupported_tools().unwrap();
         }
     }
 
@@ -858,13 +837,13 @@ mod tests {
 
     #[test]
     fn refuses_the_tools_that_are_not_implemented() {
-        let (seq, fh) = parse_encoder_headers(64, 64, 100, None);
+        let (_, fh) = parse_encoder_headers(64, 64, 100, None);
 
         let mut grain = fh.clone();
         grain.apply_grain = true;
         assert_eq!(
             grain
-                .reject_unsupported_tools(&seq)
+                .reject_unsupported_tools()
                 .unwrap_err()
                 .static_message(),
             Some("AV1 decode: film grain synthesis is not implemented")
@@ -873,41 +852,13 @@ mod tests {
         let mut ibc = fh.clone();
         ibc.allow_intrabc = true;
         assert_eq!(
-            ibc.reject_unsupported_tools(&seq)
-                .unwrap_err()
-                .static_message(),
+            ibc.reject_unsupported_tools().unwrap_err().static_message(),
             Some("AV1 decode: intra block copy (allow_intrabc) is not implemented")
         );
 
-        let mut deep = seq;
-        deep.color.bit_depth = BitDepth::Ten;
-        assert_eq!(
-            fh.reject_unsupported_tools(&deep)
-                .unwrap_err()
-                .static_message(),
-            Some("AV1 decode: only 8-bit streams are implemented")
-        );
-
-        let mut sub = seq;
-        sub.color.subsampling = ChromaSubsampling::Cs420;
-        assert_eq!(
-            fh.reject_unsupported_tools(&sub)
-                .unwrap_err()
-                .static_message(),
-            Some("AV1 decode: only 4:4:4 chroma is implemented")
-        );
-
-        // Monochrome is its own deferred row, and its own diagnostic: this crate encodes
-        // monochrome stills, so refusing one with a message about chroma subsampling would name a
-        // reason that does not exist for a stream carrying no chroma.
-        let mut mono = seq;
-        mono.color.subsampling = ChromaSubsampling::Cs400;
-        assert_eq!(
-            fh.reject_unsupported_tools(&mono)
-                .unwrap_err()
-                .static_message(),
-            Some("AV1 decode: monochrome streams are not implemented")
-        );
+        // Every sample depth and chroma layout of the pixel-format matrix is decoded, so a frame
+        // that signals neither tool passes whatever its sequence header's `color_config()`.
+        assert!(fh.reject_unsupported_tools().is_ok());
     }
 
     #[test]

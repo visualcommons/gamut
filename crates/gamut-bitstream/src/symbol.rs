@@ -449,6 +449,18 @@ impl<'a> SymbolDecoder<'a> {
         (self.data[pos >> 3] >> (7 - (pos & 7))) & 1
     }
 
+    /// Whether the decoder has read past §8.2.4's padding floor: `SymbolMaxBits < -14`.
+    ///
+    /// `SymbolMaxBits` only ever decreases (§8.2.6 step 7 subtracts each renormalisation's
+    /// shift), so once this is `true` it stays `true`, and [`SymbolDecoder::exit_symbol`] is then
+    /// certain to return `false`: the tile is already non-conformant. A caller can stop decoding
+    /// at that point instead of running on padding zeros to the end of the tile, which bounds the
+    /// work a tile costs by its coded bytes.
+    #[must_use]
+    pub const fn is_overrun(&self) -> bool {
+        self.max_bits < -14
+    }
+
     /// The `exit_symbol()` check of AV1 §8.2.4, run at the end of a tile.
     ///
     /// Returns `false` for a tile that violates any of the section's three conformance
@@ -460,7 +472,7 @@ impl<'a> SymbolDecoder<'a> {
     pub fn exit_symbol(&self) -> bool {
         // §8.2.4's first conformance requirement. Below -14 the decoder has invented more padding
         // than the trailing bits can account for, and `trailingBitPosition` is not even defined.
-        if self.max_bits < -14 {
+        if self.is_overrun() {
             return false;
         }
         // trailingBitPosition = get_position() - Min(15, SymbolMaxBits + 15). The Min is in
@@ -1014,6 +1026,27 @@ mod tests {
         // SymbolMaxBits is 8 * sz - 15, so a zero-length tile sits at -15: below §8.2.4's floor,
         // and with no trailing bit anywhere to find.
         assert!(!SymbolDecoder::new(&[]).exit_symbol());
+    }
+
+    #[test]
+    fn is_overrun_turns_true_exactly_below_minus_fourteen() {
+        // §8.2.4's floor is `SymbolMaxBits >= -14`, so -14 itself is still conformant and -15 is
+        // the first overrun. Equiprobable bools renormalise one bit at a time here, so walking a
+        // two-byte tile into its padding visits every value on the way down, -14 included.
+        let mut dec = SymbolDecoder::new(&[0x80, 0x00]);
+        let mut seen = Vec::new();
+        while dec.max_bits >= -16 {
+            seen.push((dec.max_bits, dec.is_overrun()));
+            let _ = dec.decode_bool();
+        }
+        assert!(seen.contains(&(-14, false)), "{seen:?}");
+        assert!(seen.contains(&(-15, true)), "{seen:?}");
+        assert!(
+            seen.iter().all(|&(bits, overrun)| overrun == (bits < -14)),
+            "{seen:?}"
+        );
+        // Once over, it stays over: SymbolMaxBits never increases.
+        assert!(dec.is_overrun() && !dec.exit_symbol());
     }
 
     #[test]

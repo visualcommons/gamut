@@ -14,9 +14,12 @@
 //! with the normal code-length code. Single-symbol codes (e.g. a solid color, or the unused distance
 //! code) consume no bits, exactly as the decoder expects.
 
+use core::num::NonZeroUsize;
+
 use gamut_core::{Dimensions, Error, Result};
 
 use crate::config::Effort;
+use crate::parallel::for_each_in_order;
 use crate::vp8l::bit_io::BitWriter;
 use crate::vp8l::color_cache::{ColorCache, MAX_CACHE_BITS};
 use crate::vp8l::div_round_up;
@@ -84,13 +87,25 @@ impl Token {
 
 /// Encodes an ARGB image (scan order, `0xAARRGGBB`) to a VP8L bitstream body — the bytes that go
 /// inside the `VP8L` chunk, signature byte included — searching the candidates [`enumerate`] offers
-/// at `effort` and lossless `quality` (`0..=100`, clamped).
+/// at `effort` and lossless `quality` (`0..=100`, clamped), up to `threads` of them at once. The
+/// bytes do not depend on `threads`.
+///
+/// `exact` is libwebp's `exact` inside the codestream: off, the spatial predictor codes a zero RGB
+/// residual for every `alpha = 0` pixel ([`forward_predictor`]), so such a pixel decodes to its
+/// prediction's colour rather than its own; on, every pixel decodes bit-exactly.
 ///
 /// # Errors
 ///
 /// Returns an [`ErrorKind::InvalidInput`](gamut_core::ErrorKind::InvalidInput) error if
 /// `argb.len()` does not equal `width * height`, or the dimensions are out of the VP8L range.
-pub fn encode(argb: &[u32], dims: Dimensions, effort: Effort, quality: u8) -> Result<Vec<u8>> {
+pub fn encode(
+    argb: &[u32],
+    dims: Dimensions,
+    effort: Effort,
+    quality: u8,
+    threads: NonZeroUsize,
+    exact: bool,
+) -> Result<Vec<u8>> {
     check_dimensions(argb, dims)?;
     let alpha_is_used = argb.iter().any(|&p| alpha(p) != 0xff);
     let header = Vp8lHeader::from_dimensions(dims, alpha_is_used)?;
@@ -100,7 +115,7 @@ pub fn encode(argb: &[u32], dims: Dimensions, effort: Effort, quality: u8) -> Re
     // body can be encoded independently and concatenated rather than spliced bit by bit — which is
     // what lets candidate bodies be measured against each other before one is chosen.
     let mut out = w.finish();
-    out.extend_from_slice(&best_body(argb, dims, effort, quality));
+    out.extend_from_slice(&best_body(argb, dims, effort, quality, threads, exact));
     Ok(out)
 }
 
@@ -108,6 +123,7 @@ pub fn encode(argb: &[u32], dims: Dimensions, effort: Effort, quality: u8) -> Re
 /// spatially-coded image, without the dimension-carrying header. This is the form a
 /// lossless-compressed `ALPH` chunk takes (RFC 9649 §2.7.1, implicit dimensions); the header in a
 /// full [`encode`] is exactly five (byte-aligned) bytes, so this is that output minus those bytes.
+/// It codes every pixel exactly: an `ALPH` plane carries its samples in green under opaque alpha.
 ///
 /// # Errors
 ///
@@ -118,9 +134,10 @@ pub fn encode_image(
     dims: Dimensions,
     effort: Effort,
     quality: u8,
+    threads: NonZeroUsize,
 ) -> Result<Vec<u8>> {
     check_dimensions(argb, dims)?;
-    Ok(best_body(argb, dims, effort, quality))
+    Ok(best_body(argb, dims, effort, quality, threads, true))
 }
 
 /// Encodes the image body under every candidate plan [`enumerate`] offers for `effort` and
@@ -128,20 +145,34 @@ pub fn encode_image(
 ///
 /// Candidates are compared in **bits**, not bytes: the body is byte-padded only once, when it is
 /// flushed, and `ceil` is monotone, so minimising bits also minimises the finished chunk.
-fn best_body(argb: &[u32], dims: Dimensions, effort: Effort, quality: u8) -> Vec<u8> {
+///
+/// Up to `threads` plans are coded at once ([`for_each_in_order`]); their results are compared in
+/// ladder order all the same, so the body chosen — and every byte of it — is the one a single
+/// thread chooses.
+fn best_body(
+    argb: &[u32],
+    dims: Dimensions,
+    effort: Effort,
+    quality: u8,
+    threads: NonZeroUsize,
+    exact: bool,
+) -> Vec<u8> {
     // Built once and shared: every palette candidate needs it, and it is an O(n) hash pass.
     let palette = build_palette(argb);
     let mut best: Option<(usize, Vec<u8>)> = None;
-    for plan in enumerate(effort, quality) {
+    let code = |plan: &Vp8lPlan| {
         let mut w = BitWriter::new();
-        if !write_image_body(&mut w, argb, dims, &plan, palette.as_deref()) {
-            continue; // The plan does not apply to this image (a palette plan without a palette).
+        // `None` when the plan does not apply to this image (a palette plan without a palette).
+        write_image_body(&mut w, argb, dims, plan, palette.as_deref(), exact)
+            .then(|| (w.bit_len(), w.finish()))
+    };
+    for_each_in_order(threads, &enumerate(effort, quality), &code, |body| {
+        if let Some((bits, bytes)) = body
+            && best.as_ref().is_none_or(|(best_bits, _)| bits < *best_bits)
+        {
+            best = Some((bits, bytes));
         }
-        let bits = w.bit_len();
-        if best.as_ref().is_none_or(|(best_bits, _)| bits < *best_bits) {
-            best = Some((bits, w.finish()));
-        }
-    }
+    });
     // `enumerate` always offers at least one plan, and `Structure::Auto` always applies.
     best.map(|(_, bytes)| bytes).unwrap_or_default()
 }
@@ -164,17 +195,21 @@ fn check_dimensions(argb: &[u32], dims: Dimensions) -> Result<()> {
 /// plan for an image with too many distinct colours — so the driver can skip it. Applicability
 /// depends only on the pixels, never on the effort level, which is what keeps a rung's candidate
 /// list a superset of the rung below's after filtering.
+///
+/// `exact` reaches only the spatial predictor: a palette plan runs no predictor transform, so it
+/// codes the colour under transparency exactly whatever `exact` says.
 fn write_image_body(
     w: &mut BitWriter,
     argb: &[u32],
     dims: Dimensions,
     plan: &Vp8lPlan,
     palette: Option<&[u32]>,
+    exact: bool,
 ) -> bool {
     match plan.structure {
         Structure::Auto => match palette {
             Some(palette) => encode_palette(w, argb, dims, palette, PaletteOrder::FirstSeen, plan),
-            None => encode_spatial(w, argb, dims, FULL_SPATIAL_CHAIN, plan),
+            None => encode_spatial(w, argb, dims, FULL_SPATIAL_CHAIN, plan, exact),
         },
         Structure::Palette { order } => match palette {
             Some(palette) => encode_palette(w, argb, dims, palette, order, plan),
@@ -194,6 +229,7 @@ fn write_image_body(
                 color,
             },
             plan,
+            exact,
         ),
     }
     true
@@ -226,6 +262,7 @@ fn encode_spatial(
     dims: Dimensions,
     chain: SpatialChain,
     plan: &Vp8lPlan,
+    exact: bool,
 ) {
     let (width, height) = (dims.width(), dims.height());
     let mut pixels = argb.to_vec();
@@ -236,7 +273,8 @@ fn encode_spatial(
     }
 
     if let Some(bits) = chain.predictor {
-        let (residual, predictor_sub) = forward_predictor(&pixels, width, height, bits);
+        // Subtract-green leaves alpha alone, so the predictor sees the source's `alpha = 0` pixels.
+        let (residual, predictor_sub) = forward_predictor(&mut pixels, width, height, bits, exact);
         pixels = residual;
         write_transform_tag(w, PREDICTOR_TRANSFORM);
         w.write_bits(u32::from(bits - 2), 3);
@@ -739,7 +777,15 @@ mod tests {
 
     fn round_trip(argb: &[u32], width: u32, height: u32) {
         let dims = Dimensions::new(width, height).unwrap();
-        let bitstream = encode(argb, dims, Effort::default(), DEFAULT_QUALITY).expect("encode");
+        let bitstream = encode(
+            argb,
+            dims,
+            Effort::default(),
+            DEFAULT_QUALITY,
+            NonZeroUsize::MIN,
+            true,
+        )
+        .expect("encode");
         let (decoded_dims, pixels) = decode(&bitstream).expect("decode");
         assert_eq!(decoded_dims, dims);
         assert_eq!(pixels, argb, "round-trip mismatch at {width}x{height}");
@@ -1153,6 +1199,8 @@ mod tests {
             Dimensions::new(4, 4).unwrap(),
             Effort::default(),
             DEFAULT_QUALITY,
+            NonZeroUsize::MIN,
+            true,
         )
         .unwrap();
         let mut r = crate::vp8l::bit_io::BitReader::new(&bitstream);
@@ -1167,7 +1215,9 @@ mod tests {
                 &[0, 0, 0],
                 Dimensions::new(2, 2).unwrap(),
                 Effort::default(),
-                DEFAULT_QUALITY
+                DEFAULT_QUALITY,
+                NonZeroUsize::MIN,
+                true,
             ),
             Err(error) if error.kind() == gamut_core::ErrorKind::InvalidInput
         ));

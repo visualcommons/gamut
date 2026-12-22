@@ -204,7 +204,7 @@ fn semantic_masks_decode_with_typed_info() {
         m3.data,
         SubImageData::Undecoded {
             compression: 34892,
-            chunks: vec![mask_pixels],
+            chunks: vec![mask_pixels].into(),
         }
     );
     assert!(m3.semantic.is_some(), "kind alone attaches (default) info");

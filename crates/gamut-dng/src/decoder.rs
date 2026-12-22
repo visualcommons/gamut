@@ -25,14 +25,14 @@ use std::slice;
 use gamut_core::{DecodeLimits, Dimensions, Error, Result};
 use gamut_ifd::tags::STANDARD_POINTER_TAGS;
 use gamut_ifd::{
-    ByteOrder, C2PA_MANIFEST_STORE, C2paExclusions, Ifd, SubtreeScope, Value, Variant,
-    c2pa_exclusions, read, read_ifd_at, resolve_subtree,
+    ByteOrder, C2PA_MANIFEST_STORE, C2paExclusions, Ifd, IfdReader, SubtreeScope, Value, Variant,
+    c2pa_exclusions, read, resolve_subtree,
 };
 
-use self::image_data::{chunk_grid, decode_image_data, grid_chunks};
+use self::image_data::{chunk_grid, compression_code, decode_image_data, grid_chunks};
 pub(crate) use self::profile_tags::f64_vec;
 use self::profile_tags::{bytes_value, decode_profile, ratio, read_version, unsigned_f64s};
-use self::sub_image::{decode_depth_info, decode_sub_image};
+use self::sub_image::{SubImagePool, decode_depth_info, decode_sub_image, share_undecoded};
 use self::walk::{select_raw_ifd, walk_ifds};
 use crate::color_profile::{ColorProfileInfo, NoiseProfile, TagSource};
 use crate::gain_map::ProfileGainTableMap;
@@ -135,6 +135,18 @@ impl<'a> TrackedIfd<'a> {
     /// `MaskSubArea`, which the spec says to ignore) still surfaces in the extras.
     fn untouch(&self, tag: u16) {
         self.seen.borrow_mut().retain(|&t| t != tag);
+    }
+
+    /// A mark of what is consumed so far, for [`unconsume_since`](Self::unconsume_since).
+    fn consumed(&self) -> usize {
+        self.seen.borrow().len()
+    }
+
+    /// Un-marks every tag consumed since `mark` was taken, so a reader that read an IFD and then
+    /// left it leaves those fields to whichever channel surfaces the IFD instead. `touch` only
+    /// appends, so the tags consumed since are exactly those past `mark`.
+    fn unconsume_since(&self, mark: usize) {
+        self.seen.borrow_mut().truncate(mark);
     }
 
     fn get(&self, tag: u16) -> Option<&Value> {
@@ -368,9 +380,15 @@ impl DngDecoder {
     }
 
     /// Sets the image limits: the per-side dimension caps, the pixel-count cap and the opt-in
-    /// byte budget ([`DecodeLimits::max_image_bytes`]). They bound the raw image and every
-    /// sub-image (previews, masks, depth maps), and each tile of a tiled image, since a tile is
-    /// decoded whole; all are checked before any strip or tile is decoded.
+    /// byte budget ([`DecodeLimits::max_image_bytes`]). They bound the raw image, and each tile
+    /// of a tiled image, since a tile is decoded whole; all are checked before any strip or tile
+    /// is decoded. The sub-images (previews, masks, depth maps) share **one** set of them between
+    /// them, apart from the raw image's: their pixel counts and decoded bytes together are held to
+    /// the pixel cap and the byte budget, in walk order, so a file cannot multiply the limits by
+    /// repeating a sub-image. That is a trade: a conformant raw of about 150 MP with two
+    /// decodable full-size sub-images (an uncompressed preview and a transparency mask, say) sums
+    /// to about 300 MP, past the default cap of 2²⁸ pixels, so the second is carried as its
+    /// chunks where it used to decode. Raise the pixel cap to decode both.
     ///
     /// The budget counts the **decoded** samples: `width × height × SamplesPerPixel` `u16`s, two
     /// bytes each, whatever `BitsPerSample` the file packs them at — that is the buffer
@@ -378,10 +396,11 @@ impl DngDecoder {
     ///
     /// A raw image past a limit fails [`decode`](Self::decode) (and, for lossless storage,
     /// [`verify_new_raw_image_digest`](Self::verify_new_raw_image_digest)) with an
-    /// [`ErrorKind::Unsupported`](gamut_core::ErrorKind::Unsupported) error. A sub-image past one
-    /// does not fail the decode: sub-image decoding is best-effort, so it is carried as its
-    /// compressed chunks verbatim ([`SubImageData::Undecoded`](crate::SubImageData::Undecoded)),
-    /// as a scheme outside decode scope is.
+    /// [`ErrorKind::Unsupported`](gamut_core::ErrorKind::Unsupported) error. A sub-image past what
+    /// is left of them does not fail the decode: sub-image decoding is best-effort, so it is
+    /// carried as its compressed chunks verbatim
+    /// ([`SubImageData::Undecoded`](crate::SubImageData::Undecoded)), as a scheme outside decode
+    /// scope is.
     ///
     /// The default is the workspace's [`DecodeLimits::new`]: each side at most 32768 and at most
     /// 16384 × 16384 pixels, with no byte budget. That is far above a single capture's sensor,
@@ -435,19 +454,22 @@ impl DngDecoder {
         };
 
         let raw_ifd = &tracked[raw_index];
-        let compression = dng_compression(raw_ifd.get_u32(tags::COMPRESSION).unwrap_or(1) as u16)
+        let compression = compression_code(raw_ifd)
+            .and_then(dng_compression)
             .ok_or_else(|| {
-            Error::unsupported(env!("CARGO_PKG_NAME"), "DNG: unknown compression")
-        })?;
+                Error::unsupported(env!("CARGO_PKG_NAME"), "DNG: unknown compression")
+            })?;
         let computed = if compression::is_lossy(compression) {
             let grid = chunk_grid(
                 raw_ifd,
                 raw_ifd.get_u32(tags::IMAGE_WIDTH).unwrap_or(0) as usize,
                 raw_ifd.get_u32(tags::IMAGE_LENGTH).unwrap_or(0) as usize,
             )?;
+            // The chunks are hashed where they lie. Distinct offsets may name overlapping bytes,
+            // so copying each one out first cost up to the chunk count times the file: every
+            // `StripOffsets` entry naming the whole file copied the file once more (#1273).
             let chunks = grid_chunks(raw_ifd, data, &grid)?;
-            let owned: Vec<Vec<u8>> = chunks.iter().map(|c| c.to_vec()).collect();
-            crate::digest::lossy_compressed_digest(&owned)
+            crate::digest::lossy_compressed_digest(&chunks)
         } else {
             decode_raw_image(raw_ifd, data, file.order, self.limits)?.new_raw_image_digest()
         };
@@ -562,17 +584,19 @@ impl DngDecoder {
         let gain_table_map2 = decode_gain_map(ifd0, tags::PROFILE_GAIN_TABLE_MAP2, order)?;
         let depth_info = decode_depth_info(ifd0);
         // Sub-images last, so an IFD-0 preview's extras reflect every root-level consumer above.
-        let mut sub_images = Vec::new();
+        let mut read_sub_images = Vec::new();
         let mut sub_indices = Vec::new();
+        let mut pool = SubImagePool::new(self.limits);
         for (i, t) in tracked.iter().enumerate() {
             if i == raw_index {
                 continue;
             }
-            if let Some(sub) = decode_sub_image(t, data, order, self.limits) {
-                sub_images.push(sub);
+            if let Some(sub) = decode_sub_image(t, data, order, &mut pool) {
+                read_sub_images.push(sub);
                 sub_indices.push(i);
             }
         }
+        let mut sub_images = share_undecoded(read_sub_images, data);
         // Extras are computed only after every consumer has run. IFD 0's unmodelled tags go to
         // `ifd0_extra` alone (even when IFD 0 doubles as the raw IFD or a preview sub-image).
         for (sub, &i) in sub_images.iter_mut().zip(&sub_indices) {
@@ -596,9 +620,15 @@ impl DngDecoder {
         // chain of `||`s: the disjuncts never disagree on a real file (a single-main-IFD DNG
         // makes the first true, a trailing store directory makes all three false), so the
         // operators between them decided nothing and no test could pin them.
-        let mut surfaced = vec![0, raw_index];
-        surfaced.extend_from_slice(&sub_indices);
-        let trailing_extra = if surfaced.contains(&last_main) {
+        //
+        // A mask over the walked directories rather than a list of their indices: a hostile file
+        // can walk one directory per few bytes, and a `contains` per directory made the passes
+        // below quadratic in that count. Every index set here is a `tracked` index.
+        let mut surfaced = vec![false; tracked.len()];
+        for &i in [0, raw_index].iter().chain(&sub_indices) {
+            surfaced[i] = true;
+        }
+        let trailing_extra = if surfaced[last_main] {
             Vec::new()
         } else {
             tracked[last_main].remaining()
@@ -610,7 +640,7 @@ impl DngDecoder {
         let interior_extra = earlier_mains
             .iter()
             .enumerate()
-            .filter(|(_, i)| !surfaced.contains(i))
+            .filter(|&(_, &i)| !surfaced[i])
             .map(|(page, &i)| PageExtra {
                 page,
                 tags: tracked[i].remaining(),
@@ -622,7 +652,7 @@ impl DngDecoder {
         let sub_ifd_extra = positions
             .iter()
             .enumerate()
-            .filter(|(i, (_, path))| !path.is_empty() && !surfaced.contains(i))
+            .filter(|&(i, (_, path))| !path.is_empty() && !surfaced[i])
             .map(|(i, (page, path))| SubIfdExtra {
                 page: *page,
                 path: path.clone(),
@@ -694,13 +724,18 @@ fn decode_metadata(
     order: ByteOrder,
     variant: Variant,
 ) -> DngMetadata {
+    // One reader for the Exif directory and every pointer below it, so the walk shares one copy
+    // budget, the input's length (gamut-ifd #1316), where a reader per directory bounds each alone.
+    let mut reader = IfdReader::with_layout(data, order, variant);
+    let mut fetch = |offset: u64| {
+        let raw = reader.read_ifd(offset)?;
+        reader.decode_ifd(&raw)
+    };
     let exif = ifd0
         .get_u32(tags::EXIF_IFD)
-        .and_then(|offset| read_ifd_at(data, u64::from(offset), order, variant).ok())
+        .and_then(|offset| fetch(u64::from(offset)).ok())
         .map(|mut exif_ifd| {
-            resolve_exif_pointers(&mut exif_ifd, |offset| {
-                read_ifd_at(data, offset, order, variant)
-            });
+            resolve_exif_pointers(&mut exif_ifd, &mut fetch);
             crate::metadata::exif_model(exif_ifd, order)
         });
     DngMetadata {
@@ -772,13 +807,23 @@ fn decode_raw_image(
     let height = ifd.get_u32(tags::IMAGE_LENGTH).ok_or_else(|| {
         Error::invalid_input(env!("CARGO_PKG_NAME"), "DNG: raw IFD missing ImageLength")
     })?;
-    let spp = ifd.get_u32(tags::SAMPLES_PER_PIXEL).unwrap_or(1);
+    // TIFF 6.0 types `SamplesPerPixel`, `BitsPerSample` and `CFARepeatPatternDim` (TIFF/EP) as
+    // `SHORT`s. A wider `LONG` used to be narrowed with `as`, so 65537 samples per pixel read as 1
+    // and a 65548-bit sample as 12; such a value is now refused rather than misread.
+    let short = |value: u32, message: &'static str| {
+        u16::try_from(value).map_err(|_| Error::invalid_input(env!("CARGO_PKG_NAME"), message))
+    };
+    let spp = short(
+        ifd.get_u32(tags::SAMPLES_PER_PIXEL).unwrap_or(1),
+        "DNG: SamplesPerPixel must be a SHORT",
+    )?;
     let bits = ifd
         .get_u32_vec(tags::BITS_PER_SAMPLE)
         .and_then(|v| v.first().copied())
         .ok_or_else(|| {
             Error::invalid_input(env!("CARGO_PKG_NAME"), "DNG: raw IFD missing BitsPerSample")
-        })? as u16;
+        })?;
+    let bits = short(bits, "DNG: BitsPerSample must be a SHORT")?;
     // JPEG XL data decodes to full-range 16-bit whatever precision the codestream stores (the
     // reference SDK's semantics; Apple ProRAW declares BitsPerSample 10 with WhiteLevel 65535).
     // The reconstructed image therefore carries 16 significant bits.
@@ -799,7 +844,16 @@ fn decode_raw_image(
             )
         })?;
 
-    let samples = decode_image_data(ifd, data, order, limits, width, height, spp as usize, bits)?;
+    let samples = decode_image_data(
+        ifd,
+        data,
+        order,
+        limits,
+        width,
+        height,
+        usize::from(spp),
+        bits,
+    )?;
 
     let dims = Dimensions::new(width, height)?;
     let mut raw = match photometric {
@@ -816,7 +870,10 @@ fn decode_raw_image(
             let pattern = bytes_value(ifd.get(tags::CFA_PATTERN)).ok_or_else(|| {
                 Error::invalid_input(env!("CARGO_PKG_NAME"), "DNG: CFA missing CFAPattern")
             })?;
-            let repeat = (dim[0] as u16, dim[1] as u16);
+            let repeat = (
+                short(dim[0], "DNG: CFARepeatPatternDim must be SHORTs")?,
+                short(dim[1], "DNG: CFARepeatPatternDim must be SHORTs")?,
+            );
             let mut raw = RawImage::new_cfa(dims, bits, repeat, pattern, samples)?;
             if let Some(colors) = bytes_value(ifd.get(tags::CFA_PLANE_COLOR)) {
                 raw = raw.with_cfa_plane_color(colors);
@@ -830,9 +887,7 @@ fn decode_raw_image(
             }
             raw
         }
-        PhotometricInterpretation::LinearRaw => {
-            RawImage::new_linear_raw(dims, bits, spp as u16, samples)?
-        }
+        PhotometricInterpretation::LinearRaw => RawImage::new_linear_raw(dims, bits, spp, samples)?,
         _ => {
             return Err(Error::unsupported(
                 env!("CARGO_PKG_NAME"),
@@ -856,7 +911,7 @@ fn decode_raw_image(
     ) {
         raw = raw.with_default_crop([origin[0], origin[1]], [size[0], size[1]]);
     }
-    raw = raw.with_levels(decode_levels(ifd, spp as u16, bits, dims, active_area)?)?;
+    raw = raw.with_levels(decode_levels(ifd, spp, bits, dims, active_area)?)?;
     if let Some(areas) = decode_masked_areas(ifd)? {
         raw = raw.with_masked_areas(areas);
     }
@@ -962,6 +1017,8 @@ fn decode_levels(
         }
     };
 
+    // `bits` is in `1..=16` here (`check_sample_shape`, and the `RawImage` built before this), so
+    // the shift cannot overflow.
     let white = match ifd.get_u32_vec(tags::WHITE_LEVEL) {
         None => vec![f64::from((1u32 << bits) - 1); usize::from(spp)],
         Some(v) if v.len() == usize::from(spp) => v.into_iter().map(f64::from).collect(),

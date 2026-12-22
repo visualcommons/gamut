@@ -170,7 +170,7 @@ pub use profile::CameraProfile;
 pub use raw::{RawImage, RawPhotometry, cfa_color};
 pub use rewrite::{DngRewrite, MakerNotePreservation, PreservedSpan, RewrittenDng};
 pub use subimage::{
-    DepthInfo, MaskSubArea, SemanticMaskInfo, SubImage, SubImageData, SubImageKind,
+    DepthInfo, MaskSubArea, SemanticMaskInfo, SubImage, SubImageChunks, SubImageData, SubImageKind,
 };
 pub use values::{
     CalibrationIlluminant, CfaLayout, Compression, PhotometricInterpretation, Predictor,

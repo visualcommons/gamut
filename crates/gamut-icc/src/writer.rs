@@ -1,5 +1,6 @@
 //! The ICC profile writer.
 
+use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 
 use crate::bytes::pad_to_4;
@@ -7,7 +8,7 @@ use crate::error::{IccError, Result};
 use crate::header::ProfileId;
 use crate::primitives::Signature;
 use crate::profile::IccProfile;
-use crate::tag_types::encode_tag;
+use crate::tag_types::{TagData, encode_tag};
 use crate::tags::tag_table_end;
 
 /// Writer for an ICC profile, with serialization options.
@@ -61,38 +62,48 @@ pub(crate) fn write_profile(profile: &IccProfile, recompute_id: bool) -> Result<
         return Err(IccError::Malformed("icc: duplicate tag signature"));
     }
 
-    // Pass 1: encode every tag element.
-    let mut elements: Vec<(Signature, Vec<u8>)> = Vec::with_capacity(profile.tags.len());
+    // Pass 1: encode every distinct tag element once. Tags sharing one decoded element (§7.3.1;
+    // see `Tag::shares_data_with`) are linked to its one encoding rather than encoded again, so the
+    // work and the bytes are bounded by the model's distinct elements, not by its tags.
+    let mut encodings: Vec<Vec<u8>> = Vec::new();
+    let mut encoded: HashMap<*const TagData, usize> = HashMap::new();
+    let mut elements: Vec<(Signature, usize)> = Vec::with_capacity(profile.tags.len());
     for tag in &profile.tags {
-        let mut bytes = Vec::new();
-        encode_tag(&tag.data, &mut bytes)?;
-        elements.push((tag.signature, bytes));
+        let index = match encoded.entry(tag.data_ptr()) {
+            Entry::Occupied(at) => *at.get(),
+            Entry::Vacant(slot) => {
+                let mut bytes = Vec::new();
+                encode_tag(tag.data(), &mut bytes)?;
+                encodings.push(bytes);
+                *slot.insert(encodings.len() - 1)
+            }
+        };
+        elements.push((tag.signature, index));
     }
 
-    // Pass 2: place element data after the header and tag table, 4-byte aligned, de-duplicating
-    // byte-identical elements (as real writers share e.g. the three `*TRC` curves).
+    // Pass 2: place each distinct encoding after the header and tag table, in the order its first
+    // tag names it, 4-byte aligned, de-duplicating byte-identical elements (as real writers share
+    // e.g. the three `*TRC` curves).
     let data_start = tag_table_end(elements.len()).next_multiple_of(4);
     let mut blob = Vec::new();
-    let mut layout: Vec<(u32, u32)> = Vec::with_capacity(elements.len());
+    let mut layout: Vec<(u32, u32)> = Vec::with_capacity(encodings.len());
     let mut seen: HashMap<&[u8], u32> = HashMap::new();
-    for (_, bytes) in &elements {
-        let size = bytes.len() as u32;
-        if let Some(&offset) = seen.get(bytes.as_slice()) {
-            layout.push((offset, size));
-        } else {
+    for bytes in &encodings {
+        let offset = *seen.entry(bytes.as_slice()).or_insert_with(|| {
             let offset = (data_start + blob.len()) as u32;
-            seen.insert(bytes.as_slice(), offset);
-            layout.push((offset, size));
             blob.extend_from_slice(bytes);
             pad_to_4(&mut blob);
-        }
+            offset
+        });
+        layout.push((offset, bytes.len() as u32));
     }
 
     // Assemble: header, tag table, then the element-data region.
     let mut out = Vec::with_capacity(data_start + blob.len());
     profile.header.write(&mut out);
     out.extend_from_slice(&(elements.len() as u32).to_be_bytes());
-    for ((sig, _), (offset, size)) in elements.iter().zip(&layout) {
+    for &(sig, index) in &elements {
+        let (offset, size) = layout[index];
         out.extend_from_slice(&sig.0);
         out.extend_from_slice(&offset.to_be_bytes());
         out.extend_from_slice(&size.to_be_bytes());

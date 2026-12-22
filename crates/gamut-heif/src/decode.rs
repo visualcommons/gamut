@@ -8,8 +8,9 @@
 //!   and returns a [`DecodedFrame`] untouched by colour or transforms, at full bit depth and
 //!   native chroma. `iovl` compositing is *not* on this surface (it is defined over RGBA).
 //! - [`HeifImage::decode_item_rgba8`] — the **presentation** surface: planar decode (or `iovl`
-//!   compositing), colour conversion, alpha merge, then the transformative properties in `ipma`
-//!   order. It presents **8-bit coded frames only**.
+//!   compositing), colour conversion, alpha merge and un-premultiplication, then the
+//!   transformative properties in `ipma` order. It presents **8-bit coded frames only**, unless
+//!   [`DecodeOptions::narrow_to_8bit`](crate::DecodeOptions::narrow_to_8bit) is set.
 //! - [`HeifImage::decode_item_rgba16`] — the same pipeline over 16-bit samples, accepting every
 //!   coded depth a [`DecodedFrame`] admits.
 //!
@@ -23,12 +24,13 @@ use gamut_isobmff::ColourInformation;
 
 use crate::codestream::{self, Codestream};
 use crate::convert::{
-    Rgba, RgbaSample, apply_alpha, apply_transforms, composite_over, frame_to_rgba,
+    Rgba, RgbaSample, apply_alpha, apply_transforms, composite_over, frame_to_rgba, unpremultiply,
 };
 use crate::frame::DecodedFrame;
 use crate::image::{HeifImage, HeifItem, ItemKind};
 use crate::limits::{
-    DECODED_ITEM_LIMIT, DERIVED_ITEM_LIMIT, DecodeLimits, DecodeOptions, charge, try_filled,
+    DECODED_ITEM_LIMIT, DERIVED_ITEM_LIMIT, DecodeOptions, charge, check_bytes, check_dimensions,
+    planar_samples, rgba_samples, try_filled,
 };
 
 /// The maximum derivation-reference nesting depth. A derived item (`grid`/`iden`/`iovl`) may
@@ -44,12 +46,16 @@ impl HeifImage {
     ///
     /// The item is resolved through its derivation, recursively, depth-limited (a self- or
     /// mutually-referential `dimg` graph errors rather than recursing forever) and work-limited
-    /// (a repeated reference is evaluated again and counted again against `limits`):
+    /// (a repeated reference is evaluated again and counted again against `options`' work caps).
+    /// Of `options`, only [`limits`](DecodeOptions::limits) and the work caps
+    /// ([`max_decoded_items`](DecodeOptions::max_decoded_items),
+    /// [`max_derived_items`](DecodeOptions::max_derived_items)) apply here; the presentation
+    /// fields are the RGBA surfaces'. By item kind:
     ///
     /// - **Coded** (an item [`C::is_coded_item`](Codestream::is_coded_item) claims): its
     ///   configuration is parsed, the payload checked by
     ///   [`C::validate_still_payload`](Codestream::validate_still_payload), the declared `ispe`
-    ///   checked against `limits`, and the payload decoded by the first backend in `backends`
+    ///   checked against the limits, and the payload decoded by the first backend in `backends`
     ///   that [`supports`](Codestream::supports) it.
     /// - **`iden`**: the frame of its single `dimg` source.
     /// - **`grid`**: every tile is decoded (row-major `dimg` order) and assembled in the plane
@@ -65,17 +71,16 @@ impl HeifImage {
     /// a coded item with no configuration, a derivation cycle, or a malformed derivation; an
     /// [`ErrorKind::Unsupported`](gamut_core::ErrorKind::Unsupported) error for an `iovl`, a coded
     /// item of another codec, an item with an unrecognised essential property, a non-uniform
-    /// grid, a derivation nested past the depth limit, an image or a count past `limits`, an
-    /// allocation the system refuses, or no backend accepting the item
+    /// grid, a derivation nested past the depth limit, an image past the limits or a count past a
+    /// work cap, an allocation the system refuses, or no backend accepting the item
     /// ([`NO_BACKEND`](crate::NO_BACKEND)). The binding's and the backend's own errors propagate
     /// unchanged.
     pub fn decode_item_planar<C: Codestream>(
         &self,
         id: u32,
         backends: &Registry<C::Backend>,
-        limits: DecodeLimits,
+        options: DecodeOptions,
     ) -> Result<DecodedFrame> {
-        let options = DecodeOptions::default().with_limits(limits);
         Walk::<C>::new(self, backends, options).planar(id)
     }
 
@@ -115,18 +120,23 @@ impl HeifImage {
     /// **Alpha.** The item's alpha auxiliary (if any) is decoded through the same planar path,
     /// must match the master's **pre-transform** dimensions, and its luma plane is rescaled to
     /// the surface; [`C::ALPHA`](Codestream::ALPHA) says whether a coloured auxiliary is
-    /// accepted. An absent alpha is opaque. Premultiplication is **not** undone — query
-    /// [`is_premultiplied`](Self::is_premultiplied).
+    /// accepted. An absent alpha is opaque. Colour the item declares premultiplied
+    /// ([`is_premultiplied`](Self::is_premultiplied)) is un-premultiplied after the merge, as
+    /// libavif does, unless `options.unpremultiply` is `false`.
     ///
     /// **Transforms** are applied in `ipma` order even when it violates the MIAF constraint.
     /// `clap` crops per ISO/IEC 14496-12 §12.1.4, `irot` rotates anti-clockwise, and `imir`
-    /// mirrors per ISO/IEC 23008-12:2022 §6.5.12.
+    /// mirrors per ISO/IEC 23008-12:2022 §6.5.12. `options.ignore_transformations` skips all
+    /// three, on the item and on every `iovl` input.
+    ///
+    /// **Depth.** A frame deeper than 8 bits is refused unless `options.narrow_to_8bit` is set,
+    /// when its samples are rescaled round-to-nearest onto `0..=255`.
     ///
     /// # Errors
     ///
     /// As [`decode_item_planar`](Self::decode_item_planar), plus an
     /// [`ErrorKind::Unsupported`](gamut_core::ErrorKind::Unsupported) error for an unsupported
-    /// colour configuration or a frame deeper than 8 bits, and an
+    /// colour configuration or, without `options.narrow_to_8bit`, a frame deeper than 8 bits, and an
     /// [`ErrorKind::InvalidInput`](gamut_core::ErrorKind::InvalidInput) error for a mismatched
     /// alpha auxiliary or an out-of-range or non-integer `clap`.
     pub fn decode_item_rgba8<C: Codestream>(
@@ -155,7 +165,7 @@ impl HeifImage {
     /// # Errors
     ///
     /// As [`decode_item_rgba8`](Self::decode_item_rgba8), except that a frame deeper than 8 bits
-    /// is not refused.
+    /// is not refused (`options.narrow_to_8bit` has nothing to do here).
     pub fn decode_item_rgba16<C: Codestream>(
         &self,
         id: u32,
@@ -169,7 +179,7 @@ impl HeifImage {
 
 /// One top-level decode's walk through the derivation graph: the image and backends it reads,
 /// the current branch (for the cycle and depth guard), and the work spent so far against the
-/// [`DecodeLimits`] work caps. One is created per public call and threaded through every
+/// [`DecodeOptions`] work caps. One is created per public call and threaded through every
 /// recursive step, so the alpha auxiliary and every repeated reference draw on the same budget.
 struct Walk<'a, C: Codestream> {
     image: &'a HeifImage,
@@ -199,8 +209,22 @@ impl<'a, C: Codestream> Walk<'a, C> {
         }
     }
 
-    fn limits(&self) -> DecodeLimits {
-        self.options.limits
+    /// Refuses a `width × height` image past the limits, under the binding's origin.
+    fn check(&self, width: u32, height: u32) -> Result<()> {
+        check_dimensions(self.options.limits, width, height, C::ORIGIN)
+    }
+
+    /// Refuses a planar frame of `width × height` in `chroma` past the byte budget: every sample
+    /// at the two bytes of a [`DecodedFrame`] sample.
+    fn check_planar_bytes(&self, width: u32, height: u32, chroma: ChromaSubsampling) -> Result<()> {
+        let samples = planar_samples(width, height, chroma);
+        check_bytes(self.options.limits, samples, size_of::<u16>(), C::ORIGIN)
+    }
+
+    /// Refuses a `width × height` RGBA buffer of `T` samples past the byte budget.
+    fn check_rgba_bytes<T>(&self, width: u32, height: u32) -> Result<()> {
+        let samples = rgba_samples(width, height);
+        check_bytes(self.options.limits, samples, size_of::<T>(), C::ORIGIN)
     }
 
     fn invalid(message: &'static str) -> Error {
@@ -245,7 +269,7 @@ impl<'a, C: Codestream> Walk<'a, C> {
     fn charge_derivation(&mut self) -> Result<()> {
         self.derived = charge(
             self.derived,
-            self.limits().max_derived_items,
+            self.options.max_derived_items,
             DERIVED_ITEM_LIMIT,
             C::ORIGIN,
         )?;
@@ -302,18 +326,18 @@ impl<'a, C: Codestream> Walk<'a, C> {
         // The declared size is refused before a backend is asked to allocate it, and the
         // delivered one before anything is derived from it: a backend need not honour `ispe` (or
         // the file need not carry one), so the second check is not redundant.
-        let limits = self.limits();
         if let Some(declared) = item.dimensions() {
-            limits.check(declared.width(), declared.height(), C::ORIGIN)?;
+            self.check(declared.width(), declared.height())?;
         }
         self.decoded = charge(
             self.decoded,
-            limits.max_decoded_items,
+            self.options.max_decoded_items,
             DECODED_ITEM_LIMIT,
             C::ORIGIN,
         )?;
         let frame = codestream::run::<C>(self.backends, &config, payload)?;
-        limits.check(frame.width(), frame.height(), C::ORIGIN)?;
+        self.check(frame.width(), frame.height())?;
+        self.check_planar_bytes(frame.width(), frame.height(), frame.chroma())?;
         Ok(frame)
     }
 
@@ -324,7 +348,7 @@ impl<'a, C: Codestream> Walk<'a, C> {
         let rows = usize::from(grid.rows);
         let output = (grid.output_width, grid.output_height);
         // The declared output is refused before a single tile is decoded.
-        self.limits().check(output.0, output.1, C::ORIGIN)?;
+        self.check(output.0, output.1)?;
 
         // A grid always has >= 1 tile (rows, columns are >= 1), and the first fixes the tile
         // size, so the canvas the tiles fill is checked before a second tile is decoded and
@@ -334,7 +358,7 @@ impl<'a, C: Codestream> Walk<'a, C> {
         for &tile_id in item.derivation_target_ids() {
             let tile = self.planar(tile_id)?;
             match tiles.first() {
-                None => self.check_grid_canvas((cols, rows), tile.dimensions(), output)?,
+                None => self.check_grid_canvas((cols, rows), &tile, output)?,
                 Some(first) if !same_shape(first, &tile) => {
                     return Err(Self::unsupported(
                         "HEIF: grid tiles are not uniform in dimensions, chroma, or bit depth",
@@ -350,15 +374,17 @@ impl<'a, C: Codestream> Walk<'a, C> {
     /// Checks a grid's tiled canvas — `columns·tile_w × rows·tile_h`, the samples its tiles hold
     /// before the crop — once the first tile has fixed the tile size: the arithmetic is checked,
     /// the declared output must be non-empty and fit within the canvas (ISO/IEC 23008-12
-    /// §6.6.2.3.2), and the canvas itself must be within the limits.
+    /// §6.6.2.3.2), and the canvas itself must be within the limits, its bytes counted as a
+    /// planar frame in the tile's chroma layout.
     ///
     /// Holding the canvas, not only the output, to the limits is what bounds the memory the
     /// decoded tiles occupy together. It refuses a grid whose tiles overhang its output by enough
-    /// to cross a limit the output itself respects; raise the limits to accept one.
+    /// to cross a limit the output itself respects; raise the limits to accept one. The cropped
+    /// output frame is no larger than the canvas, so it needs no byte check of its own.
     fn check_grid_canvas(
         &self,
         (cols, rows): (usize, usize),
-        tile: Dimensions,
+        tile: &DecodedFrame,
         (ow, oh): (u32, u32),
     ) -> Result<()> {
         let canvas_w = (cols as u32)
@@ -372,7 +398,8 @@ impl<'a, C: Codestream> Walk<'a, C> {
                 "HEIF: grid output dimensions exceed the tiled canvas",
             ));
         }
-        self.limits().check(canvas_w, canvas_h, C::ORIGIN)
+        self.check(canvas_w, canvas_h)?;
+        self.check_planar_bytes(canvas_w, canvas_h, tile.chroma())
     }
 
     // ---- RGBA pipeline -----------------------------------------------------------------------
@@ -388,19 +415,37 @@ impl<'a, C: Codestream> Walk<'a, C> {
             self.nested(id, |walk| walk.overlay::<T>(id, item))?
         } else {
             // The planar path applies its own cycle/depth guard for `id`, and its own limits: a
-            // frame it returns is within them, so the RGBA buffer sized from it is too.
+            // frame it returns is within the dimensional ones, so the RGBA buffer sized from it is
+            // too. Its bytes are not: four samples a pixel can outgrow a budget the planar frame
+            // fits, so the buffer is charged before the conversion allocates it.
             let frame = self.planar(id)?;
+            self.check_rgba_bytes::<T>(frame.width(), frame.height())?;
             let colour = self.presentation_colour(item, &frame)?;
-            let mut rgba =
-                frame_to_rgba::<T>(&frame, colour, self.options.chroma_upsampling, C::ORIGIN)?;
+            let mut rgba = frame_to_rgba::<T>(
+                &frame,
+                colour,
+                self.options.chroma_upsampling,
+                self.options.narrow_to_8bit,
+                C::ORIGIN,
+            )?;
             let size = (frame.width(), frame.height());
             if let Some(alpha) = self.image.alpha_auxiliary_of(id) {
                 let alpha_frame = self.planar(alpha.id())?;
                 apply_alpha(&mut rgba, size, &alpha_frame, C::ALPHA, C::ORIGIN)?;
+                // `prem` names the alpha the colour was multiplied by; with none merged there is
+                // nothing to divide by, so the declaration is moot (libavif likewise ignores it).
+                if self.options.unpremultiply && self.image.is_premultiplied(id) {
+                    unpremultiply(&mut rgba);
+                }
             }
             (rgba, size.0, size.1)
         };
-        let (rgba, w, h) = apply_transforms(item.transformative_properties(), decoded, C::ORIGIN)?;
+        let transforms = if self.options.ignore_transformations {
+            Vec::new()
+        } else {
+            item.transformative_properties()
+        };
+        let (rgba, w, h) = apply_transforms(transforms, decoded, C::ORIGIN)?;
         Ok((rgba, Dimensions::new(w, h)?))
     }
 
@@ -409,12 +454,11 @@ impl<'a, C: Codestream> Walk<'a, C> {
         let overlay = self.image.overlay_for(id, C::ORIGIN)?;
         let (ow, oh) = (overlay.output_width, overlay.output_height);
         // The declared canvas is refused before it is allocated (or any input decoded).
-        self.limits().check(ow, oh, C::ORIGIN)?;
-        let len = (ow as usize)
-            .checked_mul(oh as usize)
-            .and_then(|p| p.checked_mul(4))
+        self.check(ow, oh)?;
+        let len = rgba_samples(ow, oh)
             .filter(|_| ow != 0 && oh != 0)
             .ok_or_else(|| Self::invalid("HEIF: overlay canvas is empty or too large"))?;
+        self.check_rgba_bytes::<T>(ow, oh)?;
         // The `canvas_fill_value` channels are 16-bit; narrowing to a smaller sample takes the
         // most significant bits (ISO/IEC 23008-12 §6.6.2.4), deliberately *not* the
         // round-to-nearest rescale used for coded samples.
@@ -505,6 +549,9 @@ fn assemble_grid(
     (ow, oh): (u32, u32),
     origin: &'static str,
 ) -> Result<DecodedFrame> {
+    // In range: `grid` pushes one tile per `dimg` target, `grid_for` held that count to
+    // `rows · columns`, and `ImageGrid::parse` reads each as an 8-bit `minus_one` plus one, so
+    // there are 1..=65536 tiles.
     let first = &tiles[0];
     let (chroma, bit_depth, tile) = (first.chroma(), first.bit_depth(), first.dimensions());
     let plane = |pick: fn(&DecodedFrame) -> &[u16], (tw, th): (u32, u32), (pw, ph): (u32, u32)| {
@@ -549,7 +596,11 @@ fn assemble_plane(
     (out_pw, out_ph): (usize, usize),
     origin: &'static str,
 ) -> Result<Vec<u16>> {
-    let mut out = try_filled(out_pw * out_ph, 0u16, origin)?;
+    // The output is within the caller's `max_pixels`, a `u64` that can exceed a 32-bit `usize`.
+    let len = out_pw
+        .checked_mul(out_ph)
+        .ok_or_else(|| Error::unsupported(origin, "HEIF: grid output overflows usize"))?;
+    let mut out = try_filled(len, 0u16, origin)?;
     for (i, sample) in out.iter_mut().enumerate() {
         let (ox, oy) = (i % out_pw, i / out_pw);
         let tile = &tiles[(oy / tile_ph) * cols + ox / tile_pw];
@@ -563,7 +614,7 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use gamut_codec_abi::Registry;
-    use gamut_core::{ErrorKind, Orientation};
+    use gamut_core::{DecodeLimits, ErrorKind, Orientation};
     use gamut_isobmff::{
         ImageGrid, ImageOverlay, IsoBmffImage, Item, ItemReference, OverlayOffset, Property,
         PropertyKind,
@@ -571,7 +622,7 @@ mod tests {
 
     use super::*;
     use crate::invariants::{STUB_ORIGIN, StubBackend, StubCodec};
-    use crate::{BACKEND_POISONED, DIMENSION_LIMIT, NO_BACKEND};
+    use crate::{BACKEND_POISONED, BYTE_LIMIT, DIMENSION_LIMIT, NO_BACKEND};
 
     /// The stub's `hvcC` body: `chroma` code (0 4:4:4, 3 monochrome), 8-bit, signalling
     /// `matrix` at full range.
@@ -625,8 +676,21 @@ mod tests {
         HeifImage::new(IsoBmffImage::new(*b"heic", vec![*b"mif1"], primary, items)).unwrap()
     }
 
-    fn planar(image: &HeifImage, id: u32, limits: DecodeLimits) -> Result<DecodedFrame> {
-        image.decode_item_planar::<StubCodec>(id, &StubBackend::registry(), limits)
+    fn planar(image: &HeifImage, id: u32, options: DecodeOptions) -> Result<DecodedFrame> {
+        image.decode_item_planar::<StubCodec>(id, &StubBackend::registry(), options)
+    }
+
+    /// Limits bounding each side at `side` and the pixel count at `pixels`.
+    fn limits(side: u32, pixels: u64) -> DecodeLimits {
+        DecodeLimits::new()
+            .with_max_width(side)
+            .with_max_height(side)
+            .with_max_pixels(pixels)
+    }
+
+    /// The default options under [`limits`]`(side, pixels)`.
+    fn bounded(side: u32, pixels: u64) -> DecodeOptions {
+        DecodeOptions::default().with_limits(limits(side, pixels))
     }
 
     fn rgba8(image: &HeifImage, id: u32) -> Result<ImageBuf<Rgba8>> {
@@ -656,7 +720,7 @@ mod tests {
         }
         let image = image(vec![coded(1, &[2, 1, 50])]);
         let frame = image
-            .decode_item_planar::<StubCodec>(1, &backends, DecodeLimits::default())
+            .decode_item_planar::<StubCodec>(1, &backends, DecodeOptions::default())
             .unwrap();
         assert_eq!((frame.width(), frame.height()), (3, 2));
         assert_eq!(frame.y(), [2, 1, 50, 2, 1, 50]);
@@ -672,7 +736,7 @@ mod tests {
         let image = image(vec![coded(1, &[0, 0])]);
         let mut declining = Registry::new();
         declining.push(slot(true));
-        let none = image.decode_item_planar::<StubCodec>(1, &declining, DecodeLimits::default());
+        let none = image.decode_item_planar::<StubCodec>(1, &declining, DecodeOptions::default());
         assert_eq!(refusal(none), (ErrorKind::Unsupported, Some(NO_BACKEND)));
 
         let poisoned = slot(false);
@@ -684,7 +748,7 @@ mod tests {
         .join();
         let mut backends = Registry::new();
         backends.push(poisoned);
-        let result = image.decode_item_planar::<StubCodec>(1, &backends, DecodeLimits::default());
+        let result = image.decode_item_planar::<StubCodec>(1, &backends, DecodeOptions::default());
         assert_eq!(
             refusal(result),
             (ErrorKind::Unsupported, Some(BACKEND_POISONED))
@@ -705,7 +769,7 @@ mod tests {
         let error = planar(
             &image(vec![coded_as(1, &[0, 0], config)]),
             1,
-            DecodeLimits::default(),
+            DecodeOptions::default(),
         )
         .unwrap_err();
         assert_eq!(error.origin(), Some("gamut-heif"));
@@ -748,7 +812,7 @@ mod tests {
             Item::new(7, *b"Exif"),
             coded(8, &[]),
         ]);
-        let refused = |id| refusal(planar(&image, id, DecodeLimits::default()));
+        let refused = |id| refusal(planar(&image, id, DecodeOptions::default()));
         assert_eq!(
             refused(99),
             (ErrorKind::InvalidInput, Some("HEIF: item id names no item"))
@@ -804,7 +868,7 @@ mod tests {
         );
         let image = image(vec![coded_as(1, &[0, 0], foreign)]);
         assert_eq!(
-            refusal(planar(&image, 1, DecodeLimits::default())).1,
+            refusal(planar(&image, 1, DecodeOptions::default())).1,
             Some("HEIF: coded item has no codec configuration")
         );
     }
@@ -816,7 +880,7 @@ mod tests {
             derived(2, *b"iden", vec![], &[1]),
         ]);
         assert_eq!(
-            refusal(planar(&cycle, 1, DecodeLimits::default())),
+            refusal(planar(&cycle, 1, DecodeOptions::default())),
             (
                 ErrorKind::InvalidInput,
                 Some("HEIF: derivation reference cycle")
@@ -832,9 +896,9 @@ mod tests {
             image(items)
         };
         let depth = MAX_DERIVATION_DEPTH as u32;
-        assert!(planar(&chain(depth - 1), 1, DecodeLimits::default()).is_ok());
+        assert!(planar(&chain(depth - 1), 1, DecodeOptions::default()).is_ok());
         assert_eq!(
-            refusal(planar(&chain(depth), 1, DecodeLimits::default())),
+            refusal(planar(&chain(depth), 1, DecodeOptions::default())),
             (
                 ErrorKind::Unsupported,
                 Some("HEIF: derivation nested too deeply")
@@ -852,7 +916,7 @@ mod tests {
             coded_as(2, &[1, 0], config()),
             coded_as(3, &[17, 0], config()),
         ]);
-        let frame = planar(&image, 1, DecodeLimits::default()).unwrap();
+        let frame = planar(&image, 1, DecodeOptions::default()).unwrap();
         assert_eq!((frame.width(), frame.height()), (3, 1));
         assert_eq!(frame.y(), [1, 0, 17]);
         assert_eq!(frame.cb(), [0, 1, 0]);
@@ -864,7 +928,7 @@ mod tests {
             coded(3, &[17, 0]),
         ]);
         assert_eq!(
-            planar(&image, 1, DecodeLimits::default()).unwrap().y(),
+            planar(&image, 1, DecodeOptions::default()).unwrap().y(),
             [1, 0, 17, 0]
         );
     }
@@ -880,7 +944,7 @@ mod tests {
             tile(4, 2),
             tile(5, 3),
         ]);
-        let frame = planar(&image, 1, DecodeLimits::default()).unwrap();
+        let frame = planar(&image, 1, DecodeOptions::default()).unwrap();
         assert_eq!(
             frame.y(),
             [1, 1, 1, 10, 20, 11, 1, 1, 1, 12, 22, 13],
@@ -896,7 +960,7 @@ mod tests {
             coded_as(3, &[0, 0], hvcc(0, 1)),
         ]);
         assert_eq!(
-            refusal(planar(&mismatched, 1, DecodeLimits::default())).1,
+            refusal(planar(&mismatched, 1, DecodeOptions::default())).1,
             Some("HEIF: grid tiles are not uniform in dimensions, chroma, or bit depth")
         );
         // Two 1×1 tiles cannot fill a 3-wide output.
@@ -906,7 +970,7 @@ mod tests {
             coded(3, &[0, 0]),
         ]);
         assert_eq!(
-            refusal(planar(&overhang, 1, DecodeLimits::default())).1,
+            refusal(planar(&overhang, 1, DecodeOptions::default())).1,
             Some("HEIF: grid output dimensions exceed the tiled canvas")
         );
         // An empty output on either axis is refused by the same check, inside the canvas.
@@ -917,7 +981,7 @@ mod tests {
                 coded(3, &[0, 0]),
             ]);
             assert_eq!(
-                refusal(planar(&empty, 1, DecodeLimits::default())).1,
+                refusal(planar(&empty, 1, DecodeOptions::default())).1,
                 Some("HEIF: grid output dimensions exceed the tiled canvas"),
                 "{output:?}"
             );
@@ -936,13 +1000,13 @@ mod tests {
             ])
         };
         assert_eq!(
-            refusal(planar(&image(5), 1, DecodeLimits::new(10, 100))),
+            refusal(planar(&image(5), 1, bounded(10, 100))),
             (ErrorKind::Unsupported, Some(DIMENSION_LIMIT))
         );
-        assert!(planar(&image(4), 1, DecodeLimits::new(10, 100)).is_ok());
+        assert!(planar(&image(4), 1, bounded(10, 100)).is_ok());
         // The declared output itself is checked before any tile is decoded.
         assert_eq!(
-            refusal(planar(&image(5), 1, DecodeLimits::new(6, 100))).1,
+            refusal(planar(&image(5), 1, bounded(6, 100))).1,
             Some(DIMENSION_LIMIT)
         );
     }
@@ -959,27 +1023,85 @@ mod tests {
                 height: 1,
             },
         );
-        let result = image(vec![declared]).decode_item_planar::<StubCodec>(
-            1,
-            &backends,
-            DecodeLimits::new(10, 100),
-        );
+        let result =
+            image(vec![declared]).decode_item_planar::<StubCodec>(1, &backends, bounded(10, 100));
         assert_eq!(refusal(result).1, Some(DIMENSION_LIMIT));
         assert_eq!(backend.lock().unwrap().decoded, 0);
         // A delivered frame past the limits is refused too, whatever `ispe` said.
-        let result = planar(
-            &image(vec![coded(1, &[10, 0])]),
-            1,
-            DecodeLimits::new(10, 100),
-        );
+        let result = planar(&image(vec![coded(1, &[10, 0])]), 1, bounded(10, 100));
         assert_eq!(refusal(result).1, Some(DIMENSION_LIMIT));
+    }
+
+    /// The default options under a byte budget of `bytes`.
+    fn budget(bytes: usize) -> DecodeOptions {
+        DecodeOptions::default().with_limits(DecodeLimits::new().with_max_image_bytes(bytes))
+    }
+
+    /// A 4:2:0 coded item the stub decodes from `payload`.
+    fn coded_420(id: u32, payload: &[u8]) -> Item {
+        coded_as(id, payload, hvcc(2, 1))
+    }
+
+    #[test]
+    fn a_planar_frame_one_byte_past_the_byte_budget_is_refused() {
+        // A 3×3 4:2:0 frame: 9 luma and 2 × 2·2 chroma samples, two bytes each — 34 bytes.
+        let image = image(vec![coded_420(1, &[2, 2])]);
+        assert!(planar(&image, 1, budget(34)).is_ok());
+        assert_eq!(
+            refusal(planar(&image, 1, budget(33))),
+            (ErrorKind::Unsupported, Some(BYTE_LIMIT))
+        );
+    }
+
+    #[test]
+    fn a_grid_canvas_past_the_byte_budget_is_refused_though_its_output_is_inside_it() {
+        // Two 4×2 4:2:0 tiles (24 bytes each) make an 8×2 canvas of 16 + 2·4 samples — 48 bytes —
+        // cropped to a 7×2 output of 14 + 2·4 samples, 44 bytes.
+        let image = image(vec![
+            grid(1, (2, 1), (7, 2), &[2, 3]),
+            coded_420(2, &[3, 1]),
+            coded_420(3, &[3, 1]),
+        ]);
+        assert!(planar(&image, 1, budget(48)).is_ok());
+        assert_eq!(refusal(planar(&image, 1, budget(47))).1, Some(BYTE_LIMIT));
+    }
+
+    #[test]
+    fn an_rgba_buffer_one_byte_past_the_byte_budget_is_refused() {
+        // An 8×8 4:2:0 frame is 2 · (64 + 2·16) = 192 planar bytes, inside every budget below;
+        // its RGBA buffer is 256 bytes on the 8-bit surface and 512 on the 16-bit one.
+        let image = image(vec![coded_420(1, &[7, 7])]);
+        let registry = StubBackend::registry();
+        let rgba8 = |bytes| image.decode_item_rgba8::<StubCodec>(1, &registry, budget(bytes));
+        let rgba16 = |bytes| image.decode_item_rgba16::<StubCodec>(1, &registry, budget(bytes));
+        assert!(rgba8(256).is_ok());
+        assert_eq!(
+            refusal(rgba8(255)),
+            (ErrorKind::Unsupported, Some(BYTE_LIMIT))
+        );
+        assert!(rgba16(512).is_ok());
+        assert_eq!(refusal(rgba16(511)).1, Some(BYTE_LIMIT));
+    }
+
+    #[test]
+    fn an_overlay_canvas_one_byte_past_the_byte_budget_is_refused() {
+        // An 8×8 canvas is 256 bytes of RGBA8; its 1×1 input is 2 planar and 4 RGBA bytes.
+        let image = image(vec![
+            overlay(1, [0; 4], (8, 8), &[(2, 0, 0)]),
+            coded(2, &[0, 0]),
+        ]);
+        let rgba8 = |bytes| {
+            image.decode_item_rgba8::<StubCodec>(1, &StubBackend::registry(), budget(bytes))
+        };
+        assert!(rgba8(256).is_ok());
+        assert_eq!(refusal(rgba8(255)).1, Some(BYTE_LIMIT));
     }
 
     #[test]
     fn repeated_references_are_charged_against_the_work_caps() {
         // A grid naming one tile twice decodes it twice.
         let repeated = image(vec![grid(1, (2, 1), (2, 1), &[2, 2]), coded(2, &[0, 0])]);
-        let caps = |decoded, derived| DecodeLimits::default().with_item_limits(decoded, derived);
+        let caps = |decoded, derived| DecodeOptions::default().with_item_limits(decoded, derived);
         assert!(planar(&repeated, 1, caps(2, 1)).is_ok());
         assert_eq!(
             refusal(planar(&repeated, 1, caps(1, 1))).1,
@@ -1103,12 +1225,12 @@ mod tests {
             ..StubBackend::default()
         })));
         let frame = grid
-            .decode_item_planar::<StubCodec>(1, &backends, DecodeLimits::default())
+            .decode_item_planar::<StubCodec>(1, &backends, DecodeOptions::default())
             .unwrap();
         assert_eq!(frame.colour(), Some(REPORTS_IDENTITY));
         // With no report there is nothing to carry.
         assert_eq!(
-            planar(&grid, 1, DecodeLimits::default()).unwrap().colour(),
+            planar(&grid, 1, DecodeOptions::default()).unwrap().colour(),
             None
         );
     }
@@ -1176,8 +1298,60 @@ mod tests {
         assert_eq!((rgba.width(), rgba.height()), (1, 3));
         assert_eq!(image.primary_item().orientation(), Orientation::Rotate90Ccw);
         // The planar surface does not transform.
-        let frame = planar(&image, 1, DecodeLimits::default()).unwrap();
+        let frame = planar(&image, 1, DecodeOptions::default()).unwrap();
         assert_eq!((frame.width(), frame.height()), (3, 1));
+    }
+
+    #[test]
+    fn ignoring_transformations_presents_the_image_as_decoded() {
+        let rotated = with(coded(1, &[2, 0, 5]), PropertyKind::Rotation(1));
+        let image = image(vec![rotated]);
+        let options = DecodeOptions::default().with_ignore_transformations(true);
+        let rgba = image
+            .decode_item_rgba8::<StubCodec>(1, &StubBackend::registry(), options)
+            .unwrap();
+        assert_eq!((rgba.width(), rgba.height()), (3, 1));
+    }
+
+    #[test]
+    fn premultiplied_colour_is_divided_by_its_alpha_unless_asked_not_to() {
+        // A 1×1 gray 64 premultiplied by alpha 128 (each payload's first byte is its sample, and
+        // `64 % 16` and `128 % 16` keep the frame 1×1).
+        let master =
+            coded(1, &[64, 0]).with_references(vec![ItemReference::new(*b"prem", vec![2])]);
+        let image = image(vec![master, alpha_of(2, 1, &[128, 0], hvcc(3, 1))]);
+        // round(64·255/128) = round(127.5) = 128.
+        assert_eq!(rgba8(&image, 1).unwrap().as_samples(), [128, 128, 128, 128]);
+        let kept = DecodeOptions::default().with_unpremultiply(false);
+        let rgba = image
+            .decode_item_rgba8::<StubCodec>(1, &StubBackend::registry(), kept)
+            .unwrap();
+        assert_eq!(rgba.as_samples(), [64, 64, 64, 128]);
+    }
+
+    #[test]
+    fn a_deeper_frame_reaches_the_8_bit_surface_only_when_narrowing() {
+        // 10-bit monochrome, full range: luma 16 narrows to round(16·255/1023) = 4.
+        let image = image(vec![coded_as(
+            1,
+            &[16, 0],
+            Property::new(
+                true,
+                PropertyKind::CodecConfiguration {
+                    kind: *b"hvcC",
+                    data: vec![3, 10, 1, 1],
+                },
+            ),
+        )]);
+        assert_eq!(
+            refusal(rgba8(&image, 1)),
+            (ErrorKind::Unsupported, Some(u8::TOO_DEEP))
+        );
+        let narrow = DecodeOptions::default().with_narrow_to_8bit(true);
+        let rgba = image
+            .decode_item_rgba8::<StubCodec>(1, &StubBackend::registry(), narrow)
+            .unwrap();
+        assert_eq!(rgba.as_samples(), [4, 4, 4, 255]);
     }
 
     fn overlay(id: u32, fill: [u16; 4], output: (u32, u32), inputs: &[(u32, i32, i32)]) -> Item {
@@ -1216,14 +1390,13 @@ mod tests {
         assert_eq!(&wide.as_samples()[..4], &[0x1000, 0x2000, 0x3000, 0xFFFF]);
         // Not on the planar surface, and not past the limits.
         assert_eq!(
-            refusal(planar(&image, 1, DecodeLimits::default())).0,
+            refusal(planar(&image, 1, DecodeOptions::default())).0,
             ErrorKind::Unsupported
         );
-        let tight = DecodeOptions::default().with_limits(DecodeLimits::new(2, 100));
-        let refused = image.decode_item_rgba8::<StubCodec>(1, &StubBackend::registry(), tight);
+        let refused =
+            image.decode_item_rgba8::<StubCodec>(1, &StubBackend::registry(), bounded(2, 100));
         assert_eq!(refusal(refused).1, Some(DIMENSION_LIMIT));
-        let no_derivations =
-            DecodeOptions::default().with_limits(DecodeLimits::default().with_item_limits(10, 0));
+        let no_derivations = DecodeOptions::default().with_item_limits(10, 0);
         let refused =
             image.decode_item_rgba8::<StubCodec>(1, &StubBackend::registry(), no_derivations);
         assert_eq!(refusal(refused).1, Some(DERIVED_ITEM_LIMIT));
@@ -1263,8 +1436,10 @@ mod tests {
         use super::*;
         use crate::invariants::decoding_stays_within_limits;
 
-        /// The looser run's limits: well past anything generated here.
-        const CEILING: DecodeLimits = DecodeLimits::new(1024, 1 << 20);
+        /// The looser run's options: limits well past anything generated here.
+        fn ceiling() -> DecodeOptions {
+            bounded(1024, 1 << 20)
+        }
 
         /// The workspace property-test configuration (`docs/testing.md`): pinned seed, bounded
         /// shrinking, no failure persistence.
@@ -1341,9 +1516,8 @@ mod tests {
         fn the_generated_files_decode() {
             let sizes = |bytes: Vec<u8>| {
                 let image = HeifImage::new(IsoBmffImage::parse(&bytes).unwrap()).unwrap();
-                let options = DecodeOptions::default().with_limits(CEILING);
                 let rgba = image
-                    .decode_item_rgba16::<StubCodec>(1, &StubBackend::registry(), options)
+                    .decode_item_rgba16::<StubCodec>(1, &StubBackend::registry(), ceiling())
                     .unwrap();
                 (rgba.width(), rgba.height())
             };
@@ -1377,8 +1551,8 @@ mod tests {
                 max_dimension in 1u32..=40,
                 max_pixels in 1u64..=1600,
             ) {
-                let limits = DecodeLimits::new(max_dimension, max_pixels);
-                prop_assert_eq!(decoding_stays_within_limits(&bytes, limits, CEILING), Ok(()));
+                let options = bounded(max_dimension, max_pixels);
+                prop_assert_eq!(decoding_stays_within_limits(&bytes, options, ceiling()), Ok(()));
             }
         }
     }

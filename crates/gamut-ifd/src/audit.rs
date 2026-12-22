@@ -17,22 +17,17 @@
 //! [`DeconstructReport`] vocabulary.
 
 mod report;
+mod walk;
 
-use std::collections::BTreeSet;
-
-use gamut_core::{ErrorKind, Result};
+use gamut_core::Result;
 pub use report::{Anomaly, DeconstructReport, Severity, UnknownFieldType, UnknownTag};
 
-use crate::reader::{SubIfdRefusal, admit_subifd, pointer_offsets};
+use self::walk::{embedded_chain, walk_tree};
 use crate::segment::{Claim, DataLabel, SegmentMap, SegmentReport, SpanKind};
 use crate::source::ReadAt;
 use crate::stream::IfdReader;
 use crate::track::Tracked;
 use crate::{Ifd, TiffFile, tags};
-
-/// An upper bound on sub-IFD nesting, guarding the recursive walk against hostile trees. The
-/// deepest legitimate trees (a DNG raw sub-IFD, EXIF's Exif → Interop chain) are three levels.
-const MAX_SUBIFD_DEPTH: usize = 16;
 
 /// The codec-supplied tag knowledge an [`audit`] walk needs. Everything has a default, so a
 /// plain-TIFF audit is [`StandardAuditSpec`]; a codec overrides to add its own pointer tags or
@@ -259,6 +254,13 @@ pub struct Auditor<S> {
     tracked: Tracked<S>,
     map: SegmentMap,
     findings: Vec<AuditFinding>,
+    /// The source's length: the copy budget every walk of this audit shares.
+    file_len: u64,
+    /// The bytes of that budget the walks so far have charged (see
+    /// [`IfdReader`]'s copy budget). One budget for the whole audit, so a codec that walks many
+    /// embedded chains — a DNG naming one camera profile again and again — cannot multiply the
+    /// copies by the number of walks.
+    spent: u64,
 }
 
 impl<S: ReadAt> Auditor<S> {
@@ -276,6 +278,8 @@ impl<S: ReadAt> Auditor<S> {
             tracked,
             map: SegmentMap::new(file_len),
             findings: Vec::new(),
+            file_len,
+            spent: 0,
         })
     }
 
@@ -290,28 +294,10 @@ impl<S: ReadAt> Auditor<S> {
     ///
     /// [`ErrorKind::InvalidInput`]: gamut_core::ErrorKind::InvalidInput
     pub fn walk(&mut self, spec: &dyn AuditSpec) -> Result<TiffFile> {
-        let mut reader = IfdReader::open(&mut self.tracked)?;
-        let mut file = reader.read_chain(Some(&mut self.map), Some(&mut self.findings))?;
-        // A pointer tag may name a top-level directory, which the walk then decodes a second
-        // time as a sub-IFD (`visited` holds only sub-IFD targets). The directory's shadowed
-        // entries were already recorded by the chain read, so that second decode records none.
-        let reported = shadowing_directories(&self.findings);
-        let mut visited = BTreeSet::new();
-        for (page, ifd) in file.ifds.iter_mut().enumerate() {
-            declare_extents(spec, ifd, &mut self.map);
-            follow_subifds(
-                &mut reader,
-                &mut self.map,
-                spec,
-                ifd,
-                &mut visited,
-                &reported,
-                page,
-                1,
-                &mut self.findings,
-            )?;
-        }
-        Ok(file)
+        let mut reader = IfdReader::open(&mut self.tracked)?.with_budget(self.spent, self.file_len);
+        let walked = walk_tree(&mut reader, &mut self.map, &mut self.findings, spec);
+        self.spent = reader.spent();
+        walked
     }
 
     /// Reads bytes through the tracked source — how a codec sniffs an embedded structure's
@@ -362,17 +348,12 @@ impl<S: ReadAt> Auditor<S> {
         let mut view = (&mut self.tracked).rebased(base);
         let logical_len = view.len()?;
         let mut sub = SegmentMap::new(logical_len);
-        let mut reader = IfdReader::with_layout(&mut view, order, variant);
-        let mut guard = crate::reader::ChainGuard::new();
-        let mut ifds = Vec::new();
-        let mut shadowed = Vec::new();
-        let mut offset = first_ifd;
-        while offset != 0 {
-            guard.admit(offset)?;
-            let chained = reader.read_ifd_at_reporting(offset, &mut sub, &mut shadowed, base)?;
-            ifds.push(chained.ifd);
-            offset = chained.next;
-        }
+        // The whole file's budget, not the view's: the chain's bytes are the file's bytes.
+        let mut reader = IfdReader::with_layout(&mut view, order, variant)
+            .with_budget(self.spent, self.file_len);
+        let walked = embedded_chain(&mut reader, first_ifd, &mut sub, base);
+        self.spent = reader.spent();
+        let (ifds, mut shadowed) = walked?;
         // Like the claims, the chain's findings land only once the whole chain parsed — and they
         // were recorded at physical offsets, since a stream-relative offset names nothing in the
         // file being audited.
@@ -418,126 +399,10 @@ impl<S: ReadAt> Auditor<S> {
     }
 }
 
-/// Claims every data extent the spec locates in `ifd`, as [`Claim::Declared`].
-fn declare_extents(spec: &dyn AuditSpec, ifd: &Ifd, map: &mut SegmentMap) {
-    spec.data_extents(ifd, &mut |offset, len, label| {
-        map.claim(offset, len, SpanKind::Data(label), Claim::Declared);
-    });
-}
-
-/// The directories `findings` already holds [`AuditFinding::ShadowedEntry`] findings for.
-fn shadowing_directories(findings: &[AuditFinding]) -> BTreeSet<u64> {
-    findings
-        .iter()
-        .filter_map(|finding| match finding {
-            AuditFinding::ShadowedEntry { ifd, .. } => Some(*ifd),
-            _ => None,
-        })
-        .collect()
-}
-
-/// Follows `ifd`'s pointer tags leniently: each parseable target becomes a sub-IFD child
-/// (its extents declared, its own pointers followed recursively); an unparseable, cyclic,
-/// too-deep, or over-budget target becomes a [`AuditFinding::SkippedSubIfd`]; a non-zero next-IFD link on a
-/// target is followed as [`AuditFinding::ChainedSubIfd`]. A target's
-/// [`AuditFinding::ShadowedEntry`] findings are recorded unless `reported` says the directory's
-/// were recorded already, so each directory reports its shadowed entries once.
-///
-/// `visited` is a set for the reason `resolve_pointers_with` gives: a pointer array's breadth is
-/// chosen by the file, so a linear membership scan would make the audit quadratic in it. It is
-/// admitted through the same `admit_subifd` the strict walk uses, so the audit spends the same
-/// whole-walk directory budget and records a target past it as [`SkipReason::OverBudget`].
-#[expect(
-    clippy::too_many_arguments,
-    reason = "internal recursive walk threading its full context"
-)]
-fn follow_subifds<S: ReadAt>(
-    reader: &mut IfdReader<S>,
-    map: &mut SegmentMap,
-    spec: &dyn AuditSpec,
-    ifd: &mut Ifd,
-    visited: &mut BTreeSet<u64>,
-    reported: &BTreeSet<u64>,
-    page: usize,
-    depth: usize,
-    findings: &mut Vec<AuditFinding>,
-) -> Result<()> {
-    for &tag in spec.pointer_tags() {
-        let Some(offsets) = ifd.get(tag).and_then(pointer_offsets) else {
-            continue;
-        };
-        let mut children: Vec<Ifd> = Vec::with_capacity(offsets.len());
-        for head in offsets {
-            let mut offset = head;
-            while offset != 0 {
-                let refusal = if depth + 1 > MAX_SUBIFD_DEPTH {
-                    Some(SkipReason::TooDeep)
-                } else {
-                    match admit_subifd(visited, offset) {
-                        Ok(()) => None,
-                        Err(SubIfdRefusal::Revisited) => Some(SkipReason::Cycle),
-                        Err(SubIfdRefusal::OverBudget) => Some(SkipReason::OverBudget),
-                    }
-                };
-                if let Some(reason) = refusal {
-                    findings.push(AuditFinding::SkippedSubIfd {
-                        page,
-                        tag,
-                        offset,
-                        reason,
-                    });
-                    break;
-                }
-                let mut shadowed = Vec::new();
-                let crate::ChainedIfd {
-                    ifd: mut child,
-                    next,
-                } = match reader.read_ifd_at_reporting(offset, map, &mut shadowed, 0) {
-                    Ok(parsed) => parsed,
-                    // Transport failures abort the audit; file defects are findings.
-                    Err(error) if error.kind() == ErrorKind::Io => return Err(error),
-                    Err(_) => {
-                        findings.push(AuditFinding::SkippedSubIfd {
-                            page,
-                            tag,
-                            offset,
-                            reason: SkipReason::Unparseable,
-                        });
-                        break;
-                    }
-                };
-                if !reported.contains(&offset) {
-                    findings.append(&mut shadowed);
-                }
-                declare_extents(spec, &child, map);
-                follow_subifds(
-                    reader,
-                    map,
-                    spec,
-                    &mut child,
-                    visited,
-                    reported,
-                    page,
-                    depth + 1,
-                    findings,
-                )?;
-                children.push(child);
-                if next != 0 {
-                    findings.push(AuditFinding::ChainedSubIfd { page, tag, offset });
-                }
-                offset = next;
-            }
-        }
-        if !children.is_empty() {
-            ifd.remove(tag);
-            ifd.set_sub_ifd(tag, children);
-        }
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
+    use gamut_core::ErrorKind;
+
     use super::*;
     use crate::{ByteOrder, IfdReader, Value, Variant, align_word, write};
 
@@ -912,6 +777,29 @@ mod tests {
         let AuditOutcome { report, findings } = auditor.finish().expect("finish");
         assert!(report.is_fully_classified(), "report: {report:?}");
         assert_eq!(findings, vec![noted]);
+    }
+
+    /// Every walk of one audit spends one budget, the file's length (#1316): a chain walked once
+    /// fits it, the same chain walked again — as a codec naming one embedded stream twice would
+    /// — does not, and neither does a main walk followed by an embedded walk of its own bytes.
+    #[test]
+    fn the_walks_of_one_audit_share_the_copy_budget() {
+        let mut outer = vec![0u8; 8];
+        outer.extend_from_slice(SHADOWING_STREAM);
+        let mut auditor = Auditor::new(&outer[..]).expect("new");
+        let walk = |auditor: &mut Auditor<&[u8]>| {
+            auditor.walk_embedded(8, 8, ByteOrder::LittleEndian, Variant::Classic)
+        };
+        walk(&mut auditor).expect("the first walk fits");
+        let error = walk(&mut auditor).expect_err("the second passes the file's length");
+        assert_eq!(error.static_message(), Some(crate::stream::OVER_BUDGET));
+
+        let mut auditor = Auditor::new(SHADOWING_STREAM).expect("new");
+        auditor.walk(&StandardAuditSpec).expect("walk");
+        let error = auditor
+            .walk_embedded(0, 8, ByteOrder::LittleEndian, Variant::Classic)
+            .expect_err("the main walk spent the budget");
+        assert_eq!(error.static_message(), Some(crate::stream::OVER_BUDGET));
     }
 
     /// `walk_embedded` parses a rebased chain (both directories, real values) and its claims

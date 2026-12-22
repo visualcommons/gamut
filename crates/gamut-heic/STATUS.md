@@ -74,8 +74,9 @@ plugs the reference HEVC decoder (libde265, via the dev-only `tooling/libheif-or
 crate's `HevcDecoder` seam, and gamut-authored fixtures generated at test time (libheif + kvazaar,
 no committed binaries) are cross-checked against libheif — container structure vs `introspect`,
 presentation pixels vs `decode_primary_rgba` (tight bound), planar samples bit-exact vs a direct
-`decode_hevc_intra`, orientation (`irot`) direction, motion-photo byte accounting, and hvcC/YUV
-coherence. See the `references/heif` "Oracle" section.
+`decode_hevc_intra`, orientation (`irot`/`imir`) direction, `ignore_transformations` vs libheif's
+same-named decoding option (`decode_primary_rgba_with_options`), motion-photo byte accounting, and
+hvcC/YUV coherence. See the `references/heif` "Oracle" section.
 
 **Implemented (S5, issue #273).** `HevcDecoders` (`src/backend.rs`) is the ordered backend registry
 for the S3 seam, retrofitted **additively**: it *is* a `HevcDecoder`, so it drops into every existing
@@ -296,7 +297,8 @@ references (`dinf`/`dref`, `iloc` `construction_method` 2); mirroring the finali
 | Colour conversion: BT.709 (1), BT.601 / BT.470 B,G (5/6), unspecified (2, presented as BT.601 since `gamut-heif`), BT.2020 NCL (9) via `gamut-color`, identity (0) GBR, monochrome; missing-`colr` default BT.601 limited | H.273; MIAF | ✅ | S3/S6 |
 | Sample-scale contract: every surface carries samples over its type's full range; the coded depth is read from the planar surface / `pixi`, not the buffer | H.273 | ✅ | S6 |
 | Nearest-neighbour co-sited chroma upsampling (4:2:0 / 4:2:2 → 4:4:4), `HeifDecoder`'s default and libheif's: `heif_decode_image` with default options prefers bilinear without insisting, so its cheapest-path colour pipeline replicates chroma (`tests/conformance.rs` `t2c` pins default == forced nearest ≠ forced bilinear, and gamut's default within max 2 / mean 0.5 of it on 4:2:0); libavif's bilinear filter via `with_chroma_upsampling(Interpolated)`. libheif's *forced* bilinear (`heif-dec -C bilinear`, `Op_YCbCr420_bilinear_to_YCbCr444`) is not ported — deferred until a caller needs it. #1041's premise that libheif interpolates by default is refuted; see [the correction on #1041](https://github.com/visualcommons/gamut/issues/1041#issuecomment-7068534930) | 23008-12 | ✅ | S3 / #1086 / #1041 |
-| Alpha-auxiliary merge (dims-checked, bit-depth-scaled); `prem` surfaced, not un-premultiplied | 23008-12 §6 | ✅ | S3 |
+| Alpha-auxiliary merge (dims-checked, bit-depth-scaled); `prem` colour returned as coded by default, as libheif does (it only flags the alpha premultiplied); un-premultiplied under `HeifDecoder::with_unpremultiply(true)` (#1232) | 23008-12 §6 | ✅ | S3 |
+| `HeifDecoder::with_ignore_transformations` (libheif's `ignore_transformations`) and `with_narrow_to_8bit` (a deeper frame onto `Rgba8` with libavif's `depth = 8` semantics — rounded to nearest after colour conversion — not libheif's `convert_hdr_to_8bit`, which truncates each plane with `in >> shift` before it, so outputs can differ) | libheif `heif_decoding_options`; libavif `reformat.c` | ✅ (goldens and laws; `ignore_transformations` also against libheif with the same flag on the `irot` and both `imir` fixtures, `tests/conformance.rs` `t4_ignore_transformations_matches_libheif`; `with_narrow_to_8bit` has no libheif differential, since the oracle encodes 8-bit only and libheif's truncation is a different contract) | #1232 |
 | Transformative-property application (`clap`/`irot`/`imir`) in `ipma` order to output pixels | 23008-12 §7; 14496-12 §12.1.4; MIAF | ✅ | S3 |
 | `iovl` source-over compositing onto a filled canvas (signed offsets, clipping) | 23008-12 §6.6.2.4 | ✅ | S3 |
 | Ordered backend registry: `HeifDecoder::with_backend` into the shared `gamut_codec_abi::Registry` (`Send` bound at insertion), replacing `HevcDecoders` | #241 / #273 / #1086 | ✅ | S5 / #1086 |

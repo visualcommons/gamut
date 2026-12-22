@@ -119,7 +119,7 @@ impl ProfileGainTableMap {
         };
         let (points_v, points_h, spacing, points_n, input_weights) = r.header()?;
         let count = table_count(points_v, points_h, points_n)?;
-        if bytes.len() != 64 + 4 * count {
+        if Some(bytes.len()) != payload_len(64, 4, count) {
             return Err(Error::invalid_input(
                 env!("CARGO_PKG_NAME"),
                 "DNG: ProfileGainTableMap byte count disagrees with its dimensions",
@@ -189,7 +189,7 @@ impl ProfileGainTableMap {
                 ));
             }
         };
-        if bytes.len() != 80 + entry * count {
+        if Some(bytes.len()) != payload_len(80, entry, count) {
             return Err(Error::invalid_input(
                 env!("CARGO_PKG_NAME"),
                 "DNG: ProfileGainTableMap2 byte count disagrees with its dimensions",
@@ -331,8 +331,15 @@ impl ProfileGainTableMap {
         if v >= self.points_v || h >= self.points_h || n >= self.points_n {
             return None;
         }
-        let index = ((v as usize * self.points_h as usize) + h as usize) * self.points_n as usize
-            + n as usize;
+        // Checked, because the fields are `pub`: a caller can set grid sides whose product
+        // overflows `usize` (on 64-bit three sides near `u32::MAX`, on wasm32 a 2¹⁶ × 2¹⁶ × 2
+        // grid), and the products then overflowed: a panic in a debug build. An index past the stored
+        // gains is `None` either way.
+        let index = (v as usize)
+            .checked_mul(self.points_h as usize)
+            .and_then(|i| i.checked_add(h as usize))
+            .and_then(|i| i.checked_mul(self.points_n as usize))
+            .and_then(|i| i.checked_add(n as usize))?;
         match &self.gains {
             GainValues::U8(codes) => Some(
                 self.gain_min
@@ -379,6 +386,18 @@ fn table_count(points_v: u32, points_h: u32, points_n: u32) -> Result<usize> {
                 "DNG: gain-table map dimensions overflow",
             )
         })
+}
+
+/// The byte length of a map payload: a `header`-byte header and `count` gains of `entry` bytes
+/// each, or `None` when that overflows `usize`.
+///
+/// `count` is a checked product of three `u32`s the payload declares, so on a 64-bit target it
+/// can reach about 2⁶², and the length used to be computed unchecked. `MapPointsV = MapPointsH =
+/// 2³¹` with `MapPointsN = 1` made `4 × count` wrap to 0, so a 64-byte header-only v1 payload
+/// matched its own length and the parser then reserved 2⁶² gains: a capacity-overflow panic in a
+/// release build (#1273). No payload is that long, so an overflow is a length mismatch.
+fn payload_len(header: usize, entry: usize, count: usize) -> Option<usize> {
+    entry.checked_mul(count)?.checked_add(header)
 }
 
 /// A bounds-checked little cursor over the payload in the file's byte order.
@@ -687,6 +706,47 @@ mod tests {
         let mut bad = v2;
         bad[0..4].copy_from_slice(&0u32.to_le_bytes());
         assert!(ProfileGainTableMap::parse_v2(&bad, ByteOrder::LittleEndian).is_err());
+    }
+
+    /// A payload length that overflows `usize` is no length at all, and an exact one is the
+    /// header plus the gains.
+    #[test]
+    fn payload_len_is_checked() {
+        assert_eq!(payload_len(64, 4, 3), Some(76));
+        assert_eq!(payload_len(64, 4, usize::MAX / 4 + 1), None);
+        assert_eq!(payload_len(usize::MAX, 1, 1), None);
+    }
+
+    /// The header-only payloads whose declared gains used to wrap the length back to the header's:
+    /// `2³¹ × 2³¹ × 1` gains of four bytes each are 2⁶⁴ bytes, 0 once wrapped. Both versions refuse
+    /// them as a length mismatch (on a 32-bit target the grid product itself overflows first).
+    #[test]
+    fn a_grid_whose_payload_length_overflows_is_a_length_mismatch() {
+        let mut v1 = Vec::new();
+        for field in [1u32 << 31, 1 << 31] {
+            v1.extend_from_slice(&field.to_le_bytes());
+        }
+        v1.extend_from_slice(&[0; 32]); // spacing and origin
+        v1.extend_from_slice(&1u32.to_le_bytes()); // MapPointsN
+        v1.extend_from_slice(&[0; 20]); // input weights
+        assert_eq!(v1.len(), 64);
+        assert!(ProfileGainTableMap::parse_v1(&v1, ByteOrder::LittleEndian).is_err());
+        let mut v2 = v1;
+        v2.extend_from_slice(&3u32.to_le_bytes()); // DataType: f32
+        v2.extend_from_slice(&1.0f32.to_le_bytes()); // Gamma
+        v2.extend_from_slice(&[0; 8]); // GainMin, GainMax
+        assert!(ProfileGainTableMap::parse_v2(&v2, ByteOrder::LittleEndian).is_err());
+    }
+
+    /// The fields are `pub`, so a caller can set a grid whose flat index overflows `usize`: the
+    /// lookup misses rather than overflowing.
+    #[test]
+    fn gain_at_misses_where_a_caller_set_grid_overflows_the_index() {
+        let mut map = sample_map(GainValues::F32(Vec::new()));
+        map.points_v = u32::MAX;
+        map.points_h = u32::MAX;
+        map.points_n = u32::MAX;
+        assert_eq!(map.gain_at(u32::MAX - 1, u32::MAX - 1, u32::MAX - 1), None);
     }
 
     #[test]

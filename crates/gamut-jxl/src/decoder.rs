@@ -262,7 +262,8 @@ pub(crate) fn check_limits(
     let bytes = (width as usize)
         .checked_mul(height as usize)
         .and_then(|pixels| pixels.checked_mul(bytes_per_pixel));
-    if bytes.is_none_or(|bytes| bytes > limits.max_image_bytes()) {
+    // `usize` widens into `u64` losslessly on every target Rust supports.
+    if bytes.is_none_or(|bytes| !limits.admits_bytes(bytes as u64)) {
         return Err(Error::unsupported(
             env!("CARGO_PKG_NAME"),
             "JXL: image exceeds the size limit",
@@ -488,8 +489,10 @@ impl JxlDecoder {
 
     /// The stream's dimensions when the built-in header parser can determine them, else `None`.
     ///
-    /// Used only to populate [`JxlStreamInfo::dimensions`](crate::JxlStreamInfo::dimensions), and
-    /// only when a backend has actually been added, so the default decode path never pays for it.
+    /// Used for two things: the pre-dispatch `check_limits` call, which refuses an over-limit header
+    /// before any backend runs, and populating
+    /// [`JxlStreamInfo::dimensions`](crate::JxlStreamInfo::dimensions). Both happen only when a
+    /// backend has actually been added, so the default decode path never pays for it.
     fn probe_dimensions(&self, data: &[u8]) -> Option<gamut_core::Dimensions> {
         #[cfg(feature = "decode")]
         {
@@ -504,14 +507,28 @@ impl JxlDecoder {
 
     /// Runs the added backends over `data` in push order, returning the first accepted raster or
     /// `None` when every backend declined (so the caller falls through to the built-in tail).
+    ///
+    /// The limits are checked twice: against the header's declared dimensions before any backend
+    /// runs, so no backend sizes a buffer from an unchecked header (issue #1291), and against the
+    /// raster the accepting backend returns, which the header parser may not have seen (it is
+    /// absent without the `decode` feature) and which a backend is free to misreport.
     fn dispatch_backends(&self, data: &[u8], format: PixelFormat) -> Result<Option<JxlDecoded>> {
         if self.backends.is_empty() {
             return Ok(None);
         }
+        let declared = self.probe_dimensions(data);
+        if let Some(dims) = declared {
+            check_limits(
+                self.limits,
+                dims.width(),
+                dims.height(),
+                format.bytes_per_pixel(),
+            )?;
+        }
         let info = JxlStreamInfo::new(
             format,
             JxlFraming::detect(data),
-            self.probe_dimensions(data),
+            declared,
             self.codestream_bit_depth,
         );
         let Some(decoded) = backend::decode_with_backends(&self.backends, &info, data)? else {

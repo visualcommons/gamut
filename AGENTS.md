@@ -47,10 +47,12 @@ The list is the one place edges are written; each crate's oracle is kept in the 
   Like `gamut-codec-abi`, it depends on no crate at all (`gamut-deflate` does too in its default
   build).
 - **gamut-tonemap** — tone-mapping math for HDR→SDR pipelines: the scalar `ToneCurve` trait over
-  eight operators (Linear/Clamp/Exposure/Reinhard/ReinhardExtended/ACES/Hable/Drago) and the
-  RGB-aware `ToneMapper` trait, whose `CurveToneMapper` applies a curve per channel, from luma or
-  from max-RGB between explicit peaks with ffmpeg's desaturation; between `gamut-color`'s
-  transfer functions and the SDR re-encode. ← core.
+  nine operators (Linear/Clamp/Exposure/Reinhard/ReinhardExtended/ACES/Hable/Drago and the
+  BT.2390 EETF) and the RGB-aware `ToneMapper` trait, whose `CurveToneMapper` applies a curve per
+  channel, from luma or from max-RGB between explicit peaks with ffmpeg's desaturation, and
+  `Bt2446a`, ITU-R BT.2446 Method A as a direct `ToneMapper`; between `gamut-color`'s transfer
+  functions and the SDR re-encode. ← core, color (the ST 2084 PQ pair the BT.2390 EETF
+  round-trips through, and the BT.1886 EOTF and exponent Method A linearizes with).
 - **gamut-codec-abi** — shared codestream-backend seam: `repr(C)` vtables
   (`DecoderVTable`/`EncoderVTable` + `StreamConfig`/`EncodeConfig`/`ImageDesc`) and their
   object-safe Rust twin traits, plus the one `Registry<T>` (behind its `std` feature) that
@@ -156,7 +158,6 @@ The list is the one place edges are written; each crate's oracle is kept in the 
   PNG/JPEG/WebP/JXL input with gamut's own decoders (only PPM uses the third-party `image`
   crate) and encodes only with gamut crates, and exposes `primitives` re-exports as inspection
   subcommands. ← gamut, `clap`, `image`, `thiserror`, `tracing`, `tracing-subscriber`.
-- **gamut-wasm** (cdylib) — placeholder. ← nothing.
 - **gamut-ffi** (cdylib/staticlib). ← gamut, codec-abi, color.
 
 ## Code correctness
@@ -274,7 +275,7 @@ mise run fetch-av1-oracles # fetch the `update = none` aom/dav1d submodules (~44
                        # before any task that builds the AV1/AVIF oracles (test, lint, coverage,
                        # mutants), since a recursive submodule update deliberately skips them
 mise run test-dng-real # gamut-dng vs real camera DNGs (needs `mise run fetch-dng-samples`
-                       # first: a ~178 MiB CC0 corpus submodule). Extended CI, master/manual
+                       # first: a ~212 MiB CC0 corpus submodule). Extended CI, master/manual
 mise run check-cross <triple> # cross-compile check (wasm32/aarch64/musl); extended CI, master/manual
 mise run check-msrv    # compile on documented MSRV; extended CI, master/manual
 mise run check-commits # commit messages are Conventional Commits
@@ -334,7 +335,7 @@ repo — nothing here sets file modes — so do not work around it by editing bu
   paths, and document each format's space/time tradeoff.
 - Stub crates stay region-free for the coverage gate: a placeholder `lib.rs` holds only
   module docs + declarations (traits/types without bodies), **no placeholder `fn` bodies**
-  (a `todo!()`-bodied fn adds an uncovered region). `gamut-(cli|wasm|ffi|jxl-sys)` are excluded
+  (a `todo!()`-bodied fn adds an uncovered region). `gamut-(cli|ffi|jxl-sys)` are excluded
   from coverage via `--ignore-filename-regex`.
 - C portability: keep the public API mechanically portable to C while staying idiomatic
   Rust. Codec entry points go through the object-safe `EncodeImage`/`DecodeImage` pair over

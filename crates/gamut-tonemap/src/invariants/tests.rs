@@ -9,14 +9,15 @@ use proptest::test_runner::{Config, RngSeed};
 
 use super::{
     MAX_INPUT, ToneCurve, Violation, common_gain_preserves_channel_ratios,
+    eetf_source_white_maps_to_target_white, grey_saturates_at_source_peak, grey_stays_grey,
     map_rgb_slice_is_pixelwise_map_rgb, map_slice_is_elementwise_map,
     map_slice_is_order_independent, monotonic_non_decreasing, normalise_input,
     output_is_non_negative_and_never_nan, rgb_output_is_non_negative_and_never_nan,
     source_peak_grey_maps_to_target_peak,
 };
 use crate::{
-    Aces, ApplyMode, Clamp, CurveToneMapper, Drago, Exposure, Hable, Linear, Reinhard,
-    ReinhardExtended, ToneMapper,
+    Aces, ApplyMode, Bt2390, Bt2446a, Clamp, CurveToneMapper, Drago, Exposure, Hable, Linear,
+    Reinhard, ReinhardExtended, ToneMapper,
 };
 
 /// The workspace property-test configuration (`docs/testing.md`).
@@ -255,6 +256,193 @@ proptest! {
             "is_monotonic() == false but no decrease was found on [0.5·world_max, world_max]"
         );
     }
+}
+
+// ---- `Bt2390` ----------------------------------------------------------------------------
+
+/// A `Bt2390`'s four luminances, drawn as data for the same reason `Operator` is.
+///
+/// Each white is drawn as a fraction of the room between its black plus one cd/m² and the PQ
+/// peak, so every draw is constructible; blacks are `0` half the time, the Report's own fallback
+/// for an unknown mastering black. Target blacks reach 200 cd/m², far past the `b = 1/4` point
+/// where the lift stops being monotonic, so both answers of `is_monotonic` are drawn.
+#[derive(Debug, Clone, Copy)]
+struct EetfConfig {
+    source_black: f32,
+    source_white: f32,
+    target_black: f32,
+    target_white: f32,
+}
+
+impl EetfConfig {
+    fn build(self) -> Bt2390 {
+        Bt2390::new(self.source_white, self.target_white)
+            .and_then(|c| c.with_source_black(self.source_black))
+            .and_then(|c| c.with_target_black(self.target_black))
+            .expect("every drawn configuration is constructible")
+    }
+}
+
+fn eetf_config() -> impl Strategy<Value = EetfConfig> {
+    /// `black + 1` plus `fraction` of the rest of PQ's range.
+    fn white_above(black: f32, fraction: f32) -> f32 {
+        (black + 1.0 + fraction * (9_999.0 - black)).min(10_000.0)
+    }
+    (
+        prop_oneof![Just(0.0_f32), 0.0_f32..50.0],
+        0.0_f32..=1.0,
+        prop_oneof![Just(0.0_f32), 0.0_f32..200.0],
+        0.0_f32..=1.0,
+    )
+        .prop_map(|(source_black, sw, target_black, tw)| EetfConfig {
+            source_black,
+            source_white: white_above(source_black, sw),
+            target_black,
+            target_white: white_above(target_black, tw),
+        })
+}
+
+proptest! {
+    #![proptest_config(config())]
+
+    /// The EETF never produces NaN or a negative luminance, lifted or not, knee below zero or
+    /// none at all.
+    #[test]
+    fn bt2390_output_is_non_negative_and_never_nan(
+        config in eetf_config(),
+        xs in inputs(),
+    ) {
+        let result = output_is_non_negative_and_never_nan(&config.build(), &xs);
+        prop_assert!(result.is_ok(), "{}", describe(&result));
+    }
+
+    /// The EETF is monotonic wherever `Bt2390::is_monotonic` says it is — the soundness half
+    /// of the predicate; its converse is pinned by `bt2390_monotonicity_turns_on_the_lift`.
+    #[test]
+    fn bt2390_is_monotonic_wherever_it_claims_to_be(
+        config in eetf_config(),
+        xs in ascending_inputs(),
+    ) {
+        let curve = config.build();
+        if curve.is_monotonic() {
+            let result = monotonic_non_decreasing(&curve, &xs);
+            prop_assert!(result.is_ok(), "{}", describe(&result));
+        }
+    }
+
+    /// Without a lift, the source white lands on the target white and everything above it
+    /// lands there too.
+    #[test]
+    fn bt2390_source_white_maps_to_target_white(
+        config in eetf_config(),
+        xs in inputs(),
+    ) {
+        let curve = EetfConfig { target_black: config.source_black, ..config }.build();
+        let result = eetf_source_white_maps_to_target_white(&curve, &xs);
+        prop_assert!(result.is_ok(), "{}", describe(&result));
+    }
+
+    /// `Bt2390::mapper` keeps the mapper laws in every mode: never NaN or negative, and a grey
+    /// source white onto the mapper's target peak.
+    #[test]
+    fn bt2390_mapper_keeps_the_tone_mapper_laws(
+        config in eetf_config(),
+        mode in mode(),
+        pixels in pixels(),
+    ) {
+        let mapper = config.build().mapper(mode).expect("every drawn configuration maps");
+        let result = rgb_output_is_non_negative_and_never_nan(&mapper, &pixels)
+            .and_then(|()| source_peak_grey_maps_to_target_peak(&mapper));
+        prop_assert!(result.is_ok(), "{}", describe(&result));
+    }
+}
+
+#[test]
+fn a_lifted_eetf_violates_the_source_white_law() {
+    // The law must be able to fail, and the lift is what it excludes by design: a lifted
+    // white end sits above the target white.
+    let lifted = Bt2390::new(1000.0, 100.0)
+        .and_then(|c| c.with_target_black(1.0))
+        .expect("valid luminances");
+    let violation = eetf_source_white_maps_to_target_white(&lifted, &[])
+        .expect_err("the lift raises the white end");
+    assert_eq!(violation.law(), "eetf_source_white_maps_to_target_white");
+}
+
+// ---- `Bt2446a` ---------------------------------------------------------------------------
+
+/// A `Bt2446a`'s two peaks, each the Report's own value half the time and otherwise anywhere in
+/// the admitted `(0, 10 000]` cd/m², so a target brighter than the source is drawn too.
+fn method_a() -> impl Strategy<Value = Bt2446a> {
+    let peak = || prop_oneof![1e-3_f32..=1.0, 1.0_f32..=10_000.0];
+    (
+        prop_oneof![Just(1000.0_f32), peak()],
+        prop_oneof![Just(100.0_f32), peak()],
+    )
+        .prop_map(|(source, target)| {
+            Bt2446a::new(source, target).expect("every drawn peak is admitted")
+        })
+}
+
+proptest! {
+    #![proptest_config(config())]
+
+    /// Method A never produces a NaN or negative channel, however far the colour correction
+    /// pushes a saturated colour, and its slice form is pixelwise `map_rgb`.
+    #[test]
+    fn bt2446a_keeps_the_tone_mapper_laws(mapper in method_a(), pixels in pixels()) {
+        let result = rgb_output_is_non_negative_and_never_nan(&mapper, &pixels)
+            .and_then(|()| map_rgb_slice_is_pixelwise_map_rgb(&mapper, &pixels));
+        prop_assert!(result.is_ok(), "{}", describe(&result));
+    }
+
+    /// A grey stays grey at every level, the peak and beyond it included.
+    #[test]
+    fn bt2446a_keeps_grey_grey(mapper in method_a(), levels in inputs()) {
+        let result = grey_stays_grey(&mapper, &levels);
+        prop_assert!(result.is_ok(), "{}", describe(&result));
+    }
+
+    /// A grey at the source peak lands on the target peak, and every brighter grey with it.
+    #[test]
+    fn bt2446a_grey_saturates_at_the_source_peak(mapper in method_a(), levels in inputs()) {
+        let result = grey_saturates_at_source_peak(
+            &mapper,
+            mapper.source_peak(),
+            mapper.target_peak(),
+            &levels,
+        );
+        prop_assert!(result.is_ok(), "{}", describe(&result));
+    }
+}
+
+#[test]
+fn the_grey_laws_can_fail() {
+    // A mapper that tints a grey breaks the first law; one that keeps climbing past the peak,
+    // or lands short of the target, breaks the second.
+    struct Tints;
+    impl ToneMapper for Tints {
+        fn map_rgb(&self, rgb: [f32; 3]) -> [f32; 3] {
+            [rgb[0], rgb[1], rgb[2] * 0.5]
+        }
+    }
+    let violation = grey_stays_grey(&Tints, &[0.0, 1.0]).expect_err("blue is halved");
+    assert_eq!(violation.law(), "grey_stays_grey");
+    assert!(violation.detail().contains("1e0"), "{violation}");
+    // The identity reaches the target at the peak but not past it.
+    struct Identity;
+    impl ToneMapper for Identity {
+        fn map_rgb(&self, rgb: [f32; 3]) -> [f32; 3] {
+            rgb
+        }
+    }
+    assert!(grey_saturates_at_source_peak(&Identity, 1.0, 1.0, &[0.5, 1.0]).is_ok());
+    let violation = grey_saturates_at_source_peak(&Identity, 1.0, 1.0, &[2.0])
+        .expect_err("2 is above the peak and maps to 2");
+    assert!(violation.detail().contains("above the peak"), "{violation}");
+    let violation = grey_saturates_at_source_peak(&Identity, 1.0, 1.1, &[])
+        .expect_err("the identity misses a target of 1.1");
+    assert_eq!(violation.law(), "grey_saturates_at_source_peak");
 }
 
 // ---- `ToneMapper` ------------------------------------------------------------------------

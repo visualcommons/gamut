@@ -12,10 +12,12 @@ bind onto it — `gamut-avif` with `Av1` (#1085), `gamut-heic` with `Hevc` (#108
 | `irot`/`imir` composed into an EXIF `Orientation` | ISO/IEC 23008-12:2022 §6.5 (`imir` §6.5.12) | ✅ |
 | Derivation walk (`iden`, `grid`), cycle/depth guard | ISO/IEC 23008-12 §6.6.2 | ✅ |
 | `iovl` compositing (RGBA surfaces only) | ISO/IEC 23008-12 §6.6.2.4 | ✅ |
-| `DecodeLimits` size and work caps, fallible allocation | — | ✅ |
+| `gamut_core::DecodeLimits` size bounds (per side and pixel count) and byte budget (each output buffer on its own: a planar frame — a coded item's, a `grid`'s tiled canvas — at two bytes per luma and chroma sample, an RGBA buffer or `iovl` canvas at 4 samples per pixel of the surface's 1- or 2-byte sample; the scan bound is not consulted), `DecodeOptions` work caps, fallible allocation | — | ✅ (#1292 adopted the core type) |
 | YCbCr → RGBA8 / RGBA16, matrices 0/1/2/5/6/9, monochrome | ITU-T H.273 §8.3 | ✅ |
 | `ChromaUpsampling::Interpolated` (libavif bilinear) / `Nearest` | — | ✅ |
 | `clap` crop, `irot`, `imir` on RGBA | ISO/IEC 14496-12 §12.1.4; ISO/IEC 23008-12 §6.5 | ✅ |
+| `DecodeOptions` presentation switches: `unpremultiply` (default on, libavif's `alphaPremultiplied = false`), `ignore_transformations` (default off, libheif's `ignore_transformations`) and `narrow_to_8bit` (default off; libavif's `depth = 8` rounding after colour conversion, not libheif's `convert_hdr_to_8bit` per-plane truncation before it) | ISO/IEC 23008-12 (`prem` item reference; `clap`/`irot`/`imir`) | ✅ |
+| `iscl` image scaling (`TransformativeProperty` is `#[non_exhaustive]` to admit it) | ISO/IEC 23008-12 (`iscl` property) | ☐ |
 | `Codestream` binding over a `gamut_codec_abi::Registry` | — | ✅ |
 | C2PA manifest-store locator and summary | C2PA 2.4 §A.5 | ✅ |
 | YCgCo and chromaticity-derived matrices (8, 12, 13, 14) on RGBA | ITU-T H.273 §8.3 | ☐ |

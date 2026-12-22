@@ -236,7 +236,7 @@ impl Stage {
 }
 
 /// Rejects a declared channel count outside `1..=`[`MAX_CHANNELS`].
-fn check_channel_count(channels: u8) -> Result<()> {
+pub(crate) fn check_channel_count(channels: u8) -> Result<()> {
     if channels == 0 || channels > MAX_CHANNELS {
         return Err(CmmError::TooManyChannels(channels));
     }

@@ -776,6 +776,80 @@ fn t4_mirror_axes_match_libheif() {
     }
 }
 
+/// [`HeifDecoder::with_ignore_transformations`] matches libheif's decode with
+/// `heif_decoding_options.ignore_transformations` set, on the `irot` (orientation 6) and both
+/// `imir` (orientations 2 and 4) fixtures: both readers return the image as coded, 64×48.
+///
+/// All three fixtures are 8-bit (kvazaar encodes the 8-bit source as Main), so neither side
+/// narrows a deeper frame; gamut-heic's rounding `with_narrow_to_8bit` and libheif's truncating
+/// `convert_hdr_to_8bit` are not compared here.
+#[test]
+fn t4_ignore_transformations_matches_libheif() {
+    use libheif_oracle::OracleDecodeOptions;
+    let fixtures = [
+        (6, orientation_fixture().to_vec()),
+        (2, mirror_orientation_fixture(2)),
+        (4, mirror_orientation_fixture(4)),
+    ];
+    for (orientation, heic) in fixtures {
+        let ignoring = OracleDecodeOptions {
+            ignore_transformations: true,
+            ..OracleDecodeOptions::default()
+        };
+        let (w, h, theirs) = libheif_oracle::decode_primary_rgba_with_options(&heic, ignoring)
+            .expect("libheif decode ignoring transformations");
+        assert_eq!(
+            (w, h),
+            (ORI_W, ORI_H),
+            "orientation {orientation}: libheif ignoring transformations returns coded dims"
+        );
+        // The premise: the flag reaches libheif, so its output moves off the transformed decode.
+        let (_, _, transformed) =
+            libheif_oracle::decode_primary_rgba(&heic).expect("libheif default decode");
+        assert_ne!(
+            theirs, transformed,
+            "orientation {orientation}: libheif ignored the flag"
+        );
+
+        let ours: ImageBuf<Rgba8> = HeifDecoder::new()
+            .with_backend(De265Decoder)
+            .with_ignore_transformations(true)
+            .decode_image(&heic)
+            .expect("gamut-heic decode ignoring transformations");
+        assert_eq!(
+            (ours.width(), ours.height()),
+            (w, h),
+            "orientation {orientation}: dims disagree"
+        );
+
+        let d = rgba_diff(ours.as_samples(), &theirs);
+        eprintln!(
+            "t4 ignore_transformations (orientation {orientation}): max_rgb={} mean_rgb={:.3} \
+             max_a={} frac_within2={:.4}",
+            d.max_rgb, d.mean_rgb, d.max_a, d.frac_rgb_within_2
+        );
+        // Same tolerance as test 2: a transform applied on either side alone would misalign nearly
+        // every pixel of the asymmetric gradient. Measured (libheif 1.23.1 + kvazaar 2.3.2), for
+        // each of the three orientations: max_rgb=1, mean_rgb≈0.032, max_a=0, frac_within2=1.0000.
+        assert!(
+            d.max_rgb <= 3,
+            "orientation {orientation} RGB max diff too high: {}",
+            d.max_rgb
+        );
+        assert!(
+            d.mean_rgb <= 0.5,
+            "orientation {orientation} RGB mean diff too high: {:.3}",
+            d.mean_rgb
+        );
+        assert_eq!(d.max_a, 0, "orientation {orientation}: opaque alpha");
+        assert!(
+            d.frac_rgb_within_2 >= 0.99,
+            "orientation {orientation}: fewer than 99% of RGB samples within ±2: {:.4}",
+            d.frac_rgb_within_2
+        );
+    }
+}
+
 // ============================================================================================
 //   Test 5 — Motion-photo overlay (real-world files decode identically to the pristine still)
 // ============================================================================================
