@@ -123,7 +123,7 @@ fn every_real_file_decodes_as_its_manifest_describes() {
         assert_decoded(name, &decoded, expect);
     }
     assert!(
-        decoded_count >= 7,
+        decoded_count >= 8,
         "only {decoded_count} real files decoded; the corpus must not silently stop covering"
     );
 }
