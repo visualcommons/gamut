@@ -41,6 +41,7 @@ use crate::encoder::{additional_bits, magnitude_category};
 use crate::huffman::{self, EncTable};
 use crate::marker::code::{DHT, DRI, EOI, RST0, SOF3, SOI, SOS};
 use crate::marker::{self, pack_nibbles};
+use crate::scan::buffer_len;
 
 /// A decoded lossless-JPEG frame.
 #[non_exhaustive]
@@ -792,7 +793,17 @@ fn parse_sos(data: &[u8], pos: usize, frame: &Frame) -> Result<Scan> {
                 "JPEG: lossless-JPEG scan components must follow the frame order",
             ));
         }
-        table_ids.push(usize::from(spec[1] >> 4)); // Td; Ta is unused in lossless
+        // Td; Ta is unused in lossless. Table B.3 bounds Td to 0..=3 — the four destinations a
+        // DHT can fill — and the selector indexes those four, so a wider nibble is malformed here
+        // rather than an out-of-range index later (#1263).
+        let td = usize::from(spec[1] >> 4);
+        if td > 3 {
+            return Err(Error::invalid_input(
+                env!("CARGO_PKG_NAME"),
+                "JPEG: scan Huffman table selector must be 0..=3",
+            ));
+        }
+        table_ids.push(td);
     }
     let tail = data
         .get(pos + 3 + 2 * ns..pos + 6 + 2 * ns)
@@ -987,7 +998,10 @@ pub fn decode(data: &[u8]) -> Result<LosslessJpeg> {
         )
         .with_byte_offset(pos as u64));
     }
-    let mut samples = vec![0u16; count];
+    // `count` is checked against usize but not yet against the address space: on a 32-bit target a
+    // scan of 128 MiB or more passes the gate above with 2^30 samples, whose `u16`s exceed
+    // `isize::MAX` bytes, so the reservation goes through `buffer_len` rather than panicking.
+    let mut samples = vec![0u16; buffer_len::<u16>(&[count])?];
     let mut reader = BitReader::new(scan_data);
     let pt = scan.point_transform;
     // Restart-interval state: `origin` is where the current interval began (start of scan, or
@@ -2156,6 +2170,32 @@ mod tests {
         assert_eq!(without[second_dest], 0x01, "probe must hit the Tc/Th byte");
         without[second_dest] = 0x02;
         assert!(decode(&without).is_err());
+    }
+
+    #[test]
+    fn a_scan_table_selector_past_the_four_destinations_is_rejected_not_indexed() {
+        // The `jpeg_decode` fuzz target's first finding (#1263): an SOS whose `Td` nibble is 7
+        // indexed the four-slot table array and panicked. Table B.3 bounds `Td` to 0..=3, so 3
+        // still selects a destination and 4 is refused before any table is looked up.
+        let samples = test_samples(4, 3, 1, 12);
+        let mut builder = StreamBuilder::simple(12, 1, 1);
+        builder.table_ids = vec![3];
+        builder.tables = vec![(3, HUFFVAL.to_vec())];
+        let stream = builder.build(&samples, 4, 3);
+        assert_eq!(decode(&stream).expect("Td = 3 decodes").samples, samples);
+        let sos = stream.windows(2).position(|w| w == [MARKER, SOS]).unwrap();
+        // FF DA, Ls (2), Ns, then Cs1 and its Td|Ta byte.
+        assert_eq!(stream[sos + 6], 0x30, "probe must hit the Td|Ta byte");
+        for td in [4u8, 7, 15] {
+            let mut bad = stream.clone();
+            bad[sos + 6] = td << 4;
+            let err = decode(&bad).unwrap_err();
+            assert_eq!(
+                err.static_message(),
+                Some("JPEG: scan Huffman table selector must be 0..=3"),
+                "Td = {td}"
+            );
+        }
     }
     /// Differential conformance: the Adobe DNG SDK's own lossless-JPEG codec
     /// (`DecodeLosslessJPEG<Scalar>`, via `gamut_dng_oracle::decode_lossless_jpeg`) must decode
