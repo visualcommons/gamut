@@ -7,14 +7,20 @@
 
 mod common;
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use common::Decode;
 use gamut_av1::{Obu, ObuIter};
 use gamut_avif::{
-    Av1CodestreamDecoder, Av1Config, AvifContainer, AvifDecoder, ChromaUpsampling, DecodeLimits,
-    DecodeOptions, DecodedFrame, HeifImage,
+    Av1CodestreamDecoder, Av1Config, AvifContainer, AvifDecoder, AvifEncoder, ChromaUpsampling,
+    DecodeLimits, DecodeOptions, DecodedFrame, HeifImage,
 };
 use gamut_color::{ChromaSubsampling, ColorRange, bt601_ycbcr_to_rgb};
-use gamut_core::{DecodeImage, Error, ErrorKind, ImageBuf, Result, Rgba8, Rgba16};
+use gamut_core::{
+    DecodeImage, Dimensions, EncodeImage, Error, ErrorKind, ImageBuf, ImageRef, Result, Rgb8,
+    Rgba8, Rgba16,
+};
 use gamut_isobmff::{
     CleanAperture, ImageGrid, ImageOverlay, IsoBmffImage, Item, ItemReference, OverlayOffset,
     Property, PropertyKind,
@@ -84,7 +90,12 @@ impl Av1CodestreamDecoder for Mock {
         true
     }
 
-    fn decode_still(&mut self, config: &Av1Config, payload: &[u8]) -> Result<DecodedFrame> {
+    fn decode_still(
+        &mut self,
+        config: &Av1Config,
+        payload: &[u8],
+        _limits: DecodeLimits,
+    ) -> Result<DecodedFrame> {
         // Frame OBU payload = [base, width, height].
         let frame = ObuIter::new(payload)
             .filter_map(|o| o.ok())
@@ -112,7 +123,12 @@ impl Av1CodestreamDecoder for NeverCalled {
         true
     }
 
-    fn decode_still(&mut self, _c: &Av1Config, _p: &[u8]) -> Result<DecodedFrame> {
+    fn decode_still(
+        &mut self,
+        _c: &Av1Config,
+        _p: &[u8],
+        _limits: DecodeLimits,
+    ) -> Result<DecodedFrame> {
         panic!("decoder must not be invoked");
     }
 }
@@ -2640,6 +2656,64 @@ fn a_decoded_frame_past_the_limits_is_refused() {
     assert_eq!((rgba.width(), rgba.height()), (4, 4));
 }
 
+/// A backend that holds the frame size its codestream states to the limits it is handed, as
+/// [`Av1CodestreamDecoder::decode_still`] asks, and counts the frames it goes on to allocate.
+struct LimitKeeping {
+    allocated: Arc<AtomicUsize>,
+}
+
+impl Av1CodestreamDecoder for LimitKeeping {
+    fn supports(&mut self, _config: &Av1Config) -> bool {
+        true
+    }
+
+    fn decode_still(
+        &mut self,
+        config: &Av1Config,
+        payload: &[u8],
+        limits: DecodeLimits,
+    ) -> Result<DecodedFrame> {
+        let header = config.sequence_header(payload)?;
+        let (w, h) = (header.max_frame_width, header.max_frame_height);
+        gamut_heif::check_dimensions(limits, w, h, env!("CARGO_PKG_NAME"))?;
+        self.allocated.fetch_add(1, Ordering::SeqCst);
+        build_frame(20, w, h, config.chroma_subsampling(), config.bit_depth())
+    }
+}
+
+#[test]
+fn avif_decoder_limits_refuse_a_codestream_before_the_backend_allocates_its_frame() {
+    // #1312: no `ispe`, so only the sequence header states the frame size, and only the backend
+    // can hold it to the decoder's limits before the frame exists.
+    let bytes = AvifEncoder::new()
+        .encode_to_vec(
+            ImageRef::<Rgb8>::new(&[7; 4 * 2 * 3], Dimensions::new(4, 2).unwrap()).unwrap(),
+        )
+        .unwrap();
+    let mut item = AvifContainer::parse(&bytes)
+        .unwrap()
+        .image()
+        .primary_item()
+        .as_isobmff_item()
+        .clone();
+    item.properties
+        .retain(|p| !matches!(*p.kind, PropertyKind::ImageSpatialExtents { .. }));
+    let bytes = file(1, vec![item]);
+
+    let allocated = Arc::new(AtomicUsize::new(0));
+    let decoder = AvifDecoder::new().with_backend(LimitKeeping {
+        allocated: Arc::clone(&allocated),
+    });
+    let lowered = |limits| decoder.clone().with_limits(limits).decode_planar(&bytes);
+    assert_eq!(limit_refusal(lowered(limits(3, 100))), DIMENSION_REFUSAL);
+    assert_eq!(limit_refusal(lowered(limits(4, 7))), PIXEL_REFUSAL);
+    assert_eq!(allocated.load(Ordering::SeqCst), 0);
+
+    let frame = lowered(limits(4, 8)).unwrap();
+    assert_eq!((frame.width(), frame.height()), (4, 2));
+    assert_eq!(allocated.load(Ordering::SeqCst), 1);
+}
+
 // ---- decode work caps (#762) -----------------------------------------------------------------
 
 // The refusal messages are gamut-heif's; the origin stays this crate's.
@@ -2666,7 +2740,12 @@ impl Av1CodestreamDecoder for Counting {
         true
     }
 
-    fn decode_still(&mut self, _c: &Av1Config, _p: &[u8]) -> Result<DecodedFrame> {
+    fn decode_still(
+        &mut self,
+        _c: &Av1Config,
+        _p: &[u8],
+        _limits: DecodeLimits,
+    ) -> Result<DecodedFrame> {
         self.calls += 1;
         common::decoded_frame(1, 1, 8, ChromaSubsampling::Cs400, vec![0], vec![], vec![])
     }

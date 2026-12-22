@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use common::{clean_file, hvcc, hvcc_bytes, sps_nal};
 use gamut_codec_abi::bridge::ForeignDecoder;
 use gamut_codec_abi::{ABI_VERSION, Decoder, DecoderVTable, ImageDesc, Status, StreamConfig};
-use gamut_core::{Cicp, DecodeImage, ImageBuf, Rgba8};
+use gamut_core::{Cicp, DecodeImage, DecodeLimits, ImageBuf, Rgba8};
 use gamut_heic::{AbiHevcDecoder, HEVC_CODEC_ID, HeifDecoder, HevcCodestreamDecoder, HevcConfig};
 use gamut_isobmff::{ColourInformation, Item, Property, PropertyKind};
 
@@ -79,7 +79,9 @@ fn one_borrowing_adapter_sees_each_pictures_own_dimensions() {
     for (width, height) in [(4u32, 2u32), (8, 3)] {
         let config = hvcc_mono_8bit(width, height);
         assert!(adapter.supports(&config));
-        let frame = adapter.decode_still(&config, &[]).expect("stub decodes");
+        let frame = adapter
+            .decode_still(&config, &[], DecodeLimits::default())
+            .expect("stub decodes");
         assert_eq!((frame.width(), frame.height()), (width, height));
         assert_eq!(frame.y().len(), (width * height) as usize);
         assert_eq!(
@@ -101,7 +103,7 @@ fn the_adapter_borrows_the_backend_rather_than_owning_it() {
     for (width, height) in [(4u32, 2u32), (8, 3)] {
         let mut adapter = AbiHevcDecoder::new(&mut foreign);
         adapter
-            .decode_still(&hvcc_mono_8bit(width, height), &[])
+            .decode_still(&hvcc_mono_8bit(width, height), &[], DecodeLimits::default())
             .expect("stub decodes");
     }
 
@@ -191,12 +193,12 @@ fn the_adapter_carries_the_colour_the_backend_wrote_into_the_frame() {
     let reported = AbiHevcDecoder::new(Reporting {
         reports: Some(BT709_FULL),
     })
-    .decode_still(&config, &payload)
+    .decode_still(&config, &payload, DecodeLimits::default())
     .expect("stub decodes");
     assert_eq!(reported.colour(), Some(BT709_FULL));
     // A backend that writes nothing leaves the seed: the HEVC VUI defaults.
     let silent = AbiHevcDecoder::new(Reporting { reports: None })
-        .decode_still(&config, &payload)
+        .decode_still(&config, &payload, DecodeLimits::default())
         .expect("stub decodes");
     let (primaries, transfer, matrix, full_range) = ImageDesc::UNSIGNALLED;
     assert_eq!(

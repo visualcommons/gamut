@@ -142,6 +142,7 @@ impl HevcCodestreamDecoder for Probe {
         &mut self,
         _config: &HevcConfig,
         _payload: &[u8],
+        _limits: DecodeLimits,
     ) -> gamut_core::Result<DecodedFrame> {
         self.record("decode");
         match self.outcome {
@@ -427,7 +428,7 @@ fn abi_adapter_lowers_config_and_maps_planes() {
 
     let mut adapter = AbiHevcDecoder::new(AbiProbe::new(true, AbiOutcome::Fill(300)));
     let decoded = adapter
-        .decode_still(&cfg, &IDR_PAYLOAD)
+        .decode_still(&cfg, &IDR_PAYLOAD, DecodeLimits::default())
         .expect("the backend decodes");
 
     // Frame contract: the SPS's 5x3 luma, ceil-divided 3x2 chroma, 10-bit, 4:2:0.
@@ -470,7 +471,9 @@ fn abi_adapter_maps_a_monochrome_frame_to_one_plane() {
     let cfg = config_sized(4, 2); // chroma_format_idc = 0, 8-bit
     let mut adapter = AbiHevcDecoder::new(AbiProbe::new(true, AbiOutcome::Fill(42)));
 
-    let decoded = adapter.decode_still(&cfg, &[]).expect("decodes");
+    let decoded = adapter
+        .decode_still(&cfg, &[], DecodeLimits::default())
+        .expect("decodes");
     assert_eq!(decoded.chroma(), ChromaSubsampling::Cs400);
     assert_eq!(decoded.y(), &[42; 8]);
     assert!(decoded.cb().is_empty());
@@ -489,7 +492,9 @@ fn abi_adapter_sizes_the_planes_by_the_conformance_window() {
     )]))
     .expect("hvcC parses");
     let mut adapter = AbiHevcDecoder::new(AbiProbe::new(true, AbiOutcome::Fill(1)));
-    let decoded = adapter.decode_still(&cfg, &[]).expect("decodes");
+    let decoded = adapter
+        .decode_still(&cfg, &[], DecodeLimits::default())
+        .expect("decodes");
     // The record's chroma_format_idc is 0, so the planes are monochrome; the crop is the SPS's.
     assert_eq!((decoded.width(), decoded.height()), (16 - 6, 8 - 2));
     let seen = adapter.get_ref().seen_cfg.clone().expect("cfg seen");
@@ -505,7 +510,9 @@ fn abi_adapter_reads_an_hev1_payloads_inband_sps_when_the_record_has_none() {
     payload.extend_from_slice(&IDR_PAYLOAD);
 
     let mut adapter = AbiHevcDecoder::new(AbiProbe::new(true, AbiOutcome::Fill(9)));
-    let decoded = adapter.decode_still(&cfg, &payload).expect("decodes");
+    let decoded = adapter
+        .decode_still(&cfg, &payload, DecodeLimits::default())
+        .expect("decodes");
     assert_eq!((decoded.width(), decoded.height()), (6, 4));
     // The inband SPS goes down too, start-coded like the picture.
     let mut annex_b = vec![0x00, 0x00, 0x00, 0x01];
@@ -522,7 +529,7 @@ fn abi_adapter_start_codes_a_payload_of_any_prefix_width() {
     cfg.length_size_minus_one = 0;
     let mut adapter = AbiHevcDecoder::new(AbiProbe::new(true, AbiOutcome::Fill(1)));
     adapter
-        .decode_still(&cfg, &[0x03, 0x26, 0x01, 0xDD])
+        .decode_still(&cfg, &[0x03, 0x26, 0x01, 0xDD], DecodeLimits::default())
         .expect("decodes");
     assert_eq!(adapter.get_ref().seen_codestream, ANNEX_B_IDR);
 }
@@ -533,7 +540,11 @@ fn abi_adapter_refuses_a_payload_that_does_not_split() {
     // the payload has no NAL units to hand down.
     let mut adapter = AbiHevcDecoder::new(AbiProbe::new(true, AbiOutcome::Fill(1)));
     let err = adapter
-        .decode_still(&config_sized(2, 2), &[0x00, 0x00, 0x00, 0x09, 0x26, 0x01])
+        .decode_still(
+            &config_sized(2, 2),
+            &[0x00, 0x00, 0x00, 0x09, 0x26, 0x01],
+            DecodeLimits::default(),
+        )
         .expect_err("truncated NAL unit");
     assert_eq!(err.kind(), ErrorKind::InvalidInput);
     assert_eq!(adapter.get_ref().decode_calls, 0);
@@ -544,7 +555,7 @@ fn abi_adapter_refuses_a_picture_no_sps_sizes() {
     let cfg = HevcConfig::parse(&hvcc_bytes(&[])).expect("hvcC parses");
     let mut adapter = AbiHevcDecoder::new(AbiProbe::new(true, AbiOutcome::Fill(1)));
     let err = adapter
-        .decode_still(&cfg, &IDR_PAYLOAD)
+        .decode_still(&cfg, &IDR_PAYLOAD, DecodeLimits::default())
         .expect_err("no SPS, no plane size");
     assert_eq!(err.kind(), ErrorKind::InvalidInput);
     assert_eq!(
@@ -561,7 +572,11 @@ fn abi_adapter_refuses_an_sps_past_the_default_limits_before_allocating() {
     // allocated.
     let mut adapter = AbiHevcDecoder::new(AbiProbe::new(true, AbiOutcome::Fill(1)));
     let err = adapter
-        .decode_still(&config_sized(1 << 31, 1 << 31), &IDR_PAYLOAD)
+        .decode_still(
+            &config_sized(1 << 31, 1 << 31),
+            &IDR_PAYLOAD,
+            DecodeLimits::default(),
+        )
         .expect_err("past DecodeLimits::default");
     assert_eq!(err.kind(), ErrorKind::Unsupported);
     assert_eq!(err.static_message(), Some(gamut_heif::DIMENSION_LIMIT));
@@ -576,28 +591,77 @@ fn abi_adapter_holds_the_sps_to_the_limits_before_it_copies_the_payload() {
     let mut adapter =
         AbiHevcDecoder::new(AbiProbe::new(true, AbiOutcome::Fill(1))).with_limits(limits(1, 1));
     let err = adapter
-        .decode_still(&config_sized(2, 2), &[0x00, 0x00, 0x00, 0x09, 0x26, 0x01])
+        .decode_still(
+            &config_sized(2, 2),
+            &[0x00, 0x00, 0x00, 0x09, 0x26, 0x01],
+            DecodeLimits::default(),
+        )
         .expect_err("past the limits");
     assert_eq!(err.static_message(), Some(gamut_heif::DIMENSION_LIMIT));
     assert_eq!(adapter.get_ref().decode_calls, 0);
 }
 
 #[test]
-fn abi_adapter_holds_the_sps_to_the_limits_it_is_given() {
-    let decode = |limits| {
+fn abi_adapter_holds_the_sps_to_the_stricter_of_its_own_and_the_calls_limits() {
+    let decode = |own, call| {
         AbiHevcDecoder::new(AbiProbe::new(true, AbiOutcome::Fill(1)))
-            .with_limits(limits)
-            .decode_still(&config_sized(4, 2), &IDR_PAYLOAD)
+            .with_limits(own)
+            .decode_still(&config_sized(4, 2), &IDR_PAYLOAD, call)
     };
-    let refusal = |limits| {
-        decode(limits)
-            .expect_err("past the limits")
-            .static_message()
-    };
-    assert_eq!(refusal(limits(3, 100)), Some(gamut_heif::DIMENSION_LIMIT));
-    assert_eq!(refusal(limits(4, 7)), Some(gamut_heif::PIXEL_LIMIT));
-    let decoded = decode(limits(4, 8)).expect("exactly at the limits");
+    let exact = limits(4, 8);
+    for (tight, message) in [
+        (limits(3, 100), gamut_heif::DIMENSION_LIMIT),
+        (limits(4, 7), gamut_heif::PIXEL_LIMIT),
+    ] {
+        for (own, call) in [(tight, exact), (exact, tight)] {
+            let err = decode(own, call).expect_err("past one of the limits");
+            assert_eq!(err.kind(), ErrorKind::Unsupported);
+            assert_eq!(err.static_message(), Some(message));
+        }
+    }
+    let decoded = decode(exact, exact).expect("exactly at the limits");
     assert_eq!((decoded.width(), decoded.height()), (4, 2));
+}
+
+#[test]
+fn abi_adapter_holds_the_planes_to_the_byte_budget_before_the_backend_runs() {
+    // A 5x3 4:2:0 picture: 15 luma and 2 × 3·2 chroma samples, two bytes each — 54 bytes.
+    let mut cfg = config_sized(5, 3);
+    cfg.chroma_format_idc = 1;
+    let budget = |bytes| DecodeLimits::new().with_max_image_bytes(bytes);
+    let mut adapter = AbiHevcDecoder::new(AbiProbe::new(true, AbiOutcome::Fill(1)));
+    let err = adapter
+        .decode_still(&cfg, &IDR_PAYLOAD, budget(53))
+        .expect_err("one byte past the budget");
+    assert_eq!(err.kind(), ErrorKind::Unsupported);
+    assert_eq!(err.static_message(), Some(gamut_heif::BYTE_LIMIT));
+    assert_eq!(adapter.get_ref().decode_calls, 0);
+    adapter
+        .decode_still(&cfg, &IDR_PAYLOAD, budget(54))
+        .expect("exactly at the budget");
+}
+
+#[test]
+fn heif_decoder_limits_refuse_a_codestream_before_the_adapter_lends_a_plane() {
+    /// A backend that must never be lent planes.
+    struct NeverLent;
+    impl Decoder for NeverLent {
+        fn supports(&mut self, _cfg: &StreamConfig) -> bool {
+            true
+        }
+        fn decode(&mut self, _: &StreamConfig, _: &[u8], _: &mut ImageDesc) -> Status {
+            panic!("the adapter reserved planes past the decoder's limits");
+        }
+    }
+    // #1312: the 2x2 item carries no `ispe`, so only the SPS states its size, and the adapter is
+    // left at its defaults. Lowering the decoder's limits alone must refuse it.
+    let err = HeifDecoder::new()
+        .with_backend(AbiHevcDecoder::new(NeverLent))
+        .with_limits(limits(1, 100))
+        .decode_planar(&file())
+        .expect_err("past the decoder's limits");
+    assert_eq!(err.kind(), ErrorKind::Unsupported);
+    assert_eq!(err.static_message(), Some(gamut_heif::DIMENSION_LIMIT));
 }
 
 /// Limits bounding each side at `side` and the pixel count at `pixels`.
@@ -626,7 +690,7 @@ fn abi_adapter_supports_forwards_to_the_backend() {
 fn abi_adapter_late_unsupported_is_terminal() {
     let mut adapter = AbiHevcDecoder::new(AbiProbe::new(true, AbiOutcome::LateUnsupported));
     let err = adapter
-        .decode_still(&config(), &[])
+        .decode_still(&config(), &[], DecodeLimits::default())
         .expect_err("a late UNSUPPORTED is an error");
     assert_eq!(err.kind(), ErrorKind::Unsupported);
     assert_eq!(
@@ -656,7 +720,7 @@ fn abi_adapter_late_unsupported_is_terminal() {
 fn abi_adapter_other_failure_status_propagates() {
     let mut adapter = AbiHevcDecoder::new(AbiProbe::new(true, AbiOutcome::Fail));
     let err = adapter
-        .decode_still(&config(), &[])
+        .decode_still(&config(), &[], DecodeLimits::default())
         .expect_err("a non-OK status is terminal");
     assert_eq!(err.kind(), ErrorKind::InvalidInput);
     assert_eq!(

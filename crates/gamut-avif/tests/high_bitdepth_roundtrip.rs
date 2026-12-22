@@ -14,7 +14,9 @@
 mod common;
 
 use common::Decode;
-use gamut_avif::{Av1CodestreamDecoder, Av1Config, AvifContainer, AvifEncoder, DecodedFrame};
+use gamut_avif::{
+    Av1CodestreamDecoder, Av1Config, AvifContainer, AvifEncoder, DecodeLimits, DecodedFrame,
+};
 use gamut_color::{BitDepth, ChromaSubsampling, MatrixCoefficients};
 use gamut_core::{
     Dimensions, EncodeImage, Error, Gray8, ImageRef, Result, Rgb8, Rgb16, Rgba8, Rgba16,
@@ -38,7 +40,12 @@ impl Av1CodestreamDecoder for Dav1dDecoder {
         true
     }
 
-    fn decode_still(&mut self, config: &Av1Config, payload: &[u8]) -> Result<DecodedFrame> {
+    fn decode_still(
+        &mut self,
+        config: &Av1Config,
+        payload: &[u8],
+        _limits: DecodeLimits,
+    ) -> Result<DecodedFrame> {
         let mut stream = Vec::new();
         config.full_stream(payload, &mut stream)?;
         let pic = dav1d_oracle::decode_obu(&stream).map_err(|_| {

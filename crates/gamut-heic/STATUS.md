@@ -288,7 +288,7 @@ references (`dinf`/`dref`, `iloc` `construction_method` 2); mirroring the finali
 
 | Component | Spec | Status | Slice |
 | --- | --- | --- | --- |
-| Pluggable codestream-decoder backend — `HevcCodestreamDecoder` trait (required `supports` + `decode_still`, `src/backend.rs`) over `gamut-heif`'s `DecodedFrame` contract, object-safe & FFI-adaptable | #238 / #1086 | ✅ | S3 |
+| Pluggable codestream-decoder backend — `HevcCodestreamDecoder` trait (required `supports` + `decode_still`, `src/backend.rs`) over `gamut-heif`'s `DecodedFrame` contract, object-safe & FFI-adaptable; `decode_still` is handed the caller's `DecodeLimits`, and `AbiHevcDecoder` applies the stricter of them and its own before it reserves a plane | #238 / #1086 / #1312 | ✅ | S3 |
 | `Hevc` binding (`gamut_heif::Codestream`: `hvc1`/`hev1`, `hvcC`, still-IRAP check, monochrome alpha, BT.601-limited when no `colr`) and `HeifDecoder` (`DecodeImage<Rgba8>`/`<Rgba16>`, `decode_planar`, `metadata`, `with_limits`, `with_chroma_upsampling`; nearest upsampling by default, as libheif's default decode) — `src/decoder.rs` | #1086 | ✅ | #1086 |
 | Planar decode surface `decode_item_planar` (coded → hook; still-IRAP validated first) | 14496-15; H.265 | ✅ | S3 |
 | `grid`/`iden` derived-image assembly to planes (`iovl` on the RGBA surface); cycle-/depth-limited, checked | 23008-12 §6.6.2 | ✅ | S3 |

@@ -54,7 +54,9 @@
 //! with [`Av1Config::full_stream`].
 //!
 //! ```
-//! use gamut_avif::{Av1CodestreamDecoder, Av1Config, AvifContainer, AvifDecoder, DecodedFrame};
+//! use gamut_avif::{
+//!     Av1CodestreamDecoder, Av1Config, AvifContainer, AvifDecoder, DecodeLimits, DecodedFrame,
+//! };
 //! use gamut_color::ChromaSubsampling;
 //! use gamut_core::{DecodeImage, Dimensions, ImageBuf, Result, Rgba8};
 //! use gamut_isobmff::{IsoBmffImage, Item, Property, PropertyKind};
@@ -65,7 +67,7 @@
 //!     fn supports(&mut self, _config: &Av1Config) -> bool {
 //!         true
 //!     }
-//!     fn decode_still(&mut self, _config: &Av1Config, _payload: &[u8]) -> Result<DecodedFrame> {
+//!     fn decode_still(&mut self, _config: &Av1Config, _payload: &[u8], _limits: DecodeLimits) -> Result<DecodedFrame> {
 //!         let size = Dimensions::new(2, 2)?;
 //!         DecodedFrame::new(size, 8, ChromaSubsampling::Cs400, vec![128; 4], vec![], vec![])
 //!     }

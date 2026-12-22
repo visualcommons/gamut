@@ -19,7 +19,7 @@
 use gamut_codec_abi::{Decoder, ImageDesc, MAX_PLANES, StreamConfig, codec_id, pixel_format};
 use gamut_color::ChromaSubsampling;
 use gamut_core::{Cicp, DecodeLimits, Error, Result};
-use gamut_heif::{DecodedFrame, check_dimensions};
+use gamut_heif::{DecodedFrame, check_dimensions, check_planar_bytes};
 
 use crate::hvcc::HevcConfig;
 use crate::sps;
@@ -70,11 +70,23 @@ pub trait HevcCodestreamDecoder {
     /// conversion, `clap`, `irot` or `imir` — whose dimensions are the **post-conformance-window
     /// crop** luma dimensions.
     ///
+    /// `limits` are the calling decode's ([`HeifDecoder::with_limits`](crate::HeifDecoder::with_limits)).
+    /// The pipeline holds the item's `ispe` to them before this call and the returned frame after
+    /// it, but the item may carry no `ispe`, or one that understates the codestream: a backend
+    /// checks the picture its codestream states against them
+    /// ([`gamut_heif::check_dimensions`], [`gamut_heif::check_planar_bytes`]) before it reserves a
+    /// plane. [`AbiHevcDecoder`] does so for the backend it wraps.
+    ///
     /// # Errors
     ///
     /// The backend's own error, returned to the caller unchanged: a backend that accepted the job
     /// owns it.
-    fn decode_still(&mut self, config: &HevcConfig, payload: &[u8]) -> Result<DecodedFrame>;
+    fn decode_still(
+        &mut self,
+        config: &HevcConfig,
+        payload: &[u8],
+        limits: DecodeLimits,
+    ) -> Result<DecodedFrame>;
 }
 
 /// Adapts a [`gamut_codec_abi::Decoder`] — the workspace's `repr(C)`-shaped codestream seam,
@@ -118,16 +130,21 @@ pub trait HevcCodestreamDecoder {
 ///
 /// The SPS is as untrusted as the rest of the file — `pic_width_in_luma_samples` is a `ue(v)`
 /// reaching `2^32 - 1` — and the adapter allocates its planes before the backend runs, so it
-/// checks the SPS size against its own [`DecodeLimits`] ([`with_limits`](Self::with_limits);
-/// [`DecodeLimits::default`] unless set) first — before it copies the codestream or sizes a
-/// plane, so only the SPS itself has been copied out of the input — and reserves the planes
-/// fallibly. A picture past
-/// the limits is refused with [`check_dimensions`]'s
-/// [`ErrorKind::Unsupported`](gamut_core::ErrorKind::Unsupported) error, and an allocation the
-/// system refuses is an [`ErrorKind::Unsupported`](gamut_core::ErrorKind::Unsupported) error too,
-/// never an abort; the backend is not called in either case. A [`HeifDecoder`](crate::HeifDecoder)
-/// cannot reach into its backends (#1312), so a caller who raises or lowers its limits sets the
-/// adapter's to match.
+/// checks the SPS size first — before it copies the codestream or sizes a plane, so only the SPS
+/// itself has been copied out of the input — and reserves the planes fallibly.
+///
+/// The size is held to **both** the [`DecodeLimits`] the call is handed (the
+/// [`HeifDecoder`](crate::HeifDecoder)'s) and the adapter's own ([`with_limits`](Self::with_limits);
+/// [`DecodeLimits::default`] unless set), so the stricter bound applies. Lowering the decoder's
+/// limits is therefore enough on its own; raising them past the defaults takes raising the
+/// adapter's too. Each side, the pixel count and the byte budget are checked, the bytes counted as
+/// [`DecodeOptions`](gamut_heif::DecodeOptions) counts a planar frame: every luma and chroma sample
+/// at two bytes.
+///
+/// A picture past either is an [`ErrorKind::Unsupported`](gamut_core::ErrorKind::Unsupported)
+/// error, and so is an allocation the system refuses, never an abort; the backend is not called in
+/// either case. The limits stop here: [`StreamConfig`] carries none, and a backend writes into
+/// planes already within them.
 ///
 /// # Status mapping
 ///
@@ -140,7 +157,8 @@ pub trait HevcCodestreamDecoder {
 #[derive(Debug, Clone, Copy)]
 pub struct AbiHevcDecoder<D> {
     backend: D,
-    /// The caps the SPS picture size is checked against before the planes are allocated.
+    /// The caps the SPS picture size is checked against, beside the call's own, before the planes
+    /// are allocated.
     limits: DecodeLimits,
 }
 
@@ -165,8 +183,9 @@ impl<D: Decoder> AbiHevcDecoder<D> {
         }
     }
 
-    /// Replaces the caps the codestream's picture size is checked against before any plane is
-    /// allocated (see [Resource limits](Self#resource-limits)).
+    /// Replaces the adapter's own caps, which the codestream's picture size is held to together
+    /// with the limits of each call before any plane is allocated (see
+    /// [Resource limits](Self#resource-limits)).
     #[must_use]
     pub fn with_limits(mut self, limits: DecodeLimits) -> Self {
         self.limits = limits;
@@ -246,33 +265,36 @@ impl<D: Decoder> HevcCodestreamDecoder for AbiHevcDecoder<D> {
     ///
     /// An [`ErrorKind::InvalidInput`](gamut_core::ErrorKind::InvalidInput) error when no SPS
     /// states the picture size or the SPS is malformed, when the payload does not split into its
-    /// length-prefixed NAL units, when the picture's size overflows `usize`,
-    /// or from [`DecodedFrame::new`]'s validation; an
+    /// length-prefixed NAL units, or from [`DecodedFrame::new`]'s validation; an
     /// [`ErrorKind::Unsupported`](gamut_core::ErrorKind::Unsupported) error when the picture is
-    /// past the adapter's [`DecodeLimits`] or a plane cannot be allocated, both before the backend
+    /// past `limits` or the adapter's own, or a plane cannot be allocated, both before the backend
     /// runs; and the backend's non-OK status, as the [type docs](Self#status-mapping) map it.
-    fn decode_still(&mut self, config: &HevcConfig, payload: &[u8]) -> Result<DecodedFrame> {
+    fn decode_still(
+        &mut self,
+        config: &HevcConfig,
+        payload: &[u8],
+        limits: DecodeLimits,
+    ) -> Result<DecodedFrame> {
         // The only allocation before the limits check is the SPS's RBSP, a copy of one NAL unit
         // of the input.
         let size = sps::output_size(config, payload)?;
         let (width, height) = (size.width(), size.height());
-        // The SPS is the file's claim, sized up to `2^32 - 1` a side: hold it to the limits before
-        // the codestream is copied or a single plane exists.
-        check_dimensions(self.limits, width, height, env!("CARGO_PKG_NAME"))?;
+        let chroma = config.chroma_subsampling();
+        // The SPS is the file's claim, sized up to `2^32 - 1` a side: hold it to the caller's
+        // limits and the adapter's own before the codestream is copied or a single plane exists.
+        for limits in [limits, self.limits] {
+            check_dimensions(limits, width, height, env!("CARGO_PKG_NAME"))?;
+            check_planar_bytes(limits, width, height, chroma, env!("CARGO_PKG_NAME"))?;
+        }
         // The backend gets one framing: the payload goes down start-coded, like the extradata, so
         // the `hvcC` prefix width — which `StreamConfig` does not carry — is consumed here.
         let mut codestream = Vec::new();
         config.annex_b_payload(payload, &mut codestream)?;
-        let chroma = config.chroma_subsampling();
         let bit_depth = config.bit_depth_luma();
-        let luma_len = size.num_pixels().ok_or_else(|| {
-            Error::invalid_input(
-                env!("CARGO_PKG_NAME"),
-                "HEIC: frame dimensions overflow usize",
-            )
-        })?;
         let (chroma_w, chroma_h) = chroma.chroma_dimensions(width, height);
-        // Cannot overflow: each chroma dimension is at most its luma dimension, and `luma_len` fit.
+        // Neither product overflows: `check_planar_bytes` refused a frame whose samples, luma and
+        // chroma together, are past `usize`.
+        let luma_len = width as usize * height as usize;
         let chroma_len = chroma_w as usize * chroma_h as usize;
         let monochrome = chroma == ChromaSubsampling::Cs400;
 

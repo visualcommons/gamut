@@ -46,7 +46,7 @@ use gamut_color::{
     BitDepth, ChromaSubsampling, ColorPrimaries, ColorRange, MatrixCoefficients, Planar8, Planar16,
     TransferCharacteristics,
 };
-use gamut_core::{Dimensions, Error, Result};
+use gamut_core::{DecodeLimits, Dimensions, Error, Result};
 use gamut_heif::DecodedFrame;
 
 use crate::av1c::{Av1Config, first_sequence_header};
@@ -340,11 +340,23 @@ pub trait Av1CodestreamDecoder {
     /// Decodes the coded item to its planar frame — native bit depth and chroma, before any
     /// colour conversion, `clap`, `irot` or `imir`.
     ///
+    /// `limits` are the calling decode's ([`AvifDecoder::with_limits`](crate::AvifDecoder::with_limits)).
+    /// The pipeline holds the item's `ispe` to them before this call and the returned frame after
+    /// it, but the item may carry no `ispe`, or one that understates the codestream: a backend
+    /// checks the frame size its codestream states against them
+    /// ([`gamut_heif::check_dimensions`], [`gamut_heif::check_planar_bytes`]), or hands them to its
+    /// decoder's own size limit, before it allocates the frame.
+    ///
     /// # Errors
     ///
     /// The backend's own error, returned to the caller unchanged: a backend that accepted the job
     /// owns it.
-    fn decode_still(&mut self, config: &Av1Config, payload: &[u8]) -> Result<DecodedFrame>;
+    fn decode_still(
+        &mut self,
+        config: &Av1Config,
+        payload: &[u8],
+        limits: DecodeLimits,
+    ) -> Result<DecodedFrame>;
 }
 
 /// Rebuilds the [`EncodedStill`] — OBUs plus the sequence-header values the container stamps into
