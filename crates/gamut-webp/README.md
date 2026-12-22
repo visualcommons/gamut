@@ -61,8 +61,8 @@ a typed `ImageRef` and returning a typed `ImageBuf`, for RGB and RGBA:
   **size is non-increasing in effort by construction**. The lossy rungs add 4×4 prediction search,
   then coefficient probabilities derived from the coded frame and a measured skip probability, then
   (rung 4, the default) libwebp's rate–distortion mode decision, and at rung 6 trellis quantization.
-  On the 24 Kodak images the default rung needs 7% less rate than the previous decision at equal
-  SSIMULACRA 2, and 3% more than `cwebp -m 4`
+  On the 24 Kodak images the default rung needs 10% less rate than the previous decision at equal
+  SSIMULACRA 2, and 4% less than `cwebp -m 4`
   ([experiment #1284](../../experiments/1284/RESULTS.md)). On a 256×256 gradient, lossless costs
   ~9 ms at rung 0, ~156 ms at the default and ~290 ms at rung 6; lossy, on a 768×512 photograph,
   takes about three times as long at rung 4 as at rung 3. Rungs 0–2 are the

@@ -1,8 +1,8 @@
 {
   "issue": 1284,
-  "git_sha": "fe137401749292ad8c1566bd5cbf44cb6f28808b",
+  "git_sha": "adeb7eb50c26467df46f456ce494ced6436856ca",
   "git_dirty": false,
-  "before_sha": "9ebefcbffa37a4441a6d584030c62ab09222dfa0",
+  "before_sha": "b2fc4c1f013ce4718e618239cbbd52aa7462a09a",
   "libwebp": "1.5.0, as libwebp-sys2 0.2.0 bundles it",
   "rustc": "rustc 1.100.1 (20ddd0171 2026-11-25);binary: rustc;commit-hash: 20ddd01716a87c0fcf06ae4752d85a4abc15bcdf;commit-date: 2026-11-25;host: x86_64-unknown-linux-gnu;release: 1.100.1;LLVM version: 23.1.5;",
   "cargo_lock_sha256": "99e0220e3fa38a4948ff6b2c1ac75726b6435c804e6e7c689fd4a9288796ce7e",

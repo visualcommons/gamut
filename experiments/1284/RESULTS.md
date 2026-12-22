@@ -1,12 +1,13 @@
 # Experiment #1284: rate–distortion mode decision for the VP8 encoder
 
-**Result: at default settings the encoder needs 7.2% less rate than before at equal SSIMULACRA 2
-(mean BD-rate over the 24 Kodak images), and every image improves. It is still 2.9% behind libwebp's
-`method = 4`, where it was 11.2% behind.** By PSNR it is level with libwebp (−0.1%).
+**Result: at default settings the encoder needs 9.9% less rate than before at equal SSIMULACRA 2
+(mean BD-rate over the 24 Kodak images), and every image improves. It is 4.4% ahead of libwebp's
+`method = 4`, where it was 6.1% behind.** By PSNR it is 0.4% behind libwebp.
 
 "Before" is `crates/gamut-webp/src` at `before_sha` in `run.json`: lowest-SAD modes with a fixed
 `B_PRED` penalty and a dead-zone quantizer. "After" is the port of libwebp's `PickBestIntra16`,
 `PickBestIntra4` and `PickBestUV` at effort 4 and up, with `TrellisQuantizeBlock` on luma at effort 6.
+Both have the per-segment loop-filter levels of #1205, so the difference is the search alone.
 
 ## Method
 
@@ -22,52 +23,68 @@ BD-rate in percent. SS2 is SSIMULACRA 2.
 
 | image | before → after, m4, SS2 | before → after, m4, PSNR | libwebp → before, m4, SS2 | libwebp → after, m4, SS2 | libwebp → after, m4, PSNR | libwebp → after, m6, SS2 |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| kodim01 | −5.0 | −9.8 | +12.4 | +6.8 | +0.9 | +7.4 |
-| kodim02 | −7.5 | −13.9 | +10.1 | +1.7 | +0.5 | +1.2 |
-| kodim03 | −10.9 | −18.2 | +12.7 | +0.4 | −0.5 | +0.6 |
-| kodim04 | −9.1 | −17.1 | +11.1 | +0.6 | −0.2 | +0.1 |
-| kodim05 | −4.3 | −9.1 | +10.1 | +5.3 | −0.4 | +6.2 |
-| kodim06 | −5.1 | −11.3 | +12.1 | +6.1 | +0.2 | +6.6 |
-| kodim07 | −7.0 | −13.0 | +8.9 | +1.2 | −0.4 | +1.5 |
-| kodim08 | −5.0 | −8.6 | +13.0 | +7.4 | +0.4 | +9.0 |
-| kodim09 | −9.4 | −15.2 | +12.8 | +1.7 | −0.2 | +0.5 |
-| kodim10 | −10.2 | −16.9 | +12.1 | +0.4 | −0.7 | +0.6 |
-| kodim11 | −7.0 | −12.6 | +15.2 | +6.8 | +1.0 | +5.5 |
-| kodim12 | −11.9 | −17.6 | +12.8 | −0.5 | −0.7 | +1.0 |
-| kodim13 | −3.8 | −8.6 | +11.9 | +7.6 | +0.8 | +8.8 |
-| kodim14 | −4.5 | −10.3 | +9.0 | +3.5 | +0.6 | +3.5 |
-| kodim15 | −8.0 | −16.5 | +10.2 | +1.0 | −0.2 | +1.3 |
-| kodim16 | −8.1 | −14.6 | +12.2 | +3.3 | −0.2 | +3.3 |
-| kodim17 | −8.3 | −17.7 | +8.6 | −0.5 | −0.7 | −0.5 |
-| kodim18 | −4.5 | −11.8 | +10.3 | +5.0 | −0.1 | +5.3 |
-| kodim19 | −6.7 | −15.0 | +10.4 | +2.2 | −0.5 | +2.3 |
-| kodim20 | −7.1 | −13.0 | +10.2 | +2.1 | +0.1 | +2.2 |
-| kodim21 | −5.4 | −11.5 | +9.4 | +3.1 | +0.2 | +2.7 |
-| kodim22 | −6.3 | −13.5 | +12.6 | +4.4 | +0.1 | +3.6 |
-| kodim23 | −11.6 | −21.1 | +11.5 | −1.5 | −2.5 | −1.7 |
-| kodim24 | −5.4 | −11.3 | +8.3 | +2.6 | +0.3 | +2.1 |
-| **mean** | −7.2 | −13.7 | +11.2 | +2.9 | −0.1 | +3.0 |
+| kodim01 | −7.2 | −10.8 | +7.3 | −0.4 | +0.1 | −0.1 |
+| kodim02 | −10.1 | −15.5 | +1.8 | −8.1 | −0.4 | −8.7 |
+| kodim03 | −12.7 | −19.5 | +8.7 | −4.8 | +0.4 | −4.6 |
+| kodim04 | −12.1 | −18.6 | +5.6 | −6.8 | +0.4 | −7.7 |
+| kodim05 | −6.6 | −10.0 | +6.2 | −0.9 | +0.3 | −0.6 |
+| kodim06 | −9.1 | −12.4 | +4.8 | −4.6 | +0.2 | −4.4 |
+| kodim07 | −9.0 | −14.0 | +7.3 | −2.6 | +2.3 | −2.7 |
+| kodim08 | −7.6 | −9.4 | +6.2 | −1.9 | 0.0 | −1.1 |
+| kodim09 | −11.6 | −16.7 | +9.6 | −3.3 | +1.2 | −4.8 |
+| kodim10 | −12.8 | −18.5 | +8.2 | −5.7 | +0.8 | −5.9 |
+| kodim11 | −10.7 | −13.9 | +6.7 | −4.5 | +0.6 | −6.0 |
+| kodim12 | −14.6 | −19.5 | +5.0 | −9.7 | −0.9 | −9.1 |
+| kodim13 | −5.9 | −9.3 | +6.6 | +0.3 | +0.2 | +0.7 |
+| kodim14 | −8.3 | −11.6 | +4.2 | −4.8 | +1.0 | −5.2 |
+| kodim15 | −10.4 | −17.7 | +3.8 | −6.5 | 0.0 | −6.5 |
+| kodim16 | −11.7 | −16.4 | +2.8 | −8.8 | −0.5 | −8.8 |
+| kodim17 | −11.3 | −18.9 | +6.7 | −5.2 | +1.7 | −5.5 |
+| kodim18 | −7.8 | −12.8 | +5.1 | −3.4 | +0.3 | −3.7 |
+| kodim19 | −9.3 | −16.0 | +6.5 | −3.5 | +0.3 | −3.7 |
+| kodim20 | −9.2 | −13.9 | +5.8 | −3.5 | +0.8 | −3.4 |
+| kodim21 | −7.7 | −12.4 | +5.8 | −2.6 | +0.5 | −3.3 |
+| kodim22 | −10.1 | −14.9 | +7.2 | −4.1 | +0.5 | −5.0 |
+| kodim23 | −14.0 | −21.9 | +9.8 | −5.1 | +0.6 | −5.5 |
+| kodim24 | −8.2 | −12.3 | +3.7 | −4.8 | +0.1 | −5.6 |
+| **mean** | −9.9 | −14.9 | +6.1 | −4.4 | +0.4 | −4.6 |
 
 No image gets worse on SSIMULACRA 2, so none needs explaining. The smallest gains are on finely
-textured images (kodim13, kodim05, kodim14) and the largest on smooth ones (kodim12, kodim23,
-kodim03).
+textured images (kodim13, kodim05, kodim01) and the largest on smooth ones (kodim12, kodim23,
+kodim10).
 
-## The remaining gap to libwebp
+## Against libwebp
 
-The likely cause is the loop filter. gamut sets its level to half the quantizer index for the whole
-frame; libwebp derives a stronger level per segment from the AC step (`SetupFilterStrength`). A
-throwaway build of the "after" tree with one frame-wide level computed close to libwebp's way, at its
-default strength of 60, moved the mean against `libwebp-m4` from +2.9% to −0.5% on SSIMULACRA 2, and
-against `libwebp-m6` from +3.0% to −0.5%. That build is not committed and `run.sh` does not
-reproduce it. Filter strength is issue #1205.
+Only kodim13 needs more rate than libwebp at `method = 4` (+0.3%). Why gamut comes out ahead on
+SSIMULACRA 2 while level on PSNR was not isolated.
+
+The first recording of this experiment, before #1205, had gamut 2.9% behind libwebp and 7.2%
+ahead of its own previous decision. Its loop filter then ran at half the quantizer index for the
+whole frame.
+
+## Same quality setting, different score
+
+The search trades distortion for rate, so a quality setting no longer buys the score it did. Mean
+SSIMULACRA 2 and bits per pixel over the 24 images:
+
+| quality | before, m4 | after, m4 | after, m6 | libwebp, m4 |
+| ---: | ---: | ---: | ---: | ---: |
+| 10 | 31.3 at 0.40 | 22.6 at 0.30 | 22.1 at 0.28 | 20.7 at 0.30 |
+| 30 | 49.5 at 0.61 | 46.3 at 0.51 | 46.4 at 0.48 | 44.2 at 0.51 |
+| 50 | 60.6 at 0.81 | 59.2 at 0.72 | 59.2 at 0.67 | 57.3 at 0.72 |
+| 70 | 68.4 at 1.03 | 67.7 at 0.93 | 67.7 at 0.88 | 66.2 at 0.93 |
+| 80 | 74.5 at 1.31 | 74.6 at 1.22 | 74.6 at 1.16 | 73.9 at 1.22 |
+| 90 | 83.6 at 2.14 | 84.0 at 2.01 | 83.9 at 1.93 | 83.8 at 2.01 |
+
+libwebp's `method = 4` makes the same trade.
 
 ## Effort 6
 
-Trellis quantization makes effort 6 need 5.9% less rate than effort 4 at equal SSIMULACRA 2. Before
+Trellis quantization makes effort 6 need 6.2% less rate than effort 4 at equal SSIMULACRA 2. Before
 this change the two rungs coded lossy images identically.
 
 ## Cost
 
 Mean time for one 768×512 encode, eight running at once on a shared machine, so read these as
-ratios only: 56 ms before and 154 ms after at effort 4; 187 ms at effort 6; libwebp 42 ms at
-`method = 4` and 93 ms at `method = 6`.
+ratios only: 35 ms before and 83 ms after at effort 4; 129 ms at effort 6; libwebp 29 ms at
+`method = 4` and 62 ms at `method = 6`.

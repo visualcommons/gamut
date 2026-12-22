@@ -16,9 +16,8 @@ use gamut_color::ChromaDownsampling;
 /// * **Lossy** — effort keeps the base quantizer [`quality`](WebpConfig::quality) selects, not
 ///   the decoded quality. Levels 4 to 6 trade distortion for rate, as libwebp does: at a given
 ///   `quality` they write a smaller file that usually also scores lower than level 3's, most
-///   visibly at low qualities, and level 6 usually scores a little below level 4. What they
-///   improve is the size at an **equal score**, so raise `quality` to get a lower level's score
-///   back.
+///   visibly at low qualities. What they improve is the size at an **equal score**, so raise
+///   `quality` to get level 3's score back.
 ///
 /// The default is [`Effort::Default`] (level 4), matching libwebp's `WebPConfigInit`.
 ///
