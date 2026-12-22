@@ -476,6 +476,9 @@ pub struct LibwebpLossyConfig {
     pub method: i32,
     /// Deblocking filter strength, `0..=100` (`0` disables the loop filter).
     pub filter_strength: i32,
+    /// Deblocking filter sharpness, `0..=7` (libwebp's `filter_sharpness`, default `0`): written
+    /// to the frame header's `sharpness_level`.
+    pub filter_sharpness: i32,
     /// Spatial noise shaping strength, `0..=100` (libwebp's default is `50`). SNS modulates the
     /// quality curve per segment; `0` turns it off, so every segment — and, at `segments = 1`, the
     /// frame header's base quantizer — takes the bare `QualityToCompression` value.
@@ -532,6 +535,7 @@ pub fn libwebp_encode_lossy_rgba_config(
         config.segments = cfg.segments;
         config.method = cfg.method;
         config.filter_strength = cfg.filter_strength;
+        config.filter_sharpness = cfg.filter_sharpness;
         config.sns_strength = cfg.sns_strength;
         assert!(
             libwebp_sys::WebPValidateConfig(&config) != 0,
@@ -596,6 +600,7 @@ pub fn libwebp_encode_yuv_mb_quants(
         config.segments = cfg.segments;
         config.method = cfg.method;
         config.filter_strength = cfg.filter_strength;
+        config.filter_sharpness = cfg.filter_sharpness;
         config.sns_strength = cfg.sns_strength;
         assert!(
             libwebp_sys::WebPValidateConfig(&config) != 0,
