@@ -128,6 +128,9 @@ pub struct EncodeOptions {
     pub filter_strength: u8,
     /// Loop-filter sharpness, `0..=7` (saturating), written to the frame header.
     pub filter_sharpness: u8,
+    /// The most segments an [`Sns`] frame is clustered into, `1..=4` (saturating); a fixed
+    /// quantizer always codes one.
+    pub segments: u8,
     /// Search each segment's loop-filter level against the source ([`autofilter`]) instead of
     /// keeping the derived one.
     pub autofilter: bool,
@@ -142,6 +145,7 @@ impl Default for EncodeOptions {
             effort: Effort::Default,
             filter_strength: 60,
             filter_sharpness: 0,
+            segments: 4,
             autofilter: false,
         }
     }
@@ -767,6 +771,7 @@ pub fn encode_frame_filtered(
                 sns.quality,
                 sns.strength,
                 opts.filter_strength,
+                opts.segments,
                 fast,
             ))
         }

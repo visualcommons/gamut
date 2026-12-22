@@ -372,6 +372,16 @@ impl WebpEncoder {
         self
     }
 
+    /// Sets the most segments a lossy frame's macroblocks are split into, `1..=4` (libwebp's
+    /// `segments`, cwebp's `-segments`, default `4`). See
+    /// [`WebpConfig::segments`](crate::WebpConfig::segments). `0` behaves as `1` and values above
+    /// `4` as `4`. A lossless encode ignores it. Calling this twice keeps the last value.
+    #[must_use]
+    pub fn with_segments(mut self, segments: u8) -> Self {
+        self.config.segments = segments;
+        self
+    }
+
     /// Turns the loop-filter level search on or off (libwebp's `autofilter`, cwebp's `-af`,
     /// libvips' `smart_deblock`; default off): a lossy encode then picks each segment's level by
     /// measuring the filtered frame against the source, never measuring worse than the derived
@@ -704,11 +714,10 @@ impl WebpEncoder {
                     effort: self.config.effort,
                     filter_strength: self.config.filter_strength,
                     filter_sharpness: self.config.filter_sharpness,
+                    segments: self.config.segments,
                     autofilter: self.config.autofilter,
                     ..EncodeOptions::default()
                 };
-                // Up to four quantizer segments at every effort, as libwebp's default
-                // `segments = 4`; strength 0 settles on one.
                 let sns = Sns {
                     quality,
                     strength: self.config.sns_strength,
@@ -1020,6 +1029,7 @@ mod tests {
             sns_strength: 7,
             filter_strength: 9,
             filter_sharpness: 4,
+            segments: 3,
             autofilter: true,
             target_size: Some(1234),
             target_psnr: Psnr::from_db(38.5),
@@ -1263,7 +1273,7 @@ mod tests {
     /// segments with distinct quantizers and a map, and strength 0 declares none. The quantizer
     /// values themselves are the analysis module's, pinned against libwebp there.
     #[test]
-    fn lossy_frames_are_segmented_at_the_configured_sns_strength() {
+    fn lossy_frames_are_segmented_at_the_configured_strength_and_count() {
         use crate::vp8::bool_coder::BoolDecoder;
         use crate::vp8::header::{self, Segmentation, UNCOMPRESSED_CHUNK_LEN};
 
@@ -1307,6 +1317,8 @@ mod tests {
             .with_sns_strength(0)
             .with_filter_strength(0);
         assert!(!segmentation(unfiltered).enabled);
+        // The configured count reaches the frame too: one segment turns segmentation off.
+        assert!(!segmentation(WebpEncoder::lossy(75).with_segments(1)).enabled);
     }
 
     /// The configured knobs reach the lossy coder: with the filter off by strength, the autofilter
@@ -1359,6 +1371,13 @@ mod tests {
             .with_sns_strength(0)
             .with_sns_strength(80);
         assert_eq!(enc.config().sns_strength, 80);
+    }
+
+    #[test]
+    fn with_segments_sets_the_knob_and_the_last_call_wins() {
+        assert_eq!(WebpEncoder::lossy(40).config().segments, 4);
+        let enc = WebpEncoder::lossy(40).with_segments(1).with_segments(3);
+        assert_eq!(enc.config().segments, 3);
     }
 
     #[test]
