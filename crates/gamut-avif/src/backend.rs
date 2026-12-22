@@ -344,7 +344,7 @@ pub trait Av1CodestreamDecoder {
     /// The pipeline holds the item's `ispe` to them before this call and the returned frame after
     /// it, but the item may carry no `ispe`, or one that understates the codestream: a backend
     /// checks the frame size its codestream states against them
-    /// ([`gamut_heif::check_dimensions`], [`DecodeLimits::admits_bytes`]), or hands them to its
+    /// ([`gamut_heif::check_dimensions`], [`gamut_heif::check_planar_bytes`]), or hands them to its
     /// decoder's own size limit, before it allocates the frame.
     ///
     /// # Errors

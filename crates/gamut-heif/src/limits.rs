@@ -34,9 +34,9 @@ pub const DERIVED_ITEM_LIMIT: &str =
 /// The bounds are [`DecodeLimits::admits_dimensions`]'s: each side against its own bound, and the
 /// pixel count against [`DecodeLimits::max_pixels`]. Neither the byte budget
 /// ([`DecodeLimits::max_image_bytes`]) nor the scan bound ([`DecodeLimits::max_scans`]) is
-/// consulted here: a byte depends on the buffer's sample layout, which the decode surfaces charge
-/// separately where they size each buffer (see [`DecodeOptions`]), and HEIF has no scan
-/// structure.
+/// consulted here: a byte depends on the buffer's sample layout, which [`check_planar_bytes`]
+/// charges for a planar frame and the RGBA surfaces for their own buffers (see
+/// [`DecodeOptions`]), and HEIF has no scan structure.
 ///
 /// # Errors
 ///
@@ -61,6 +61,31 @@ pub fn check_dimensions(
         DIMENSION_LIMIT
     };
     Err(Error::unsupported(origin, message))
+}
+
+/// Refuses a `width × height` planar frame of `chroma` past `limits`'
+/// [`max_image_bytes`](DecodeLimits::max_image_bytes), under `origin` — the check the pipeline
+/// makes on every planar frame, for a codestream backend to make beside [`check_dimensions`]
+/// before it allocates its planes.
+///
+/// The bytes are those of a [`DecodedFrame`](crate::DecodedFrame): every sample of the luma plane
+/// and both chroma planes at two bytes each, whatever the coded bit depth. Only the byte budget is
+/// consulted here.
+///
+/// # Errors
+///
+/// An [`ErrorKind::Unsupported`](gamut_core::ErrorKind::Unsupported) error under `origin` with
+/// [`BYTE_LIMIT`] when the frame is past the budget, or when its byte count overflows `usize`,
+/// which no budget admits. An accepted frame's sample and byte counts therefore fit `usize`.
+pub fn check_planar_bytes(
+    limits: DecodeLimits,
+    width: u32,
+    height: u32,
+    chroma: ChromaSubsampling,
+    origin: &'static str,
+) -> Result<()> {
+    let samples = planar_samples(width, height, chroma);
+    check_bytes(limits, samples, size_of::<u16>(), origin)
 }
 
 /// Options for the decode surfaces: the [`DecodeLimits`] and work caps the decode runs under, the
@@ -297,7 +322,7 @@ pub(crate) fn check_bytes(
 
 /// The samples of a `width × height` planar frame of `chroma`: its luma plane and both chroma
 /// planes, or `None` if the count overflows `usize`.
-pub(crate) fn planar_samples(width: u32, height: u32, chroma: ChromaSubsampling) -> Option<usize> {
+fn planar_samples(width: u32, height: u32, chroma: ChromaSubsampling) -> Option<usize> {
     let (cw, ch) = chroma.chroma_dimensions(width, height);
     let luma = (width as usize).checked_mul(height as usize)?;
     let chroma = (cw as usize).checked_mul(ch as usize)?.checked_mul(2)?;
@@ -483,6 +508,41 @@ mod tests {
         assert_eq!(
             refusal(check_dimensions(limits, 65536, 65536, ORIGIN)),
             (ErrorKind::Unsupported, Some(PIXEL_LIMIT))
+        );
+    }
+
+    #[test]
+    fn check_planar_bytes_counts_both_chroma_planes_at_two_bytes_a_sample() {
+        // 5 x 3: 15 luma samples, and two chroma planes of 3 x 2 (4:2:0) or 5 x 3 (4:4:4).
+        for (chroma, bytes) in [
+            (ChromaSubsampling::Cs400, 30),
+            (ChromaSubsampling::Cs420, 54),
+            (ChromaSubsampling::Cs444, 90),
+        ] {
+            let check = |budget| {
+                let limits = DecodeLimits::new().with_max_image_bytes(budget);
+                check_planar_bytes(limits, 5, 3, chroma, ORIGIN)
+            };
+            assert!(check(bytes).is_ok());
+            assert_eq!(
+                refusal(check(bytes - 1)),
+                (ErrorKind::Unsupported, Some(BYTE_LIMIT))
+            );
+        }
+    }
+
+    #[test]
+    fn check_planar_bytes_refuses_a_count_past_usize_under_an_unbounded_budget() {
+        // 3 · (2^32 - 1)^2 samples are past u64::MAX, and `DecodeLimits::new` bounds no bytes.
+        assert_eq!(
+            refusal(check_planar_bytes(
+                DecodeLimits::new(),
+                u32::MAX,
+                u32::MAX,
+                ChromaSubsampling::Cs444,
+                ORIGIN
+            )),
+            (ErrorKind::Unsupported, Some(BYTE_LIMIT))
         );
     }
 

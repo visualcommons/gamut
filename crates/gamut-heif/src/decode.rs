@@ -30,7 +30,7 @@ use crate::frame::DecodedFrame;
 use crate::image::{HeifImage, HeifItem, ItemKind};
 use crate::limits::{
     DECODED_ITEM_LIMIT, DERIVED_ITEM_LIMIT, DecodeOptions, charge, check_bytes, check_dimensions,
-    planar_samples, rgba_samples, try_filled,
+    check_planar_bytes, rgba_samples, try_filled,
 };
 
 /// The maximum derivation-reference nesting depth. A derived item (`grid`/`iden`/`iovl`) may
@@ -214,11 +214,10 @@ impl<'a, C: Codestream> Walk<'a, C> {
         check_dimensions(self.options.limits, width, height, C::ORIGIN)
     }
 
-    /// Refuses a planar frame of `width × height` in `chroma` past the byte budget: every sample
-    /// at the two bytes of a [`DecodedFrame`] sample.
+    /// Refuses a planar frame of `width × height` in `chroma` past the byte budget, under the
+    /// binding's origin.
     fn check_planar_bytes(&self, width: u32, height: u32, chroma: ChromaSubsampling) -> Result<()> {
-        let samples = planar_samples(width, height, chroma);
-        check_bytes(self.options.limits, samples, size_of::<u16>(), C::ORIGIN)
+        check_planar_bytes(self.options.limits, width, height, chroma, C::ORIGIN)
     }
 
     /// Refuses a `width × height` RGBA buffer of `T` samples past the byte budget.

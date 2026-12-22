@@ -92,7 +92,7 @@ pub trait Codestream {
     /// that frame: an item may carry no `ispe`, or one that understates the picture. A binding
     /// therefore hands `limits` on to its typed backend trait, and a backend checks its picture
     /// against them ([`check_dimensions`](crate::check_dimensions),
-    /// [`DecodeLimits::admits_bytes`]) before it reserves a plane.
+    /// [`check_planar_bytes`](crate::check_planar_bytes)) before it reserves a plane.
     ///
     /// # Errors
     ///

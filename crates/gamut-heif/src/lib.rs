@@ -40,7 +40,7 @@
 //! use gamut_core::{Cicp, Dimensions, Result};
 //! use gamut_heif::{
 //!     AlphaChroma, Codestream, DecodeLimits, DecodeOptions, DecodedFrame, HeifImage,
-//!     check_dimensions,
+//!     check_dimensions, check_planar_bytes,
 //! };
 //! use gamut_isobmff::{IsoBmffImage, Item, Property, PropertyKind};
 //!
@@ -75,9 +75,11 @@
 //!     fn decode(_: &mut Backend, gray: &u8, _: &[u8], limits: DecodeLimits) -> Result<DecodedFrame> {
 //!         let size = Dimensions::new(2, 2)?;
 //!         // The picture is held to the caller's limits before its planes are allocated.
-//!         check_dimensions(limits, size.width(), size.height(), Self::ORIGIN)?;
+//!         let (width, height, chroma) = (size.width(), size.height(), ChromaSubsampling::Cs400);
+//!         check_dimensions(limits, width, height, Self::ORIGIN)?;
+//!         check_planar_bytes(limits, width, height, chroma, Self::ORIGIN)?;
 //!         let y = vec![u16::from(*gray); 4];
-//!         DecodedFrame::new(size, 8, ChromaSubsampling::Cs400, y, vec![], vec![])
+//!         DecodedFrame::new(size, 8, chroma, y, vec![], vec![])
 //!     }
 //! }
 //!
@@ -124,7 +126,7 @@ pub use image::{
 };
 pub use limits::{
     BYTE_LIMIT, DECODED_ITEM_LIMIT, DERIVED_ITEM_LIMIT, DIMENSION_LIMIT, DecodeOptions,
-    PIXEL_LIMIT, check_dimensions,
+    PIXEL_LIMIT, check_dimensions, check_planar_bytes,
 };
 
 // Executable laws and the stub codec binding they decode through, for the property tests and

@@ -18,8 +18,8 @@
 
 use gamut_codec_abi::{Decoder, ImageDesc, MAX_PLANES, StreamConfig, codec_id, pixel_format};
 use gamut_color::ChromaSubsampling;
-use gamut_core::{Cicp, DecodeLimits, Dimensions, Error, Result};
-use gamut_heif::{BYTE_LIMIT, DecodedFrame, check_dimensions};
+use gamut_core::{Cicp, DecodeLimits, Error, Result};
+use gamut_heif::{DecodedFrame, check_dimensions, check_planar_bytes};
 
 use crate::hvcc::HevcConfig;
 use crate::sps;
@@ -74,7 +74,7 @@ pub trait HevcCodestreamDecoder {
     /// The pipeline holds the item's `ispe` to them before this call and the returned frame after
     /// it, but the item may carry no `ispe`, or one that understates the codestream: a backend
     /// checks the picture its codestream states against them
-    /// ([`gamut_heif::check_dimensions`], [`DecodeLimits::admits_bytes`]) before it reserves a
+    /// ([`gamut_heif::check_dimensions`], [`gamut_heif::check_planar_bytes`]) before it reserves a
     /// plane. [`AbiHevcDecoder`] does so for the backend it wraps.
     ///
     /// # Errors
@@ -229,24 +229,6 @@ impl<D: Decoder> AbiHevcDecoder<D> {
     }
 }
 
-/// Refuses a picture of `size` in `chroma` past `limits`: its sides and pixel count, and the bytes
-/// of the `u16` planes it decodes into.
-fn check_picture(limits: DecodeLimits, size: Dimensions, chroma: ChromaSubsampling) -> Result<()> {
-    let (width, height) = (size.width(), size.height());
-    check_dimensions(limits, width, height, env!("CARGO_PKG_NAME"))?;
-    let (chroma_w, chroma_h) = chroma.chroma_dimensions(width, height);
-    // A `u32` product fits `u64`; a sum past it saturates, and is past every finite budget.
-    let bytes = (u64::from(chroma_w) * u64::from(chroma_h))
-        .saturating_mul(2)
-        .saturating_add(u64::from(width) * u64::from(height))
-        .saturating_mul(size_of::<u16>() as u64);
-    if limits.admits_bytes(bytes) {
-        Ok(())
-    } else {
-        Err(Error::unsupported(env!("CARGO_PKG_NAME"), BYTE_LIMIT))
-    }
-}
-
 /// A zeroed plane of `len` samples, reserved fallibly: a reservation the system refuses is an
 /// [`ErrorKind::Unsupported`](gamut_core::ErrorKind::Unsupported) error rather than an abort.
 fn zeroed_plane(len: usize) -> Result<Vec<u16>> {
@@ -283,8 +265,7 @@ impl<D: Decoder> HevcCodestreamDecoder for AbiHevcDecoder<D> {
     ///
     /// An [`ErrorKind::InvalidInput`](gamut_core::ErrorKind::InvalidInput) error when no SPS
     /// states the picture size or the SPS is malformed, when the payload does not split into its
-    /// length-prefixed NAL units, when the picture's size overflows `usize`,
-    /// or from [`DecodedFrame::new`]'s validation; an
+    /// length-prefixed NAL units, or from [`DecodedFrame::new`]'s validation; an
     /// [`ErrorKind::Unsupported`](gamut_core::ErrorKind::Unsupported) error when the picture is
     /// past `limits` or the adapter's own, or a plane cannot be allocated, both before the backend
     /// runs; and the backend's non-OK status, as the [type docs](Self#status-mapping) map it.
@@ -301,21 +282,19 @@ impl<D: Decoder> HevcCodestreamDecoder for AbiHevcDecoder<D> {
         let chroma = config.chroma_subsampling();
         // The SPS is the file's claim, sized up to `2^32 - 1` a side: hold it to the caller's
         // limits and the adapter's own before the codestream is copied or a single plane exists.
-        check_picture(limits, size, chroma)?;
-        check_picture(self.limits, size, chroma)?;
+        for limits in [limits, self.limits] {
+            check_dimensions(limits, width, height, env!("CARGO_PKG_NAME"))?;
+            check_planar_bytes(limits, width, height, chroma, env!("CARGO_PKG_NAME"))?;
+        }
         // The backend gets one framing: the payload goes down start-coded, like the extradata, so
         // the `hvcC` prefix width — which `StreamConfig` does not carry — is consumed here.
         let mut codestream = Vec::new();
         config.annex_b_payload(payload, &mut codestream)?;
         let bit_depth = config.bit_depth_luma();
-        let luma_len = size.num_pixels().ok_or_else(|| {
-            Error::invalid_input(
-                env!("CARGO_PKG_NAME"),
-                "HEIC: frame dimensions overflow usize",
-            )
-        })?;
         let (chroma_w, chroma_h) = chroma.chroma_dimensions(width, height);
-        // Cannot overflow: each chroma dimension is at most its luma dimension, and `luma_len` fit.
+        // Neither product overflows: `check_planar_bytes` refused a frame whose samples, luma and
+        // chroma together, are past `usize`.
+        let luma_len = width as usize * height as usize;
         let chroma_len = chroma_w as usize * chroma_h as usize;
         let monochrome = chroma == ChromaSubsampling::Cs400;
 
