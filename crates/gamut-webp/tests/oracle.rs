@@ -868,3 +868,83 @@ fn libwebp_decodes_every_lossless_presets_encode_bit_exactly() {
         }
     }
 }
+
+const LOSSY_PRESETS: [gamut_webp::LossyPreset; 6] = {
+    use gamut_webp::LossyPreset as P;
+    [
+        P::Default,
+        P::Picture,
+        P::Photo,
+        P::Drawing,
+        P::Icon,
+        P::Text,
+    ]
+};
+
+#[test]
+fn lossy_presets_match_libwebps_config_preset() {
+    // Issue #1208: each preset sets the knobs libwebp's own `WebPConfigPreset` sets for the same
+    // `WEBP_PRESET_*` number, at any quality, whatever the knobs held before.
+    use gamut_webp::{WebpConfig, WebpMode};
+    use libwebp_oracle::libwebp_lossy_preset;
+
+    for preset in LOSSY_PRESETS {
+        for quality in [0u8, 40, 75, 100] {
+            let lib = libwebp_lossy_preset(preset as u32, f32::from(quality)).expect("0..=100");
+            let mut config = WebpConfig::default();
+            config.quality = quality;
+            (config.sns_strength, config.filter_strength) = (1, 1);
+            (config.filter_sharpness, config.segments) = (1, 1);
+            let config = config.with_lossy_preset(preset);
+            assert_eq!(config.mode, WebpMode::Lossy, "{preset:?}");
+            assert_eq!(f32::from(config.quality), lib.quality, "{preset:?}");
+            assert_eq!(
+                [
+                    config.sns_strength,
+                    config.filter_strength,
+                    config.filter_sharpness,
+                    config.segments,
+                ]
+                .map(i32::from),
+                [
+                    lib.sns_strength,
+                    lib.filter_strength,
+                    lib.filter_sharpness,
+                    lib.segments,
+                ],
+                "{preset:?} q{quality}: sns, filter strength, sharpness, segments"
+            );
+        }
+    }
+}
+
+#[test]
+fn libwebp_decodes_every_lossy_presets_encode_to_gamuts_pixels() {
+    // Issue #1208: opaque and transparent, over partial macroblocks.
+    use gamut_webp::WebpConfig;
+
+    let (w, h) = (73u32, 41u32);
+    let dims = Dimensions::new(w, h).unwrap();
+    let opaque = photo_like_rgba(w, h, 11);
+    let mut graded = opaque.clone();
+    for (i, px) in graded.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        px[3] = (i * 5 % 256) as u8;
+    }
+    for preset in LOSSY_PRESETS {
+        for (label, rgba) in [("opaque", &opaque), ("alpha", &graded)] {
+            let mut file = Vec::new();
+            WebpEncoder::from_config(WebpConfig::default().with_lossy_preset(preset))
+                .encode_image(
+                    ImageRef::<Rgba8>::new(rgba, dims).expect("fixture"),
+                    &mut file,
+                )
+                .expect("lossy encode");
+            let ours: ImageBuf<Rgba8> = WebpDecoder::default().decode_image(&file).expect("decode");
+            assert_eq!(
+                libwebp_decode_rgba(&file).rgba,
+                ours.as_samples(),
+                "{label}: libwebp and gamut disagree on {preset:?}"
+            );
+        }
+    }
+}
