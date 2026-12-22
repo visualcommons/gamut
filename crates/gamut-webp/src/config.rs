@@ -1,9 +1,13 @@
 //! Encoder configuration: lossless vs. lossy selection, the quality knob, the compression effort
-//! ladder, and the `cwebp -z` lossless presets.
+//! ladder, and the `cwebp -z` lossless and `cwebp -preset` lossy presets.
 
 use core::num::NonZeroUsize;
 
 use gamut_color::ChromaDownsampling;
+
+mod lossy_preset;
+
+pub use lossy_preset::LossyPreset;
 
 /// Compression effort: the encode-time/output-size trade-off, from fastest ([`Effort::Fastest`])
 /// to densest ([`Effort::Slowest`]).
@@ -451,7 +455,8 @@ pub enum AlphaCompression {
 /// factor (higher = larger output, closer to the source); for [`WebpMode::Lossless`], which
 /// reproduces the input exactly either way, it is libwebp's lossless search budget alongside
 /// [`effort`](Self::effort) (higher = smaller output, slower).
-/// [`with_lossless_preset`](Self::with_lossless_preset) sets both the way `cwebp -z` does.
+/// [`with_lossless_preset`](Self::with_lossless_preset) sets both the way `cwebp -z` does;
+/// [`with_lossy_preset`](Self::with_lossy_preset) sets the lossy knobs for a kind of image.
 ///
 /// `#[non_exhaustive]`: the configuration is an open set — fields for deferred encoder knobs are
 /// added as they ship. Start from [`WebpConfig::default`] (or the snapshot

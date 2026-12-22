@@ -413,6 +413,33 @@ pub fn libwebp_lossless_preset(level: i32) -> Option<(bool, i32, f32)> {
     }
 }
 
+/// The lossy knobs libwebp's `WebPConfigPreset` sets for the `WEBP_PRESET_*` number `preset` at
+/// `quality` — or `None` when libwebp rejects the result (a `quality` outside `0..=100`). An
+/// unknown `preset` gets the default's knobs, as in libwebp. Panics if the preset is not a
+/// lossy configuration.
+#[must_use]
+pub fn libwebp_lossy_preset(preset: u32, quality: f32) -> Option<LibwebpLossyConfig> {
+    // SAFETY: `config` is zero-initialised and `WebPConfigPreset` fills every field; it only
+    // writes through the pointer, which stays valid for the call.
+    let config = unsafe {
+        let mut config: libwebp_sys::WebPConfig = std::mem::zeroed();
+        if libwebp_sys::WebPConfigPreset(&mut config, preset, quality) == 0 {
+            return None;
+        }
+        config
+    };
+    assert_eq!(config.lossless, 0, "preset {preset} is not lossy");
+    Some(LibwebpLossyConfig {
+        quality: config.quality,
+        filter_type: config.filter_type,
+        segments: config.segments,
+        method: config.method,
+        filter_strength: config.filter_strength,
+        filter_sharpness: config.filter_sharpness,
+        sns_strength: config.sns_strength,
+    })
+}
+
 /// Encodes an interleaved RGBA image to a lossy (VP8) WebP file with libwebp at `quality` (`0..=100`),
 /// returning the file bytes. This drives the reverse-direction oracle: a real libwebp encoder's VP8
 /// stream (with its own filter, segmentation, and probability choices) that gamut must decode.

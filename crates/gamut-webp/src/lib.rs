@@ -40,6 +40,9 @@
 //!   budget) or [`WebpConfig::target_psnr`] searches the quality over at most
 //!   [`WebpConfig::passes`] whole encodes, as libwebp's `target_size` / `target_PSNR` / `pass` do.
 //!   Sharp-YUV chroma ([`WebpConfig::chroma_downsampling`]) is opt-in.
+//!   [`WebpConfig::with_lossy_preset`] sets the shaping and loop-filter knobs for a kind of image
+//!   from a [`LossyPreset`], libwebp's `WebPConfigPreset` table; there is no dithering setting, so
+//!   libwebp's dithering under its photo preset has no equivalent.
 //! - **Lossless** — reproduces the input exactly, unless [`NearLossless`] preprocessing is
 //!   configured (see below); the quality value is the search budget there, not a fidelity dial.
 //!
@@ -194,8 +197,8 @@ pub use backend::{
     WebpStreamInfo,
 };
 pub use config::{
-    AlphaCompression, AlphaFilter, Effort, Exact, LosslessPreset, NearLossless, Psnr, WebpConfig,
-    WebpMode,
+    AlphaCompression, AlphaFilter, Effort, Exact, LosslessPreset, LossyPreset, NearLossless, Psnr,
+    WebpConfig, WebpMode,
 };
 pub use decoder::WebpDecoder;
 pub use encoder::{WebpEncodeReport, WebpEncoder};

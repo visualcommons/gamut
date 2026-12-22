@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- *(webp)* lossy presets: `LossyPreset` and `WebpConfig::with_lossy_preset` set the noise-shaping,
+  loop-filter and segment knobs libwebp's `WebPConfigPreset` sets (cwebp's `-preset`, libvips'
+  `preset`); set a knob afterwards to override it (issue #1208).
 - *(webp)* scaled decode: `WebpDecoder::with_scaled_size(ScaledSize)` decodes straight to a scaled
   size (libwebp's `use_scaling`, libvips' `webpload` `scale`) through a port of libwebp's
   `WebPRescaler`, byte-identical to libwebp's scaled decode; the decode limits then bound the
