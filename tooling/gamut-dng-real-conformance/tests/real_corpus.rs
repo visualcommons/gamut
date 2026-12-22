@@ -79,7 +79,7 @@ fn every_real_file_accounts_for_all_of_its_bytes() {
             "{name}: unaccounted byte count changed: {spans:?}"
         );
     }
-    assert_eq!(manifest.samples.len(), 8, "the corpus lost files");
+    assert_eq!(manifest.samples.len(), 9, "the corpus lost files");
 }
 
 /// Layer 2 — decode. Geometry, storage and colour must match what the file actually contains,
@@ -123,7 +123,7 @@ fn every_real_file_decodes_as_its_manifest_describes() {
         assert_decoded(name, &decoded, expect);
     }
     assert!(
-        decoded_count >= 7,
+        decoded_count >= 8,
         "only {decoded_count} real files decoded; the corpus must not silently stop covering"
     );
 }
@@ -303,7 +303,7 @@ fn every_real_file_survives_a_preserving_rewrite() {
         rewritten += 1;
     }
     assert!(
-        rewritten >= 8,
+        rewritten >= 9,
         "every real file must be rewritable ({rewritten} were)"
     );
 }

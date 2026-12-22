@@ -55,7 +55,7 @@ const MAX_FRACTION_DENOMINATOR: u64 = 16;
 #[test]
 fn exif_from_every_real_dng_reads_only_its_metadata() {
     let manifest = manifest();
-    assert_eq!(manifest.samples.len(), 8, "the corpus lost files");
+    assert_eq!(manifest.samples.len(), 9, "the corpus lost files");
     for sample in &manifest.samples {
         let name = &sample.path;
         let path = corpus_dir().join(name);

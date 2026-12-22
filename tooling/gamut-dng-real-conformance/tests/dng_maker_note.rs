@@ -1,16 +1,17 @@
 //! `gamut-exif`'s in-camera `DNGPrivateData` MakerNote reader against real camera DNGs
-//! (gamut issue #1325).
+//! (gamut issues #1325 and #1334).
 //!
-//! A Pentax or Ricoh body writing a DNG puts its Pentax-format MakerNote straight into the 0th
-//! IFD's `DNGPrivateData` (`0xC634`), as the whole block: `PENTAX \0` + mark with the IFD at byte
-//! 10, or `RICOH\0` + mark with the IFD at byte 8 (`references/exif/pentax/README.md`, "The note
-//! in a DNG's `DNGPrivateData`"). `crates/gamut-exif` holds those shapes to synthetic fixtures;
-//! these are the bodies' own bytes, read through `Exif::dng_maker_note` and the `Pentax` view.
+//! A Pentax, Ricoh or Pentax-built Samsung body writing a DNG puts its Pentax-format MakerNote
+//! straight into the 0th IFD's `DNGPrivateData` (`0xC634`), as the whole block: `PENTAX \0` or
+//! `SAMSUNG\0` + mark with the IFD at byte 10, or `RICOH\0` + mark with the IFD at byte 8
+//! (`references/exif/pentax/README.md`, "The note in a DNG's `DNGPrivateData`"). `crates/gamut-exif` holds
+//! those shapes to synthetic fixtures; these are the bodies' own bytes, read through
+//! `Exif::dng_maker_note` and the `Pentax` view.
 //!
 //! The `PENTAX \0` note is held to exiv2, which reads it into its `Exif.PentaxDng.*` keys
 //! (`tooling/exiv2-oracle`, the oracle `crates/gamut-exif/tests/oracle_pentax.rs` uses). exiv2 has
-//! no reader for the `RICOH\0` shape, so that note's model and capture time are held to the DNG's
-//! own `Model` and `DateTime` instead.
+//! no reader for the `RICOH\0` and `SAMSUNG\0` shapes, so those notes' model and capture time are
+//! held to the DNG's own `Model` and `DateTime` instead.
 
 use exiv2_oracle::{exif_get, exif_print};
 use gamut_dng_real_conformance::{Sample, corpus_dir, manifest};
@@ -20,8 +21,9 @@ use gamut_exif::{AdobeMakerNote, Exif, ExifTag, IfdKind, MakerNoteVendor, Pentax
 const DNG_PRIVATE_DATA: u16 = 0xc634;
 
 /// The model codes of the corpus's Pentax-format bodies, as exiv2's `pentaxModel` table names
-/// them (`third_party/exiv2/src/pentaxmn_int.cpp`, lines 146 and 168).
-const MODEL_IDS: [(u32, &str); 2] = [(0x12fb6, "K-50"), (0x1329a, "GR IIIx")];
+/// them (`third_party/exiv2/src/pentaxmn_int.cpp`, lines 73, 146 and 168), less the `Samsung ` it
+/// puts before `GX10`: the DNG's own `Model` spells the make `SAMSUNG`.
+const MODEL_IDS: [(u32, &str); 3] = [(0x12c20, "GX10"), (0x12fb6, "K-50"), (0x1329a, "GR IIIx")];
 
 /// One corpus file whose manifest names an in-camera note: its bytes, parsed EXIF, and the note
 /// `Exif::dng_maker_note` returned for it.
@@ -133,6 +135,7 @@ fn every_sample_has_the_in_camera_note_its_manifest_names() {
     };
     assert!(named("PentaxDng"), "no PENTAX \\0 sample in the corpus");
     assert!(named("RicohDng"), "no RICOH\\0 sample in the corpus");
+    assert!(named("SamsungDng"), "no SAMSUNG\\0 sample in the corpus");
 }
 
 /// The bodies spell the name exactly as the reader matches it, case and NUL included — the
@@ -148,6 +151,7 @@ fn every_in_camera_note_is_the_whole_block_under_its_exact_name() {
         let (header, vendor): (&[u8], _) = match file.dialect.as_str() {
             "PentaxDng" => (b"PENTAX \0", MakerNoteVendor::Pentax),
             "RicohDng" => (b"RICOH\0", MakerNoteVendor::Ricoh),
+            "SamsungDng" => (b"SAMSUNG\0", MakerNoteVendor::Samsung),
             other => panic!("{name}: no real sample of {other} is expected"),
         };
         assert!(block.starts_with(header), "{name}: name spelling");
