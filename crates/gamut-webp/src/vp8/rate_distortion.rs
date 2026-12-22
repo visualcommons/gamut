@@ -15,10 +15,14 @@
 //! encoder refreshes as it goes. The estimate only steers decisions: the stream stays exact
 //! whatever it is.
 
+use gamut_dsp::math::round_div_nearest;
+
 use super::cost::{LevelCosts, bit_cost, tree_cost};
 use super::encoder::{MbRecord, read_block};
 use super::frame::{EntropyCtx, MbLevels, bmode_context, mb_has_coeffs};
-use super::prediction::{self, B_DC_PRED, B_PRED, DC_PRED, H_PRED, NUM_BMODES, TM_PRED, V_PRED};
+use super::prediction::{
+    self, B_DC_PRED, B_PRED, B_TM_PRED, DC_PRED, H_PRED, NUM_BMODES, TM_PRED, V_PRED,
+};
 use super::quant::{self, MatrixKind, QuantFactors, QuantMatrix};
 use super::reconstruct::{
     FrameBuffers, above_right_source, predict_chroma, predict_luma, reconstruct_chroma,
@@ -97,6 +101,11 @@ struct Score {
 impl Score {
     fn weigh(self, lambda: i64) -> i64 {
         i64::from(self.rate) * lambda + DISTORTION_MULTIPLIER * self.distortion
+    }
+
+    /// Whether this score replaces `best`. A tie keeps the candidate tried first.
+    fn beats(self, best: Self, lambda: i64) -> bool {
+        self.weigh(lambda) < best.weigh(lambda)
     }
 }
 
@@ -265,7 +274,7 @@ impl<'a> Search<'a> {
         let mut best = candidate(DC_PRED);
         for mode in [TM_PRED, V_PRED, H_PRED] {
             let rival = candidate(mode);
-            if rival.2.weigh(params.lambda_i16) < best.2.weigh(params.lambda_i16) {
+            if rival.2.beats(best.2, params.lambda_i16) {
                 best = rival;
             }
         }
@@ -410,9 +419,9 @@ impl<'a> Search<'a> {
             }
         };
         let mut best = candidate(B_DC_PRED);
-        for mode in B_DC_PRED + 1..NUM_BMODES {
+        for mode in B_TM_PRED..NUM_BMODES {
             let rival = candidate(mode);
-            if rival.score.weigh(params.lambda_i4) < best.score.weigh(params.lambda_i4) {
+            if rival.score.beats(best.score, params.lambda_i4) {
                 best = rival;
             }
         }
@@ -483,7 +492,7 @@ impl<'a> Search<'a> {
         let mut best = candidate(DC_PRED);
         for mode in [TM_PRED, V_PRED, H_PRED] {
             let rival = candidate(mode);
-            if rival.2.weigh(params.lambda_uv) < best.2.weigh(params.lambda_uv) {
+            if rival.2.beats(best.2, params.lambda_uv) {
                 best = rival;
             }
         }
@@ -544,27 +553,23 @@ fn trellis_quantize(
 ) -> [i16; 16] {
     let first = tokens::first_coeff(plane);
     let mut out = [0; 16];
-    // Coefficients past the last one above half a step are not worth a token, bar one more
-    // position to be safe.
-    let threshold = i32::from(matrix.factor[1]).pow(2) / 4;
-    let last = (first..16)
-        .rev()
-        .find(|&n| i32::from(coeffs[tokens::ZIGZAG[n]]).pow(2) > threshold)
-        .map_or(first, |n| (n + 1).min(15));
+    let magnitude = |j: usize| i32::from(coeffs[j]).abs() + i32::from(matrix.sharpen[j]);
+    let nearest = |j: usize| round_div_nearest(magnitude(j), i32::from(matrix.factor[j]));
+    // Past the last coefficient that can keep a level there is nothing to choose.
+    let Some(last) = (first..16).rev().find(|&n| nearest(tokens::ZIGZAG[n]) != 0) else {
+        return out;
+    };
 
     let price = |rate: u32| lambda * i64::from(rate);
-    // An empty block: every coefficient's error is the zero point all scores are relative to.
-    let mut best_score = price(costs.end(plane, first, ctx));
-    let mut best_end = None;
+    // The best score so far and the node that ends the block there; at first the empty block, whose
+    // error is the zero point all scores are relative to. A tie goes to the shorter block.
+    let mut best = (price(costs.end(plane, first, ctx)), None);
     let mut nodes: [[Option<Node>; 2]; 16] = [[None; 2]; 16];
     for n in first..=last {
         let j = tokens::ZIGZAG[n];
         let step = i32::from(matrix.factor[j]);
-        let magnitude = i32::from(coeffs[j]).abs() + i32::from(matrix.sharpen[j]);
-        let floor = magnitude / step;
-        let nearest = (magnitude + step / 2) / step;
-        for m in 0..=usize::from(nearest > floor) {
-            let level = floor + m as i32;
+        let magnitude = magnitude(j);
+        for (m, level) in (magnitude / step..=nearest(j)).enumerate() {
             let error = i64::from(magnitude - level * step).pow(2) - i64::from(magnitude).pow(2);
             let distortion = DISTORTION_MULTIPLIER * TRELLIS_WEIGHTS[j] * error;
             let reached = if n == first {
@@ -587,15 +592,12 @@ fn trellis_quantize(
             nodes[n][m] = Some(Node { score, level, prev });
             if level != 0 {
                 let ended = score + price(costs.end(plane, n + 1, tokens::complexity(level)));
-                if ended < best_score {
-                    best_score = ended;
-                    best_end = Some((n, m));
-                }
+                best = best.min((ended, Some((n, m))));
             }
         }
     }
 
-    let Some((end, mut m)) = best_end else {
+    let (_, Some((end, mut m))) = best else {
         return out;
     };
     for n in (first..=end).rev() {
@@ -699,6 +701,63 @@ mod tests {
             (p.lambda_i4, p.lambda_uv, p.lambda_mode, p.spectral),
             (1, 1, 1, 1)
         );
+    }
+
+    #[test]
+    fn a_tie_keeps_the_first_candidate() {
+        let score = |distortion, rate| Score { distortion, rate };
+        // 256 of rate at a multiplier of 2 is worth 2 of distortion.
+        assert!(!score(1, 256).beats(score(3, 0), 2));
+        assert!(score(1, 255).beats(score(3, 0), 2));
+        assert!(!score(1, 257).beats(score(3, 0), 2));
+    }
+
+    /// On a macroblock of one flat colour a mode that codes no AC level has its distortion counted
+    /// twice; one odd pixel is enough to count it once.
+    #[test]
+    fn a_flat_macroblock_counts_its_distortion_twice() {
+        let flat = [120; 256];
+        let mut speck = flat;
+        speck[255] = 121;
+        let ctx = EntropyCtx::default();
+        let near = Neighbors {
+            above: &ctx,
+            left: &ctx,
+            above_bmodes: &[B_DC_PRED; 4],
+            left_bmodes: &[B_DC_PRED; 4],
+        };
+        for (y, weight) in [(flat, 2), (speck, 1)] {
+            let src = SourcePlanes {
+                y: &y,
+                u: &[128; 64],
+                v: &[128; 64],
+                y_stride: 16,
+                c_stride: 8,
+            };
+            let search = Search::new(src, &[factors(127); 4], 50, false);
+            let params = &search.segments[0];
+            let mut recon = FrameBuffers::new(16, 16);
+            let (mode, levels, score) = search.pick_whole_block(&mut recon, 0, 0, params, &near);
+            assert_eq!(nonzero_ac(&levels.y), 0);
+
+            let pred = predict_luma(&recon, 0, 0, mode);
+            reconstruct_luma(&mut recon, 0, 0, &pred, &levels, &params.factors);
+            let (mut squared, mut spectral) = (0, 0);
+            for i in 0..16 {
+                let at = |plane: &[u8]| read_block(plane, 16, i % 4 * 4, i / 4 * 4);
+                squared += squared_error(&at(&y), &at(&recon.y));
+                spectral += spectral_distortion(spectrum(&at(&y)), &at(&recon.y));
+            }
+            assert!(squared > 0, "the coarsest quantizer leaves an error");
+            let distortion = squared + weigh_spectral(params.spectral, spectral);
+            let rate = tree_cost(prediction::KF_YMODE_TREE, &prediction::KF_YMODE_PROB, mode)
+                + search.whole_block_cost(&levels, &near);
+            let want = Score {
+                distortion: weight * distortion,
+                rate,
+            };
+            assert_eq!(score, want.weigh(params.lambda_mode), "weight {weight}");
+        }
     }
 
     /// The trellis is exact: over every choice of rounding each coefficient down or to nearest,

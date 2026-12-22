@@ -816,7 +816,7 @@ pub fn encode_frame_filtered(
         ModeSearch::RateDistortion => search(false),
         ModeSearch::Trellis => search(true),
     };
-    let refresh = refresh_interval(recon.mb_cols * recon.mb_rows);
+    let refresh = refresh_interval(segment_map.len());
 
     let mut filter_interior = vec![false; recon.mb_cols * recon.mb_rows];
     let mut is_bpred_map = vec![false; recon.mb_cols * recon.mb_rows];
