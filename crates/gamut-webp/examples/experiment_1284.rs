@@ -61,7 +61,9 @@ fn encode(encoder: Encoder, quality: u8, rgb: &[u8], w: u32, h: u32) -> Result<V
         }
         Encoder::Libwebp(method) => {
             let rgba: Vec<u8> = rgb
-                .chunks_exact(3)
+                .as_chunks::<3>()
+                .0
+                .iter()
                 .flat_map(|p| [p[0], p[1], p[2], 255])
                 .collect();
             let config = LibwebpLossyConfig {
@@ -100,7 +102,9 @@ fn measure_image(path: &Path, build: &str, libwebp: bool) -> Result<String> {
             let ms = start.elapsed().as_secs_f64() * 1e3;
             let decoded: Vec<u8> = libwebp_decode_rgba(&file)
                 .rgba
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .flat_map(|p| [p[0], p[1], p[2]])
                 .collect();
             let score = ssimulacra2_srgb8(&rgb, &decoded, w, h).map_err(|e| format!("{e:?}"))?;
