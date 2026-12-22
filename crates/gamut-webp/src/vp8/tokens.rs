@@ -42,11 +42,11 @@ const COEFF_TREE: &Tree = &[
 ];
 
 /// Maps a coefficient position (0..16) to its band (RFC 6386 §13.3 `coeff_bands`).
-const COEFF_BANDS_MAP: [usize; 16] = [0, 1, 2, 3, 6, 4, 5, 6, 6, 6, 6, 6, 6, 6, 6, 7];
+pub const COEFF_BANDS_MAP: [usize; 16] = [0, 1, 2, 3, 6, 4, 5, 6, 6, 6, 6, 6, 6, 6, 6, 7];
 
 /// The zig-zag scan order (RFC 6386 §13.1, §20): coefficients are coded in this order, so scan
 /// position `i` carries the raster-order coefficient `ZIGZAG[i]` of the 4×4 block.
-const ZIGZAG: [usize; 16] = [0, 1, 4, 8, 5, 2, 3, 6, 9, 12, 13, 10, 7, 11, 14, 15];
+pub const ZIGZAG: [usize; 16] = [0, 1, 4, 8, 5, 2, 3, 6, 9, 12, 13, 10, 7, 11, 14, 15];
 
 /// Base absolute value for each extra-bits category cat1..cat6 (RFC 6386 §13.3 `categoryBase`).
 const CATEGORY_BASE: [i32; 6] = [5, 7, 11, 19, 35, 67];
@@ -556,6 +556,9 @@ impl BlockSink for WriteSink<'_, '_> {
 /// Indexed exactly like [`CoeffProbs`], with a final `[zeros, ones]` pair.
 pub type CoeffCounts = [[[[[u32; 2]; ENTROPY_NODES]; 3]; COEFF_BANDS]; PLANE_TYPES];
 
+/// The tally of a frame nothing has been counted in yet.
+pub const EMPTY_COUNTS: CoeffCounts = [[[[[0; 2]; ENTROPY_NODES]; 3]; COEFF_BANDS]; PLANE_TYPES];
+
 /// A [`BlockSink`] that tallies tree bits instead of writing them. Fixed-probability bits are
 /// ignored: no probability update can change their cost, so they are not part of the optimization.
 struct CountSink<'a> {
@@ -568,6 +571,36 @@ impl BlockSink for CountSink<'_> {
     }
 
     fn fixed_bit(&mut self, _prob: Prob, _bit: bool) {}
+}
+
+/// Hands `sink` every bit that codes one coefficient `level` at `[plane][band][ctx]`: its token's
+/// tree bits, a category's extra bits, and the sign. After a zero token (`after_zero`) the tree is
+/// entered at node 2, because an end-of-block cannot follow a zero.
+pub fn walk_level(
+    level: i32,
+    plane: usize,
+    band: usize,
+    ctx: usize,
+    after_zero: bool,
+    sink: &mut impl BlockSink,
+) {
+    let abs = level.abs();
+    let token = token_for_abs(abs);
+    let start = if after_zero { 2 } else { 0 };
+    super::bool_coder::walk_tree(COEFF_TREE, token, start, |node, bit| {
+        sink.tree_bit(plane, band, ctx, node, bit);
+    });
+    if token != DCT_0 {
+        if token >= DCT_CAT1 {
+            let probs = PCAT[token - DCT_CAT1];
+            let offset = abs - CATEGORY_BASE[token - DCT_CAT1];
+            let n = probs.len();
+            for (j, &p) in probs.iter().enumerate() {
+                sink.fixed_bit(p, (offset >> (n - 1 - j)) & 1 != 0);
+            }
+        }
+        sink.fixed_bit(128, level.is_negative());
+    }
 }
 
 /// Walks one 4×4 block's coefficient tokens, handing every coded bit to `sink` (RFC 6386 §13).
@@ -592,26 +625,9 @@ pub fn walk_block(
     for i in first..eob {
         let level = i32::from(coeffs[ZIGZAG[i]]);
         let abs = level.abs();
-        let token = token_for_abs(abs);
-        let band = COEFF_BANDS_MAP[i];
-        // After a zero token the tree is entered at node 2 — the `DCT_0` branch cannot repeat.
-        let start = if prev_zero { 2 } else { 0 };
-        super::bool_coder::walk_tree(COEFF_TREE, token, start, |node, bit| {
-            sink.tree_bit(plane, band, ctx3, node, bit);
-        });
-        if token != DCT_0 {
-            if token >= DCT_CAT1 {
-                let probs = PCAT[token - DCT_CAT1];
-                let offset = abs - CATEGORY_BASE[token - DCT_CAT1];
-                let n = probs.len();
-                for (j, &p) in probs.iter().enumerate() {
-                    sink.fixed_bit(p, (offset >> (n - 1 - j)) & 1 != 0);
-                }
-            }
-            sink.fixed_bit(128, level < 0);
-        }
+        walk_level(level, plane, COEFF_BANDS_MAP[i], ctx3, prev_zero, sink);
         ctx3 = complexity(abs);
-        prev_zero = token == DCT_0;
+        prev_zero = abs == 0;
     }
     if eob < 16 {
         // The coefficient at `eob - 1` (if any) is non-zero, so an EOB never follows a zero here.
@@ -648,7 +664,7 @@ pub fn count_block(
 
 /// The next-coefficient complexity context from an absolute level: 0 for zero, 1 for ±1, 2 otherwise
 /// (RFC 6386 §13.3).
-fn complexity(abs: i32) -> usize {
+pub fn complexity(abs: i32) -> usize {
     match abs {
         0 => 0,
         1 => 1,

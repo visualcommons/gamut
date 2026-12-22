@@ -27,6 +27,7 @@ pub(crate) mod header;
 pub(crate) mod loop_filter;
 pub(crate) mod prediction;
 pub(crate) mod quant;
+mod rate_distortion;
 mod reconstruct;
 pub(crate) mod tokens;
 pub(crate) mod transform;

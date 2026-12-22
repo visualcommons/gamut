@@ -53,14 +53,19 @@ a typed `ImageRef` and returning a typed `ImageBuf`, for RGB and RGBA:
   its prediction's colour — not necessarily black — under `alpha = 0`. Pixels with `alpha > 0` are
   never touched.
 - **Compression effort** — `WebpEncoder::with_effort(Effort)` is libwebp's `method` dial, `0..=6`,
-  defaulting to `4`. It applies to both codestreams and never changes what the format guarantees:
-  lossless stays bit-exact at every rung, lossy keeps its quality target. The lossless rungs race
+  defaulting to `4`. It applies to both codestreams. Lossless stays bit-exact at every rung; lossy
+  rungs 4–6 trade distortion for rate, so at a given quality they write a smaller file that usually
+  also scores lower, and what improves is the size at an equal score. The lossless rungs race
   candidate encodings (transform chain, palette ordering, colour-cache size, entropy grouping, LZ77
   depth) and keep the smallest — each rung's candidates are a superset of the rung below's, so
   **size is non-increasing in effort by construction**. The lossy rungs add 4×4 prediction search,
-  coefficient probabilities derived from the coded frame, a measured skip probability, and a
-  dead-zone quantizer. On a 256×256 gradient, lossless costs ~9 ms at rung 0, ~156 ms at the
-  default and ~290 ms at rung 6; lossy is far flatter (~2.4 ms against ~3.3 ms). Rungs 0–2 are the
+  then coefficient probabilities derived from the coded frame and a measured skip probability, then
+  (rung 4, the default) libwebp's rate–distortion mode decision, and at rung 6 trellis quantization.
+  On the 24 Kodak images the default rung needs 10% less rate than the previous decision at equal
+  SSIMULACRA 2, and 4% less than `cwebp -m 4`
+  ([experiment #1284](../../experiments/1284/RESULTS.md)). On a 256×256 gradient, lossless costs
+  ~9 ms at rung 0, ~156 ms at the default and ~290 ms at rung 6; lossy, on a 768×512 photograph,
+  takes about three times as long at rung 4 as at rung 3. Rungs 0–2 are the
   escape hatch when encode time matters more than bytes.
 - **Near-lossless** — `WebpEncoder::with_near_lossless(Some(NearLossless::new(n)?))` rounds the
   source's colour channels to a coarser grid before lossless coding, on libwebp's `0..=99` strength
