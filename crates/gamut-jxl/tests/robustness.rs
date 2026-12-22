@@ -213,6 +213,21 @@ fn caller_limits_refuse_a_stream_truncated_after_its_headers() {
     );
 }
 
+#[test]
+fn the_rejecting_path_sizes_no_raster_for_a_stream_cut_after_its_headers() {
+    // The default limits admit the 9717 × 8098 header, and the stream then ends before its frame
+    // header: the rejecting path reports the truncation without first zero-filling the ~236 MB
+    // raster it would have rendered into (#1266).
+    let (outcome, largest) =
+        largest_allocation_in(|| decode_rgba8(&HEADER_ONLY_9717X8098).map(|_| ()));
+    let error = outcome.expect_err("the stream is truncated");
+    assert_eq!(error.static_message(), Some("JXL: truncated codestream"));
+    assert!(
+        largest < 1 << 20,
+        "a header-only stream allocated {largest} bytes at once"
+    );
+}
+
 /// Twelve bytes — a bare codestream declaring 341 × 256 RGB whose frame TOC declares a section of
 /// about 2^30 bytes — found by a 60 s `jxl_decode` smoke run (#1288).
 const TOC_DECLARES_1_GIB: [u8; 12] = [
@@ -220,13 +235,14 @@ const TOC_DECLARES_1_GIB: [u8; 12] = [
 ];
 
 /// The most a decode of [`TOC_DECLARES_1_GIB`] may allocate at once: 1 MiB. The legitimate
-/// allocations are the stream's own 341 × 256 raster (≈ 349 KB as `Rgba8`) and jxl-rs's
+/// allocations are, on the best-effort path, the stream's own 341 × 256 raster (≈ 349 KB as
+/// `Rgba8`), and jxl-rs's
 /// small per-frame state; jxl 0.4.3 instead zero-filled the TOC-declared ≈ 1 GiB section before
 /// noticing the input held a dozen bytes.
 const TOC_ALLOCATION_BOUND: usize = 1 << 20;
 
-/// The stream's natural raster, 341 × 256 RGB at 8 bits, which every decode of
-/// [`TOC_DECLARES_1_GIB`] sizes before reading the frame: a floor that proves the meter is live.
+/// The stream's natural raster, 341 × 256 RGB at 8 bits, which the best-effort decode of
+/// [`TOC_DECLARES_1_GIB`] returns zeroed: a floor that proves the meter is live.
 const TOC_STREAM_RASTER: usize = 341 * 256 * 3;
 
 #[test]
@@ -235,7 +251,6 @@ fn a_toc_declared_section_is_not_reserved_past_the_input() {
         largest_allocation_in(|| decode_rgba8(&TOC_DECLARES_1_GIB).map(|_| ()));
     let error = outcome.expect_err("a dozen bytes are not a whole image");
     assert_eq!(error.static_message(), Some("JXL: truncated codestream"));
-    assert!(largest >= TOC_STREAM_RASTER, "the meter saw the raster");
     assert!(
         largest <= TOC_ALLOCATION_BOUND,
         "decode_image allocated {largest} bytes at once"

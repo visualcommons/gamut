@@ -1,6 +1,7 @@
 //! VP8 key-frame encoder (RFC 6386 §9-§14 read in the writing direction): the per-macroblock mode
-//! decision (lowest-SAD whole-block 16×16 luma / 8×8 chroma, or per-4×4 `B_PRED` behind the effort
-//! rung's gate), quantizer segmentation by libwebp's macroblock analysis and spatial noise shaping
+//! decision (rate–distortion search in [`super::rate_distortion`], or on the fast effort rungs the
+//! lowest-SAD whole-block 16×16 luma / 8×8 chroma mode, or per-4×4 `B_PRED` behind the rung's gate),
+//! quantizer segmentation by libwebp's macroblock analysis and spatial noise shaping
 //! ([`super::analysis`]), forward transform and quantization,
 //! the measured skip and coefficient probabilities, and the two-pass write of the control and token
 //! partitions.
@@ -17,7 +18,7 @@ use gamut_core::{Error, Result};
 
 use super::bool_coder::BoolEncoder;
 use super::cost::bit_cost;
-use super::effort::{Bpred, EFFORT_TABLE, QuantBias};
+use super::effort::{Bpred, EFFORT_TABLE, ModeSearch};
 use super::frame::{
     EntropyCtx, MB_SEGMENT_TREE, MbLevels, bmode_context, bmode_propagation, clear_mb_context,
     mb_has_coeffs,
@@ -27,6 +28,7 @@ use super::header::{
 };
 use super::prediction::{self, B_DC_PRED, B_PRED, DC_PRED, H_PRED, NUM_BMODES, TM_PRED, V_PRED};
 use super::quant::{self, QuantFactors};
+use super::rate_distortion::{Neighbors, Search, SourcePlanes};
 use super::reconstruct::{
     FrameBuffers, above_right_source, apply_loop_filter, predict_chroma, predict_luma,
     reconstruct_chroma, reconstruct_luma, segment_quant_factors, sub_pred, subblock_neighbors,
@@ -42,7 +44,7 @@ use crate::config::Effort;
 const WHOLE_BLOCK_MODES: [usize; 4] = [DC_PRED, V_PRED, H_PRED, TM_PRED];
 
 /// SAD margin by which per-subblock `B_PRED` must beat the best whole-block mode to be chosen — a
-/// coarse stand-in for `B_PRED`'s extra mode-signaling cost (true rate-distortion search is issue #32).
+/// coarse stand-in for `B_PRED`'s extra mode-signaling cost, which the rate–distortion search prices.
 const BPRED_SAD_PENALTY: u32 = 160;
 
 /// Mean absolute prediction error per luma pixel above which the gated rungs will consider
@@ -157,22 +159,22 @@ impl Default for EncodeOptions {
 /// That is what makes measuring the probabilities between the two passes exact rather than an
 /// approximation.
 #[derive(Clone)]
-struct MbRecord {
+pub(super) struct MbRecord {
     /// The quantized coefficient levels for every block of the macroblock.
-    levels: MbLevels,
+    pub(super) levels: MbLevels,
     /// The 16 `B_PRED` submodes; meaningful only when `y_mode == B_PRED`.
-    sub_modes: [usize; 16],
+    pub(super) sub_modes: [usize; 16],
     /// The coded luma mode.
-    y_mode: usize,
+    pub(super) y_mode: usize,
     /// The whole-block luma mode that was considered, which the `B_PRED` context propagation needs
     /// even when `B_PRED` won.
-    wb_mode: usize,
+    pub(super) wb_mode: usize,
     /// The coded chroma mode.
-    uv_mode: usize,
+    pub(super) uv_mode: usize,
     /// The quantizer segment this macroblock was assigned.
-    segment: usize,
+    pub(super) segment: usize,
     /// Whether every block came out all-zero, so no tokens are coded.
-    skip: bool,
+    pub(super) skip: bool,
 }
 
 /// The probability that a macroblock is **not** skipped, measured from what the frame actually
@@ -213,32 +215,6 @@ fn measured_segment_tree_probs(segment_map: &[usize]) -> [u8; 3] {
     };
     let [s0, s1, s2, s3] = counts;
     [proba(s0 + s1, s2 + s3), proba(s0, s1), proba(s2, s3)]
-}
-
-/// Tallies the zero/one branches every coefficient token in the frame would take, threading the
-/// same above/left non-zero contexts the writing pass will.
-fn tally_coeff_bits(records: &[MbRecord], mb_cols: usize) -> tokens::CoeffCounts {
-    let mut counts: tokens::CoeffCounts =
-        [[[[[0; 2]; tokens::ENTROPY_NODES]; 3]; tokens::COEFF_BANDS]; tokens::PLANE_TYPES];
-    let mut above = vec![EntropyCtx::default(); mb_cols];
-    for chunk in records.chunks(mb_cols) {
-        let mut left = EntropyCtx::default();
-        for (mb_x, record) in chunk.iter().enumerate() {
-            let use_bpred = record.y_mode == B_PRED;
-            if record.skip {
-                clear_mb_context(&mut above[mb_x], &mut left, use_bpred);
-            } else {
-                count_mb_tokens(
-                    &mut counts,
-                    &mut above[mb_x],
-                    &mut left,
-                    &record.levels,
-                    use_bpred,
-                );
-            }
-        }
-    }
-    counts
 }
 
 /// Derives the frame's coefficient probabilities from measured token counts, adopting a measured
@@ -338,7 +314,7 @@ pub(super) fn pad_plane(src: &[u8], sw: usize, sh: usize, dw: usize, dh: usize) 
 }
 
 /// Reads a 4×4 block at `(x, y)` of `plane` as 16-bit samples.
-fn read_block(plane: &[u8], stride: usize, x: usize, y: usize) -> [i16; 16] {
+pub(super) fn read_block(plane: &[u8], stride: usize, x: usize, y: usize) -> [i16; 16] {
     let mut b = [0i16; 16];
     for r in 0..4 {
         for c in 0..4 {
@@ -360,7 +336,7 @@ fn block_sad(pred: &[u8], src: &[u8], stride: usize, mb_x: usize, mb_y: usize, n
     sad
 }
 
-/// Selects the lowest-SAD whole-block luma mode (a simple proxy; rate-distortion search is issue #32).
+/// Selects the lowest-SAD whole-block luma mode.
 fn select_luma_mode(
     recon: &FrameBuffers,
     src: &[u8],
@@ -419,17 +395,8 @@ fn select_chroma_mode(
     best.0
 }
 
-/// Forward-quantizes one coefficient under the effort level's rounding rule.
-fn quantize_with(bias: QuantBias, coeff: i16, factor: i16, dead_zone: u16) -> i16 {
-    match bias {
-        QuantBias::Nearest => quant::quantize(coeff, factor),
-        QuantBias::DeadZone => quant::quantize_biased(coeff, factor, dead_zone),
-    }
-}
-
 /// Transforms + quantizes one luma macroblock against its prediction, returning the Y2 and per
 /// sub-block AC levels.
-#[allow(clippy::too_many_arguments)] // source, position, prediction, quantizer, and output
 fn quantize_luma(
     src: &[u8],
     stride: usize,
@@ -437,7 +404,6 @@ fn quantize_luma(
     mb_y: usize,
     pred: &[u8; 256],
     qf: &QuantFactors,
-    bias: QuantBias,
     levels: &mut MbLevels,
 ) {
     let mut y_coeffs = [[0i16; 16]; 16];
@@ -451,13 +417,13 @@ fn quantize_luma(
         y_dc[i] = y_coeffs[i][0];
     }
     let y2_coeffs = fwht4x4(&y_dc);
-    levels.y2[0] = quantize_with(bias, y2_coeffs[0], qf.y2_dc, quant::BIAS_DC);
+    levels.y2[0] = quant::quantize(y2_coeffs[0], qf.y2_dc);
     for k in 1..16 {
-        levels.y2[k] = quantize_with(bias, y2_coeffs[k], qf.y2_ac, quant::BIAS_AC);
+        levels.y2[k] = quant::quantize(y2_coeffs[k], qf.y2_ac);
     }
     for i in 0..16 {
         for k in 1..16 {
-            levels.y[i][k] = quantize_with(bias, y_coeffs[i][k], qf.y1_ac, quant::BIAS_AC);
+            levels.y[i][k] = quant::quantize(y_coeffs[i][k], qf.y1_ac);
         }
     }
 }
@@ -470,7 +436,6 @@ fn quantize_chroma(
     mb_y: usize,
     pred: &[u8; 64],
     qf: &QuantFactors,
-    bias: QuantBias,
 ) -> [[i16; 16]; 4] {
     let mut levels = [[0i16; 16]; 4];
     for i in 0..4 {
@@ -479,9 +444,9 @@ fn quantize_chroma(
         let p = sub_pred(pred, 8, sc * 4, sr * 4);
         let residue: [i16; 16] = core::array::from_fn(|k| block[k] - p[k]);
         let coeffs = fdct4x4(&residue);
-        levels[i][0] = quantize_with(bias, coeffs[0], qf.uv_dc, quant::BIAS_DC);
+        levels[i][0] = quant::quantize(coeffs[0], qf.uv_dc);
         for k in 1..16 {
-            levels[i][k] = quantize_with(bias, coeffs[k], qf.uv_ac, quant::BIAS_AC);
+            levels[i][k] = quant::quantize(coeffs[k], qf.uv_ac);
         }
     }
     levels
@@ -491,7 +456,6 @@ fn quantize_chroma(
 /// lowest-SAD submode, quantizes the residual (plane 3 — DC included, no Y2), and reconstructs in
 /// place so the next subblock predicts from it. Returns the 16 submodes, their quantized levels, and
 /// the total prediction SAD (for the macroblock mode decision).
-#[allow(clippy::too_many_arguments)] // the per-subblock search genuinely needs all of this state
 fn encode_bpred_luma(
     recon: &mut FrameBuffers,
     src: &[u8],
@@ -499,7 +463,6 @@ fn encode_bpred_luma(
     mb_x: usize,
     mb_y: usize,
     qf: &QuantFactors,
-    bias: QuantBias,
     above_right: &[u8; 4],
 ) -> ([usize; 16], [[i16; 16]; 16], u32) {
     let (px, py, rstride) = (mb_x * 16, mb_y * 16, recon.y_stride());
@@ -527,9 +490,9 @@ fn encode_bpred_luma(
 
         let residue: [i16; 16] = core::array::from_fn(|k| src_sub[k] - i16::from(pred[k]));
         let coeffs = fdct4x4(&residue);
-        levels[i][0] = quantize_with(bias, coeffs[0], qf.y1_dc, quant::BIAS_DC);
+        levels[i][0] = quant::quantize(coeffs[0], qf.y1_dc);
         for k in 1..16 {
-            levels[i][k] = quantize_with(bias, coeffs[k], qf.y1_ac, quant::BIAS_AC);
+            levels[i][k] = quant::quantize(coeffs[k], qf.y1_ac);
         }
         let mut dq = [0i16; 16];
         dq[0] = quant::dequantize(levels[i][0], qf.y1_dc);
@@ -650,6 +613,88 @@ fn encode_chroma_tokens(
     }
 }
 
+/// How a frame's macroblocks are decided.
+enum Decider<'a> {
+    /// By lowest prediction error, admitting `B_PRED` as told.
+    Sad(Bpred),
+    /// By rate–distortion search.
+    Search(Box<Search<'a>>),
+}
+
+/// Macroblocks between refreshes of the token prices a rate–distortion search decides under:
+/// libwebp's `VP8EncTokenLoop` interval, an eighth of the frame but at least 96.
+fn refresh_interval(macroblocks: usize) -> usize {
+    (macroblocks / 8).max(96)
+}
+
+/// Decides one macroblock by lowest prediction error and leaves its reconstruction in `recon`: the
+/// closest whole-block luma mode, `B_PRED` where `bpred` admits it and it predicts better by a
+/// margin, and the closest chroma mode, every coefficient rounded to nearest.
+fn decide_by_sad(
+    recon: &mut FrameBuffers,
+    src: &SourcePlanes<'_>,
+    mb_x: usize,
+    mb_y: usize,
+    segment: usize,
+    qf: &QuantFactors,
+    bpred: Bpred,
+) -> MbRecord {
+    let (yw, cw) = (src.y_stride, src.c_stride);
+    let uv_mode = select_chroma_mode(recon, src.u, src.v, cw, mb_x, mb_y);
+    let u_pred = predict_chroma(&recon.u, cw, mb_x, mb_y, uv_mode);
+    let v_pred = predict_chroma(&recon.v, cw, mb_x, mb_y, uv_mode);
+
+    // Whole-block luma candidate and its prediction SAD.
+    let wb_mode = select_luma_mode(recon, src.y, yw, mb_x, mb_y);
+    let wb_pred = predict_luma(recon, mb_x, mb_y, wb_mode);
+    let wb_sad = block_sad(&wb_pred, src.y, yw, mb_x, mb_y, 16);
+
+    // B_PRED candidate — scribbles its reconstruction into recon.y while selecting submodes, so it
+    // is only run when the rung allows it. Searching ten submodes across sixteen subblocks is the
+    // most expensive thing this decision does, and the fast rungs buy their speed almost entirely
+    // by skipping it.
+    let consider_bpred = match bpred {
+        Bpred::Off => false,
+        // A macroblock the whole-block modes already predict well is very unlikely to profit from
+        // 4x4 prediction, so the gate skips the search there.
+        Bpred::Gated => bpred_gate_admits(wb_sad),
+        Bpred::Always => true,
+    };
+    let bpred = consider_bpred
+        .then(|| {
+            let above_right = above_right_source(recon, mb_x, mb_y);
+            encode_bpred_luma(recon, src.y, yw, mb_x, mb_y, qf, &above_right)
+        })
+        .filter(|&(_, _, sad)| bpred_beats_whole_block(sad, wb_sad));
+
+    let mut levels = MbLevels {
+        u: quantize_chroma(src.u, cw, mb_x, mb_y, &u_pred, qf),
+        v: quantize_chroma(src.v, cw, mb_x, mb_y, &v_pred, qf),
+        ..Default::default()
+    };
+    let (y_mode, sub_modes) = if let Some((sub_modes, bpred_levels, _)) = bpred {
+        // Already reconstructed during submode selection.
+        levels.y = bpred_levels;
+        (B_PRED, sub_modes)
+    } else {
+        quantize_luma(src.y, yw, mb_x, mb_y, &wb_pred, qf, &mut levels);
+        reconstruct_luma(recon, mb_x, mb_y, &wb_pred, &levels, qf);
+        (wb_mode, [B_DC_PRED; 16])
+    };
+    reconstruct_chroma(&mut recon.u, cw, mb_x, mb_y, &u_pred, &levels.u, qf);
+    reconstruct_chroma(&mut recon.v, cw, mb_x, mb_y, &v_pred, &levels.v, qf);
+    let skip = !mb_has_coeffs(&levels);
+    MbRecord {
+        levels,
+        sub_modes,
+        y_mode,
+        wb_mode,
+        uv_mode,
+        segment,
+        skip,
+    }
+}
+
 /// Encodes 4:2:0 [`Vp8Planes`] as a VP8 key-frame bitstream (the `VP8 ` chunk payload), returning the
 /// bitstream and the encoder's reconstruction (the tier-2 oracle: it must equal any decoder's output).
 /// Uses the normal loop filter. Test-only: the crate's own encoder always passes explicit
@@ -675,11 +720,12 @@ pub fn encode_frame(yuv: &Vp8Planes, quant_index: u8) -> Result<(Vec<u8>, FrameB
 /// or a non-final token partition past [`MAX_TOKEN_PARTITION_SIZE`] (24 bits, §9.5). Both are
 /// format ceilings a large, highly detailed frame can genuinely reach — the mode records of a
 /// `B_PRED`-heavy frame are what fill the control partition — and neither can be encoded, so the
-/// alternative to reporting them is emitting a stream no decoder accepts. libwebp reports the same
-/// condition (`VP8_ENC_ERROR_PARTITION0_OVERFLOW`) rather than degrading quality behind the
-/// caller's back, and neither does this. The lever is [`EncodeOptions::effort`]: `B_PRED` is what
-/// fills partition 0, so [`Effort::Fastest`] (which never emits it) encodes the whole WebP canvas
-/// range, up to 16383x16383, at any detail level.
+/// alternative to reporting them is emitting a stream no decoder accepts. libwebp first codes the
+/// frame again with fewer `B_PRED` macroblocks (`VP8EncTokenLoop` halves `max_i4_header_bits_`) and
+/// reports `VP8_ENC_ERROR_PARTITION0_OVERFLOW` only when that fails; this encoder has no such
+/// fallback and reports the overflow at once. The lever is [`EncodeOptions::effort`]: `B_PRED` is
+/// what fills partition 0, so [`Effort::Fastest`] (which never emits it) encodes the whole WebP
+/// canvas range, up to 16383x16383, at any detail level.
 ///
 /// `yuv` is 4:2:0, the only layout VP8 codes (RFC 6386 §9.2), by the construction of
 /// [`Vp8Planes`], so its chroma planes are read at that geometry without a check here.
@@ -701,7 +747,12 @@ pub fn encode_frame_filtered(
     let src_u = pad_plane(u_plane, vcw, vch, cw, ch);
     let src_v = pad_plane(v_plane, vcw, vch, cw, ch);
 
-    let plan = match quant.into() {
+    let quant = quant.into();
+    let sns_strength = match quant {
+        FrameQuant::Fixed(_) => 0,
+        FrameQuant::Shaped(sns) => sns.strength.min(100),
+    };
+    let plan = match quant {
         FrameQuant::Fixed(quant_index) => Err(quant_index),
         FrameQuant::Shaped(sns) => {
             let source = analysis::Source {
@@ -779,106 +830,76 @@ pub fn encode_frame_filtered(
     let n = header.token_partitions as usize;
     let seg_qf = segment_quant_factors(&header);
 
+    let source = SourcePlanes {
+        y: &src_y,
+        u: &src_u,
+        v: &src_v,
+        y_stride: yw,
+        c_stride: cw,
+    };
+    let search = |trellis| {
+        Decider::Search(Box::new(Search::new(
+            source,
+            &seg_qf,
+            sns_strength,
+            trellis,
+        )))
+    };
+    let mut decider = match tools.search {
+        ModeSearch::Sad(bpred) => Decider::Sad(bpred),
+        ModeSearch::RateDistortion => search(false),
+        ModeSearch::Trellis => search(true),
+    };
+    let refresh = refresh_interval(segment_map.len());
+
     let mut filter_interior = vec![false; recon.mb_cols * recon.mb_rows];
     let mut is_bpred_map = vec![false; recon.mb_cols * recon.mb_rows];
-    // Pass 1 decides and reconstructs; nothing is written yet. Every decision below depends only on
-    // the source, the reconstruction, and the quantizer — never on a probability — which is exactly
-    // why the frame's coefficient probabilities can be measured afterwards and still describe the
-    // stream that gets written.
+    // Pass 1 decides and reconstructs; nothing is written yet. A rate–distortion decision weighs
+    // its bits under an estimate of the frame's probabilities, but what it settles on -- modes,
+    // levels, and so every decoded pixel -- no longer depends on them, which is exactly why the
+    // probabilities can be measured afterwards and still describe the stream that gets written.
     let mut records: Vec<MbRecord> = Vec::with_capacity(recon.mb_cols * recon.mb_rows);
+    let mut counts = tokens::EMPTY_COUNTS;
+    let mut above = vec![EntropyCtx::default(); recon.mb_cols];
+    let mut above_bmodes = vec![[B_DC_PRED; 4]; recon.mb_cols];
     for mb_y in 0..recon.mb_rows {
+        let mut left = EntropyCtx::default();
+        let mut left_bmodes = [B_DC_PRED; 4];
         for mb_x in 0..recon.mb_cols {
-            let segment = segment_map[mb_y * recon.mb_cols + mb_x];
-            let qf = seg_qf[segment];
-            let uv_mode = select_chroma_mode(&recon, &src_u, &src_v, cw, mb_x, mb_y);
-            let u_pred = predict_chroma(&recon.u, recon.c_stride(), mb_x, mb_y, uv_mode);
-            let v_pred = predict_chroma(&recon.v, recon.c_stride(), mb_x, mb_y, uv_mode);
-
-            // Whole-block luma candidate and its prediction SAD.
-            let wb_mode = select_luma_mode(&recon, &src_y, yw, mb_x, mb_y);
-            let wb_sad = block_sad(
-                &predict_luma(&recon, mb_x, mb_y, wb_mode),
-                &src_y,
-                yw,
-                mb_x,
-                mb_y,
-                16,
-            );
-
-            // B_PRED candidate — scribbles its reconstruction into recon.y while selecting
-            // submodes, so it is only run when the rung allows it. Searching ten submodes across
-            // sixteen subblocks is the most expensive thing the encoder does, and the fast rungs
-            // buy their speed almost entirely by skipping it.
-            let consider_bpred = match tools.bpred {
-                Bpred::Off => false,
-                // A macroblock the whole-block modes already predict well is very unlikely to
-                // profit from 4x4 prediction, so the gate skips the search there. The threshold is
-                // per-pixel mean absolute error, scaled by the quantizer because coarser
-                // quantization makes small prediction gains irrelevant.
-                Bpred::Gated => bpred_gate_admits(wb_sad),
-                Bpred::Always => true,
+            let mb = mb_y * recon.mb_cols + mb_x;
+            let segment = segment_map[mb];
+            let record = match &mut decider {
+                Decider::Sad(bpred) => {
+                    let qf = &seg_qf[segment];
+                    decide_by_sad(&mut recon, &source, mb_x, mb_y, segment, qf, *bpred)
+                }
+                Decider::Search(search) => {
+                    let near = Neighbors {
+                        above: &above[mb_x],
+                        left: &left,
+                        above_bmodes: &above_bmodes[mb_x],
+                        left_bmodes: &left_bmodes,
+                    };
+                    search.decide(&mut recon, mb_x, mb_y, segment, &near)
+                }
             };
-            let (sub_modes, bpred_levels, bpred_sad) = if consider_bpred {
-                let above_right = above_right_source(&recon, mb_x, mb_y);
-                encode_bpred_luma(
-                    &mut recon,
-                    &src_y,
-                    yw,
-                    mb_x,
-                    mb_y,
-                    &qf,
-                    tools.quant_bias,
-                    &above_right,
-                )
+            let use_bpred = record.y_mode == B_PRED;
+            filter_interior[mb] = use_bpred || !record.skip;
+            is_bpred_map[mb] = use_bpred;
+            if record.skip {
+                clear_mb_context(&mut above[mb_x], &mut left, use_bpred);
             } else {
-                ([B_DC_PRED; 16], [[0i16; 16]; 16], u32::MAX)
-            };
-            let use_bpred = consider_bpred && bpred_beats_whole_block(bpred_sad, wb_sad);
-
-            let mut levels = MbLevels {
-                u: quantize_chroma(&src_u, cw, mb_x, mb_y, &u_pred, &qf, tools.quant_bias),
-                v: quantize_chroma(&src_v, cw, mb_x, mb_y, &v_pred, &qf, tools.quant_bias),
-                ..Default::default()
-            };
-            // Compute the luma levels before writing modes so the skip flag — which precedes the luma
-            // mode — reflects the whole macroblock. Whole-block luma is reconstructed afterward (B_PRED
-            // was already reconstructed during submode selection).
-            let wb_pred = (!use_bpred).then(|| predict_luma(&recon, mb_x, mb_y, wb_mode));
-            if let Some(yp) = &wb_pred {
-                quantize_luma(
-                    &src_y,
-                    yw,
-                    mb_x,
-                    mb_y,
-                    yp,
-                    &qf,
-                    tools.quant_bias,
-                    &mut levels,
-                );
-            } else {
-                levels.y = bpred_levels;
+                let (above, levels) = (&mut above[mb_x], &record.levels);
+                count_mb_tokens(&mut counts, above, &mut left, levels, use_bpred);
             }
-            let skip = !mb_has_coeffs(&levels);
-            let y_mode = if use_bpred { B_PRED } else { wb_mode };
-
-            if let Some(yp) = &wb_pred {
-                reconstruct_luma(&mut recon, mb_x, mb_y, yp, &levels, &qf);
+            (above_bmodes[mb_x], left_bmodes) =
+                bmode_propagation(use_bpred, record.wb_mode, &record.sub_modes);
+            records.push(record);
+            if let Decider::Search(search) = &mut decider
+                && records.len().is_multiple_of(refresh)
+            {
+                search.set_probs(&optimize_coeff_probs(&counts));
             }
-            let cstride = recon.c_stride();
-            reconstruct_chroma(&mut recon.u, cstride, mb_x, mb_y, &u_pred, &levels.u, &qf);
-            reconstruct_chroma(&mut recon.v, cstride, mb_x, mb_y, &v_pred, &levels.v, &qf);
-
-            filter_interior[mb_y * recon.mb_cols + mb_x] = use_bpred || mb_has_coeffs(&levels);
-            is_bpred_map[mb_y * recon.mb_cols + mb_x] = use_bpred;
-            records.push(MbRecord {
-                levels,
-                sub_modes,
-                y_mode,
-                wb_mode,
-                uv_mode,
-                segment,
-                skip,
-            });
         }
     }
 
@@ -898,7 +919,7 @@ pub fn encode_frame_filtered(
         header.prob_skip_false = measured_skip_prob(&records);
     }
     let probs = if tools.two_pass_probs {
-        optimize_coeff_probs(&tally_coeff_bits(&records, recon.mb_cols))
+        optimize_coeff_probs(&counts)
     } else {
         tokens::DEFAULT_COEFF_PROBS
     };
@@ -1035,11 +1056,12 @@ mod tests {
     /// Re-pinning is expected when the encoder legitimately improves; the commit that moves this
     /// number says why. Same contract as `tests/default_bytes.rs`. Issue #1205 moved it 937 → 940
     /// bytes: the per-segment filter levels in the segment header, and the frame level
-    /// `SetupFilterStrength` derives in place of `quantizer / 2`.
+    /// `SetupFilterStrength` derives in place of `quantizer / 2`. Issue
+    /// #1284 moved it 940 → 888: the default rung decides modes by rate and distortion.
     /// Pinned from the current encoder; see `segmented_stream_is_byte_stable`.
-    const SEGMENTED_GOLDEN_LEN: usize = 940;
+    const SEGMENTED_GOLDEN_LEN: usize = 888;
     /// FNV-1a over the same bytes.
-    const SEGMENTED_GOLDEN_DIGEST: u64 = 11_682_581_327_498_115_516;
+    const SEGMENTED_GOLDEN_DIGEST: u64 = 9_385_936_169_653_104_268;
 
     /// `SetSegmentProbas`' rounding at each node, its untouched-node default, and a zero branch
     /// that is never taken measuring `0`.
@@ -1074,6 +1096,33 @@ mod tests {
         );
     }
 
+    #[test]
+    fn token_prices_refresh_every_eighth_of_a_large_frame() {
+        assert_eq!(refresh_interval(1), 96);
+        assert_eq!(refresh_interval(8 * 97 - 1), 96);
+        assert_eq!(refresh_interval(8 * 97), 97);
+    }
+
+    /// A frame of 256 macroblocks refreshes its token prices twice, which a smaller fixture never
+    /// does. Prices only steer decisions, so nothing but the bytes shows whether they were
+    /// refreshed.
+    #[test]
+    fn a_stream_with_refreshed_prices_is_byte_stable() {
+        let texture =
+            |x: usize, y: usize| ((x * x / 7 + y * 5 + x * y / 11) % 61 + x / 4 + 60) as u8;
+        let y = (0..256 * 256).map(|i| texture(i % 256, i / 256)).collect();
+        let yuv = yuv420(256, 256, y, vec![120; 128 * 128], vec![140; 128 * 128]);
+        let (bits, _) = encode_frame_filtered(&yuv, 40, EncodeOptions::default()).expect("encode");
+        let digest = bits.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, &b| {
+            (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3)
+        });
+        assert_eq!(
+            (bits.len(), digest),
+            (14_628, 9_230_379_881_779_139_922),
+            "encode drifted"
+        );
+    }
+
     /// Position-weighted checksum: changes if any value *or* its index changes, so it pins both the
     /// magnitudes and the layout of a coefficient block in a single comparison.
     fn weighted_checksum(values: impl IntoIterator<Item = i16>) -> i64 {
@@ -1101,7 +1150,7 @@ mod tests {
         let qf = QuantFactors::new(16, &QuantIndices::default());
         let mut levels = MbLevels::default();
         // Quantize macroblock (1, 1) so the `mb_x * 16` and `mb_y * 16` read offsets are non-zero.
-        quantize_luma(&src, 32, 1, 1, &pred, &qf, QuantBias::Nearest, &mut levels);
+        quantize_luma(&src, 32, 1, 1, &pred, &qf, &mut levels);
         assert_eq!(weighted_checksum(levels.y2), 707);
         assert_eq!(weighted_checksum(levels.y.into_iter().flatten()), -22284);
     }
@@ -1118,7 +1167,7 @@ mod tests {
             *p = ((i * 5 + 3) % 251) as u8;
         }
         let qf = QuantFactors::new(16, &QuantIndices::default());
-        let levels = quantize_chroma(&src, 8, 0, 0, &pred, &qf, QuantBias::Nearest);
+        let levels = quantize_chroma(&src, 8, 0, 0, &pred, &qf);
         assert_eq!(weighted_checksum(levels.into_iter().flatten()), -1085);
     }
 
@@ -1132,8 +1181,7 @@ mod tests {
             *s = ((i * 11 + 3) % 251) as u8;
         }
         let qf = QuantFactors::new(12, &QuantIndices::default());
-        let (_, levels, _) =
-            encode_bpred_luma(&mut recon, &src, 16, 0, 0, &qf, QuantBias::Nearest, &[0; 4]);
+        let (_, levels, _) = encode_bpred_luma(&mut recon, &src, 16, 0, 0, &qf, &[0; 4]);
         assert_eq!(weighted_checksum(levels.into_iter().flatten()), -3083);
     }
 
@@ -1255,8 +1303,7 @@ mod tests {
             n += 1;
         }
         assert!(n > 1, "the boundary must be interior to the search");
-        let mut counts: tokens::CoeffCounts =
-            [[[[[0; 2]; tokens::ENTROPY_NODES]; 3]; tokens::COEFF_BANDS]; tokens::PLANE_TYPES];
+        let mut counts: tokens::CoeffCounts = tokens::EMPTY_COUNTS;
 
         // Just over the boundary: adopted.
         counts[plane][band][ctx][node] = [n as u32, n as u32];
@@ -1346,8 +1393,7 @@ mod tests {
         let (plane, band, ctx, node, old, n) =
             solved.expect("some context must admit an exact break-even count");
 
-        let mut counts: tokens::CoeffCounts =
-            [[[[[0; 2]; tokens::ENTROPY_NODES]; 3]; tokens::COEFF_BANDS]; tokens::PLANE_TYPES];
+        let mut counts: tokens::CoeffCounts = tokens::EMPTY_COUNTS;
         counts[plane][band][ctx][node] = [n, n];
         assert_eq!(
             optimize_coeff_probs(&counts)[plane][band][ctx][node],
@@ -1374,8 +1420,7 @@ mod tests {
     fn probability_costs_survive_large_frame_counts() {
         // Above u32::MAX / 2048, so any context whose default probability is extreme overflows.
         const HUGE: u32 = 4_000_000;
-        let mut counts: tokens::CoeffCounts =
-            [[[[[0; 2]; tokens::ENTROPY_NODES]; 3]; tokens::COEFF_BANDS]; tokens::PLANE_TYPES];
+        let mut counts: tokens::CoeffCounts = tokens::EMPTY_COUNTS;
         for plane in counts.iter_mut() {
             for band in plane.iter_mut() {
                 for ctx in band.iter_mut() {

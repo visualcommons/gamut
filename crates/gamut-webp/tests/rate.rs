@@ -160,22 +160,25 @@ fn a_size_target_is_met_to_one_quality_step() {
 }
 
 #[test]
-fn the_default_three_passes_land_near_the_budget() {
-    // Not the completed search's guarantee, but what three encodes buy on this corpus: a budget
-    // some quality meets exactly is fitted, with at most 15% of it left unspent (10.5% is the
-    // worst case today, `shapes` at quality 50's budget).
+fn four_passes_land_near_the_budget() {
+    // Not the completed search's guarantee, but what one encode past the default three buys on this
+    // corpus: a budget some quality meets exactly is fitted, with at most 5% of it left unspent
+    // (2.0% is the worst case today, `noise` at quality 30's budget). Three do not: `textured`
+    // at quality 30's budget is still 2.0% over, and at quality 70's 47% under.
     for (name, pixels, d) in corpus() {
         for q in [30u8, 50, 70, 90] {
             let budget = encode(&WebpEncoder::lossy(q), &pixels, d).len();
             let (file, tried) = recorded(
-                WebpEncoder::lossy(75).with_target_size(Some(u32::try_from(budget).unwrap())),
+                WebpEncoder::lossy(75)
+                    .with_target_size(Some(u32::try_from(budget).unwrap()))
+                    .with_passes(4),
                 &pixels,
                 d,
             );
-            assert_eq!(tried.len(), 3, "{name}: {tried:?}");
+            assert!(tried.len() <= 4, "{name}: {tried:?}");
             assert!(file.len() <= budget, "{name}: {} for {budget}", file.len());
             assert!(
-                file.len() * 100 >= budget * 85,
+                file.len() * 100 >= budget * 95,
                 "{name}: {} for {budget}",
                 file.len()
             );

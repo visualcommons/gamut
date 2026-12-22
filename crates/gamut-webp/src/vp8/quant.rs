@@ -153,47 +153,145 @@ pub fn quantize(coeff: i16, factor: i16) -> i16 {
     round_div_nearest(i32::from(coeff), i32::from(factor)) as i16
 }
 
-/// Rounding bias for the DC coefficient, in 256ths of a level: **128, i.e. round-to-nearest, with
-/// no dead zone at all**.
-///
-/// This is deliberate rather than an oversight. A DC error shifts a whole 4x4 block's mean, which
-/// shows up as blocking — the most objectionable artefact the codec can produce — and on flat
-/// content the DC is the only coefficient there is, so a dead zone there costs several dB for
-/// almost no rate. Dead-zoning DC only pays alongside a rate-distortion search that can veto the
-/// cases where it hurts, which this encoder does not have.
-pub const BIAS_DC: u16 = 128;
+/// libwebp's sharpening weights (`kFreqSharpening`, `src/enc/quant_enc.c`), raster order: the
+/// share of the quantizer step, in 2048ths, added to a luma AC magnitude before it is quantized, so
+/// that high frequencies survive slightly longer.
+const FREQ_SHARPENING: [u32; 16] = [
+    0, 30, 60, 90, 30, 60, 90, 90, 60, 90, 90, 90, 90, 90, 90, 90,
+];
 
-/// Dead-zone bias for AC coefficients, in 256ths of a level. Below 128, so coefficients just over
-/// the halfway mark collapse to zero.
-///
-/// AC error removes high-frequency detail, which is masked by the detail that remains, and AC
-/// coefficients are where nearly all the tokens are — so this is where a dead zone pays.
-pub const BIAS_AC: u16 = 120;
+/// Which block kind a [`QuantMatrix`] quantizes (libwebp's `ExpandMatrix` type): it fixes the
+/// rounding bias and whether magnitudes are sharpened.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MatrixKind {
+    /// Luma blocks, with or without their DC.
+    Luma,
+    /// The luma-DC (Y2) block.
+    LumaDc,
+    /// Chroma blocks.
+    Chroma,
+}
 
-/// Forward-quantizes with an explicit rounding `bias` in 256ths of a level: a coefficient becomes
-/// `floor(|coeff| / factor + bias / 256)`, signed back.
-///
-/// A bias under 128 is a **dead zone**. Coefficients that sit just above the halfway mark round
-/// down to zero instead of up to one, which costs a little distortion and saves the token, its
-/// sign, and often the end-of-block position too — a trade that pays because the rate saved is
-/// superlinear in the number of coded coefficients while the distortion added is not.
-///
-/// The spec has nothing to say here: RFC 6386 defines only *de*quantization, so how an encoder
-/// arrives at a level is entirely its own choice, and any choice reconstructs bit-exactly.
-#[must_use]
-pub fn quantize_biased(coeff: i16, factor: i16, bias: u16) -> i16 {
-    debug_assert!(factor > 0, "dequant factor is always >= 4");
-    let magnitude = i32::from(coeff).unsigned_abs();
-    let factor = u32::from(factor.unsigned_abs());
-    // `(|coeff| * 256 + bias * factor) / (factor * 256)`, kept in integers.
-    let level = (magnitude * 256 + u32::from(bias) * factor) / (factor * 256);
-    let level = level.min(i32::from(i16::MAX) as u32) as i16;
-    if coeff < 0 { -level } else { level }
+impl MatrixKind {
+    /// The `[dc, ac]` rounding biases in 256ths of a level (`kBiasMatrices`). All are below 128, a
+    /// **dead zone**: a coefficient just above the halfway mark rounds down, which costs a little
+    /// distortion and often saves its token. The rate–distortion search these feed can veto the
+    /// choices where that hurts.
+    const fn bias(self) -> [u32; 2] {
+        match self {
+            Self::Luma => [96, 110],
+            Self::LumaDc => [96, 108],
+            Self::Chroma => [110, 115],
+        }
+    }
+}
+
+/// The forward quantizer of one block kind at one quantizer index (libwebp's `VP8Matrix`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QuantMatrix {
+    /// Dequantization factor per raster position.
+    pub factor: [i16; 16],
+    /// `2^17 / factor` per raster position (`iq_`), so quantizing multiplies instead of dividing.
+    reciprocal: [u32; 16],
+    /// Rounding bias per raster position, in 256ths of a level.
+    bias: [u32; 16],
+    /// Magnitude added per raster position before quantizing.
+    pub sharpen: [u16; 16],
+}
+
+impl QuantMatrix {
+    /// The matrix with the given DC and AC dequantization factors.
+    #[must_use]
+    pub fn new(dc: i16, ac: i16, kind: MatrixKind) -> Self {
+        let [bias_dc, bias_ac] = kind.bias();
+        let sharpen = |k: usize| match kind {
+            MatrixKind::Luma => (FREQ_SHARPENING[k] * u32::from(ac.unsigned_abs()) / 2048) as u16,
+            MatrixKind::LumaDc | MatrixKind::Chroma => 0,
+        };
+        let mut factor = [ac; 16];
+        factor[0] = dc;
+        let mut bias = [bias_ac; 16];
+        bias[0] = bias_dc;
+        Self {
+            reciprocal: factor.map(|q| (1 << 17) / u32::from(q.unsigned_abs())),
+            factor,
+            bias,
+            sharpen: core::array::from_fn(sharpen),
+        }
+    }
+
+    /// The rounded mean factor over the sixteen positions, which the search derives its Lagrange
+    /// multipliers from (`ExpandMatrix`'s return value).
+    #[must_use]
+    pub fn average(&self) -> i64 {
+        (self.factor.iter().copied().map(i64::from).sum::<i64>() + 8) / 16
+    }
+
+    /// Quantizes the raster-order `coeffs` from position `first` on; earlier levels stay `0`.
+    #[must_use]
+    pub fn quantize(&self, coeffs: &[i16; 16], first: usize) -> [i16; 16] {
+        let mut levels = [0; 16];
+        for k in first..16 {
+            // The spec defines only dequantization, so the rounding is the encoder's own choice:
+            // `floor(magnitude / factor + bias / 256)` in 17-bit fixed point (`QUANTDIV`). A
+            // magnitude is under `2^14` (the largest is a Y2 DC of 16320: sixteen luma DCs of 2040,
+            // halved by `fwht4x4`) and a reciprocal at most `2^15`, so the product fits. Sharpening
+            // alone, under a twentieth of a step, never lifts a zero coefficient.
+            let magnitude = u32::from(coeffs[k].unsigned_abs() + self.sharpen[k]);
+            let level = (magnitude * self.reciprocal[k] + self.bias[k] * 512) >> 17;
+            levels[k] = level as i16 * coeffs[k].signum();
+        }
+        levels
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Each kind's matrix at quantizer factors 40/50, against values worked by hand from
+    /// `kBiasMatrices` and `kFreqSharpening`.
+    #[test]
+    fn quant_matrices_carry_libwebps_biases_and_sharpening() {
+        let luma = QuantMatrix::new(40, 50, MatrixKind::Luma);
+        assert_eq!(
+            (luma.factor[0], luma.factor[1], luma.factor[15]),
+            (40, 50, 50)
+        );
+        assert_eq!((luma.bias[0], luma.bias[1], luma.bias[15]), (96, 110, 110));
+        assert_eq!(
+            luma.sharpen,
+            [0, 0, 1, 2, 0, 1, 2, 2, 1, 2, 2, 2, 2, 2, 2, 2]
+        );
+        // (40 + 15 * 50 + 8) / 16.
+        assert_eq!(luma.average(), 49);
+        for (kind, bias) in [
+            (MatrixKind::LumaDc, [96, 108]),
+            (MatrixKind::Chroma, [110, 115]),
+        ] {
+            let m = QuantMatrix::new(40, 50, kind);
+            assert_eq!([m.bias[0], m.bias[1]], bias);
+            assert_eq!(m.sharpen, [0; 16]);
+        }
+    }
+
+    /// The first magnitude that survives at each position, per sign, and `first` leaving the DC
+    /// alone.
+    #[test]
+    fn a_matrix_quantizes_with_a_dead_zone_and_sharpening() {
+        let m = QuantMatrix::new(40, 50, MatrixKind::Luma);
+        // DC: 1 needs |c| > 40 * 160 / 256 = 25. AC 1 (no sharpening): 50 * 146 / 256 = 28.5.
+        // AC 3 (sharpened by 2): |c| + 2 >= 28.5.
+        let mut coeffs = [0; 16];
+        (coeffs[0], coeffs[1], coeffs[3], coeffs[7]) = (25, 28, 26, -26);
+        assert_eq!(m.quantize(&coeffs, 0), [0; 16]);
+        (coeffs[0], coeffs[1], coeffs[3], coeffs[7]) = (26, 29, 27, -27);
+        let mut want = [0; 16];
+        (want[0], want[1], want[3], want[7]) = (1, 1, 1, -1);
+        assert_eq!(m.quantize(&coeffs, 0), want);
+        want[0] = 0;
+        assert_eq!(m.quantize(&coeffs, 1), want);
+    }
 
     fn indices(y_ac: u8) -> QuantIndices {
         QuantIndices {

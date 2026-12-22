@@ -25,14 +25,18 @@ pub(crate) enum Bpred {
     Always,
 }
 
-/// How the forward quantizer rounds.
+/// How a macroblock's prediction modes and coefficient levels are chosen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum QuantBias {
-    /// Round to nearest.
-    Nearest,
-    /// Round with a dead zone: coefficients near the threshold collapse to zero, which costs little
-    /// distortion and saves the token entirely.
-    DeadZone,
+pub(crate) enum ModeSearch {
+    /// The mode whose prediction is closest to the source by sum of absolute differences, `B_PRED`
+    /// admitted as told, and every coefficient rounded to nearest.
+    Sad(Bpred),
+    /// The mode that codes for the least rate plus weighted distortion, with a dead-zone quantizer
+    /// ([`super::rate_distortion`]): libwebp's search at `method = 4`.
+    RateDistortion,
+    /// [`Self::RateDistortion`] with every luma level outside Y2 chosen by trellis: libwebp's search
+    /// at `method = 6`.
+    Trellis,
 }
 
 /// How much work the `ALPH` alpha chunk's encoder spends.
@@ -48,10 +52,8 @@ pub(crate) enum AlphaEffort {
 /// The coding tools enabled at one effort level.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct EffortTools {
-    /// How hard to look for a `B_PRED` macroblock.
-    pub bpred: Bpred,
-    /// How the forward quantizer rounds.
-    pub quant_bias: QuantBias,
+    /// How modes and levels are chosen.
+    pub search: ModeSearch,
     /// Whether to derive the frame's coefficient probabilities from what it actually coded.
     pub two_pass_probs: bool,
     /// Whether to measure the skip probability rather than guess it from the quantizer.
@@ -67,24 +69,21 @@ pub(crate) struct EffortTools {
 pub(crate) const EFFORT_TABLE: [EffortTools; 7] = [
     // 0 — the fastest rung: no 4x4 search at all.
     EffortTools {
-        bpred: Bpred::Off,
-        quant_bias: QuantBias::Nearest,
+        search: ModeSearch::Sad(Bpred::Off),
         two_pass_probs: false,
         measured_skip_prob: false,
         alpha: AlphaEffort::Balanced,
     },
     // 1 — 4x4 search only where the whole-block prediction is poor.
     EffortTools {
-        bpred: Bpred::Gated,
-        quant_bias: QuantBias::Nearest,
+        search: ModeSearch::Sad(Bpred::Gated),
         two_pass_probs: false,
         measured_skip_prob: false,
         alpha: AlphaEffort::Balanced,
     },
     // 2 — the historical toolset.
     EffortTools {
-        bpred: Bpred::Always,
-        quant_bias: QuantBias::Nearest,
+        search: ModeSearch::Sad(Bpred::Always),
         two_pass_probs: false,
         measured_skip_prob: false,
         alpha: AlphaEffort::Balanced,
@@ -92,32 +91,28 @@ pub(crate) const EFFORT_TABLE: [EffortTools; 7] = [
     // 3 — entropy coding starts describing the frame instead of guessing at it. Free in
     // distortion: the decoded pixels are identical, only the bit cost changes.
     EffortTools {
-        bpred: Bpred::Always,
-        quant_bias: QuantBias::Nearest,
+        search: ModeSearch::Sad(Bpred::Always),
         two_pass_probs: true,
         measured_skip_prob: true,
         alpha: AlphaEffort::Balanced,
     },
-    // 4 — the default: adds the dead-zone quantizer.
+    // 4 — the default: rate–distortion mode decision.
     EffortTools {
-        bpred: Bpred::Always,
-        quant_bias: QuantBias::DeadZone,
+        search: ModeSearch::RateDistortion,
         two_pass_probs: true,
         measured_skip_prob: true,
         alpha: AlphaEffort::Balanced,
     },
     // 5 — spend real time on the alpha plane.
     EffortTools {
-        bpred: Bpred::Always,
-        quant_bias: QuantBias::DeadZone,
+        search: ModeSearch::RateDistortion,
         two_pass_probs: true,
         measured_skip_prob: true,
         alpha: AlphaEffort::Exhaustive,
     },
-    // 6 — the slowest rung.
+    // 6 — the slowest rung: trellis quantization, inside the mode decision.
     EffortTools {
-        bpred: Bpred::Always,
-        quant_bias: QuantBias::DeadZone,
+        search: ModeSearch::Trellis,
         two_pass_probs: true,
         measured_skip_prob: true,
         alpha: AlphaEffort::Exhaustive,
@@ -143,10 +138,12 @@ mod tests {
     fn tools_are_only_ever_added_as_effort_rises() {
         // The ladder's promise is that a higher rung never does *less* work, so no tool may switch
         // back off. Encoded as an ordering on each field rather than as prose.
-        let rank_bpred = |b| match b {
-            Bpred::Off => 0,
-            Bpred::Gated => 1,
-            Bpred::Always => 2,
+        let rank_search = |s| match s {
+            ModeSearch::Sad(Bpred::Off) => 0,
+            ModeSearch::Sad(Bpred::Gated) => 1,
+            ModeSearch::Sad(Bpred::Always) => 2,
+            ModeSearch::RateDistortion => 3,
+            ModeSearch::Trellis => 4,
         };
         let rank_alpha = |a| match a {
             AlphaEffort::Balanced => 0,
@@ -155,7 +152,7 @@ mod tests {
         for level in 1..EFFORT_TABLE.len() {
             let (lower, upper) = (EFFORT_TABLE[level - 1], EFFORT_TABLE[level]);
             assert!(
-                rank_bpred(upper.bpred) >= rank_bpred(lower.bpred),
+                rank_search(upper.search) >= rank_search(lower.search),
                 "rung {level} searches less than rung {}",
                 level - 1
             );
@@ -166,10 +163,6 @@ mod tests {
             );
             assert!(upper.two_pass_probs >= lower.two_pass_probs);
             assert!(upper.measured_skip_prob >= lower.measured_skip_prob);
-            assert!(
-                (upper.quant_bias == QuantBias::DeadZone)
-                    >= (lower.quant_bias == QuantBias::DeadZone)
-            );
         }
     }
 
@@ -180,8 +173,7 @@ mod tests {
         assert_eq!(
             EFFORT_TABLE[2],
             EffortTools {
-                bpred: Bpred::Always,
-                quant_bias: QuantBias::Nearest,
+                search: ModeSearch::Sad(Bpred::Always),
                 two_pass_probs: false,
                 measured_skip_prob: false,
                 alpha: AlphaEffort::Balanced,

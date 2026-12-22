@@ -13,10 +13,15 @@ pub use lossy_preset::LossyPreset;
 /// to densest ([`Effort::Slowest`]).
 ///
 /// Maps one-to-one onto libwebp's `WebPConfig::method` levels `0..=6` (`cwebp -m N`): higher
-/// effort spends more time searching for a smaller file at the **same** decoded quality. Effort
-/// never changes what the format guarantees — a lossless encode stays bit-exact at every level,
-/// and a lossy encode keeps its [`quality`](WebpConfig::quality) target — so it is a free choice
-/// that only trades time for size.
+/// effort spends more time searching for a smaller file.
+///
+/// * **Lossless** — the decoded pixels are bit-exact at every level, so effort only trades time
+///   for size.
+/// * **Lossy** — effort keeps the base quantizer [`quality`](WebpConfig::quality) selects, not
+///   the decoded quality. Levels 4 to 6 trade distortion for rate, as libwebp does: at a given
+///   `quality` they write a smaller file that usually also scores lower than level 3's, most
+///   visibly at low qualities. What they improve is the size at an **equal score**, so raise
+///   `quality` to get level 3's score back.
 ///
 /// The default is [`Effort::Default`] (level 4), matching libwebp's `WebPConfigInit`.
 ///
@@ -502,10 +507,11 @@ pub struct WebpConfig {
     /// ([`sns_strength`](Self::sns_strength) `0`); at the default strength each segment's
     /// quantizer is modulated around it, as libwebp's are.
     pub quality: u8,
-    /// Compression effort (libwebp's `method`, `0..=6`). Applies to **both** modes; it never
-    /// changes the decoded pixels of a lossless encode nor the quality target of a lossy one,
-    /// only how hard the encoder searches and therefore how long it takes and how small the
-    /// result is.
+    /// Compression effort (libwebp's `method`, `0..=6`): how hard the encoder searches, and
+    /// therefore how long it takes and how small the result is. Applies to **both** modes. It
+    /// never changes the decoded pixels of a lossless encode; at a given [`quality`](Self::quality)
+    /// a lossy one decodes differently, and levels 4 to 6 trade distortion for rate (see
+    /// [`Effort`]).
     pub effort: Effort,
     /// Near-lossless preprocessing strength, or `None` (the default) for off — bit-exact.
     ///
@@ -638,8 +644,8 @@ pub struct WebpConfig {
     /// `q = 100`), and keeps a file at least as large as `q`'s — larger only when an earlier pass
     /// fit with more bytes, which a file size that is not monotone in quality allows. The choice is
     /// by measured size, never by which pass came last. Fewer passes keep the best file found so
-    /// far, which need not fit; on small
-    /// synthetic images the default three land within 15% under a budget some quality meets.
+    /// far, which need not fit; on small synthetic images aimed at a budget some quality meets, the
+    /// default three land anywhere from 2% over it to 47% under, and four land within 2% under.
     ///
     /// The budget counts every byte the encoder writes — the RIFF header, the `ALPH` chunk and
     /// any metadata included — not only the `VP8 ` bitstream libwebp's estimate counts. Applies to

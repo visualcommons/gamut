@@ -1053,7 +1053,9 @@ dependencies = [
  "gamut-dsp",
  "gamut-metadata",
  "gamut-riff",
+ "image",
  "libwebp-oracle",
+ "rd-harness",
 ]
 
 [[package]]
