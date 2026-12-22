@@ -14,7 +14,7 @@
 //! non-adapting CDFs, tile rows, an explicit tile layout, and `reduced_tx_set = 0` (the
 //! `TX_SET_INTRA_1` transform types, on natural and on screen content), filter intra (alone and
 //! with `reduced_tx_set = 0`), and palette (on screen content, at 4:4:4, past the frame edges,
-//! and beside filter intra and `TX_SET_INTRA_1`). The last set turns
+//! across tile edges, and beside filter intra and `TX_SET_INTRA_1`). The last set turns
 //! deblocking and CDEF back on (#1294) — at 4:2:0 and 4:4:4, with several CDEF strength sets, and
 //! at two loop-filter sharpness levels — with loop restoration and superres off (those are the
 //! `restoration` module's, #1324). Then
@@ -43,8 +43,8 @@ mod restoration;
 /// A fixture's tile layout.
 #[derive(Clone, Copy)]
 enum Tiling {
-    /// `uniform_tile_spacing_flag = 1`: `log2` of the tile-column and tile-row counts.
-    Uniform { cols_log2: i32, rows_log2: i32 },
+    /// `uniform_tile_spacing_flag = 1`: `log2` of the tile-column count, then of the tile-row count.
+    Uniform(i32, i32),
     /// `uniform_tile_spacing_flag = 0`: tile widths and heights in 64×64 superblocks.
     Explicit {
         widths: &'static [i32],
@@ -53,10 +53,7 @@ enum Tiling {
 }
 
 /// The single tile every fixture but the tiling ones codes.
-const ONE_TILE: Tiling = Tiling::Uniform {
-    cols_log2: 0,
-    rows_log2: 0,
-};
+const ONE_TILE: Tiling = Tiling::Uniform(0, 0);
 
 /// What a fixture's frame content is built to provoke.
 #[derive(Clone, Copy)]
@@ -190,10 +187,7 @@ const FIXTURES: &[Fixture] = &[
     natural("q32-48x40", (48, 40), 32, 2, (&[0, 12], &[0, 10])),
     natural("q50-37x23", (37, 23), 50, 3, (&[0, 10], &[0, 6])),
     Fixture {
-        tiling: Tiling::Uniform {
-            cols_log2: 1,
-            rows_log2: 0,
-        },
+        tiling: Tiling::Uniform(1, 0),
         ..natural(
             "q20-128x32-2tiles",
             (128, 32),
@@ -206,10 +200,7 @@ const FIXTURES: &[Fixture] = &[
     natural("q2-16x16", (16, 16), 2, 5, (&[0, 4], &[0, 4])),
     // Two tile rows: the left contexts reset, and AvailU is false, at the row boundary.
     Fixture {
-        tiling: Tiling::Uniform {
-            cols_log2: 0,
-            rows_log2: 1,
-        },
+        tiling: Tiling::Uniform(0, 1),
         ..natural(
             "q28-32x128-2rows",
             (32, 128),
@@ -283,6 +274,21 @@ const FIXTURES: &[Fixture] = &[
             16,
             23,
             (&[0, 24], &[0, 18]),
+        )
+    },
+    // Palette in a 2×2 tile grid: luma palette blocks touch both sides of every tile edge, so
+    // a `has_palette_y` context read across either edge, or a colour cache read across the column
+    // edge (`get_palette_cache` never reads above a 64-row boundary), desynchronises.
+    Fixture {
+        content: Content::Glyphs,
+        tiling: Tiling::Uniform(1, 1),
+        extra: PALETTE,
+        ..natural(
+            "q16-128x128-2x2tiles-palette",
+            (128, 128),
+            16,
+            34,
+            (&[0, 16, 32], &[0, 16, 32]),
         )
     },
     // 104 samples leave 26 MI columns and rows, so a block in the last superblock may be wider
@@ -762,10 +768,7 @@ fn natural_source(width: u32, height: u32, layout: Layout, seed: u32) -> [Vec<u8
 /// the fixture's own `extra` controls override that.
 fn controls(f: &Fixture) -> Vec<(ControlId, i32)> {
     let (cols_log2, rows_log2) = match f.tiling {
-        Tiling::Uniform {
-            cols_log2,
-            rows_log2,
-        } => (cols_log2, rows_log2),
+        Tiling::Uniform(cols_log2, rows_log2) => (cols_log2, rows_log2),
         Tiling::Explicit { .. } => (0, 0),
     };
     let mut controls = vec![

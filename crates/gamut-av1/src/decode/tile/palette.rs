@@ -30,7 +30,9 @@ struct NeighbourPalette {
 /// That is exact because decoding order is top-to-bottom within an MI column and left-to-right
 /// within an MI row: the last block written at column `c` before `(r, c)` is the one covering
 /// `(r - 1, c)`, and the last at row `r` the one covering `(r, c - 1)`. Entries for positions
-/// outside the tile are never read (`AvailU`/`AvailL` are tile-local), so none is reset.
+/// outside the tile are never read (`AvailU`/`AvailL` are tile-local), so none is reset. The
+/// `q16-128x128-2x2tiles-palette` fixture of `tests/decode_profile0.rs` holds that at a tile column
+/// and a tile row edge with palette blocks on both sides.
 pub(super) struct PaletteContext {
     /// Indexed by absolute MI column, padded to whole superblocks.
     above: Vec<NeighbourPalette>,
