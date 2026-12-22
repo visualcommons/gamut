@@ -1,7 +1,7 @@
 # gamut-avif
 
-`gamut-avif` is a pure-Rust, memory-safe AVIF encoder — and AVIF **container decoder** — that
-wraps AV1 intra-frame bitstreams in an ISOBMFF/MIAF container.
+`gamut-avif` is a pure-Rust, memory-safe AVIF encoder and **decoder**: AV1 intra-frame
+bitstreams wrapped in an ISOBMFF/MIAF container.
 
 This is the high-level crate most users want: give it pixels, get a complete `.avif` file — or
 give it a `.avif` file, get pixels. It is orchestration only —

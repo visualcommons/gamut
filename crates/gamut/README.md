@@ -41,7 +41,7 @@ signatures reach — `gamut::tiff` the tag-value codes (`Compression`, `Predicto
 | Feature      | Enables                                                                  |
 | ------------ | ------------------------------------------------------------------------ |
 | `avif`       | AVIF encoder + decoder, with pluggable AV1 backends (`gamut-avif`)       |
-| `av1`        | Standalone AV1 still-image encoder + header-layer decoder (`gamut-av1`)  |
+| `av1`        | Standalone AV1 still-image encoder + decoder (`gamut-av1`)               |
 | `webp`       | WebP VP8/VP8L encoder + decoder (`gamut-webp`)                           |
 | `jxl`        | JPEG XL encoder (libjxl wrap) + decoder (`gamut-jxl`); with `dng`, also DNG's JPEG XL encode path (`gamut-dng/jxl-encode`) |
 | `heic`       | HEIC decoder over pluggable HEVC backends (`gamut-heic`)                 |

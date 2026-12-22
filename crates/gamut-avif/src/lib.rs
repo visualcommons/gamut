@@ -1,4 +1,4 @@
-//! AVIF (AV1 Image File Format) encoder and **container decoder** — AV1 intra-frame bitstreams
+//! AVIF (AV1 Image File Format) encoder and **decoder** — AV1 intra-frame bitstreams
 //! wrapped in an ISOBMFF/MIAF container.
 //!
 //! The encode surface is [`AvifEncoder`], which implements [`gamut_core::EncodeImage`] for

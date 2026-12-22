@@ -68,8 +68,8 @@ agents, used correctly, speed the work up considerably.
 compatibility tradeoff today:
 
 - **AVIF**, **WebP**, **JPEG** and **PNG** — clean-slate encoders and decoders. AVIF decode parses
-  the container natively and hands the AV1 codestream to a pluggable backend, since `gamut-av1`
-  reconstructs only part of the AV1 tool set so far and is not wired in as its software tail.
+  the container natively and decodes the AV1 codestream with `gamut-av1`, which refuses the coding
+  tools it does not reconstruct yet with a typed error; a pluggable backend can go ahead of it.
 - **JPEG XL** — uniquely, a wrapper over the format's reference implementations (libjxl for
   encode, the pure-Rust jxl-rs for decode) rather than clean-slate, a maintainer decision
   documented in `gamut-jxl`.

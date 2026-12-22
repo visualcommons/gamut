@@ -1,7 +1,7 @@
 # gamut-avif — implementation status
 
-The complete component surface a conformant AVIF encoder — and, since issue #250, the AVIF
-**container decoder** (section L) — needs, drawn from every related spec (AV1 Bitstream & Decoding
+The complete component surface a conformant AVIF encoder — and the AVIF **decoder** (the
+container, section L; the AV1 codestream, section N) — needs, drawn from every related spec (AV1 Bitstream & Decoding
 Process Specification; AVIF v1.2.0; AV1-ISOBMFF v1.3.0; ISO/IEC 14496-12 ISOBMFF; 23008-12 HEIF;
 23000-22 MIAF; ITU-T H.273 CICP). Rows are **technical components**, not user features. This is
 the map for extension: each module's doc comment cites the same spec sections, and a row flips
