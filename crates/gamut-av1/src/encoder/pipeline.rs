@@ -559,6 +559,7 @@ mod tests {
     #[cfg(feature = "decode")]
     use crate::encoder::{encode_still, encode_still16};
     use crate::headers::Tiling;
+    mod superres_restoration;
 
     #[test]
     fn the_sequence_profile_is_joint_over_layout_and_depth() {
