@@ -233,6 +233,9 @@ fn decoded_planes_equal_libaom_and_dav1d_on_gamut_encoded_superres_wiener_stills
     // where the coded width alone would count two, so `read_lr` must scale each superblock's
     // columns up onto the unit grid (§5.11.57), and the Wiener filter reads its stripe boundaries
     // from the upscaled pre-CDEF frame (§7.16). A smooth field, which the encoder restores.
+    // That at least two of the units are restored is asserted by the encoder's own unit test
+    // `superres_wiener_stills_restore_at_least_two_units`, which codes the same field, size,
+    // quantizer and denominators: change them there too when changing them here.
     let (w, h) = (640u32, 64u32);
     let mut rgb = Vec::with_capacity((w * h * 3) as usize);
     for y in 0..h {
