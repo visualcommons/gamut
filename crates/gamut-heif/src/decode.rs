@@ -72,8 +72,8 @@ impl HeifImage {
     /// [`ErrorKind::Unsupported`](gamut_core::ErrorKind::Unsupported) error for an `iovl`, a coded
     /// item of another codec, an item with an unrecognised essential property, a non-uniform
     /// grid, a derivation nested past the depth limit, an image past the limits or a count past a
-    /// work cap, an allocation the system refuses, or no backend accepting the item
-    /// ([`NO_BACKEND`](crate::NO_BACKEND)). The binding's and the backend's own errors propagate
+    /// work cap, an allocation the system refuses, or no backend accepting an item whose binding
+    /// has no built-in decoder ([`NO_BACKEND`](crate::NO_BACKEND)). The binding's and the backend's own errors propagate
     /// unchanged.
     pub fn decode_item_planar<C: Codestream>(
         &self,
@@ -335,7 +335,7 @@ impl<'a, C: Codestream> Walk<'a, C> {
             DECODED_ITEM_LIMIT,
             C::ORIGIN,
         )?;
-        let frame = codestream::run::<C>(self.backends, &config, payload)?;
+        let frame = codestream::run::<C>(self.backends, &config, payload, self.options.limits)?;
         self.check(frame.width(), frame.height())?;
         self.check_planar_bytes(frame.width(), frame.height(), frame.chroma())?;
         Ok(frame)

@@ -25,4 +25,4 @@ bind onto it — `gamut-avif` with `Av1` (#1085), `gamut-heic` with `Hevc` (#108
 | Typed metadata (`gamut-metadata` facade) over the item model | — | ☐ — stays in the codec crates |
 | Fuzz driver for `invariants::decoding_stays_within_limits` | — | ☐ — the law and its pinned-seed property ship |
 | Image sequences (`moov` tracks) | — | OOS — gamut is image-first |
-| Coded-picture decode (AV1, HEVC) | — | OOS — the codec crates' backends |
+| Coded-picture decode (AV1, HEVC) | — | OOS — the codec crates' backends and built-in tails |
