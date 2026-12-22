@@ -15,10 +15,9 @@
 //! - `supports` returning `false` — or, across the C seam, `supports` reporting
 //!   [`Status::UNSUPPORTED`](gamut_codec_abi::Status::UNSUPPORTED) — is the **only** fall-through
 //!   signal.
-//! - On the encode side `gamut-av1`'s [`encode_still`](gamut_av1::encode_still) is the
-//!   **implicit tail**, used when every backend declines. The decode side has no tail yet:
-//!   `gamut-av1`'s decoder is not wired in as one (#1298), so a coded item no backend accepts is
-//!   refused.
+//! - `gamut-av1` is the **implicit tail** in both directions, used when every backend declines:
+//!   [`encode_still`](gamut_av1::encode_still) on the encode side and
+//!   [`Av1Decoder`](gamut_av1::Av1Decoder) on the decode side.
 //! - A backend that *accepts* a job and then fails returns its error unchanged; nothing after it
 //!   is tried, because silently substituting a different codec would make the output
 //!   non-deterministic.
@@ -38,7 +37,7 @@
 
 use std::num::NonZeroUsize;
 
-use gamut_av1::{Av1Color, Av1StillConfig, Effort, EncodedStill, SequenceHeader};
+use gamut_av1::{Av1Color, Av1Decoder, Av1StillConfig, Effort, EncodedStill, SequenceHeader};
 use gamut_codec_abi::{
     EncodeConfig, Encoder, ImageDesc, Registry, RegistryError, Status, codec_id, pixel_format,
 };
@@ -46,7 +45,7 @@ use gamut_color::{
     BitDepth, ChromaSubsampling, ColorPrimaries, ColorRange, MatrixCoefficients, Planar8, Planar16,
     TransferCharacteristics,
 };
-use gamut_core::{Dimensions, Error, Result};
+use gamut_core::{DecodeLimits, Dimensions, Error, Result};
 use gamut_heif::DecodedFrame;
 
 use crate::av1c::{Av1Config, first_sequence_header};
@@ -323,7 +322,8 @@ pub(crate) fn run_backends(
 /// gamut-avif decodes the container — and everything around the coded picture — itself; the AV1
 /// codestream is handed to a backend the caller adds with
 /// [`AvifDecoder::with_backend`](crate::AvifDecoder::with_backend) (dav1d, a platform hardware
-/// decoder, …). The shape is the workspace's codestream-hook one: object-safe, borrowed bytes in,
+/// decoder, …), or, when none accepts the item, to `gamut-av1`'s pure-Rust
+/// [`Av1Decoder`]. The shape is the workspace's codestream-hook one: object-safe, borrowed bytes in,
 /// owned plain data out. `Send` is not a supertrait; the decoder requires it where a backend is
 /// added.
 ///
@@ -345,6 +345,37 @@ pub trait Av1CodestreamDecoder {
     /// The backend's own error, returned to the caller unchanged: a backend that accepted the job
     /// owns it.
     fn decode_still(&mut self, config: &Av1Config, payload: &[u8]) -> Result<DecodedFrame>;
+}
+
+/// Decodes one coded `av01` item with `gamut-av1`'s pure-Rust [`Av1Decoder`]: the decode registry's
+/// implicit tail.
+///
+/// `limits` reach the decoder, which holds the frame its codestream declares to them before it
+/// allocates a sample. Both sides count a planar frame at two bytes per sample, so the byte budget
+/// means the same here as in the walk that called.
+///
+/// # Errors
+///
+/// Those of [`Av1Config::full_stream`], and [`Av1Decoder::decode16`]'s own: among them an
+/// [`ErrorKind::Unsupported`](gamut_core::ErrorKind::Unsupported) error naming a coding tool it
+/// does not reconstruct.
+pub(crate) fn decode_software(
+    config: &Av1Config,
+    payload: &[u8],
+    limits: DecodeLimits,
+) -> Result<DecodedFrame> {
+    let mut stream = Vec::new();
+    config.full_stream(payload, &mut stream)?;
+    let picture = Av1Decoder::new().with_limits(limits).decode16(&stream)?;
+    let [y, cb, cr] = picture.planes().map(<[u16]>::to_vec);
+    DecodedFrame::new(
+        picture.dimensions(),
+        picture.bit_depth().bits(),
+        picture.subsampling(),
+        y,
+        cb,
+        cr,
+    )
 }
 
 /// Rebuilds the [`EncodedStill`] — OBUs plus the sequence-header values the container stamps into

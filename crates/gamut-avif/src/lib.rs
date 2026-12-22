@@ -24,8 +24,9 @@
 //!
 //! gamut-avif is the AV1 binding over [`gamut_heif`], the HEIF/MIAF layer it shares with
 //! `gamut-heic`: the container and everything around the coded picture are decoded there, in pure
-//! Rust, while the AV1 codestream itself is decoded by the [`Av1CodestreamDecoder`] backends the
-//! caller adds (a platform hardware decoder, dav1d, …). Three pieces:
+//! Rust, and the AV1 codestream itself by [`gamut_av1::Av1Decoder`] — or by the
+//! [`Av1CodestreamDecoder`] backends the caller adds ahead of it (a platform hardware decoder,
+//! dav1d, …). Three pieces:
 //!
 //! - [`AvifDecoder`] — the [`DecodeImage`](gamut_core::DecodeImage) entry point for the primary
 //!   image, to [`Rgba8`](gamut_core::Rgba8) or [`Rgba16`](gamut_core::Rgba16) (colour conversion,
@@ -183,22 +184,19 @@
 //! and the [`RawMetadata`] [`AvifDecoder::metadata`] returns parses into one through its
 //! `TypedMetadata`); and the **container decode surface** above (full read of items,
 //! properties, derivations, and metadata; planar, 8-bit and high-bit-depth RGBA presentation around
-//! a caller decoder). Output is validated end-to-end against `libavif` (its dav1d-backed reference
+//! `gamut-av1`'s decoder or a caller's). Output is validated end-to-end against `libavif` (its dav1d-backed reference
 //! container decoder); the wrapped AV1 bitstream is cross-checked against `libaom` — the AV1
 //! reference codec — and `dav1d` via [`gamut_av1`].
 //!
 //! **Deferred, planned** (tracked row-by-row against the specs in `STATUS.md`, whose disposition
 //! ledger is the authority): the HDR surface beyond CICP tagging and `clli`/`mdcv` (the
 //! `cclv`/`amve`/`reve`/`ndwt` properties and film grain), `grid` / `tmap` (gain-map) / `sato` derivations and the remaining
-//! container transforms on the encode side, layered/progressive still images, rate control, a
-//! **built-in AV1 codestream decoder** behind [`Av1CodestreamDecoder`], and a `gamut-codec-abi`
-//! adapter for the decode seam. On the decoder: `gamut-av1` ships the pure-Rust one,
-//! `gamut_av1::Av1Decoder` (its default `decode` feature), which reconstructs 8-, 10- and 12-bit
-//! 4:2:0, 4:2:2, 4:4:4 and monochrome intra stills (deeper than 8 bits through `decode16`),
-//! applying the deblocking filter and CDEF they signal, and refuses the rest — loop restoration
-//! and superres among it — with a typed error (each a ☐ row in `STATUS.md` §N). gamut-avif does
-//! not yet register it as the implicit tail of [`AvifDecoder`]'s registry (#1298) — until it does, the caller adds a backend. All of these
-//! land semver-minor — the current major's surface is designed so no deferred feature reshapes it.
+//! container transforms on the encode side, layered/progressive still images, rate control, and a
+//! `gamut-codec-abi` adapter for the decode seam. The built-in decoder, `gamut_av1::Av1Decoder`,
+//! reconstructs 8-, 10- and 12-bit 4:2:0, 4:2:2, 4:4:4 and monochrome intra stills with every
+//! in-loop filter they signal, and refuses the rest — quantizer matrices, intra block copy and film
+//! grain among it — with a typed error naming the tool (`STATUS.md` §N); a pushed backend decodes
+//! those. All of these land semver-minor — the current major's surface is designed so no deferred feature reshapes it.
 //!
 //! **Permanently out of scope** (workspace charter — gamut is image-first): image sequences and
 //! tracks (the `avis`/`avio` brands) and AV1 inter-frame coding. An `avis` file that also carries
