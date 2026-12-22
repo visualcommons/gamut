@@ -32,7 +32,13 @@
 //! Issue #1017 moved them once more by turning on libwebp's spatial noise shaping at its default
 //! strength 50: up to four quantizer segments and the chroma quantizer deltas (lossy RGB 152 → 158
 //! bytes, transparent lossy 192 → 204, the opaque file 62 → 64). Every pre-#1017 pin is kept
-//! beside its successor with `with_sns_strength(0)`, which reproduces the old bytes exactly.
+//! beside its successor with `with_sns_strength(0)`.
+//!
+//! Issue #1284 moved every lossy pin again: the default rung now chooses modes by rate and
+//! distortion, as libwebp's `method = 4` does, instead of by prediction error (lossy RGB 158 → 132
+//! bytes, transparent lossy 204 → 184, the opaque file 64 → 60). The `with_sns_strength(0)` rows
+//! moved with it, so they no longer hold the pre-#1017 bytes; they still pin the encoder without
+//! SNS. Rungs 0-3 did not move, which `tests/effort.rs` pins.
 
 use gamut_core::convert::{AlphaPolicy, ConvertPolicy};
 use gamut_core::{DecodeImage, Dimensions, EncodeImage, ImageBuf, ImageRef, Rgb8, Rgba8};
@@ -144,14 +150,13 @@ fn lossless_quality_75_at_effort_4_keeps_the_default_bytes() {
 #[test]
 fn lossy_rgb_default_bytes_are_unchanged() {
     // Issue #1017 moved the default: a lossy encode now runs libwebp's spatial noise shaping at
-    // strength 50 (152 → 158 bytes here, the segment map and the finer chroma DC quantizer). SNS
-    // off still reproduces the pre-#1017 bytes, which is what shows SNS is the only thing that
-    // moved.
+    // strength 50, which costs the segment map and a finer chroma DC quantizer. Issue #1284's
+    // rate–distortion decision moved both rows.
     let file = encode_rgb(&WebpEncoder::lossy(60), &rgb_fixture(32, 24), dims(32, 24));
-    assert_bytes("lossy rgb", &file, 158, 0x5753_e084_9c32_49d2);
+    assert_bytes("lossy rgb", &file, 132, 0xf257_9770_0a46_3fb6);
     let plain = WebpEncoder::lossy(60).with_sns_strength(0);
     let file = encode_rgb(&plain, &rgb_fixture(32, 24), dims(32, 24));
-    assert_bytes("lossy rgb without sns", &file, 152, 0x9408_de4e_61f6_9872);
+    assert_bytes("lossy rgb without sns", &file, 120, 0x1ab5_a14f_a066_348e);
 }
 
 #[test]
@@ -161,13 +166,12 @@ fn lossy_rgba_extended_default_bytes_are_unchanged() {
     //
     // Issue #1207 moved the default: a lossy encode now cleans the colour under `alpha = 0` first
     // (libwebp's `exact = 0`), which flattens the fixture's transparent luma (202 → 192 bytes).
-    // `Exact::Preserve` still reproduces the pre-#1207 bytes, which is what shows the cleanup is the
-    // only thing that moved.
     //
-    // Issue #1017's spatial noise shaping moved it again (192 → 204); the `Exact::Preserve` row
-    // runs with SNS off, so it still pins the pre-#1207 file.
+    // Issue #1017's spatial noise shaping moved it again (192 → 204), and issue #1284's
+    // rate–distortion decision once more (204 → 184). The second row pins `Exact::Preserve` with
+    // SNS off.
     let file = encode_rgba(&WebpEncoder::lossy(60), &rgba_fixture(32, 24), dims(32, 24));
-    assert_bytes("lossy rgba extended", &file, 204, 0x9b58_223e_004c_b63e);
+    assert_bytes("lossy rgba extended", &file, 184, 0x5c2c_9cae_5877_f079);
     let exact = WebpEncoder::lossy(60)
         .with_exact(Exact::Preserve)
         .with_sns_strength(0);
@@ -175,8 +179,8 @@ fn lossy_rgba_extended_default_bytes_are_unchanged() {
     assert_bytes(
         "lossy rgba extended exact",
         &file,
-        202,
-        0x519a_6ee2_7660_1fb4,
+        170,
+        0xef58_d9e7_77de_a38c,
     );
 }
 
@@ -184,13 +188,13 @@ fn lossy_rgba_extended_default_bytes_are_unchanged() {
 fn lossy_rgba_opaque_default_bytes_are_unchanged() {
     // Small enough to pin every byte of the file, container header included. Issue #1017's
     // spatial noise shaping grew it 62 → 64 bytes: one flat macroblock is one segment, so what
-    // moved is the frame's chroma quantizer deltas.
-    const OPAQUE: [u8; 64] = [
-        0x52, 0x49, 0x46, 0x46, 0x38, 0x00, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50, 0x56, 0x50, 0x38,
-        0x20, 0x2b, 0x00, 0x00, 0x00, 0xd0, 0x01, 0x00, 0x9d, 0x01, 0x2a, 0x10, 0x00, 0x10, 0x00,
-        0x04, 0x00, 0x42, 0x25, 0xa2, 0x02, 0x74, 0xf4, 0x6e, 0xf9, 0x70, 0xd0, 0x35, 0x00, 0xfe,
-        0xca, 0xc3, 0x6f, 0xff, 0x2c, 0xff, 0xfd, 0x96, 0xff, 0xb2, 0xde, 0x33, 0xf0, 0x24, 0xad,
-        0x59, 0x84, 0x00, 0x00,
+    // moved is the frame's chroma quantizer deltas. Issue #1284's rate–distortion decision shrank
+    // it to 60.
+    const OPAQUE: [u8; 60] = [
+        0x52, 0x49, 0x46, 0x46, 0x34, 0x00, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50, 0x56, 0x50, 0x38,
+        0x20, 0x28, 0x00, 0x00, 0x00, 0x70, 0x01, 0x00, 0x9d, 0x01, 0x2a, 0x10, 0x00, 0x10, 0x00,
+        0x04, 0x00, 0x42, 0x25, 0xa2, 0x02, 0x74, 0xf4, 0x6f, 0x08, 0x00, 0xfe, 0xeb, 0xde, 0x2f,
+        0xfc, 0xb3, 0xff, 0xf6, 0x5b, 0xfe, 0xcb, 0x78, 0xcf, 0xe4, 0x73, 0xbd, 0x2a, 0x30, 0x00,
     ];
     let px = [120u8, 60, 200, 0xff].repeat(16 * 16);
     let file = encode_rgba(&WebpEncoder::lossy(60), &px, dims(16, 16));
@@ -208,8 +212,12 @@ fn default_decode_output_is_unchanged() {
     // pins the decoder, and the encoder's cleanup default is pinned above.
     //
     // Both files are encoded with SNS off since issue #1017 turned it on by default, for the same
-    // reason: they are still the files these digests decode.
-    let plain = WebpEncoder::lossy(60).with_sns_strength(0);
+    // reason. Issue #1284 changed how the default rung decides modes, so they are encoded at effort
+    // 2, the historical anchor, and all four rows were re-pinned to those files; the decoder did
+    // not change.
+    let plain = WebpEncoder::lossy(60)
+        .with_sns_strength(0)
+        .with_effort(Effort::Fast);
     let lossy = encode_rgb(&plain, &rgb_fixture(32, 24), dims(32, 24));
     let exact = plain.with_exact(Exact::Preserve);
     let ext = encode_rgba(&exact, &rgba_fixture(32, 24), dims(32, 24));
@@ -217,10 +225,10 @@ fn default_decode_output_is_unchanged() {
     for (decoder, rgb_digest, rgba_digest) in [
         (
             WebpDecoder::new(),
-            0x9831_b6e7_fd42_bef8,
-            0x34f1_7011_1a16_f0f2,
+            0x5bbf_a216_688a_d0af,
+            0xebe4_7f08_1322_eb6b,
         ),
-        (nearest, 0x2882_b3e0_5228_16ef, 0x2a7b_fe1d_d054_bd01),
+        (nearest, 0x6107_410d_6abb_44ab, 0x85e7_908f_3bea_1efd),
     ] {
         let rgb: ImageBuf<Rgb8> = decoder.decode_image(&lossy).expect("decode");
         assert_eq!(rgb.dimensions(), dims(32, 24));

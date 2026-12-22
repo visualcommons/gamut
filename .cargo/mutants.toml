@@ -303,8 +303,9 @@ exclude_re = [
     # cost/decision *heuristics*, never the bitstream contract: they change *which* valid encoding is
     # emitted, not its validity. The decoder reconstructs exactly what was written and the libwebp
     # oracle confirms every variant round-trips, so no correctness test can distinguish them; pinning a
-    # specific choice would test an encoder heuristic (rate-distortion search is issue #32), not a spec
-    # requirement. Each function below feeds only an encoder decision:
+    # specific choice would test an encoder heuristic, not a spec requirement. (The rate–distortion
+    # search of effort 4 and up, `vp8/rate_distortion.rs`, has no entry here: it is a port, and its
+    # choices are pinned.) Each function below feeds only the lowest-SAD decision of efforts 0-3:
     #   (`mb_luma_mean`, the luma-mean segment picker, and its two entries went with it when #1017
     #   replaced it by libwebp's analysis in `vp8/analysis.rs`, which the libwebp per-macroblock
     #   quantizer oracle pins and so earns no exclusion.)
@@ -312,14 +313,14 @@ exclude_re = [
     '^crates/gamut-webp/src/vp8/encoder\.rs:\d+:\d+: .* in block_sad$',
     #   select_luma_mode / select_chroma_mode — lowest-SAD whole-block mode pickers (any mode is legal);
     '^crates/gamut-webp/src/vp8/encoder\.rs:\d+:\d+: .* in select_luma_mode$',
-    '^crates/gamut-webp/src/vp8/encoder\.rs:354:5: replace select_luma_mode -> usize with .*$',
+    '^crates/gamut-webp/src/vp8/encoder\.rs:330:5: replace select_luma_mode -> usize with .*$',
     '^crates/gamut-webp/src/vp8/encoder\.rs:\d+:\d+: .* in select_chroma_mode$',
-    '^crates/gamut-webp/src/vp8/encoder\.rs:380:5: replace select_chroma_mode -> usize with .*$',
+    '^crates/gamut-webp/src/vp8/encoder\.rs:356:5: replace select_chroma_mode -> usize with .*$',
     #   encode_bpred_luma — the submode tie-break (`sad < best`) and the running prediction-cost
     #   accumulator (`total_sad +=`, used only for the B_PRED-vs-whole-block decision); both pick
     #   among valid encodings. (The residual subtraction `-` IS pinned by `encode_bpred_luma_pins_residual`.)
-    '^crates/gamut-webp/src/vp8/encoder\.rs:503:20: replace < with <= in encode_bpred_luma$',
-    '^crates/gamut-webp/src/vp8/encoder\.rs:509:19: replace \+= with \*= in encode_bpred_luma$',
+    '^crates/gamut-webp/src/vp8/encoder\.rs:466:20: replace < with <= in encode_bpred_luma$',
+    '^crates/gamut-webp/src/vp8/encoder\.rs:472:19: replace \+= with \*= in encode_bpred_luma$',
     #   (Line anchors on `SEGMENT_QUANT_DELTAS`' two signs and on `encode_frame_filtered`'s segment
     #   assignment, segment-map index and B_PRED threshold had drifted off their lines and matched
     #   nothing. #1054 re-surveyed those operators where they now stand — the deltas, the `/ 64`
@@ -708,17 +709,6 @@ exclude_re = [
     '^crates/gamut-cmm/src/bpc\.rs:240:10: replace > with >= in clip_probe_l$',
     '^crates/gamut-cmm/src/bpc\.rs:240:22: replace < with <= in clip_probe_l$',
     '^crates/gamut-cmm/src/bpc\.rs:240:22: replace < with == in clip_probe_l$',
-    # gamut-webp VP8 sign reconstruction (tokens.rs / quant.rs) — two `x < 0` sign tests whose
-    # `<=` twin differs only at zero, which neither can reach. `walk_block`'s sign bit is written
-    # inside `if token != DCT_0`, and `token_for_abs` returns `DCT_0` exactly when the level is
-    # zero, so the guarded level is never zero. `quantize_biased`'s sign is applied to a magnitude
-    # that is zero whenever `coeff` is zero (the bias term `bias * factor / (factor * 256)` floors
-    # to 0 for both biases the encoder uses, 128 and 120, which are the only values its single
-    # caller passes), and `-0 == 0` for integers. Both are equivalent mutants, not coverage gaps.
-    # (`walk_block`'s other `<`, the `eob < 16` end-of-block test, is not a sign test and stays in
-    # the survey; the path-and-name anchor this replaced reached it too.)
-    '^crates/gamut-webp/src/vp8/tokens\.rs:611:39: replace < with <= in walk_block$',
-    '^crates/gamut-webp/src/vp8/quant\.rs:161:14: replace < with <= in quantize_biased$',
     # gamut-webp VP8L colour-transform block size (encoder.rs `encode_spatial`) — the transform
     # header stores `size_bits - 2` (RFC 9649 §4.4). Every plan in the ladder emits the colour
     # transform at `DEFAULT_TRANSFORM_BITS` (4), where `4 - 2` and `4 / 2` are both 2, so no input

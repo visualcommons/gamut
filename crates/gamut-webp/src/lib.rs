@@ -34,9 +34,9 @@
 //!   charter. Each frame is an independent key frame, but assembling them needs a non-trait API.
 //! - **Lossy quality** — the `0..=100` quality maps onto the VP8 base quantizer along libwebp's
 //!   curve, and spatial noise shaping ([`WebpConfig::sns_strength`]) spreads it over up to four
-//!   macroblock segments exactly as libwebp does. The encoder has no rate-distortion mode search,
-//!   so quality is a quantizer dial rather than a rate target; [`Effort`] tunes how hard it looks
-//!   within that dial. A rate target is opt-in on top of it: [`WebpConfig::target_size`] (a byte
+//!   macroblock segments exactly as libwebp does. Quality is a quantizer dial rather than a rate target;
+//!   [`Effort`] tunes how hard the encoder looks within that dial, and from [`Effort::Default`] up
+//!   it weighs every prediction mode's bits against its distortion as libwebp does. A rate target is opt-in on top of it: [`WebpConfig::target_size`] (a byte
 //!   budget) or [`WebpConfig::target_psnr`] searches the quality over at most
 //!   [`WebpConfig::passes`] whole encodes, as libwebp's `target_size` / `target_PSNR` / `pass` do.
 //!   Sharp-YUV chroma ([`WebpConfig::chroma_downsampling`]) is opt-in.
@@ -56,13 +56,13 @@
 //! its colour-cache size strays, so size is non-increasing in quality too, and the default `75` is
 //! the historical search. [`WebpConfig::with_lossless_preset`] sets both dials from a
 //! [`LosslessPreset`], libwebp's `cwebp -z 0..=9` table. On the lossy side the rungs add 4×4
-//! prediction search, coefficient
-//! probabilities derived from the coded frame, a measured skip probability, and a dead-zone
-//! quantizer.
+//! prediction search, then coefficient probabilities derived from the coded frame and a measured
+//! skip probability, then (rung 4, the default) libwebp's rate–distortion mode decision, and at
+//! rung 6 trellis quantization.
 //!
 //! Effort buys size with time. Measured on a 256×256 gradient: lossless takes ~9 ms at rung 0,
-//! ~156 ms at the default rung 4 and ~290 ms at rung 6; lossy is far flatter, ~2.4 ms at rung 0
-//! against ~3.3 ms at rung 4. Rungs 0–2 are the escape hatch when encode time matters more than
+//! ~156 ms at the default rung 4 and ~290 ms at rung 6; lossy, on a 768×512
+//! photograph, takes about three times as long at rung 4 as at rung 3. Rungs 0–2 are the escape hatch when encode time matters more than
 //! bytes.
 //!
 //! [`WebpEncoder::with_threads`] spends a thread budget on that search — racing a `VP8L`

@@ -58,10 +58,13 @@ a typed `ImageRef` and returning a typed `ImageBuf`, for RGB and RGBA:
   candidate encodings (transform chain, palette ordering, colour-cache size, entropy grouping, LZ77
   depth) and keep the smallest — each rung's candidates are a superset of the rung below's, so
   **size is non-increasing in effort by construction**. The lossy rungs add 4×4 prediction search,
-  coefficient probabilities derived from the coded frame, a measured skip probability, and a
-  dead-zone quantizer. On a 256×256 gradient, lossless costs ~9 ms at rung 0, ~156 ms at the
-  default and ~290 ms at rung 6; lossy is far flatter (~2.4 ms against ~3.3 ms). Rungs 0–2 are the
-  escape hatch when encode time matters more than bytes.
+  then coefficient probabilities derived from the coded frame and a measured skip probability, then
+  (rung 4, the default) libwebp's rate–distortion mode decision, and at rung 6 trellis quantization.
+  On the 24 Kodak images the default rung needs 7% less rate than the previous decision at equal
+  SSIMULACRA 2, and 3% more than `cwebp -m 4`
+  ([experiment #1284](../../experiments/1284/RESULTS.md)). On a 256×256 gradient, lossless costs
+  ~9 ms at rung 0, ~156 ms at the default and ~290 ms at rung 6; lossy, on a 768×512 photograph,
+  takes about three times as long at rung 4 as at rung 3. Rungs 0–2 are the escape hatch when encode time matters more than bytes.
 - **Near-lossless** — `WebpEncoder::with_near_lossless(Some(NearLossless::new(n)?))` rounds the
   source's colour channels to a coarser grid before lossless coding, on libwebp's `0..=99` strength
   scale. The stream stays bit-exact — to the quantized image. Red/green/blue move by at most

@@ -579,8 +579,8 @@ pub struct WebpConfig {
     /// `q = 100`), and keeps a file at least as large as `q`'s — larger only when an earlier pass
     /// fit with more bytes, which a file size that is not monotone in quality allows. The choice is
     /// by measured size, never by which pass came last. Fewer passes keep the best file found so
-    /// far, which need not fit; on small
-    /// synthetic images the default three land within 15% under a budget some quality meets.
+    /// far, which need not fit; on small synthetic images aimed at a budget some quality meets, the
+    /// default three land anywhere from 2% over it to 47% under, and four land within 2% under.
     ///
     /// The budget counts every byte the encoder writes — the RIFF header, the `ALPH` chunk and
     /// any metadata included — not only the `VP8 ` bitstream libwebp's estimate counts. Applies to
