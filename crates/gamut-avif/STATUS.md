@@ -471,7 +471,7 @@ propagating its error rather than being silently re-encoded.
 | `AbiAv1Encoder` adapter over `gamut_codec_abi::Encoder` (codec id `av01`, `base_q_idx` in `extra[0]`; a non-`Thorough` preset's wire speed value in `extra[1]`, #654) | #272 | ✅ (8, 10 and 12-bit — `encode_still16` lowers `Planar16` as native-endian `u16` planes with the coded depth in `ImageDesc::bit_depth` and **byte** strides) | #274 |
 | `av1C`/`colr` re-derived from a backend stream's sequence header (§2.3.4 consistency) | AV1-ISOBMFF §2.3.4 | ✅ | #274 |
 | Byte-identical default output with no pushed backend (the 1.0 additivity guarantee) | (crate API) | ✅ | #274 |
-| Typed decode trait `Av1CodestreamDecoder` (`supports` + `decode_still` → `DecodedFrame`) | (crate API) | ✅ | #250, #1085 |
+| Typed decode trait `Av1CodestreamDecoder` (`supports` + `decode_still` → `DecodedFrame`; `decode_still` is handed the caller's `DecodeLimits`) | (crate API) | ✅ | #250, #1085, #1312 |
 | Decode registry `AvifDecoder::with_backend` | #241 | ✅ | #1085 |
 | `AbiAv1Decoder` adapter over `gamut_codec_abi::Decoder` | #241 | ☐ | D |
 | Backend selection beyond first-supporter (cost/priority hints, per-request negotiation) | — | ☐ | D |
@@ -551,7 +551,7 @@ exercise tools `gamut-av1` never emits, which its own round-trip suite cannot re
 | 10/12-bit (`Av1Decoder::decode16` → `Planar16` at the stream's depth; `decode` refuses a deeper stream by name), 4:2:2, monochrome, profiles 1 and 2 | §5.5.2, Annex A | ✅ (#1297; planes equal libaom's and dav1d's on libaom 10-bit 4:2:0 and 4:4:4, 12-bit 4:2:0 and 4:4:4, 4:2:2 at 8/10/12 bits and monochrome at 8/10 bits, through palette, filter intra, `TX_SET_INTRA_1`, lossless, deblocking and CDEF — `tests/decode_profile0/formats.rs`) | D6 |
 | Intra block copy (`allow_intrabc`) | §7.11.x | ☐ | D6 |
 | Film grain synthesis | §7.18.3 | ☐ | D6 |
-| `gamut-av1`'s `Av1Decoder` as the implicit tail of `AvifDecoder`'s registry (`Codestream::decode_tail`), run under the caller's `DecodeLimits`, its refusals returned unchanged | gamut-avif | ✅ (#1298; planes equal libavif's on eight libavif-encoded corpus files at 8/10/12 bits and 4:2:0/4:2:2/4:4:4, a `grid` included, and RGBA8 within 1 code value of its default conversion on six — `tests/software_tail.rs`) | D7 |
+| `gamut-av1`'s `Av1Decoder` as the implicit tail of `AvifDecoder`'s registry (`Codestream::decode_tail`), run under the caller's `DecodeLimits`, its refusals returned unchanged | gamut-avif | ✅ (#1298; planes equal libavif's on eight libavif-encoded corpus files at 8/10/12 bits and 4:2:0/4:2:2/4:4:4, a `grid` included, and RGBA8 within 1 code value of its default conversion on seven, one a `grid` whose alphas are linked to its tiles — `tests/software_tail.rs`) | D7 |
 | `DecodeImage` for Rgb8/Rgb16 on `AvifDecoder` (Rgba8/Rgba16 ship since #1085) | gamut-avif | ☐ | D7 |
 | libaom differential suite over the size / quantizer / content / tools matrix | (oracle) | ✅ (headers; planes vs dav1d for the reconstructed tool set, `gamut-av1/tests/decode_profile0.rs`) | D3 |
 

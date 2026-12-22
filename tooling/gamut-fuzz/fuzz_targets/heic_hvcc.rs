@@ -68,8 +68,8 @@
 //! the SPS is the one file-chosen size in the crate that meets an allocation. The target drives
 //! `supports` and `decode_still` over a `Blank` backend under 1024-a-side, 2¹⁶-pixel limits and
 //! checks the law: **no backend is lent planes past the limits**, and a frame that comes back is
-//! the size its planes were lent. Injection, reported by the committed seeds alone: delete the
-//! `check_dimensions(self.limits, ..)` line in `AbiHevcDecoder::decode_still` — *"planes of (2048, 2048) were
+//! the size its planes were lent. Injection, reported by the committed seeds alone: drop
+//! `self.limits` from the limits `AbiHevcDecoder::decode_still` checks the picture against — *"planes of (2048, 2048) were
 //! lent past the limits"*, on `corpus/heic_hvcc/sps-past-limits-2048x2048.bin`. That seed and
 //! `sps-420-64x48-window.bin` (a 4:2:0 SPS with a conformance window) and
 //! `sps-inband-400-40x24.bin` (no SPS in the record, one in the payload) are why the walk starts
@@ -185,7 +185,8 @@ fuzz_target!(|data: &[u8]| {
     // planes, and no frame returned, past the limits.
     let mut adapter = AbiHevcDecoder::new(Blank::default()).with_limits(LIMITS);
     let _ = adapter.supports(&config);
-    let decoded = adapter.decode_still(&config, payload);
+    // The call's own limits stay at the defaults, so the law rests on the adapter's.
+    let decoded = adapter.decode_still(&config, payload, DecodeLimits::default());
     if let Some(lent) = adapter.get_ref().lent {
         assert!(
             within_limits(lent),

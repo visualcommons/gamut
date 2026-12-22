@@ -27,8 +27,8 @@ use common::Decode;
 use gamut_codec_abi::{Decoder, ImageDesc, Status, StreamConfig};
 use gamut_core::{DecodeImage, Error, ErrorKind, ImageBuf, Rgba8};
 use gamut_heic::{
-    AbiHevcDecoder, ChromaSubsampling, ChromaUpsampling, DecodedFrame, HeifContainer, HeifDecoder,
-    HevcCodestreamDecoder, HevcConfig, iter_nal_units,
+    AbiHevcDecoder, ChromaSubsampling, ChromaUpsampling, DecodeLimits, DecodedFrame, HeifContainer,
+    HeifDecoder, HevcCodestreamDecoder, HevcConfig, iter_nal_units,
 };
 use libheif_oracle::{EncodeOpts, NclxProfile, OracleChroma};
 
@@ -66,6 +66,7 @@ impl HevcCodestreamDecoder for De265Decoder {
         &mut self,
         config: &HevcConfig,
         payload: &[u8],
+        _limits: DecodeLimits,
     ) -> gamut_core::Result<DecodedFrame> {
         let cfg = config_nals(config);
         let pics = picture_nals(payload, config.nal_length_size())?;

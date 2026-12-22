@@ -87,7 +87,14 @@ pub trait Codestream {
     /// fall-through signal.
     fn supports(backend: &mut Self::Backend, config: &Self::Config) -> bool;
 
-    /// Decodes one still picture through `backend`.
+    /// Decodes one still picture through `backend`, under the calling decode's `limits`.
+    ///
+    /// The pipeline holds an item's `ispe` to `limits` before this call and the returned frame
+    /// after it, but only the backend knows the size its codestream states before it allocates
+    /// that frame: an item may carry no `ispe`, or one that understates the picture. A binding
+    /// therefore hands `limits` on to its typed backend trait, and a backend checks its picture
+    /// against them ([`check_dimensions`](crate::check_dimensions),
+    /// [`check_planar_bytes`](crate::check_planar_bytes)) before it reserves a plane.
     ///
     /// # Errors
     ///
@@ -96,6 +103,7 @@ pub trait Codestream {
         backend: &mut Self::Backend,
         config: &Self::Config,
         payload: &[u8],
+        limits: DecodeLimits,
     ) -> Result<DecodedFrame>;
 
     /// Decodes one still picture with the codec crate's **built-in** decoder: the registry's
@@ -146,7 +154,7 @@ pub(crate) fn run<C: Codestream>(
     backends
         .run_or(
             |backend| C::supports(backend, config),
-            |backend| C::decode(backend, config, payload),
+            |backend| C::decode(backend, config, payload, limits),
             || C::decode_tail(config, payload, limits),
         )
         .map_err(|error| match error {
@@ -202,8 +210,9 @@ mod tests {
             backend: &mut StubBackend,
             config: &StubConfig,
             payload: &[u8],
+            limits: DecodeLimits,
         ) -> Result<DecodedFrame> {
-            StubCodec::decode(backend, config, payload)
+            StubCodec::decode(backend, config, payload, limits)
         }
 
         fn decode_tail(
