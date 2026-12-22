@@ -1,6 +1,6 @@
 {
   "issue": 1284,
-  "git_sha": "cb9b1b09728b16eccfe7300d3decb2b611a009d0",
+  "git_sha": "fe137401749292ad8c1566bd5cbf44cb6f28808b",
   "git_dirty": false,
   "before_sha": "9ebefcbffa37a4441a6d584030c62ab09222dfa0",
   "libwebp": "1.5.0, as libwebp-sys2 0.2.0 bundles it",
