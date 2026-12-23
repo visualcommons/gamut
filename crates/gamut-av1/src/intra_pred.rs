@@ -63,7 +63,7 @@ pub(crate) struct PlaneRef<'a> {
 
 impl PlaneRef<'_> {
     /// `CurrFrame[plane][y][x]`.
-    fn at(self, x: usize, y: usize) -> i32 {
+    pub(crate) fn at(self, x: usize, y: usize) -> i32 {
         i32::from(self.samples[y * self.stride + x])
     }
 }
@@ -139,8 +139,9 @@ impl Edges {
         }
     }
 
-    /// Builds both arrays for a `w × h` block from the reconstructed plane (§7.11.2.1).
-    fn gather(plane: PlaneRef<'_>, e: &IntraEdges) -> Self {
+    /// Builds both arrays for a `w × h` block (§7.11.2.1) from the reconstructed plane, whose
+    /// sample at `(x, y)` is `at(x, y)`.
+    fn gather(at: impl Fn(usize, usize) -> i32, e: &IntraEdges) -> Self {
         let (w, h) = (1usize << e.log2w, 1usize << e.log2h);
         let n = w + h;
         let mid = 1i32 << (e.bit_depth - 1);
@@ -151,10 +152,10 @@ impl Edges {
             let reach = if e.have_above_right { 2 * w } else { w };
             let limit = e.max_x.min(e.x + reach - 1);
             for (i, a) in row.iter_mut().enumerate() {
-                *a = plane.at(limit.min(e.x + i), e.y - 1);
+                *a = at(limit.min(e.x + i), e.y - 1);
             }
         } else if e.have_left {
-            row.fill(plane.at(e.x - 1, e.y));
+            row.fill(at(e.x - 1, e.y));
         } else {
             row.fill(mid - 1);
         }
@@ -163,17 +164,17 @@ impl Edges {
             let reach = if e.have_below_left { 2 * h } else { h };
             let limit = e.max_y.min(e.y + reach - 1);
             for (i, l) in col.iter_mut().enumerate() {
-                *l = plane.at(e.x - 1, limit.min(e.y + i));
+                *l = at(e.x - 1, limit.min(e.y + i));
             }
         } else if e.have_above {
-            col.fill(plane.at(e.x, e.y - 1));
+            col.fill(at(e.x, e.y - 1));
         } else {
             col.fill(mid + 1);
         }
         let corner = match (e.have_above, e.have_left) {
-            (true, true) => plane.at(e.x - 1, e.y - 1),
-            (true, false) => plane.at(e.x, e.y - 1),
-            (false, true) => plane.at(e.x - 1, e.y),
+            (true, true) => at(e.x - 1, e.y - 1),
+            (true, false) => at(e.x, e.y - 1),
+            (false, true) => at(e.x - 1, e.y),
             (false, false) => mid,
         };
         above[EDGE_ORIGIN - 1] = corner;
@@ -266,7 +267,7 @@ fn sm_weights(log2: u32) -> &'static [i32] {
 /// describes, under `m`.
 pub(crate) fn predict_intra(plane: PlaneRef<'_>, e: &IntraEdges, m: &IntraMode) -> Vec<u16> {
     let (w, h) = (1usize << e.log2w, 1usize << e.log2h);
-    let mut edges = Edges::gather(plane, e);
+    let mut edges = Edges::gather(|x, y| plane.at(x, y), e);
     let pred: Vec<i32> = if let Some(mode) = m.filter_intra {
         recursive(&edges, w, h, mode, e.bit_depth)
     } else if is_directional(m.mode) {
@@ -282,6 +283,13 @@ pub(crate) fn predict_intra(plane: PlaneRef<'_>, e: &IntraEdges, m: &IntraMode) 
     // Every process yields an in-range sample (each is an average, a weighted blend or a copy of
     // in-range samples), so the narrowing is exact.
     pred.into_iter().map(|v| v as u16).collect()
+}
+
+/// The value `DC_PRED` (§7.11.2.5) fills the block `e` describes with, over a plane whose sample at
+/// `(x, y)` is `at(x, y)`: for the encoder, which asks for the value alone and, coding losslessly,
+/// reads the source in place of a reconstruction.
+pub(crate) fn predict_dc(at: impl Fn(usize, usize) -> i32, e: &IntraEdges) -> i32 {
+    dc(&Edges::gather(at, e), e)
 }
 
 /// The recursive intra prediction process (§7.11.2.3): the block is filled in 4×2 cells, top to
@@ -571,7 +579,7 @@ mod tests {
             stride: 32,
         };
         let e = edges_at(4, 4, 3, 2);
-        let edges = Edges::gather(p, &e);
+        let edges = Edges::gather(|x, y| p.at(x, y), &e);
         let pred = recursive(&edges, 8, 4, 0, 8);
         let taps = cdf::INTRA_FILTER_TAPS[0];
         let blend = |row: usize, p: [i32; 7]| -> i32 {
@@ -612,7 +620,7 @@ mod tests {
             samples: &samples,
             stride: 32,
         };
-        let edges = Edges::gather(p, &edges_at(0, 0, 2, 2));
+        let edges = Edges::gather(|x, y| p.at(x, y), &edges_at(0, 0, 2, 2));
         assert_eq!(edges.above(0), 127);
         assert_eq!(edges.left(3), 129);
         assert_eq!(edges.above(-1), 128);
@@ -631,13 +639,13 @@ mod tests {
             stride: 32,
         };
         let mut e = edges_at(4, 4, 2, 2);
-        let near = Edges::gather(p, &e);
+        let near = Edges::gather(|x, y| p.at(x, y), &e);
         assert_eq!((near.above(3), near.above(7)), (7, 7));
         e.have_above_right = true;
-        let far = Edges::gather(p, &e);
+        let far = Edges::gather(|x, y| p.at(x, y), &e);
         assert_eq!((far.above(4), far.above(7)), (8, 11));
         e.max_x = 9;
-        let capped = Edges::gather(p, &e);
+        let capped = Edges::gather(|x, y| p.at(x, y), &e);
         assert_eq!(capped.above(7), 9);
     }
 
@@ -649,11 +657,11 @@ mod tests {
             stride: 32,
         };
         let mut e = edges_at(4, 4, 2, 2);
-        assert_eq!(Edges::gather(p, &e).left(6), 7);
+        assert_eq!(Edges::gather(|x, y| p.at(x, y), &e).left(6), 7);
         e.have_below_left = true;
-        assert_eq!(Edges::gather(p, &e).left(6), 10);
+        assert_eq!(Edges::gather(|x, y| p.at(x, y), &e).left(6), 10);
         e.max_y = 8;
-        assert_eq!(Edges::gather(p, &e).left(6), 8);
+        assert_eq!(Edges::gather(|x, y| p.at(x, y), &e).left(6), 8);
     }
 
     #[test]
@@ -664,13 +672,16 @@ mod tests {
             stride: 32,
         };
         // Only the left edge: AboveRow is CurrFrame[y][x - 1], the corner the same sample.
-        let left_only = Edges::gather(p, &edges_at(4, 0, 2, 2));
+        let left_only = Edges::gather(|x, y| p.at(x, y), &edges_at(4, 0, 2, 2));
         assert_eq!((left_only.above(2), left_only.above(-1)), (3, 3));
         // Only the above edge: LeftCol is CurrFrame[y - 1][x], the corner the same sample.
-        let above_only = Edges::gather(p, &edges_at(0, 4, 2, 2));
+        let above_only = Edges::gather(|x, y| p.at(x, y), &edges_at(0, 4, 2, 2));
         assert_eq!((above_only.left(2), above_only.left(-1)), (30, 30));
         // Both: the corner is the diagonal neighbour.
-        assert_eq!(Edges::gather(p, &edges_at(4, 4, 2, 2)).above(-1), 33);
+        assert_eq!(
+            Edges::gather(|x, y| p.at(x, y), &edges_at(4, 4, 2, 2)).above(-1),
+            33
+        );
     }
 
     #[test]
@@ -690,7 +701,7 @@ mod tests {
             stride: 32,
         };
         let both = edges_at(4, 4, 2, 3);
-        let e = Edges::gather(p, &both);
+        let e = Edges::gather(|x, y| p.at(x, y), &both);
         // (40 + 160 + 6) / 12 = 17 (integer division after the half-sum bias).
         assert_eq!(dc(&e, &both), 17);
         let left_only = IntraEdges {

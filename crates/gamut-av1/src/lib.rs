@@ -90,7 +90,6 @@ mod encoder;
 mod filter;
 mod geom;
 mod headers;
-#[cfg(feature = "decode")]
 mod intra_pred;
 mod policy;
 mod quant;

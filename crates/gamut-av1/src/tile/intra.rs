@@ -1,15 +1,17 @@
-//! Intra prediction (§7.11.2): the reference-sample builders and the DC, smooth, Paeth,
-//! directional and filter-intra predictors, chroma-from-luma (§7.11.5), and the luma palette
-//! (§5.11.46–§5.11.50, §7.11.4) — deciding, signalling and reconstructing it.
+//! Intra prediction as the encoder drives it — deriving each transform block's edges from the
+//! frame state and running the shared predictors of [`crate::intra_pred`] (§7.11.2, §7.11.5) over
+//! its reconstruction — and the luma palette (§5.11.46–§5.11.50, §7.11.4): deciding, signalling
+//! and reconstructing it.
 
-use gamut_dsp::math::{clip_pixel, round2, round2_signed};
+use gamut_dsp::math::clip_pixel;
 
-use super::{
-    D45_PRED, D67_PRED, D113_PRED, D135_PRED, D157_PRED, D203_PRED, DC_PRED, FrameEncoder, H_PRED,
-    PAETH_PRED, SMOOTH_PRED, SMOOTH_V_PRED, V_PRED,
-};
+use super::{D157_PRED, DC_PRED, FrameEncoder, H_PRED, V_PRED};
 use crate::cdf;
 use crate::geom::plane_residual_size;
+pub(super) use crate::intra_pred::is_directional;
+use crate::intra_pred::{
+    IntraEdges, IntraMode, LumaExtent, PlaneRef, chroma_from_luma, predict_dc, predict_intra,
+};
 use crate::transform::TxSize;
 
 /// `Filter_Intra_Mode_To_Intra_Dir[INTRA_FILTER_MODES]` (§9.3): maps a filter-intra mode to the
@@ -17,13 +19,6 @@ use crate::transform::TxSize;
 /// `{FILTER_DC, FILTER_V, FILTER_H, FILTER_D157, FILTER_PAETH}`.
 pub(crate) const FILTER_INTRA_MODE_TO_INTRA_DIR: [u8; 5] =
     [DC_PRED, V_PRED, H_PRED, D157_PRED, DC_PRED];
-
-/// True for the eight directional intra modes (`V_PRED..=D67_PRED`, mode indices `1..=8`), which is
-/// `is_directional_mode` (§7.11.2). These are the modes for which `angle_delta_y` is signaled (≥8×8)
-/// and whose prediction follows the directional process (§7.11.2.4).
-pub(super) const fn is_directional(mode: u8) -> bool {
-    V_PRED <= mode && mode <= D67_PRED
-}
 
 /// A selected luma palette for a block (§5.11.46/.49): the sorted distinct colors and the per-pixel
 /// `ColorMapY` (index into `colors`, row-major over the block).
@@ -110,17 +105,6 @@ pub(super) struct Pred {
     pub(super) angle_delta: i8,
     pub(super) filter_intra: Option<u8>,
     pub(super) cfl_alpha: Option<i32>,
-}
-
-/// `Sm_Weights` (§9.3) for a transform dimension `size` (8/16/32/64). The SMOOTH predictors weight
-/// each axis independently, so a rectangular block reads a different-length table per axis.
-fn sm_weights(size: usize) -> &'static [i32] {
-    match size {
-        8 => &cdf::SM_WEIGHTS_8X8,
-        16 => &cdf::SM_WEIGHTS_16X16,
-        32 => &cdf::SM_WEIGHTS_32X32,
-        _ => &cdf::SM_WEIGHTS_64X64,
-    }
 }
 
 impl FrameEncoder<'_> {
@@ -358,112 +342,84 @@ impl FrameEncoder<'_> {
         Some(((c >> g.ss_x) * 4, (r >> g.ss_y) * 4, rw, rh))
     }
 
-    /// `DC_PRED` value for an `n × n` block at coded `(sx, sy)` (§7.11.2.5): the rounded average of
-    /// the available `n` above and `n` left neighbours (both sides ⇒ `Round2(sum, log2(n) + 1)`; one
-    /// side ⇒ `Round2(sum, log2(n))`; neither ⇒ `1 << (BitDepth - 1)`).
-    pub(super) fn dc_pred(&self, plane: usize, sx: usize, sy: usize, w: usize, h: usize) -> i32 {
-        let nb = |x: usize, y: usize| -> i32 {
-            if self.qindex > 0 {
-                i32::from(self.recon[plane][y * self.geom[plane].coded_w + x])
-            } else {
-                self.sample(plane, x, y)
-            }
-        };
-        let have_above = sy > self.tile_top(plane);
-        let have_left = sx > self.tile_left(plane);
-        // §7.11.2.5 DC: average the `w` above + `h` left samples (a plain integer divide, since for a
-        // rectangular block `w + h` is not a power of two; for square blocks this is the usual shift).
-        match (have_above, have_left) {
-            (true, true) => {
-                let mut s = 0;
-                for k in 0..w {
-                    s += nb(sx + k, sy - 1);
-                }
-                for k in 0..h {
-                    s += nb(sx - 1, sy + k);
-                }
-                (s + ((w + h) as i32 >> 1)) / (w + h) as i32
-            }
-            (false, true) => {
-                let mut s = 0;
-                for k in 0..h {
-                    s += nb(sx - 1, sy + k);
-                }
-                (s + (h as i32 >> 1)) / h as i32
-            }
-            (true, false) => {
-                let mut s = 0;
-                for k in 0..w {
-                    s += nb(sx + k, sy - 1);
-                }
-                (s + (w as i32 >> 1)) / w as i32
-            }
-            (false, false) => self.neutral(),
-        }
-    }
-
-    /// Builds the §7.11.2.1 reference samples for a 4×4 transform block at coded `(sx, sy)`:
-    /// `AboveRow[0..8]` and `LeftCol[0..8]` (the `w + h` samples), plus the top-left corner
-    /// (`AboveRow[-1] == LeftCol[-1]`). Reads the reconstruction buffer with the spec's availability
-    /// fallbacks: when a neighbour is missing the side defaults to `127`/`129` (or replicates the
-    /// orthogonal edge); samples past the block width replicate the last valid one unless the
-    /// above-right / below-left 4×4 has been decoded (`BlockDecoded`, §5.11.34), in which case they
-    /// are real samples.
-    fn reference_4x4(&self, plane: usize, sx: usize, sy: usize) -> ([i32; 8], [i32; 8], i32) {
-        let nb = |x: usize, y: usize| -> i32 {
-            i32::from(self.recon[plane][y * self.geom[plane].coded_w + x])
-        };
-        let have_above = sy > self.tile_top(plane);
-        let have_left = sx > self.tile_left(plane);
-
-        // Above-right / below-left availability (§5.11.34) for the directional zone-1/3 angles.
+    /// The §7.11.2.1 inputs for the `w × h` transform block of `plane` at coded `(sx, sy)`, to be
+    /// predicted under `mode`.
+    ///
+    /// `BlockDecoded` (§5.11.34) is kept for luma alone, so it is asked only for the directional
+    /// modes, which the encoder codes on luma only: no other process reads past the block's own
+    /// `w` above and `h` left samples, where above-right and below-left availability shows.
+    fn intra_edges(
+        &self,
+        plane: usize,
+        (sx, sy): (usize, usize),
+        (w, h): (usize, usize),
+        mode: u8,
+    ) -> IntraEdges {
+        let g = self.geom[plane];
         let (by, bx) = (
             sy as isize / 4 - self.sb_r as isize,
             sx as isize / 4 - self.sb_c as isize,
         );
-        let have_above_right = self.block_decoded_at(by - 1, bx + 1);
-        let have_below_left = self.block_decoded_at(by + 1, bx - 1);
-        let (max_x, max_y) = (self.geom[plane].coded_w - 1, self.geom[plane].coded_h - 1);
-
-        let mut above = [self.neutral() - 1; 8]; // when neither neighbour exists
-        if have_above {
-            let above_limit = max_x.min(sx + if have_above_right { 8 } else { 4 } - 1);
-            for (i, a) in above.iter_mut().enumerate() {
-                *a = nb(above_limit.min(sx + i), sy - 1);
-            }
-        } else if have_left {
-            above = [nb(sx - 1, sy); 8]; // CurrFrame[y][x-1]
+        let (h4, w4) = ((h / 4) as isize, (w / 4) as isize);
+        let extends = is_directional(mode);
+        IntraEdges {
+            x: sx,
+            y: sy,
+            log2w: w.ilog2(),
+            log2h: h.ilog2(),
+            have_left: sx > self.tile_left(plane),
+            have_above: sy > self.tile_top(plane),
+            have_above_right: extends && self.block_decoded_at(by - 1, bx + w4),
+            have_below_left: extends && self.block_decoded_at(by + h4, bx - 1),
+            max_x: g.coded_w - 1,
+            max_y: g.coded_h - 1,
+            bit_depth: self.bit_depth,
         }
-
-        let mut left = [self.neutral() + 1; 8]; // when neither neighbour exists
-        if have_left {
-            let left_limit = max_y.min(sy + if have_below_left { 8 } else { 4 } - 1);
-            for (i, l) in left.iter_mut().enumerate() {
-                *l = nb(sx - 1, left_limit.min(sy + i));
-            }
-        } else if have_above {
-            left = [nb(sx, sy - 1); 8]; // CurrFrame[y-1][x]
-        }
-
-        let top_left = if have_above && have_left {
-            nb(sx - 1, sy - 1)
-        } else if have_above {
-            nb(sx, sy - 1)
-        } else if have_left {
-            nb(sx - 1, sy)
-        } else {
-            self.neutral()
-        };
-        (above, left, top_left)
     }
 
-    /// Builds the `n × n` recursive filter-intra prediction (§7.11.2.3) for luma at coded `(sx, sy)`
-    /// under `filter_intra_mode`. The block is tiled into `w4 = n/4` by `h2 = n/2` overlapping 4×2
-    /// sub-blocks, processed top-to-bottom then left-to-right so each sub-block can filter the already
-    /// predicted samples of the one above and to its left. Each output 4×2 weights a 7-sample
-    /// neighbourhood `p` by [`cdf::INTRA_FILTER_TAPS`] and scales by `INTRA_FILTER_SCALE_BITS = 4`
-    /// (`Round2Signed`). Only `AboveRow[-1..n-1]` / `LeftCol[-1..n-1]` are read, so no above-right /
-    /// below-left extension is needed. Used only on the lossy path, where `enable_filter_intra = 1`.
+    /// `plane`'s reconstruction as the shared predictors read it (lossy path only: a lossless
+    /// frame keeps none).
+    fn recon_plane(&self, plane: usize) -> PlaneRef<'_> {
+        PlaneRef {
+            samples: &self.recon[plane],
+            stride: self.geom[plane].coded_w,
+        }
+    }
+
+    /// `DC_PRED` value for a `w × h` block at coded `(sx, sy)` (§7.11.2.5). A lossless frame reads
+    /// its neighbours from the (padded) source, which equals the reconstruction it does not keep.
+    pub(super) fn dc_pred(&self, plane: usize, sx: usize, sy: usize, w: usize, h: usize) -> i32 {
+        let edges = self.intra_edges(plane, (sx, sy), (w, h), DC_PRED);
+        if !edges.have_left && !edges.have_above {
+            // No neighbour to average, so no sample to read.
+            self.neutral()
+        } else if self.qindex > 0 {
+            let recon = self.recon_plane(plane);
+            predict_dc(|x, y| recon.at(x, y), &edges)
+        } else {
+            predict_dc(|x, y| self.sample(plane, x, y), &edges)
+        }
+    }
+
+    /// Runs the shared `predict_intra` (§7.11.2.1) over the reconstruction, widened to the `i32`
+    /// the residual is formed in.
+    fn predict(
+        &self,
+        plane: usize,
+        at: (usize, usize),
+        size: (usize, usize),
+        mode: &IntraMode,
+    ) -> Vec<i32> {
+        let edges = self.intra_edges(plane, at, size, mode.mode);
+        predict_intra(self.recon_plane(plane), &edges, mode)
+            .into_iter()
+            .map(i32::from)
+            .collect()
+    }
+
+    /// The `n × n` recursive filter-intra prediction (§7.11.2.3) of `plane` at coded `(sx, sy)`
+    /// under `filter_intra_mode = fi_mode`. Used only on the lossy path, where
+    /// `enable_filter_intra = 1`.
     pub(super) fn predict_filter_intra(
         &self,
         plane: usize,
@@ -472,180 +428,20 @@ impl FrameEncoder<'_> {
         n: usize,
         fi_mode: u8,
     ) -> Vec<i32> {
-        let (above, left, top_left) = self.reference_basic(plane, sx, sy, n, n);
-        let above_row = |k: i32| -> i32 { if k < 0 { top_left } else { above[k as usize] } };
-        let left_col = |k: i32| -> i32 { if k < 0 { top_left } else { left[k as usize] } };
-        let taps = &cdf::INTRA_FILTER_TAPS[fi_mode as usize];
-        let (w4, h2, nn) = ((n >> 2) as i32, (n >> 1) as i32, n as i32);
-        let mut pred = vec![0i32; n * n];
-        // For each 4×2 sub-block (i2 = rows of 2, j4 = columns of 4), in this exact order so the
-        // dependencies on the sub-block above (`(i2<<1)-1`) and to the left (`(j4<<2)-1`) are ready.
-        for i2 in 0..h2 {
-            for j4 in 0..w4 {
-                // p[0..6]: the 7 neighbouring samples (§7.11.2.3). Top row reads AboveRow; left column
-                // reads LeftCol; the interior reads already-predicted samples.
-                let mut p = [0i32; 7];
-                for (i, pi) in p.iter_mut().enumerate() {
-                    let i = i as i32;
-                    *pi = if i < 5 {
-                        if i2 == 0 {
-                            above_row((j4 << 2) + i - 1)
-                        } else if j4 == 0 && i == 0 {
-                            left_col((i2 << 1) - 1)
-                        } else {
-                            pred[(((i2 << 1) - 1) * nn + (j4 << 2) + i - 1) as usize]
-                        }
-                    } else if j4 == 0 {
-                        left_col((i2 << 1) + i - 5)
-                    } else {
-                        pred[(((i2 << 1) + i - 5) * nn + (j4 << 2) - 1) as usize]
-                    };
-                }
-                for i1 in 0..2i32 {
-                    for j1 in 0..4i32 {
-                        let row = ((i1 << 2) + j1) as usize;
-                        let mut pr = 0i32;
-                        for (k, &tap) in taps[row].iter().enumerate() {
-                            pr += i32::from(tap) * p[k];
-                        }
-                        let idx = (((i2 << 1) + i1) * nn + (j4 << 2) + j1) as usize;
-                        pred[idx] = i32::from(clip_pixel(round2_signed(pr, 4), self.bit_depth));
-                    }
-                }
-            }
-        }
-        pred
-    }
-
-    /// Builds the 4×4 intra prediction for `plane` at coded position `(sx, sy)` under `mode`
-    /// (§7.11.2). `DC_PRED` replicates [`Self::dc_avg`]; the other supported modes (non-directional
-    /// `PAETH`/`SMOOTH`/`SMOOTH_V`/`SMOOTH_H` and directional `V`/`H`/`D135`/`D113`/`D157`) are only
-    /// used for lossy luma and read the reconstruction buffer, applying the spec's reference-sample
-    /// availability fallbacks. Returns the prediction row-major. With `enable_intra_edge_filter = 0`
-    /// and `angle_delta = 0` (4×4), the supported modes never read past the 4 above / 4 left samples
-    /// plus the top-left corner, so above-right / below-left extension is not needed.
-    fn predict_4x4(&self, plane: usize, sx: usize, sy: usize, mode: u8) -> [i32; 16] {
-        if mode == DC_PRED {
-            return [self.dc_avg(plane, sx, sy); 16];
-        }
-        let (above, left, top_left) = self.reference_4x4(plane, sx, sy);
-
-        // Directional derivatives (`Dr_Intra_Derivative`). Zone 1 (pAngle < 90): dx = Dr[pAngle].
-        // Zone 2 (90 < pAngle < 180): dx = Dr[180 - pAngle], dy = Dr[pAngle - 90]. Zone 3
-        // (pAngle > 180): dy = Dr[270 - pAngle]. Unused by the non-directional / cardinal modes.
-        let (dx, dy): (i32, i32) = match mode {
-            D45_PRED => (64, 0),    // Dr[45]
-            D67_PRED => (27, 0),    // Dr[67]
-            D135_PRED => (64, 64),  // Dr[45], Dr[45]
-            D113_PRED => (27, 151), // Dr[67], Dr[23]
-            D157_PRED => (151, 27), // Dr[23], Dr[67]
-            D203_PRED => (0, 27),   // Dr[67]
-            _ => (0, 0),
+        let mode = IntraMode {
+            mode: DC_PRED,
+            angle_delta: 0,
+            edge_filter: false,
+            smooth_neighbour: false,
+            filter_intra: Some(fi_mode),
         };
-
-        let w = cdf::SM_WEIGHTS_4X4;
-        let mut pred = [0i32; 16];
-        for i in 0..4 {
-            for j in 0..4 {
-                pred[i * 4 + j] = match mode {
-                    V_PRED => above[j],
-                    H_PRED => left[i],
-                    D45_PRED | D67_PRED => {
-                        // §7.11.2.4 zone 1 (pAngle < 90): interpolate along the (extended) above row.
-                        let (ii, jj) = (i as i32, j as i32);
-                        let idx = (ii + 1) * dx;
-                        let base = (idx >> 6) + jj;
-                        let max_base_x = 4 + 4 - 1; // (w + h - 1)
-                        if base < max_base_x {
-                            let shift = (idx >> 1) & 0x1F;
-                            (above[base as usize] * (32 - shift)
-                                + above[(base + 1) as usize] * shift
-                                + 16)
-                                >> 5
-                        } else {
-                            above[max_base_x as usize]
-                        }
-                    }
-                    D203_PRED => {
-                        // §7.11.2.4 zone 3 (pAngle > 180): interpolate along the (extended) left col.
-                        let (ii, jj) = (i as i32, j as i32);
-                        let idx = (jj + 1) * dy;
-                        let base = (idx >> 6) + ii;
-                        let shift = (idx >> 1) & 0x1F;
-                        (left[base as usize] * (32 - shift)
-                            + left[(base + 1) as usize] * shift
-                            + 16)
-                            >> 5
-                    }
-                    D135_PRED | D113_PRED | D157_PRED => {
-                        // §7.11.2.4 zone 2 (upsample disabled): interpolate along the above row,
-                        // falling back to the left column when the ray leaves the top edge. Indices
-                        // -1 map to the top-left corner; the chosen angles keep them within [-1, 3].
-                        let (ii, jj) = (i as i32, j as i32);
-                        let idx = (jj << 6) - (ii + 1) * dx;
-                        let base = idx >> 6;
-                        if base >= -1 {
-                            let shift = (idx >> 1) & 0x1F;
-                            let a0 = if base < 0 {
-                                top_left
-                            } else {
-                                above[base as usize]
-                            };
-                            let a1 = above[(base + 1) as usize];
-                            (a0 * (32 - shift) + a1 * shift + 16) >> 5 // Round2(_, 5)
-                        } else {
-                            let idx2 = (ii << 6) - (jj + 1) * dy;
-                            let base2 = idx2 >> 6;
-                            let shift = (idx2 >> 1) & 0x1F;
-                            let l0 = if base2 < 0 {
-                                top_left
-                            } else {
-                                left[base2 as usize]
-                            };
-                            let l1 = left[(base2 + 1) as usize];
-                            (l0 * (32 - shift) + l1 * shift + 16) >> 5 // Round2(_, 5)
-                        }
-                    }
-                    PAETH_PRED => {
-                        let base = above[j] + left[i] - top_left;
-                        let p_left = (base - left[i]).abs();
-                        let p_top = (base - above[j]).abs();
-                        let p_tl = (base - top_left).abs();
-                        if p_left <= p_top && p_left <= p_tl {
-                            left[i]
-                        } else if p_top <= p_tl {
-                            above[j]
-                        } else {
-                            top_left
-                        }
-                    }
-                    SMOOTH_PRED => {
-                        let v = w[i] * above[j]
-                            + (256 - w[i]) * left[3]
-                            + w[j] * left[i]
-                            + (256 - w[j]) * above[3];
-                        (v + 256) >> 9 // Round2(_, 9)
-                    }
-                    SMOOTH_V_PRED => {
-                        let v = w[i] * above[j] + (256 - w[i]) * left[3];
-                        (v + 128) >> 8 // Round2(_, 8)
-                    }
-                    _ => {
-                        // SMOOTH_H_PRED
-                        let v = w[j] * left[i] + (256 - w[j]) * above[3];
-                        (v + 128) >> 8 // Round2(_, 8)
-                    }
-                };
-            }
-        }
-        pred
+        self.predict(plane, (sx, sy), (n, n), &mode)
     }
 
-    /// Builds the `n × n` intra prediction for `plane` at coded `(sx, sy)` under `mode`. 4×4 blocks
-    /// dispatch to [`Self::predict_4x4`] (`angle_delta` is always 0 there — never signaled for
-    /// `MiSize < BLOCK_8X8`). 8×8 and 16×16 blocks use the non-directional predictor for
-    /// `DC`/`SMOOTH*`/`PAETH` and the general directional process (§7.11.2.4) — fine-tuned by
-    /// `angle_delta` — otherwise.
+    /// The `w × h` intra prediction for `plane` at coded `(sx, sy)` under `mode` (§7.11.2),
+    /// fine-tuned by `angle_delta` for a directional mode. The sequence header codes
+    /// `enable_intra_edge_filter = 0`, so no edge is filtered or upsampled and the neighbours'
+    /// smoothness (§7.11.2.8) is never read.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn predict_intra(
         &self,
@@ -657,277 +453,18 @@ impl FrameEncoder<'_> {
         h: usize,
         angle_delta: i8,
     ) -> Vec<i32> {
-        // Directional prediction and the 4×4 fast path are square-only; a rectangular transform block
-        // only ever uses the non-directional modes (the encoder never selects a directional mode for a
-        // rectangular partition, so `angle_delta` is irrelevant there).
-        if w != h {
-            return self.predict_nondir(plane, sx, sy, w, h, mode);
-        }
-        let n = w;
-        // Directional modes go through the general process so the block's `angle_delta` is honored —
-        // including a 4×4 sub-transform of a ≥8×8 directional block under TX_MODE_SELECT (where
-        // `angle_delta` may be non-zero). For `n == 4, angle_delta == 0` this matches `predict_4x4`
-        // exactly (pinned by `general_directional_matches_4x4_path`).
-        if is_directional(mode) {
-            return self.predict_directional(plane, sx, sy, n, mode, angle_delta);
-        }
-        if n == 4 {
-            return self.predict_4x4(plane, sx, sy, mode).to_vec();
-        }
-        self.predict_nondir(plane, sx, sy, n, n, mode)
-    }
-
-    /// Builds the §7.11.2.2 reference samples for an `n × n` directional block: `AboveRow[0..2n]`,
-    /// `LeftCol[0..2n]`, and the top-left corner (`AboveRow[-1] == LeftCol[-1]`). The extended
-    /// (`> n`) samples are real reconstruction only when the above-right / below-left `n × n` region
-    /// has been decoded (`BlockDecoded`, §5.11.34, stepped by `n / 4` MI cells); otherwise they
-    /// replicate the last in-block edge sample. With `enable_intra_edge_filter = 0` no edge filtering
-    /// or upsampling is applied. Generalizes [`Self::reference_4x4`] (which is the `n == 4` case).
-    fn reference_directional(
-        &self,
-        plane: usize,
-        sx: usize,
-        sy: usize,
-        n: usize,
-    ) -> (Vec<i32>, Vec<i32>, i32) {
-        let nb = |x: usize, y: usize| -> i32 {
-            i32::from(self.recon[plane][y * self.geom[plane].coded_w + x])
+        let mode = IntraMode {
+            mode,
+            angle_delta: i32::from(angle_delta),
+            edge_filter: false,
+            smooth_neighbour: false,
+            filter_intra: None,
         };
-        let have_above = sy > self.tile_top(plane);
-        let have_left = sx > self.tile_left(plane);
-        let step = (n / 4) as isize;
-        let (by, bx) = (
-            sy as isize / 4 - self.sb_r as isize,
-            sx as isize / 4 - self.sb_c as isize,
-        );
-        let have_above_right = self.block_decoded_at(by - 1, bx + step);
-        let have_below_left = self.block_decoded_at(by + step, bx - 1);
-        let (max_x, max_y) = (self.geom[plane].coded_w - 1, self.geom[plane].coded_h - 1);
-
-        let mut above = vec![self.neutral() - 1; 2 * n];
-        if have_above {
-            let above_limit = max_x.min(sx + if have_above_right { 2 * n } else { n } - 1);
-            for (i, a) in above.iter_mut().enumerate() {
-                *a = nb(above_limit.min(sx + i), sy - 1);
-            }
-        } else if have_left {
-            above = vec![nb(sx - 1, sy); 2 * n];
-        }
-
-        let mut left = vec![self.neutral() + 1; 2 * n];
-        if have_left {
-            let left_limit = max_y.min(sy + if have_below_left { 2 * n } else { n } - 1);
-            for (i, l) in left.iter_mut().enumerate() {
-                *l = nb(sx - 1, left_limit.min(sy + i));
-            }
-        } else if have_above {
-            left = vec![nb(sx, sy - 1); 2 * n];
-        }
-
-        let top_left = if have_above && have_left {
-            nb(sx - 1, sy - 1)
-        } else if have_above {
-            nb(sx, sy - 1)
-        } else if have_left {
-            nb(sx - 1, sy)
-        } else {
-            self.neutral()
-        };
-        (above, left, top_left)
+        self.predict(plane, (sx, sy), (w, h), &mode)
     }
 
-    /// Directional intra prediction (§7.11.2.4) for an `n × n` block, with `pAngle = Mode_To_Angle +
-    /// angle_delta * ANGLE_STEP` and `upsampleAbove = upsampleLeft = 0` (the intra edge filter is
-    /// disabled). Cardinal angles (`90`/`180`) copy a single edge; zone 1 (`< 90`) interpolates along
-    /// the extended above row; zone 2 (`90 < · < 180`) interpolates along the above row, falling back
-    /// to the left column past the top edge; zone 3 (`> 180`) interpolates along the extended left
-    /// column. `Dr_Intra_Derivative` supplies `dx`/`dy`; each interpolation is `Round2(_, 5)`.
-    fn predict_directional(
-        &self,
-        plane: usize,
-        sx: usize,
-        sy: usize,
-        n: usize,
-        mode: u8,
-        angle_delta: i8,
-    ) -> Vec<i32> {
-        let p_angle = cdf::MODE_TO_ANGLE[mode as usize] + i32::from(angle_delta) * 3;
-        let (above, left, top_left) = self.reference_directional(plane, sx, sy, n);
-        let above_row = |k: i32| -> i32 { if k < 0 { top_left } else { above[k as usize] } };
-        let left_col = |k: i32| -> i32 { if k < 0 { top_left } else { left[k as usize] } };
-        let mut pred = vec![0i32; n * n];
-        for i in 0..n as i32 {
-            for j in 0..n as i32 {
-                // The branches run in angle order, each cardinal angle between the two zones it
-                // separates, so no comparison overlaps an earlier branch: a `<` → `<=` on either
-                // zone bound sends its cardinal angle into the zone, which indexes
-                // `Dr_Intra_Derivative[90]`, one past the table.
-                let v = if p_angle < 90 {
-                    // Zone 1: ray sweeps the above row (extended to the above-right).
-                    let dx = cdf::DR_INTRA_DERIVATIVE[p_angle as usize];
-                    let idx = (i + 1) * dx;
-                    let base = (idx >> 6) + j;
-                    let max_base_x = (2 * n - 1) as i32; // (w + h - 1)
-                    if base < max_base_x {
-                        let shift = (idx >> 1) & 0x1F;
-                        (above[base as usize] * (32 - shift)
-                            + above[(base + 1) as usize] * shift
-                            + 16)
-                            >> 5
-                    } else {
-                        above[max_base_x as usize]
-                    }
-                } else if p_angle == 90 {
-                    above[j as usize]
-                } else if p_angle < 180 {
-                    // Zone 2: ray sweeps the above row, falling back to the left column past the top.
-                    let dx = cdf::DR_INTRA_DERIVATIVE[(180 - p_angle) as usize];
-                    let dy = cdf::DR_INTRA_DERIVATIVE[(p_angle - 90) as usize];
-                    let idx = (j << 6) - (i + 1) * dx;
-                    let base = idx >> 6;
-                    if base >= -1 {
-                        let shift = (idx >> 1) & 0x1F;
-                        (above_row(base) * (32 - shift) + above_row(base + 1) * shift + 16) >> 5
-                    } else {
-                        let idx2 = (i << 6) - (j + 1) * dy;
-                        let base2 = idx2 >> 6;
-                        let shift = (idx2 >> 1) & 0x1F;
-                        (left_col(base2) * (32 - shift) + left_col(base2 + 1) * shift + 16) >> 5
-                    }
-                } else if p_angle == 180 {
-                    left[i as usize]
-                } else {
-                    // Zone 3: ray sweeps the left column (extended to the below-left).
-                    let dy = cdf::DR_INTRA_DERIVATIVE[(270 - p_angle) as usize];
-                    let idx = (j + 1) * dy;
-                    let base = (idx >> 6) + i;
-                    let shift = (idx >> 1) & 0x1F;
-                    (left[base as usize] * (32 - shift) + left[(base + 1) as usize] * shift + 16)
-                        >> 5
-                };
-                pred[(i * n as i32 + j) as usize] = v;
-            }
-        }
-        pred
-    }
-
-    /// Builds the §7.11.2.1 reference samples for a non-directional `n × n` block: `AboveRow[0..n]`,
-    /// `LeftCol[0..n]`, and the top-left corner, with the availability fallbacks (`127`/`129`/edge
-    /// replication). The supported non-directional modes never read above-right / below-left, so the
-    /// references stop at `n` samples (no `BlockDecoded` extension).
-    fn reference_basic(
-        &self,
-        plane: usize,
-        sx: usize,
-        sy: usize,
-        w: usize,
-        h: usize,
-    ) -> (Vec<i32>, Vec<i32>, i32) {
-        let nb = |x: usize, y: usize| -> i32 {
-            i32::from(self.recon[plane][y * self.geom[plane].coded_w + x])
-        };
-        let have_above = sy > self.tile_top(plane);
-        let have_left = sx > self.tile_left(plane);
-        let (max_x, max_y) = (self.geom[plane].coded_w - 1, self.geom[plane].coded_h - 1);
-
-        let mut above = vec![self.neutral() - 1; w];
-        if have_above {
-            for (i, a) in above.iter_mut().enumerate() {
-                *a = nb(max_x.min(sx + i), sy - 1);
-            }
-        } else if have_left {
-            above = vec![nb(sx - 1, sy); w];
-        }
-
-        let mut left = vec![self.neutral() + 1; h];
-        if have_left {
-            for (i, l) in left.iter_mut().enumerate() {
-                *l = nb(sx - 1, max_y.min(sy + i));
-            }
-        } else if have_above {
-            left = vec![nb(sx, sy - 1); h];
-        }
-
-        let top_left = if have_above && have_left {
-            nb(sx - 1, sy - 1)
-        } else if have_above {
-            nb(sx, sy - 1)
-        } else if have_left {
-            nb(sx - 1, sy)
-        } else {
-            self.neutral()
-        };
-        (above, left, top_left)
-    }
-
-    /// Non-directional `n × n` intra prediction (§7.11.2): `DC_PRED`, `PAETH_PRED`, and the three
-    /// `SMOOTH` modes, using the `n`-wide smooth weights (`Sm_Weights_Tx_NxN`). Reads the
-    /// reconstruction buffer. Used for the lossy 8×8 and 16×16 non-directional luma blocks.
-    fn predict_nondir(
-        &self,
-        plane: usize,
-        sx: usize,
-        sy: usize,
-        w: usize,
-        h: usize,
-        mode: u8,
-    ) -> Vec<i32> {
-        if mode == DC_PRED {
-            return vec![self.dc_pred(plane, sx, sy, w, h); w * h];
-        }
-        let (above, left, top_left) = self.reference_basic(plane, sx, sy, w, h);
-        // SMOOTH weights are per axis: `sw` (horizontal, indexed by column) and `sh` (vertical, by
-        // row). For a square block `sw == sh`; for a rectangular block they differ in length.
-        let sw = sm_weights(w);
-        let sh = sm_weights(h);
-        let mut pred = vec![0i32; w * h];
-        for i in 0..h {
-            for j in 0..w {
-                pred[i * w + j] = match mode {
-                    PAETH_PRED => {
-                        let base = above[j] + left[i] - top_left;
-                        let p_left = (base - left[i]).abs();
-                        let p_top = (base - above[j]).abs();
-                        let p_tl = (base - top_left).abs();
-                        if p_left <= p_top && p_left <= p_tl {
-                            left[i]
-                        } else if p_top <= p_tl {
-                            above[j]
-                        } else {
-                            top_left
-                        }
-                    }
-                    SMOOTH_PRED => {
-                        let v = sh[i] * above[j]
-                            + (256 - sh[i]) * left[h - 1]
-                            + sw[j] * left[i]
-                            + (256 - sw[j]) * above[w - 1];
-                        (v + 256) >> 9
-                    }
-                    SMOOTH_V_PRED => {
-                        let v = sh[i] * above[j] + (256 - sh[i]) * left[h - 1];
-                        (v + 128) >> 8
-                    }
-                    _ => {
-                        // SMOOTH_H_PRED
-                        let v = sw[j] * left[i] + (256 - sw[j]) * above[w - 1];
-                        (v + 128) >> 8
-                    }
-                };
-            }
-        }
-        pred
-    }
-
-    /// Adds the chroma-from-luma high-frequency term to a chroma DC prediction in place (§7.11.5).
-    ///
-    /// `L[i][j]` is the **sum** of the `(1 << subX) x (1 << subY)` reconstructed luma samples the
-    /// chroma sample covers, shifted left by `3 - subX - subY`. That is exact at every subsampling —
-    /// all three layouts land on the same 3-fractional-bit scale with no rounding — so it must not
-    /// be written as "average, then scale", which truncates. At 4:4:4 it reduces to `luma << 3`.
-    ///
-    /// `lumaAvg = Round2(ΣL, Tx_Width_Log2 + Tx_Height_Log2)`, and each chroma sample becomes
-    /// `Clip1(dc + Round2Signed(alpha * (L - lumaAvg), 6))`. `alpha == 0` is a no-op (plain DC).
+    /// Adds the `alpha`-scaled chroma-from-luma term (§7.11.5) to a chroma DC prediction in place,
+    /// from the luma this block has already reconstructed. `alpha == 0` is a no-op (plain DC).
     pub(super) fn apply_cfl(
         &self,
         pred: &mut [i32],
@@ -936,38 +473,24 @@ impl FrameEncoder<'_> {
         alpha: i32,
         tx_size: TxSize,
     ) {
-        let (w, h) = (tx_size.width(), tx_size.height());
         let g = self.geom[1];
-        let (sub_x, sub_y) = (g.ss_x as usize, g.ss_y as usize);
-        let luma_stride = self.geom[0].coded_w;
-        let mut l = vec![0i32; w * h];
-        let mut sum = 0i32;
-        for i in 0..h {
-            // The clamps are §7.11.5's edge rule. They are inert for every block this encoder
-            // emits — `encode_partition` force-splits anything overhanging the MI grid, so the
-            // covered luma always lies inside the last coded transform — but a future
-            // frame-spanning PARTITION_NONE would need them, and the decoder applies them.
-            let luma_y = ((sy + i) << sub_y).min(self.max_luma_h - (1 << sub_y));
-            for j in 0..w {
-                let luma_x = ((sx + j) << sub_x).min(self.max_luma_w - (1 << sub_x));
-                let mut t = 0i32;
-                for dy in 0..=sub_y {
-                    for dx in 0..=sub_x {
-                        t += i32::from(self.recon[0][(luma_y + dy) * luma_stride + (luma_x + dx)]);
-                    }
-                }
-                let v = t << (3 - sub_x - sub_y);
-                l[i * w + j] = v;
-                sum += v;
-            }
-        }
-        let shift = tx_size.log2_width() + tx_size.log2_height();
-        // The shared `Round2`, not an open-coded addend: the test transcribes §7.11.5 separately,
-        // and two independent spellings of the same rounding is the point of that cross-check.
-        let luma_avg = round2(i64::from(sum), shift) as i32;
-        let max = (1i32 << self.bit_depth) - 1;
-        for (p, &lv) in pred.iter_mut().zip(&l) {
-            *p = (*p + round2_signed(alpha * (lv - luma_avg), 6)).clamp(0, max);
+        // `pred` is a prediction, so every sample is already in range and the narrowing is exact.
+        let mut samples: Vec<u16> = pred.iter().map(|&p| p as u16).collect();
+        chroma_from_luma(
+            &mut samples,
+            self.recon_plane(0),
+            (sx, sy),
+            (tx_size.log2_width(), tx_size.log2_height()),
+            (g.ss_x, g.ss_y),
+            LumaExtent {
+                max_w: self.max_luma_w,
+                max_h: self.max_luma_h,
+            },
+            alpha,
+            self.bit_depth,
+        );
+        for (p, v) in pred.iter_mut().zip(samples) {
+            *p = i32::from(v);
         }
     }
 }
@@ -975,15 +498,19 @@ impl FrameEncoder<'_> {
 #[cfg(test)]
 mod tests {
     use gamut_color::{ChromaSubsampling, Planar8};
+    use gamut_dsp::math::round2_signed;
 
     use super::*;
     use crate::encoder::Effort;
-    use crate::tile::mode::DIRECTIONAL_MODES;
     use crate::tile::tests::{
         at_effort, dims, enc420, flat_chroma_luma, grey4x4, planes_420, planes_420_with,
         planes_with,
     };
-    use crate::tile::{BD_STRIDE, SMOOTH_H_PRED};
+    use crate::tile::{
+        BD_STRIDE, D45_PRED, D113_PRED, D135_PRED, D203_PRED, PAETH_PRED, SMOOTH_H_PRED,
+        SMOOTH_PRED, SMOOTH_V_PRED,
+    };
+
     #[test]
     fn decide_palette_is_skipped_by_the_fastest_preset() {
         // Two luma colours over flat mid-grey chroma (the DC prediction of a block with no
@@ -1272,122 +799,63 @@ mod tests {
     }
 
     #[test]
-    fn prediction_references_clamp_to_the_last_sample_of_the_coded_plane() {
-        // `max_x`/`max_y` are `coded_w - 1` / `coded_h - 1`, and the `- 1` is load-bearing: one
-        // past the last column is not out of bounds, it is the *first sample of the next row*, so
-        // an off-by-one here silently substitutes a neighbouring sample instead of panicking.
-        //
-        // Driving the three reference builders directly is what makes the clamp observable: a
-        // whole-image encode only reaches it for blocks at the frame edge whose reference run
-        // overhangs the coded grid, which no fixture currently produces.
-        let planes = Planar8::from_rgb8_identity(&[0u8; 8 * 8 * 3], dims(8, 8)).unwrap();
-        let mut e = FrameEncoder::new(&planes, 40);
-        assert_eq!((e.geom[0].coded_w, e.geom[0].coded_h), (8, 8));
-        // Distinct value per sample, so replicating the wrong one is always visible.
-        for (i, v) in e.recon[0].iter_mut().enumerate() {
-            *v = i as u16;
-        }
-        let cw = e.geom[0].coded_w;
-        let at = |x: usize, y: usize| (y * cw + x) as i32;
-
-        // (6, 6) on an 8x8 coded grid: the 4-sample reference run reaches column/row 9, so both
-        // clamps bite. Under `coded_w + 1` or `coded_w / 1` the clamped reads would wrap to the
-        // next row instead of repeating column 7.
-        let (above, left, corner) = e.reference_4x4(0, 6, 6);
-        assert_eq!(above[0], at(6, 5));
-        assert_eq!(above[1], at(7, 5));
-        assert_eq!(
-            above[2],
-            at(7, 5),
-            "past the right edge repeats the last column"
-        );
-        assert_eq!(above[7], at(7, 5));
-        assert_eq!(left[0], at(5, 6));
-        assert_eq!(left[1], at(5, 7));
-        assert_eq!(
-            left[2],
-            at(5, 7),
-            "past the bottom edge repeats the last row"
-        );
-        assert_eq!(corner, at(5, 5));
-
-        let (above, left, _) = e.reference_directional(0, 6, 6, 4);
-        assert_eq!(above[1], at(7, 5));
-        assert_eq!(above[2], at(7, 5));
-        assert_eq!(left[1], at(5, 7));
-        assert_eq!(left[2], at(5, 7));
-
-        // `reference_basic` clamps per sample with no separate limit, so a block whose width and
-        // height overhang the grid exercises both bounds directly.
-        let (above, left, _) = e.reference_basic(0, 4, 4, 8, 8);
-        assert_eq!(above[3], at(7, 3));
-        assert_eq!(
-            above[4],
-            at(7, 3),
-            "past the right edge repeats the last column"
-        );
-        assert_eq!(above[7], at(7, 3));
-        assert_eq!(left[3], at(3, 7));
-        assert_eq!(
-            left[4],
-            at(3, 7),
-            "past the bottom edge repeats the last row"
-        );
-        assert_eq!(left[7], at(3, 7));
-    }
-
-    #[test]
-    fn reference_4x4_replicates_its_own_edge_without_above_right_or_below_left() {
-        // §7.11.2: with the above-right (below-left) 4×4 not yet decoded, the above row (left
-        // column) holds the block's own 4 samples and then repeats the 4th; the `- 1` in each
-        // limit is what stops at that 4th. Away from the frame edge, so the plane clamp the test
-        // above pins cannot stand in for it, and with a distinct value per sample.
-        let planes = Planar8::from_rgb8_identity(&[0u8; 16 * 16 * 3], dims(16, 16)).unwrap();
-        let mut e = FrameEncoder::new(&planes, 40);
-        for (i, v) in e.recon[0].iter_mut().enumerate() {
-            *v = i as u16;
-        }
-        let cw = e.geom[0].coded_w;
-        let at = |x: usize, y: usize| (y * cw + x) as i32;
-        assert!(!e.block_decoded_at(0, 2) && !e.block_decoded_at(2, 0));
-
-        let (above, left, _) = e.reference_4x4(0, 4, 4);
-        assert_eq!(above[3], at(7, 3));
-        assert_eq!(above[4], at(7, 3), "no above-right: the 4th sample repeats");
-        assert_eq!(left[3], at(3, 7));
-        assert_eq!(left[4], at(3, 7), "no below-left: the 4th sample repeats");
-    }
-
-    #[test]
-    fn reference_4x4_reads_below_left_only_when_that_4x4_is_decoded() {
-        // §5.11.34 `haveBelowLft` asks about the 4×4 one row down and one column left of the
-        // block, and no other: the left and above-left 4×4s (always decoded before it) must not
-        // stand in for it, nor the one below-right (never decoded before it).
-        let planes = Planar8::from_rgb8_identity(&[0u8; 16 * 16 * 3], dims(16, 16)).unwrap();
-        let mut e = FrameEncoder::new(&planes, 40);
-        for (i, v) in e.recon[0].iter_mut().enumerate() {
-            *v = i as u16;
-        }
-        let cw = e.geom[0].coded_w;
-        let at = |x: usize, y: usize| (y * cw + x) as i32;
-        // `BlockDecoded` at superblock-relative 4×4 `(by, bx)`; the block is `(1, 1)`.
-        let mark = |e: &mut FrameEncoder, by: usize, bx: usize, v: u8| {
-            e.block_decoded[(by + 1) * BD_STRIDE + bx + 1] = v;
+    fn intra_edges_end_at_the_coded_plane_and_start_at_the_tile() {
+        // `maxX`/`maxY` are the plane's own last coded column and row, and the `- 1` is
+        // load-bearing: one past the last column is not out of bounds, it is the *first sample of
+        // the next row*. Neighbours exist past the tile's edges, not the frame's, each tested in
+        // the plane's own samples: under 4:2:0 a tile at luma (64, 64) starts chroma at (32, 32).
+        let p = planes_420(136, 72);
+        let mut e = FrameEncoder::new(&p, 40);
+        (e.tile_x0, e.tile_y0) = (64, 64);
+        let max = |plane| {
+            let edges = e.intra_edges(plane, (64, 64), (8, 8), DC_PRED);
+            (edges.max_x, edges.max_y)
         };
+        assert_eq!(max(0), (135, 71));
+        assert_eq!(max(1), (67, 35));
+        let neighbours = |plane, at| {
+            let edges = e.intra_edges(plane, at, (4, 4), DC_PRED);
+            (edges.have_left, edges.have_above)
+        };
+        assert_eq!(neighbours(0, (64, 64)), (false, false));
+        assert_eq!(neighbours(0, (68, 64)), (true, false));
+        assert_eq!(neighbours(0, (64, 68)), (false, true));
+        assert_eq!(neighbours(1, (32, 32)), (false, false));
+        assert_eq!(neighbours(1, (36, 32)), (true, false));
+        assert_eq!(neighbours(1, (32, 36)), (false, true));
+    }
 
-        // Left and above-left decoded, below-left not: the 4th sample repeats.
-        mark(&mut e, 1, 0, 1);
-        mark(&mut e, 0, 0, 1);
-        let (_, left, _) = e.reference_4x4(0, 4, 4);
-        assert_eq!(left[4], at(3, 7));
+    #[test]
+    fn intra_edges_extend_only_over_the_decoded_above_right_and_below_left_cells() {
+        // §5.11.35 asks `BlockDecoded` about one cell each: a row up and the transform's width
+        // along, and a column left and its height down. The transform is 8×16 at cell (3, 5) of a
+        // superblock away from the origin, so the two steps, the two axes and the superblock
+        // offset are all distinguishable, and every other cell is set to the opposite value.
+        let p = planes_420(128, 128);
+        let mut e = FrameEncoder::new(&p, 40);
+        (e.sb_r, e.sb_c) = (16, 16);
+        let at = (64 + 5 * 4, 64 + 3 * 4);
+        let extends = |e: &FrameEncoder, mode| {
+            let edges = e.intra_edges(0, at, (8, 16), mode);
+            assert_eq!((edges.log2w, edges.log2h), (3, 4));
+            (edges.have_above_right, edges.have_below_left)
+        };
+        let cell = |by: usize, bx: usize| (by + 1) * BD_STRIDE + bx + 1;
+        let (above_right, below_left) = (cell(2, 7), cell(7, 4));
 
-        // Only below-left decoded: its samples are real.
-        mark(&mut e, 1, 0, 0);
-        mark(&mut e, 0, 0, 0);
-        mark(&mut e, 2, 0, 1);
-        let (_, left, _) = e.reference_4x4(0, 4, 4);
-        assert_eq!(left[4], at(3, 8));
-        assert_eq!(left[7], at(3, 11));
+        e.block_decoded.fill(1);
+        e.block_decoded[above_right] = 0;
+        assert_eq!(extends(&e, D45_PRED), (false, true));
+        e.block_decoded[below_left] = 0;
+        assert_eq!(extends(&e, D45_PRED), (false, false));
+
+        e.block_decoded.fill(0);
+        e.block_decoded[above_right] = 1;
+        assert_eq!(extends(&e, D203_PRED), (true, false));
+        e.block_decoded[below_left] = 1;
+        assert_eq!(extends(&e, D203_PRED), (true, true));
+        // A mode that never reads past the block does not ask.
+        assert_eq!(extends(&e, SMOOTH_PRED), (false, false));
     }
 
     #[test]
@@ -1494,6 +962,11 @@ mod tests {
         }
     }
 
+    /// The 4×4 luma prediction at `(sx, sy)` under `mode`.
+    fn predict_4x4(e: &FrameEncoder, sx: usize, sy: usize, mode: u8) -> Vec<i32> {
+        e.predict_intra(0, sx, sy, mode, 4, 4, 0)
+    }
+
     #[test]
     fn predictors_match_spec_formulas() {
         // 12×12 mid-grey image → the coded grid has a block at (4,4) with available neighbours.
@@ -1510,69 +983,22 @@ mod tests {
         e.recon[0][3 * cw + 3] = 80;
 
         // PAETH: base = 100 + 50 - 80 = 70; |70-80| (top-left) is smallest, so every sample = 80.
-        let paeth = e.predict_4x4(0, 4, 4, PAETH_PRED);
+        let paeth = predict_4x4(&e, 4, 4, PAETH_PRED);
         assert_eq!(paeth, [80; 16]);
 
         // SMOOTH_V row 0 uses weight 255: (255*100 + 1*50 + 128) >> 8 = 100; row 3 weight 64:
         // (64*100 + 192*50 + 128) >> 8 = 63.
-        let sv = e.predict_4x4(0, 4, 4, SMOOTH_V_PRED);
+        let sv = predict_4x4(&e, 4, 4, SMOOTH_V_PRED);
         assert_eq!(sv[0], 100);
         assert_eq!(sv[12], 63);
 
         // SMOOTH_H column 0 uses weight 255: (255*50 + 1*100 + 128) >> 8 = 50.
-        let sh = e.predict_4x4(0, 4, 4, SMOOTH_H_PRED);
+        let sh = predict_4x4(&e, 4, 4, SMOOTH_H_PRED);
         assert_eq!(sh[0], 50);
 
         // SMOOTH (i=0,j=0): (255*100 + 1*50 + 255*50 + 1*100 + 256) >> 9 = 75.
-        let sm = e.predict_4x4(0, 4, 4, SMOOTH_PRED);
+        let sm = predict_4x4(&e, 4, 4, SMOOTH_PRED);
         assert_eq!(sm[0], 75);
-    }
-
-    #[test]
-    fn general_directional_matches_4x4_path() {
-        // The size-generic directional predictor (used for 8×8) must reproduce the validated 4×4
-        // predictor exactly when n = 4 and angle_delta = 0, for every directional mode — including
-        // the zone-1/3 modes that read the above-right / below-left extension. All BlockDecoded
-        // cells are marked available so both code paths read the same extended references.
-        let p = Planar8::from_rgb8_identity(&[128u8; 16 * 16 * 3], dims(16, 16)).unwrap();
-        let mut e = FrameEncoder::new(&p, 32);
-        let cw = e.geom[0].coded_w;
-        for y in 0..e.geom[0].coded_h {
-            for x in 0..cw {
-                e.recon[0][y * cw + x] = ((x * 7 + y * 13 + 5) & 0xff) as u16;
-            }
-        }
-        e.block_decoded.iter_mut().for_each(|b| *b = 1);
-        for &mode in &DIRECTIONAL_MODES {
-            let general = e.predict_directional(0, 4, 4, 4, mode, 0);
-            let baseline = e.predict_4x4(0, 4, 4, mode).to_vec();
-            assert_eq!(general, baseline, "directional mode {mode} (n=4) mismatch");
-        }
-    }
-
-    #[test]
-    fn directional_8x8_angle_delta_in_range() {
-        // 8×8 directional prediction with every angle_delta must stay in [0, 255] (no OOB / overflow
-        // across all four zones), exercising the extended 16-sample reference arrays.
-        let p = Planar8::from_rgb8_identity(&[128u8; 32 * 32 * 3], dims(32, 32)).unwrap();
-        let mut e = FrameEncoder::new(&p, 32);
-        let cw = e.geom[0].coded_w;
-        for y in 0..e.geom[0].coded_h {
-            for x in 0..cw {
-                e.recon[0][y * cw + x] = (((x * 11) ^ (y * 5 + 9)) & 0xff) as u16;
-            }
-        }
-        e.block_decoded.iter_mut().for_each(|b| *b = 1);
-        for &mode in &DIRECTIONAL_MODES {
-            for ad in -3..=3i8 {
-                let pred = e.predict_directional(0, 8, 8, 8, mode, ad);
-                assert_eq!(pred.len(), 64);
-                assert!(
-                    pred.iter().all(|&x| (0..=255).contains(&x)),
-                    "8×8 mode {mode} angle_delta {ad} out of range"
-                );
-            }
-        }
     }
 
     #[test]
@@ -1582,7 +1008,7 @@ mod tests {
         let e = FrameEncoder::new(&p, 32);
         // PAETH base = 127 + 129 - 128 = 128; distances are |128-129|=1 (left), |128-127|=1 (top),
         // |128-128|=0 (top-left), so the top-left default (128) wins and every sample is 128.
-        assert_eq!(e.predict_4x4(0, 0, 0, PAETH_PRED), [128; 16]);
+        assert_eq!(predict_4x4(&e, 0, 0, PAETH_PRED), [128; 16]);
     }
 
     #[test]
@@ -1601,20 +1027,20 @@ mod tests {
         e.recon[0][3 * cw + 3] = 100;
 
         // V (pAngle 90): every row is a copy of the above row.
-        let v = e.predict_4x4(0, 4, 4, V_PRED);
+        let v = predict_4x4(&e, 4, 4, V_PRED);
         assert_eq!(&v[0..4], &[60, 90, 120, 150]);
         assert_eq!(&v[12..16], &[60, 90, 120, 150]);
         // H (pAngle 180): every column is a copy of the left column.
-        let h = e.predict_4x4(0, 4, 4, H_PRED);
+        let h = predict_4x4(&e, 4, 4, H_PRED);
         assert_eq!([h[0], h[4], h[8], h[12]], [40, 80, 120, 160]);
         // D135: the main diagonal carries the top-left corner; row 0 = [TL, above0, above1, above2].
-        let d135 = e.predict_4x4(0, 4, 4, D135_PRED);
+        let d135 = predict_4x4(&e, 4, 4, D135_PRED);
         assert_eq!(&d135[0..4], &[100, 60, 90, 120]);
         assert_eq!([d135[0], d135[5], d135[10], d135[15]], [100, 100, 100, 100]);
         // All directional outputs stay in range.
         for &m in &[D113_PRED, D157_PRED] {
             assert!(
-                e.predict_4x4(0, 4, 4, m)
+                predict_4x4(&e, 4, 4, m)
                     .iter()
                     .all(|&x| (0..=255).contains(&x))
             );
@@ -1700,7 +1126,7 @@ mod tests {
         e.block_decoded[BD_STRIDE + 3] = 1; // (by-1, bx+1) = (0, 2) decoded ⇒ haveAboveRight
         // dx = 64 ⇒ shift = 0, base = (i+1)+j; row 0 = above[1..5] = [20,30,40,50] (50 is an
         // above-right sample) and the bottom-right clamps to above[w+h-1] = above[7] = 80.
-        let d45 = e.predict_4x4(0, 4, 4, D45_PRED);
+        let d45 = predict_4x4(&e, 4, 4, D45_PRED);
         assert_eq!(&d45[0..4], &[20, 30, 40, 50]);
         assert_eq!(d45[15], 80);
     }
