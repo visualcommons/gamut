@@ -83,17 +83,25 @@ fn decoded_bytes(color: &ColorConfig, width: u32, height: u32, output_sample_byt
     (luma + chroma) * stream_sample_bytes.max(output_sample_bytes)
 }
 
-/// The sample count of `CurrFrame`'s luma plane for a grid padded to `padded_cols × padded_rows`
-/// MI cells (4 × 4 samples each), or `None` when that many `u16` samples cannot be allocated on
-/// this target: past `usize::MAX` samples or `isize::MAX` bytes.
+/// Whether both of a decode's largest planes can be allocated on this target: `padded`, the luma
+/// plane of `CurrFrame` padded to whole superblocks, and `upscaled`, the luma plane superres
+/// (§7.16) writes, up to twice as wide as the coded frame. Each is `(width, height)` in samples.
+///
+/// The [`DecodeLimits`] do not settle it: they count the bytes a call returns, one per sample for
+/// [`Av1Decoder::decode`], where these planes hold `u16`.
+fn planes_fit(padded: (usize, usize), upscaled: (usize, usize)) -> bool {
+    plane_fits(padded) && plane_fits(upscaled)
+}
+
+/// Whether a `width × height` plane of `u16` samples stays within `usize::MAX` samples and the
+/// `isize::MAX` bytes past which `Vec` panics.
 ///
 /// Written without a binary operator: on a 64-bit target no grid `frame_*_bits ≤ 16` can code
 /// comes near either bound, so a mutant of one would be indistinguishable through `decode`.
-fn padded_luma_len(padded_cols: usize, padded_rows: usize) -> Option<usize> {
-    padded_cols
-        .checked_mul(padded_rows)
-        .and_then(|n| n.checked_mul(16))
-        .filter(|&n| std::alloc::Layout::array::<u16>(n).is_ok())
+fn plane_fits((width, height): (usize, usize)) -> bool {
+    width
+        .checked_mul(height)
+        .is_some_and(|n| std::alloc::Layout::array::<u16>(n).is_ok())
 }
 
 /// Checks a frame's declared geometry against `limits` and the tile cap.
@@ -1463,17 +1471,35 @@ mod tests {
 
     #[test]
     #[cfg(target_pointer_width = "64")]
-    fn padded_luma_len_refuses_a_plane_past_the_targets_allocation_bounds() {
-        // 16 samples per MI cell, as the exact count while it is allocatable.
-        assert_eq!(padded_luma_len(16, 32), Some(16 * 32 * 16));
+    fn a_plane_past_the_targets_allocation_bounds_does_not_fit() {
         // The `u16` plane's bytes must stay within `isize::MAX`: 2^62 samples are 2^63 bytes.
-        assert_eq!(padded_luma_len(1 << 29, 1 << 29), None);
-        assert_eq!(padded_luma_len(1 << 29, 1 << 28), Some(1 << 61));
-        // And the sample count within `usize`: (2^32)^2 cells wrap the first product, and 2^62 or
-        // 2^61 cells, which fit, wrap at the `× 16`.
-        assert_eq!(padded_luma_len(1 << 32, 1 << 32), None);
-        assert_eq!(padded_luma_len(1 << 31, 1 << 31), None);
-        assert_eq!(padded_luma_len(1 << 31, 1 << 30), None);
+        assert!(plane_fits((1 << 31, 1 << 30)));
+        assert!(!plane_fits((1 << 31, 1 << 31)));
+        // And the sample count within `usize`: (2^32)^2 wraps to zero.
+        assert!(!plane_fits((1 << 32, 1 << 32)));
+    }
+
+    #[test]
+    #[cfg(target_pointer_width = "64")]
+    fn a_frame_fits_only_if_its_padded_and_its_upscaled_plane_both_do() {
+        // Superres upscales by up to 2, so the coded frame's plane can fit where the upscaled
+        // one does not: on a 32-bit target, a 65536 × 16384 still coded at half its width.
+        let (fits, too_big) = ((1 << 31, 1 << 30), (1 << 31, 1 << 31));
+        assert!(planes_fit(fits, fits));
+        assert!(!planes_fit(fits, too_big));
+        assert!(!planes_fit(too_big, fits));
+    }
+
+    #[test]
+    fn an_output_plane_is_reserved_whole() {
+        // Growing by doubling would reserve up to twice the plane: past `isize::MAX` bytes, a
+        // panic, for a large frame on a 32-bit target. 61 × 53 is no capacity doubling reaches.
+        let still = testutil::StillBuilder::default().temporal_unit();
+        let (seq, fh, _) = Av1Decoder::new().parse_frame(&still, 1).unwrap();
+        let f = tile::FrameDecoder::new(&seq, &fh).unwrap();
+        for plane in f.into_planes((61, 53), seq.color.subsampling, |s| s) {
+            assert_eq!((plane.len(), plane.capacity()), (61 * 53, 61 * 53));
+        }
     }
 
     #[test]

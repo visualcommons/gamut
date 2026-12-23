@@ -175,9 +175,9 @@ impl FrameDecoder {
     ///
     /// # Errors
     ///
-    /// An [`ErrorKind::Unsupported`](gamut_core::ErrorKind::Unsupported) error when the padded
-    /// luma plane would exceed `isize::MAX` bytes, which only a 32-bit target with raised limits
-    /// reaches.
+    /// An [`ErrorKind::Unsupported`](gamut_core::ErrorKind::Unsupported) error when the padded or
+    /// the superres-upscaled luma plane would exceed `isize::MAX` bytes, which only a 32-bit
+    /// target with raised limits reaches.
     pub(super) fn new(seq: &SequenceHeader, fh: &FrameHeader) -> Result<Self> {
         // `MiRows`/`MiCols` are at most 2¹⁴ (`frame_*_bits ≤ 16`), so these sums stay in `usize`.
         let mi_rows = fh.mi_rows as usize;
@@ -189,16 +189,17 @@ impl FrameDecoder {
         };
         let padded_rows = mi_rows.next_multiple_of(sb_mi);
         let padded_cols = mi_cols.next_multiple_of(sb_mi);
-        // `validate` holds the *visible* frame to the limits, but `CurrFrame` is padded to whole
-        // superblocks and holds `u16` samples. On a 32-bit target a caller-raised limit can admit
-        // a frame whose padded luma plane passes `isize::MAX` bytes, which `vec!` refuses with a
-        // panic, or `usize::MAX` samples, where the products below would wrap and every later
-        // index would run off a short plane. The chroma planes, `lf_tx` and the MI array are no
-        // larger than the luma plane, so this one bound keeps every product below inside `usize`.
-        if super::padded_luma_len(padded_cols, padded_rows).is_none() {
+        let luma = (padded_cols * 4, padded_rows * 4);
+        // `validate` holds the *returned* bytes to the limits; these planes are padded, hold `u16`
+        // and grow by superres. On a 32-bit target a caller-raised limit can admit a frame past
+        // `isize::MAX` bytes, where `vec!` panics, or `usize::MAX` samples, where the products
+        // below wrap and later indices run off a short plane. The chroma planes, `lf_tx` and the
+        // MI array are no larger, so this one check bounds every size product of the decode.
+        let upscaled = (fh.upscaled_width as usize, fh.frame_height as usize);
+        if !super::planes_fit(luma, upscaled) {
             return Err(Error::unsupported(
                 ORIGIN,
-                "AV1 decode: the padded frame does not fit this target's address space",
+                "AV1 decode: the padded or upscaled frame does not fit this target's address space",
             ));
         }
         let units64 = (padded_rows / UNIT64_MI) * (padded_cols / UNIT64_MI);
@@ -209,7 +210,6 @@ impl FrameDecoder {
             factors.height().trailing_zeros(),
         );
         let num_planes = sub.num_planes();
-        let luma = (padded_cols * 4, padded_rows * 4);
         let strides = [luma.0, luma.0 >> ss.0, luma.0 >> ss.0];
         let rows = [luma.1, luma.1 >> ss.1, luma.1 >> ss.1];
         let planes = std::array::from_fn(|p| {
@@ -314,10 +314,11 @@ impl FrameDecoder {
         let mut out: [Vec<T>; 3] = Default::default();
         for p in 0..self.num_planes {
             let (w, h) = dims[p];
-            out[p] = (0..h)
-                .flat_map(|y| &self.planes[p][y * self.strides[p]..y * self.strides[p] + w])
-                .map(|&s| sample(s))
-                .collect();
+            // Reserved whole: doubling could pass the `isize::MAX` bytes a 32-bit `Vec` panics at.
+            out[p].reserve_exact(w * h);
+            for row in self.planes[p].chunks_exact(self.strides[p]).take(h) {
+                out[p].extend(row[..w].iter().map(|&s| sample(s)));
+            }
         }
         out
     }
