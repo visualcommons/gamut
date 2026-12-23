@@ -973,7 +973,7 @@ fn smooth_modes_match_dav1d() {
     // mode search prefers the non-directional SMOOTH family over DC and the directional copies:
     // the SMOOTH blend (§7.11.2.6) reproduces a smooth ramp, while DC leaves the whole gradient as
     // residual and a directional mode can only copy one edge. The SMOOTH predictors live in
-    // `predict_nondir`, so dav1d byte-equality exercises that path end-to-end. Mode choice is a
+    // `intra_pred.rs`, so dav1d byte-equality exercises that path end-to-end. Mode choice is a
     // rate–distortion decision, so it moves with `qindex`, and the SMOOTH family is not reached at
     // every quantizer and geometry: tracing the mode search over these geometries (one superblock,
     // at the commit that introduced RD mode choice) found SMOOTH-family blocks at every `q` of the
@@ -1058,7 +1058,7 @@ fn paeth_mode_matches_dav1d() {
     // Separable additive content `f(x,y) = u(x) + v(y)` (no clamping, so it stays planar): PAETH's
     // predictor `left + above - aboveleft` is then near-exact, while DC/SMOOTH/directional all leave
     // a growing residual, so the mode search selects PAETH (§7.11.2). PAETH is the fourth
-    // non-directional mode in `predict_nondir`; dav1d byte-equality validates its reconstruction.
+    // non-directional mode in `intra_pred.rs`; dav1d byte-equality validates its reconstruction.
     let separable = |x: u32, y: u32| {
         let (x, y) = (x as i32, y as i32);
         let r = (20 + x + 2 * y) as u8; // ≤ ~130 over the sizes below: stays planar, no clamp/wrap
