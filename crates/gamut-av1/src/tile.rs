@@ -473,13 +473,6 @@ impl<'a> FrameEncoder<'a> {
         self.num_planes > 1
     }
 
-    /// `1 << (BitDepth - 1)` — the mid-grey AV1 predicts with when a block has no neighbour at all
-    /// (§7.11.2). The `AboveRow` and `LeftCol` defaults are this minus and plus one respectively,
-    /// which is what makes `PAETH_PRED` resolve to the corner in that case.
-    fn neutral(&self) -> i32 {
-        1 << (self.bit_depth - 1)
-    }
-
     /// Creates an encoder over 8-bit identity planes (Y=G, U=B, V=R) at quantizer `qindex`
     /// (`base_q_idx`; 0 selects the lossless path). 4:4:4, or monochrome with a luma plane only.
     pub(crate) fn new(planes: &'a Planar8, qindex: u8) -> Self {

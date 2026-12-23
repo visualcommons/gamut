@@ -390,10 +390,7 @@ impl FrameEncoder<'_> {
     /// its neighbours from the (padded) source, which equals the reconstruction it does not keep.
     pub(super) fn dc_pred(&self, plane: usize, sx: usize, sy: usize, w: usize, h: usize) -> i32 {
         let edges = self.intra_edges(plane, (sx, sy), (w, h), DC_PRED);
-        if !edges.have_left && !edges.have_above {
-            // No neighbour to average, so no sample to read.
-            self.neutral()
-        } else if self.qindex > 0 {
+        if self.qindex > 0 {
             let recon = self.recon_plane(plane);
             predict_dc(|x, y| recon.at(x, y), &edges)
         } else {
