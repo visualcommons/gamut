@@ -104,6 +104,8 @@ pub(super) struct FrameDecoder {
     /// The frame header values the tile syntax reads.
     base_q_idx: i32,
     delta_q: [[i32; 2]; 3],
+    /// `SegQMLevel[plane]` (§5.9.2) of every lossy segment.
+    qm_level: [u8; 3],
     delta_q_present: bool,
     delta_q_res: u32,
     /// `delta_lf_present`, `delta_lf_res`, `delta_lf_multi`.
@@ -242,11 +244,8 @@ impl FrameDecoder {
             ],
             mi_stride: padded_cols,
             base_q_idx: i32::from(q.base_q_idx),
-            delta_q: [
-                [q.delta_q_y_dc, 0],
-                [q.delta_q_u_dc, q.delta_q_u_ac],
-                [q.delta_q_v_dc, q.delta_q_v_ac],
-            ],
+            delta_q: super::dequant::plane_delta_q(q),
+            qm_level: super::dequant::plane_qm_level(q),
             delta_q_present: fh.delta_q_present,
             delta_q_res: fh.delta_q_res,
             delta_lf_present: fh.delta_lf_present,

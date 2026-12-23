@@ -1,9 +1,10 @@
 //! The reconstruct process (§7.12.3) for one transform block: dequantize at the block's segment
-//! quantizer, inverse-transform — the Walsh–Hadamard transform when the block is lossless — and
-//! add the residual to the prediction already in `CurrFrame`.
+//! quantizer and the plane's quantizer matrix, inverse-transform — the Walsh–Hadamard transform
+//! when the block is lossless — and add the residual to the prediction already in `CurrFrame`.
 
 use gamut_dsp::av1::inverse_wht4x4;
 
+use super::super::dequant::QuantizerMatrix;
 use super::super::header::get_qindex;
 use super::{Block, TileDecoder};
 use crate::quant::{ac_q, dc_q, dequant};
@@ -65,16 +66,19 @@ impl TileDecoder<'_, '_> {
         let (dc, ac) = self.steps(segment, plane);
         if lossless {
             // `read_tx_size` and `residual` force `TX_4X4`, and `compute_tx_type` `DCT_DCT`, so
-            // neither a flip nor a larger size reaches this arm.
+            // neither a flip nor a larger size reaches this arm. Nor does a quantizer matrix:
+            // §5.9.2 sets a lossless segment's `SegQMLevel` to 15.
             return lossless_residual(quant, (dc, ac), bd).to_vec();
         }
         let w = tx.width();
         let (tw, th) = (w.min(32), tx.height().min(32));
         let denom = tx.dq_denom();
+        let matrix = QuantizerMatrix::new(self.f.qm_level[plane], plane, tx, tx_type);
         let mut coeffs = vec![0i32; w * tx.height()];
         for i in 0..th {
             for j in 0..tw {
                 let q = if i == 0 && j == 0 { dc } else { ac };
+                let q = matrix.map_or(q, |m| m.scale(q, (i, j)));
                 coeffs[i * w + j] = dequant(quant[i * tw + j], q, denom, bd);
             }
         }
@@ -183,5 +187,52 @@ mod tests {
         let at_60 = lossless_residual(&quant, (dc_q(8, 60), ac_q(8, 60)), 8);
         assert_eq!(got, at_60);
         assert_ne!(got, lossless_residual(&quant, (4, 4), 8));
+    }
+
+    /// The residual of a 4×4 block of `plane` whose levels are all 2, at `qm_level`, base index
+    /// 60 and no `DeltaQ*`.
+    fn residual_at(qm_level: [u8; 3], plane: usize, lossless: bool, tx_type: TxType) -> Vec<i32> {
+        use super::super::FrameDecoder;
+        use crate::decode::Av1Decoder;
+        use crate::decode::testutil::StillBuilder;
+
+        let still = StillBuilder::default().temporal_unit();
+        let (seq, fh, _) = Av1Decoder::new().parse_frame(&still, 1).unwrap();
+        let mut f = FrameDecoder::new(&seq, &fh).unwrap();
+        f.base_q_idx = 60;
+        f.delta_q = [[0; 2]; 3];
+        f.qm_level = qm_level;
+        let t = TileDecoder::new(&mut f, &[], (0, 1), (0, 1));
+        t.tx_residual((0, lossless), plane, (TxSize::Tx4x4, tx_type), &[2; 16])
+    }
+
+    #[test]
+    fn each_plane_dequantizes_through_its_own_matrix_level() {
+        // §7.12.3 step b: every coefficient's step, DC included, is weighted before it multiplies
+        // the level.
+        let levels = [2, 5, 9];
+        for (plane, level) in levels.into_iter().enumerate() {
+            let (tx, tx_type) = (TxSize::Tx4x4, TxType::DctDct);
+            let m = QuantizerMatrix::new(level, plane, tx, tx_type).unwrap();
+            let coeffs: Vec<i32> = (0..16)
+                .map(|at| {
+                    let q = if at == 0 { dc_q(8, 60) } else { ac_q(8, 60) };
+                    2 * m.scale(q, (at / 4, at % 4))
+                })
+                .collect();
+            let expected = inverse_transform_2d(&coeffs, tx, tx_type, 8);
+            assert_eq!(residual_at(levels, plane, false, tx_type), expected);
+            assert_ne!(residual_at([15; 3], plane, false, tx_type), expected);
+        }
+    }
+
+    #[test]
+    fn a_lossless_block_or_an_identity_transform_takes_no_matrix() {
+        for (lossless, tx_type) in [(true, TxType::DctDct), (false, TxType::Idtx)] {
+            assert_eq!(
+                residual_at([0; 3], 0, lossless, tx_type),
+                residual_at([15; 3], 0, lossless, tx_type)
+            );
+        }
     }
 }

@@ -80,6 +80,7 @@ fn read_delta_q(r: &mut BitReader<'_>) -> Result<i32> {
 mod tests {
     use gamut_color::ChromaSubsampling;
 
+    use super::{BitReader, QuantizationParams};
     use crate::decode::header::tests::parse_built;
 
     #[test]
@@ -94,5 +95,27 @@ mod tests {
         let (seq, fh) = parse_built(&still);
         assert_eq!(seq.color.subsampling, ChromaSubsampling::Cs400);
         assert_eq!(fh.quant.base_q_idx, 128);
+    }
+
+    #[test]
+    fn qm_v_is_coded_only_with_separate_uv_delta_q() {
+        // §5.9.12: `qm_v` is read under `separate_uv_delta_q`, and equals `qm_u` otherwise.
+        let still = crate::decode::testutil::StillBuilder::default();
+        let (mut seq, _) = parse_built(&still);
+        let mut levels = |separate: bool, bits: &[u8]| {
+            seq.color.separate_uv_delta_q = separate;
+            let q = QuantizationParams::parse(&mut BitReader::new(bits), &seq).unwrap();
+            (q.using_qmatrix, q.qm)
+        };
+        // base_q_idx = 1; `diff_uv_delta` when separate; three zero delta flags; using_qmatrix;
+        // then the levels 3, 9 and, when separate, 12.
+        assert_eq!(
+            levels(false, &[1, 0b0001_0011, 0b1001_1100]),
+            (true, [3, 9, 9])
+        );
+        assert_eq!(
+            levels(true, &[1, 0b0000_1001, 0b1100_1110, 0]),
+            (true, [3, 9, 12])
+        );
     }
 }

@@ -18,7 +18,7 @@
 //! **A decision the format makes conformant only with machinery this crate lacks offers no value
 //! beyond its default.** `loop_filter_sharpness > 0` needs the §7.14.4 sharpness derivation
 //! (`shift`, `limit = Clip3(1, 9 − sharpness, lvl >> shift)`), which `filter::deblock` does not
-//! implement, and `using_qmatrix = 1` needs the §9.5 matrices and §7.12.3 step b in the
+//! implement, and `using_qmatrix = 1` needs §7.12.3 step b in the encoder's
 //! reconstruction. [`Sharpness`] and [`QuantMatrix`] therefore have one variant each, and the sites
 //! that would need the machinery destructure that variant irrefutably: a variant added before its
 //! machinery fails to compile exactly there, instead of signalling a header the reconstruction does
@@ -119,9 +119,9 @@ pub(crate) enum Sharpness {
     Zero = 0,
 }
 
-/// `using_qmatrix` (§5.9.12). Only the flat (no-matrix) quantizer is offered: the reconstruction
-/// has no §7.12.3 step b and the crate carries no §9.5 matrices. Adding a variant is a compile
-/// error in the reconstruction until both land with it.
+/// `using_qmatrix` (§5.9.12). Only the flat (no-matrix) quantizer is offered: the encoder's
+/// reconstruction has no §7.12.3 step b, and only the decoder (`decode::dequant`) carries the §9.5
+/// matrices. Adding a variant is a compile error in the reconstruction until step b lands with it.
 ///
 /// The discriminant is the coded flag, which the frame header writes as is, for the reason
 /// [`Sharpness`] gives.

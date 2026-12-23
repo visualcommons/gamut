@@ -279,7 +279,7 @@ const FORMATS: &[(BitDepth, Fixture)] = &[
 
 /// A fixture's source at `bit_depth`: the 8-bit source with each sample's top bits replicated
 /// into the low bits the deeper depth adds, so they are not all zero.
-pub(super) fn deep_source(f: &Fixture, bit_depth: BitDepth) -> [Vec<u16>; 3] {
+fn deep_source(f: &Fixture, bit_depth: BitDepth) -> [Vec<u16>; 3] {
     let shift = u32::from(bit_depth.bits()) - 8;
     source(f).map(|plane| {
         plane
@@ -289,35 +289,40 @@ pub(super) fn deep_source(f: &Fixture, bit_depth: BitDepth) -> [Vec<u16>; 3] {
     })
 }
 
+/// Encodes a fixture's source at its depth with libaom.
+pub(super) fn encode(bit_depth: BitDepth, f: &Fixture) -> Vec<u8> {
+    let encoded = if bit_depth == BitDepth::Eight {
+        let [y, u, v] = source(f);
+        aom_oracle::encode_still_with(
+            f.width,
+            f.height,
+            f.layout,
+            [&y, &u, &v],
+            f.cq_level,
+            &super::controls(f),
+            super::explicit_tiles(f),
+        )
+    } else {
+        let [y, u, v] = deep_source(f, bit_depth);
+        aom_oracle::encode_still16_with(
+            f.width,
+            f.height,
+            f.layout,
+            bit_depth.bits(),
+            [&y, &u, &v],
+            f.cq_level,
+            &super::controls(f),
+            super::explicit_tiles(f),
+        )
+    };
+    encoded.unwrap_or_else(|e| panic!("{}: libaom encode failed: {e}", f.name))
+}
+
 #[test]
 #[ignore = "rewrites the committed fixtures with libaom; run by hand after changing FORMATS"]
 fn regenerate_format_decode_fixtures() {
     for (bit_depth, f) in FORMATS {
-        let encoded = if *bit_depth == BitDepth::Eight {
-            let [y, u, v] = source(f);
-            aom_oracle::encode_still_with(
-                f.width,
-                f.height,
-                f.layout,
-                [&y, &u, &v],
-                f.cq_level,
-                &super::controls(f),
-                super::explicit_tiles(f),
-            )
-        } else {
-            let [y, u, v] = deep_source(f, *bit_depth);
-            aom_oracle::encode_still16_with(
-                f.width,
-                f.height,
-                f.layout,
-                bit_depth.bits(),
-                [&y, &u, &v],
-                f.cq_level,
-                &super::controls(f),
-                super::explicit_tiles(f),
-            )
-        };
-        let obus = encoded.unwrap_or_else(|e| panic!("{}: libaom encode failed: {e}", f.name));
+        let obus = encode(*bit_depth, f);
         super::write_fixture(f.name, &obus);
     }
 }

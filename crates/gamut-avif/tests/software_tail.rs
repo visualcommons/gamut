@@ -31,6 +31,8 @@ fn planes_equal_libavifs_at_every_coded_depth_and_layout_of_the_corpus() {
         // The still an image sequence carries beside its track.
         ("colors-animated-12bpc-keyframes-0-2-3.avif", 12, Cs422),
         ("weld_sato_12B_8B_q0.avif", 12, Cs444),
+        // Coded with quantizer matrices.
+        ("seine_sdr_gainmap_srgb_icc.avif", 8, Cs444),
         // A five-tile `grid`, so the tail runs once per tile.
         ("sofa_grid1x5_420.avif", 8, Cs420),
     ] {
@@ -89,19 +91,12 @@ fn rgba8_matches_libavifs_default_conversion() {
 
 #[test]
 fn a_tool_the_tail_does_not_reconstruct_is_refused_with_its_own_error() {
-    for (name, message) in [
-        (
-            "seine_sdr_gainmap_srgb_icc.avif",
-            "AV1 decode: quantizer matrices are not implemented",
-        ),
-        (
-            "draw_points_idat_progressive.avif",
-            "AV1 decode: a still image must carry exactly one frame",
-        ),
-    ] {
-        let error = AvifDecoder::new().decode_planar(&corpus(name)).unwrap_err();
-        assert_eq!(error.kind(), ErrorKind::Unsupported, "{name}");
-        assert_eq!(error.origin(), Some("gamut-av1"), "{name}");
-        assert_eq!(error.static_message(), Some(message), "{name}");
-    }
+    let data = corpus("draw_points_idat_progressive.avif");
+    let error = AvifDecoder::new().decode_planar(&data).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::Unsupported);
+    assert_eq!(error.origin(), Some("gamut-av1"));
+    assert_eq!(
+        error.static_message(),
+        Some("AV1 decode: a still image must carry exactly one frame")
+    );
 }
