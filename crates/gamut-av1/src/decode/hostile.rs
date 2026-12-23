@@ -13,6 +13,7 @@ use super::obu::SequenceHeader;
 use super::testutil::StillBuilder;
 use super::tile::FrameDecoder;
 use super::{Av1Decoder, wrapup};
+use crate::intra_pred::{IntraEdges, IntraMode, PlaneRef, predict_intra};
 
 /// Xorshift32: a full-period generator over the non-zero states.
 struct Bits(u32);
@@ -138,4 +139,56 @@ fn hostile_headers_and_tiles_never_panic_the_pixel_path() {
         .count();
     // The sweep means little if every tile is refused in its first superblock.
     assert!(whole >= 40, "only {whole} frames decoded to their end");
+}
+
+#[test]
+fn every_directional_angle_reads_only_prepared_edge_samples() {
+    // The bound behind `intra_pred::Edges`' unchecked index: over a flat 12-bit neighbourhood
+    // every kernel (corner, edge filter, upsampling, blend) returns the level it is fed, so a read
+    // past the `w + h` samples the edge preparation wrote finds a zero and moves the prediction,
+    // and one past the buffer panics. Exhaustive over what a stream can code: AV1's 19 transform
+    // shapes, V_PRED (1) to D67_PRED (8) at every angle delta, each edge-filter setting, and a
+    // block whose above-right and below-left samples lie inside the frame or mostly past its edge.
+    let level = 4095;
+    let samples = vec![level; 256 * 256];
+    let plane = PlaneRef {
+        samples: &samples,
+        stride: 256,
+    };
+    let shapes = (2..=6u32).flat_map(|w| (2..=6u32).map(move |h| (w, h)));
+    for (log2w, log2h) in shapes.filter(|(w, h)| w.abs_diff(*h) <= 2) {
+        for far in [255, 63 + (1 << log2w.min(log2h))] {
+            let e = IntraEdges {
+                x: 64,
+                y: 64,
+                log2w,
+                log2h,
+                have_left: true,
+                have_above: true,
+                have_above_right: true,
+                have_below_left: true,
+                max_x: far,
+                max_y: far,
+                bit_depth: 12,
+            };
+            for (mode, angle_delta) in (1..=8).flat_map(|m| (-3..=3).map(move |a| (m, a))) {
+                for (edge_filter, smooth_neighbour) in [(false, false), (true, false), (true, true)]
+                {
+                    let m = IntraMode {
+                        mode,
+                        angle_delta,
+                        edge_filter,
+                        smooth_neighbour,
+                        filter_intra: None,
+                    };
+                    let pred = predict_intra(plane, &e, &m);
+                    assert!(
+                        pred.iter().all(|&s| s == level),
+                        "mode {mode} delta {angle_delta} at 2^{log2w}x2^{log2h}, \
+                         filter {edge_filter} smooth {smooth_neighbour}"
+                    );
+                }
+            }
+        }
+    }
 }
