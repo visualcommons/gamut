@@ -151,7 +151,7 @@ pub struct StreamInfo {
 
 /// The pure-Rust AV1 still-image decoder.
 ///
-/// Reads one AV1 temporal unit — a sequence header plus an intra key frame. It is to become the
+/// Reads one AV1 temporal unit — a sequence header plus an intra key frame. It is the
 /// software tail behind `gamut_avif`'s decoder seam, and is usable standalone for a bare AV1 still
 /// bitstream.
 ///

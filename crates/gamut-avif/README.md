@@ -1,16 +1,17 @@
 # gamut-avif
 
-`gamut-avif` is a pure-Rust, memory-safe AVIF encoder — and AVIF **container decoder** — that
-wraps AV1 intra-frame bitstreams in an ISOBMFF/MIAF container.
+`gamut-avif` is a pure-Rust, memory-safe AVIF encoder and **decoder**: AV1 intra-frame
+bitstreams wrapped in an ISOBMFF/MIAF container.
 
 This is the high-level crate most users want: give it pixels, get a complete `.avif` file — or
-give it a `.avif` file and a codestream decoder, get pixels. It is orchestration only —
+give it a `.avif` file, get pixels. It is orchestration only —
 [`gamut-av1`](../gamut-av1) does the AV1 coding and [`gamut-isobmff`](../gamut-isobmff)
-reads/writes the container; on the decode side the AV1 codestream itself is supplied through the
-pluggable `Av1CodestreamDecoder` seam (a platform hardware decoder, dav1d, …). `gamut-av1`'s
-pure-Rust `Av1Decoder` already reconstructs 8-, 10- and 12-bit 4:2:0, 4:2:2, 4:4:4 and
-monochrome intra stills (deeper than 8 bits through `decode16`), applying deblocking and CDEF (it refuses loop restoration and superres with a typed error), but it is not
-yet wired in as the decoder's built-in tail (#1298), so today a caller supplies a backend.
+reads/writes the container. On the decode side `gamut-av1`'s pure-Rust `Av1Decoder` is the
+built-in codestream decoder: it reconstructs 8-, 10- and 12-bit 4:2:0, 4:2:2, 4:4:4 and
+monochrome intra stills with their in-loop filters, and refuses what it does not implement
+(quantizer matrices, intra block copy, film grain, …) with a typed error. The pluggable
+`Av1CodestreamDecoder` seam puts another decoder (a platform hardware decoder, dav1d, …) ahead of
+it.
 
 ## Goals
 
@@ -99,9 +100,10 @@ assert_eq!(&avif[4..8], b"ftyp");
 ```
 
 Decoding: gamut-avif is the AV1 binding over [`gamut-heif`](../gamut-heif), the HEIF/MIAF layer it
-shares with `gamut-heic`. `AvifDecoder::new().with_backend(..)` implements `DecodeImage` for `Rgba8`
-and `Rgba16` and offers `decode_planar`, handing each coded item's `Av1Config` + OBU payload to
-your `Av1CodestreamDecoder` and reassembling the result with colour conversion, alpha merge, and
+shares with `gamut-heic`. `AvifDecoder::new()` implements `DecodeImage` for `Rgba8` and `Rgba16`
+and offers `decode_planar`, decoding each coded item with `gamut-av1` — or, after
+`with_backend(..)`, handing its `Av1Config` + OBU payload to your `Av1CodestreamDecoder` — and
+reassembling the result with colour conversion, alpha merge, and
 the `clap`/`irot`/`imir` transforms. `AvifContainer::parse` gives the byte-accounting view and the
 role-typed `HeifImage` (primary item, alpha/depth auxiliaries, thumbnails, Exif/XMP,
 grid/overlay), with the typed `av1C` and sequence header on the container. See the crate docs for
@@ -152,7 +154,7 @@ is for patching and byte accounting, not a hash exclusion range (BMFF assets bin
 Output is verified against real decoders (`libavif`, `dav1d`, `libaom`), linked from vendored
 `third_party/` submodules rather than system-installed binaries.
 
-**Decode surface.** The container read + codestream handoff over `gamut-heif`: byte-accounting
+**Decode surface.** The container read + codestream decode over `gamut-heif`: byte-accounting
 parse, the full item/property/derivation model, the typed `av1C` layer with the AVIF still-image
 payload validation, planar decode with grid/identity reassembly, and the RGBA presentation paths —
 8-bit and high-bit-depth (`AvifDecoder`'s `DecodeImage<Rgba8>` / `DecodeImage<Rgba16>`, 10/12-bit
@@ -164,7 +166,7 @@ libavif + dav1d over the libavif conformance corpus (`tests/conformance.rs`).
 Everything beyond is dispositioned in [STATUS.md](STATUS.md), row by row against the relevant
 specs: **deferred, planned** features (subsampled chroma on the RGBA paths, the HDR
 metadata properties beyond CICP tagging and `clli`/`mdcv`, gain maps, layered/progressive images,
-the pure-Rust AV1 codestream decoder, the decode-side `gamut-codec-abi` adapter, …) all land semver-minor on the
+the decode-side `gamut-codec-abi` adapter, …) all land semver-minor on the
 current major's surface, while image sequences/tracks and AV1 inter coding are **permanently out of scope** per
 the image-first workspace charter.
 

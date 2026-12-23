@@ -25,7 +25,8 @@
 //! signals, and how to call one of its backends — and every decode surface is generic over it.
 //! The backends themselves sit in a [`gamut_codec_abi::Registry`] of the codec's own typed
 //! backend trait, so the registry's contract (push order; `supports` the only fall-through; an
-//! accepting backend's error returned unchanged) is the one every format crate shares.
+//! accepting backend's error returned unchanged) is the one every format crate shares. A codec
+//! crate with a decoder of its own runs it last, as [`Codestream::decode_tail`].
 //!
 //! Errors the pipeline raises on a binding's behalf carry that binding's
 //! [`ORIGIN`](Codestream::ORIGIN), so a caller sees the format it decoded rather than this layer.
