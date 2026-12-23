@@ -35,9 +35,11 @@ const ANGLE_STEP: i32 = 3;
 /// Where `AboveRow[0]` / `LeftCol[0]` sit in the edge buffers: the spec indexes both from `-2`
 /// (`-1` is the corner, `-2` the slot upsampling writes), so the buffers start that far early.
 const EDGE_ORIGIN: usize = 16;
-/// Edge buffer length: the origin plus `2 * (w + h)` samples for the largest (64 × 64) transform,
-/// which bounds every index the edge filter, upsampling and directional processes touch.
-const EDGE_LEN: usize = EDGE_ORIGIN + 4 * 64 + 2;
+/// Edge buffer length: the origin (16) plus the `w + h = 128` samples of the largest (64 × 64)
+/// transform, the last index any process touches (upsampling doubles only runs of 16 or fewer).
+/// Written as the sum rather than as arithmetic: an over-long buffer is not observable, so an
+/// operator here would carry mutants no test can kill.
+const EDGE_LEN: usize = 144;
 
 /// `Intra_Edge_Kernel[INTRA_EDGE_KERNELS][INTRA_EDGE_TAPS]` (§7.11.2.12).
 const INTRA_EDGE_KERNEL: [[i32; 5]; 3] = [[0, 4, 8, 4, 0], [0, 5, 6, 5, 0], [2, 4, 4, 4, 2]];
@@ -188,7 +190,7 @@ impl Edges {
             return;
         }
         let buf = self.buf(left);
-        let edge: Vec<i32> = buf[EDGE_ORIGIN - 1..EDGE_ORIGIN - 1 + sz].to_vec();
+        let edge: Vec<i32> = buf[EDGE_ORIGIN - 1..][..sz].to_vec();
         for i in 1..sz {
             let mut s = 0;
             for (j, &tap) in INTRA_EDGE_KERNEL[strength - 1].iter().enumerate() {
@@ -399,11 +401,20 @@ fn smooth(edges: &Edges, mode: u8, log2w: u32, log2h: u32) -> Vec<i32> {
 fn directional(edges: &mut Edges, e: &IntraEdges, m: &IntraMode) -> Vec<i32> {
     let (w, h) = (1usize << e.log2w, 1usize << e.log2h);
     let p_angle = cdf::MODE_TO_ANGLE[usize::from(m.mode)] + m.angle_delta * ANGLE_STEP;
+    // How far past the block each edge is read: zone 1 runs on along the above row, zone 3 down the
+    // left column. Decided once, by range, as is zone 2 below: spelled as comparisons at each use,
+    // the `<=` and `>=` twins agree wherever the cardinal angles were already ruled out. The
+    // comparisons' killable mutants went with them.
+    let (past_above, past_left) = match p_angle {
+        ..=89 => (h, 0),
+        181.. => (0, w),
+        _ => (0, 0),
+    };
     let mut up_above = 0u32;
     let mut up_left = 0u32;
     if m.edge_filter {
         if p_angle != 90 && p_angle != 180 {
-            if p_angle > 90 && p_angle < 180 && w + h >= 24 {
+            if (91..180).contains(&p_angle) && w + h >= 24 {
                 // The filter corner process (§7.11.2.7).
                 let s = edges.left(0) * 5 + edges.above(-1) * 6 + edges.above(0) * 5;
                 let corner = (s + 8) >> 4;
@@ -412,22 +423,22 @@ fn directional(edges: &mut Edges, e: &IntraEdges, m: &IntraMode) -> Vec<i32> {
             }
             if e.have_above {
                 let strength = edge_strength(w, h, m.smooth_neighbour, p_angle - 90);
-                let num_px = w.min(e.max_x - e.x + 1) + if p_angle < 90 { h } else { 0 } + 1;
+                let num_px = w.min(e.max_x - e.x + 1) + past_above + 1;
                 edges.filter(num_px, strength, false);
             }
             if e.have_left {
                 let strength = edge_strength(w, h, m.smooth_neighbour, p_angle - 180);
-                let num_px = h.min(e.max_y - e.y + 1) + if p_angle > 180 { w } else { 0 } + 1;
+                let num_px = h.min(e.max_y - e.y + 1) + past_left + 1;
                 edges.filter(num_px, strength, true);
             }
         }
         if use_upsample(w, h, m.smooth_neighbour, p_angle - 90) {
             up_above = 1;
-            edges.upsample(w + if p_angle < 90 { h } else { 0 }, false, e.bit_depth);
+            edges.upsample(w + past_above, false, e.bit_depth);
         }
         if use_upsample(w, h, m.smooth_neighbour, p_angle - 180) {
             up_left = 1;
-            edges.upsample(h + if p_angle > 180 { w } else { 0 }, true, e.bit_depth);
+            edges.upsample(h + past_left, true, e.bit_depth);
         }
     }
     let blend = |a: i32, b: i32, shift: i32| (a * (32 - shift) + b * shift + 16) >> 5;
@@ -881,6 +892,31 @@ mod tests {
         let before = e.left;
         e.filter(5, 0, true);
         assert_eq!(e.left, before, "strength 0 leaves the edge alone");
+    }
+
+    #[test]
+    fn the_edge_filter_stops_at_the_last_sample_inside_the_frame() {
+        // §7.11.2.4: `numPx` counts `Min(w, maxX - x + 1)` samples (`Min(h, maxY - y + 1)` on the
+        // left), so where the block overhangs the frame the replicated samples stay unfiltered.
+        // 16×16 at (8, 8) with the frame ending at 15 has 8 real samples a side: all 0 but the
+        // last. D135 reads edge sample 8, the first replica, whole at (0, 9) and (9, 0). Filtered
+        // at strength 3 it would take 2/16 of sample 6 and fall to 140 and 84.
+        let samples = plane(32, 32, |x, y| match (x, y) {
+            (15, 7) => 160,
+            (7, 15) => 96,
+            _ => 0,
+        });
+        let p = PlaneRef {
+            samples: &samples,
+            stride: 32,
+        };
+        let mut e = edges_at(8, 8, 4, 4);
+        (e.max_x, e.max_y) = (15, 15);
+        let mut d135 = mode(4);
+        d135.edge_filter = true;
+        let pred = predict_intra(p, &e, &d135);
+        assert_eq!(pred[9], 160);
+        assert_eq!(pred[9 * 16], 96);
     }
 
     #[test]
