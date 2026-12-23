@@ -367,17 +367,15 @@ fn textured_source(t: &Textured) -> [Vec<u16>; 3] {
 fn encode_textured(t: &Textured) -> Vec<u8> {
     let f = &t.fixture;
     let deep = textured_source(t);
-    let [y, u, v] = &deep;
     let narrow = deep
         .each_ref()
-        .map(|p| p.iter().map(|&s| s as u8).collect::<Vec<u8>>());
-    let [y8, u8_, v8] = &narrow;
+        .map(|plane| plane.iter().map(|&s| s as u8).collect::<Vec<u8>>());
     let samples = if t.bit_depth == BitDepth::Eight {
-        Samples::Eight([y8, u8_, v8])
+        Samples::Eight(narrow.each_ref().map(Vec::as_slice))
     } else {
         Samples::Deep {
             bit_depth: t.bit_depth.bits(),
-            planes: [y, u, v],
+            planes: deep.each_ref().map(Vec::as_slice),
         }
     };
     let (controls, tiles) = (super::controls(f), super::explicit_tiles(f));
