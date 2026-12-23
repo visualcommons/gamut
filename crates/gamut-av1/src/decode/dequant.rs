@@ -49,8 +49,8 @@ pub(super) fn plane_qm_level(q: &QuantizationParams) -> [u8; 3] {
 /// The quantizer matrix of one transform block.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct QuantizerMatrix {
-    /// Its level and plane type's [`MATRIX_BYTES`] of [`MATRICES`].
-    weights: &'static [u8],
+    /// Its level and plane type's entry in [`MATRICES`].
+    weights: &'static [u8; MATRIX_BYTES],
     /// `tw` and `th` (§7.12.3): the coded coefficients' width and height, at most 32.
     size: (usize, usize),
 }
@@ -65,7 +65,7 @@ impl QuantizerMatrix {
         }
         let set = 2 * usize::from(level) + usize::from(plane > 0);
         // Level 15 is past the last matrix.
-        let weights = MATRICES.chunks_exact(MATRIX_BYTES).nth(set)?;
+        let weights = MATRICES.as_chunks::<MATRIX_BYTES>().0.get(set)?;
         let size = (tx.width().min(32), tx.height().min(32));
         Some(Self { weights, size })
     }
