@@ -6,32 +6,19 @@
 //! lifts the common fields into typed coordinates and decimal-degree accessors.
 
 use gamut_ifd::{Ifd, Value};
+#[cfg(feature = "geocoordinates")]
+use geocoordinates::{
+    Coordinate,
+    china::Wgs84,
+    exif::{CaptureGeo, ExifGps, ExifRational},
+    fix::Fix,
+};
 
-use crate::exif::ExifEdition;
+#[cfg(feature = "geocoordinates")]
+use crate::exif::Exif;
+use crate::exif::{ExifEdition, first_rational};
 use crate::tag::ExifTag;
 use crate::value::{Rational, as_text};
-
-/// Errors converting EXIF GPS fields into `geocoordinates` types.
-#[cfg(feature = "geocoordinates")]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[non_exhaustive]
-pub enum GpsConversionError {
-    /// Latitude is required for a complete position.
-    #[error("GPS latitude is missing")]
-    MissingLatitude,
-    /// Longitude is required for a complete position.
-    #[error("GPS longitude is missing")]
-    MissingLongitude,
-    /// A rational component had a zero denominator.
-    #[error("GPS {0} has a zero denominator")]
-    ZeroDenominator(&'static str),
-    /// A DMS coordinate used minutes or seconds outside `[0, 60)`.
-    #[error("GPS {0} has invalid degrees/minutes/seconds components")]
-    InvalidDms(&'static str),
-    /// The resulting latitude or longitude is outside the WGS-84 angular domain.
-    #[error("GPS position is outside the valid latitude/longitude range")]
-    OutOfRange,
-}
 
 /// The positioning data from the GPS sub-IFD, as typed latitude/longitude/altitude.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -345,95 +332,145 @@ impl GpsInfo {
 }
 
 #[cfg(feature = "geocoordinates")]
-impl TryFrom<GpsInfo> for geocoordinates::Wgs84 {
-    type Error = GpsConversionError;
-
-    /// Converts a complete, valid EXIF GPS position to decimal-degree WGS-84.
+impl From<&Exif> for ExifGps {
+    /// Hands the GPS sub-IFD to geocoordinates' EXIF adapter: position, altitude, datum, accuracy,
+    /// date and time, image direction, speed and track.
     ///
-    /// EXIF altitude is intentionally omitted because [`geocoordinates::Wgs84`] is a 2D datum
-    /// newtype. Convert to [`geocoordinates::Coordinate`] to preserve it.
-    fn try_from(value: GpsInfo) -> Result<Self, Self::Error> {
-        let coordinate = coordinate_without_height(&value)?;
-        Ok(geocoordinates::Wgs84::new(coordinate.lat, coordinate.lon))
+    /// The values are passed as stored, except the altitude, which is read by the file's
+    /// [`Exif::edition`] (see [`AltitudeRef`]) and left out where that edition reserves its
+    /// reference code. A tag of another field type than DC-008 gives it reads as absent, and
+    /// without a GPS sub-IFD every field is `None`.
+    ///
+    /// Use this to choose the adapter's options, such as dropping an invalid auxiliary tag instead
+    /// of failing on it; [`CaptureGeo`]'s `TryFrom<&Exif>` uses the defaults.
+    fn from(exif: &Exif) -> Self {
+        let mut tags = ExifGps::default();
+        let Some(ifd) = exif.gps_ifd() else {
+            return tags;
+        };
+        let text = |tag: ExifTag| ifd.get(tag.tag_id()).and_then(as_text).map(str::to_owned);
+        let one = |tag: ExifTag| {
+            let value = ifd.get(tag.tag_id()).and_then(first_rational)?;
+            Some(exif_rational(value))
+        };
+        let three = |tag: ExifTag| Some(dms(ifd, tag)?.map(exif_rational));
+
+        tags.latitude = three(ExifTag::GpsLatitude);
+        tags.latitude_ref = text(ExifTag::GpsLatitudeRef);
+        tags.longitude = three(ExifTag::GpsLongitude);
+        tags.longitude_ref = text(ExifTag::GpsLongitudeRef);
+        set_altitude(&mut tags, altitude(ifd, exif.edition()));
+        tags.map_datum = text(ExifTag::GpsMapDatum);
+        tags.h_positioning_error = one(ExifTag::GpsHPositioningError);
+        tags.dop = one(ExifTag::GpsDop);
+        tags.date_stamp = text(ExifTag::GpsDateStamp);
+        tags.time_stamp = three(ExifTag::GpsTimeStamp);
+        tags.img_direction = one(ExifTag::GpsImgDirection);
+        tags.img_direction_ref = text(ExifTag::GpsImgDirectionRef);
+        tags.speed = one(ExifTag::GpsSpeed);
+        tags.speed_ref = text(ExifTag::GpsSpeedRef);
+        tags.track = one(ExifTag::GpsTrack);
+        tags.track_ref = text(ExifTag::GpsTrackRef);
+        tags
     }
 }
 
 #[cfg(feature = "geocoordinates")]
-impl TryFrom<GpsInfo> for geocoordinates::Coordinate {
-    type Error = GpsConversionError;
+impl TryFrom<&Exif> for CaptureGeo {
+    type Error = geocoordinates::Error;
 
-    /// Converts a complete, valid EXIF GPS position to a WGS-84 coordinate, preserving an EXIF
-    /// altitude as an orthometric (sea-level) or ellipsoidal height when present.
-    fn try_from(value: GpsInfo) -> Result<Self, Self::Error> {
-        let mut coordinate = coordinate_without_height(&value)?;
-        if let Some(altitude) = value.altitude {
-            let meters = altitude
-                .meters
-                .to_f64()
-                .ok_or(GpsConversionError::ZeroDenominator("altitude"))?;
-            let signed = altitude.reference.sign() * meters;
-            coordinate = coordinate.with_height(match altitude.reference {
-                AltitudeRef::AboveEllipsoid | AltitudeRef::BelowEllipsoid => {
-                    geocoordinates::Height::Ellipsoidal(signed)
-                }
-                AltitudeRef::AboveSeaLevel | AltitudeRef::BelowSeaLevel => {
-                    geocoordinates::Height::Orthometric(signed)
-                }
-            });
+    /// Converts the whole GPS sub-IFD, with geocoordinates' default options: one invalid tag fails
+    /// the conversion. For other options, pass the [`ExifGps`] this file converts into to
+    /// [`CaptureGeo::from_exif_with`].
+    fn try_from(exif: &Exif) -> Result<Self, Self::Error> {
+        CaptureGeo::from_exif(&ExifGps::from(exif))
+    }
+}
+
+#[cfg(feature = "geocoordinates")]
+impl TryFrom<&Exif> for Fix {
+    type Error = geocoordinates::Error;
+
+    /// The [`CaptureGeo`] of this file without its direction and motion.
+    fn try_from(exif: &Exif) -> Result<Self, Self::Error> {
+        CaptureGeo::try_from(exif).map(|capture| capture.fix)
+    }
+}
+
+#[cfg(feature = "geocoordinates")]
+impl TryFrom<&Exif> for Coordinate {
+    type Error = geocoordinates::Error;
+
+    /// The position and height of this file, in the datum its `GPSMapDatum` names.
+    fn try_from(exif: &Exif) -> Result<Self, Self::Error> {
+        Fix::try_from(exif).map(|fix| fix.coord)
+    }
+}
+
+#[cfg(feature = "geocoordinates")]
+impl TryFrom<GpsInfo> for Coordinate {
+    type Error = geocoordinates::Error;
+
+    /// Converts a complete position to a WGS-84 coordinate, with its altitude as an orthometric
+    /// (sea-level) or ellipsoidal height when present.
+    ///
+    /// A [`GpsInfo`] does not carry `GPSMapDatum`, so WGS-84 is assumed. Convert the [`Exif`]
+    /// itself to honour the datum a file names.
+    fn try_from(gps: GpsInfo) -> Result<Self, Self::Error> {
+        let mut tags = ExifGps::default();
+        if let Some(latitude) = gps.latitude {
+            let dms = [latitude.degrees, latitude.minutes, latitude.seconds];
+            tags.latitude = Some(dms.map(exif_rational));
+            tags.latitude_ref = Some(latitude.reference.as_str().to_owned());
         }
-        coordinate
-            .validate()
-            .map_err(|_| GpsConversionError::OutOfRange)?;
-        Ok(coordinate)
+        if let Some(longitude) = gps.longitude {
+            let dms = [longitude.degrees, longitude.minutes, longitude.seconds];
+            tags.longitude = Some(dms.map(exif_rational));
+            tags.longitude_ref = Some(longitude.reference.as_str().to_owned());
+        }
+        set_altitude(&mut tags, gps.altitude);
+        CaptureGeo::from_exif(&tags).map(|capture| capture.fix.coord)
     }
 }
 
 #[cfg(feature = "geocoordinates")]
-fn coordinate_without_height(
-    value: &GpsInfo,
-) -> Result<geocoordinates::Coordinate, GpsConversionError> {
-    let latitude = value.latitude.ok_or(GpsConversionError::MissingLatitude)?;
-    let longitude = value
-        .longitude
-        .ok_or(GpsConversionError::MissingLongitude)?;
-    let lat = coordinate_degrees(
-        [latitude.degrees, latitude.minutes, latitude.seconds],
-        latitude.reference.sign(),
-        "latitude",
-    )?;
-    let lon = coordinate_degrees(
-        [longitude.degrees, longitude.minutes, longitude.seconds],
-        longitude.reference.sign(),
-        "longitude",
-    )?;
-    let coordinate = geocoordinates::Coordinate::wgs84(lat, lon);
-    coordinate
-        .validate()
-        .map_err(|_| GpsConversionError::OutOfRange)?;
-    Ok(coordinate)
+impl TryFrom<GpsInfo> for Wgs84 {
+    type Error = geocoordinates::Error;
+
+    /// Converts a complete position to decimal-degree WGS-84, assuming that datum as the
+    /// [`Coordinate`] conversion does.
+    ///
+    /// The altitude is ignored, valid or not, because [`Wgs84`] is a 2D datum newtype.
+    fn try_from(gps: GpsInfo) -> Result<Self, Self::Error> {
+        let position = Coordinate::try_from(GpsInfo {
+            altitude: None,
+            ..gps
+        })?;
+        Wgs84::new(position.lat(), position.lon())
+    }
 }
 
-/// Signed decimal degrees of one DMS triple, refusing a zero denominator or a minutes/seconds
-/// component outside `[0, 60)`. `axis` names the coordinate in the error.
+/// `value` as geocoordinates' EXIF adapter takes it, numerator and denominator unreduced.
 #[cfg(feature = "geocoordinates")]
-fn coordinate_degrees(
-    [degrees, minutes, seconds]: [Rational; 3],
-    sign: f64,
-    axis: &'static str,
-) -> Result<f64, GpsConversionError> {
-    let degrees = degrees
-        .to_f64()
-        .ok_or(GpsConversionError::ZeroDenominator(axis))?;
-    let minutes = minutes
-        .to_f64()
-        .ok_or(GpsConversionError::ZeroDenominator(axis))?;
-    let seconds = seconds
-        .to_f64()
-        .ok_or(GpsConversionError::ZeroDenominator(axis))?;
-    if minutes >= 60.0 || seconds >= 60.0 {
-        return Err(GpsConversionError::InvalidDms(axis));
-    }
-    Ok(sign * (degrees + minutes / 60.0 + seconds / 3600.0))
+fn exif_rational(value: Rational) -> ExifRational {
+    ExifRational::Unsigned(value.num, value.den)
+}
+
+/// Sets the altitude pair of `tags`, in the codes geocoordinates 0.15.1 reads.
+///
+/// That adapter reads 0/1 as sea level and 2/3 as the ellipsoid, the reverse of Exif 3.0
+/// §4.6.7.1.6, so the surface is translated rather than passed through. Remove the translation
+/// together with the version that fixes it (justin13888/geocoordinates-rs#394); the height
+/// tests in `tests/geocoordinates.rs` fail if the two ever disagree.
+#[cfg(feature = "geocoordinates")]
+fn set_altitude(tags: &mut ExifGps, altitude: Option<GpsAltitude>) {
+    tags.altitude = altitude.map(|a| exif_rational(a.meters));
+    tags.altitude_ref = altitude.map(|a| match a.reference {
+        AltitudeRef::AboveSeaLevel => 0,
+        AltitudeRef::BelowSeaLevel => 1,
+        AltitudeRef::AboveEllipsoid => 2,
+        AltitudeRef::BelowEllipsoid => 3,
+    });
 }
 
 /// Reads the latitude and its N/S reference from `ifd`.
@@ -486,10 +523,7 @@ fn set_coordinate(
 
 /// Reads the altitude from `ifd`, and its reference as `edition` defines it.
 fn altitude(ifd: &Ifd, edition: ExifEdition) -> Option<GpsAltitude> {
-    let meters = match ifd.get(ExifTag::GpsAltitude.tag_id())? {
-        Value::Rational(r) => (*r.first()?).into(),
-        _ => return None,
-    };
+    let meters = first_rational(ifd.get(ExifTag::GpsAltitude.tag_id())?)?;
     let code = match ifd.get(ExifTag::GpsAltitudeRef.tag_id()) {
         Some(value) => value.as_u32()?,
         // The default in every edition (Exif 2.32 §4.6.6, Exif 3.0 §4.6.7.1.6).
@@ -870,155 +904,6 @@ mod tests {
                 reference: LongitudeRef::East,
             };
             assert_eq!(longitude.to_degrees(), None);
-        }
-    }
-
-    #[cfg(feature = "geocoordinates")]
-    mod geocoordinates_conversion {
-        use geocoordinates::{Coordinate, Crs, Height, Wgs84};
-
-        use super::*;
-
-        fn whole(num: u32) -> Rational {
-            Rational { num, den: 1 }
-        }
-
-        fn lat(degrees: u32, minutes: u32, seconds: u32, reference: LatitudeRef) -> GpsLatitude {
-            GpsLatitude {
-                degrees: whole(degrees),
-                minutes: whole(minutes),
-                seconds: whole(seconds),
-                reference,
-            }
-        }
-
-        fn lon(degrees: u32, minutes: u32, seconds: u32, reference: LongitudeRef) -> GpsLongitude {
-            GpsLongitude {
-                degrees: whole(degrees),
-                minutes: whole(minutes),
-                seconds: whole(seconds),
-                reference,
-            }
-        }
-
-        fn position() -> GpsInfo {
-            GpsInfo {
-                latitude: Some(lat(48, 51, 30, LatitudeRef::North)),
-                longitude: Some(lon(2, 21, 2, LongitudeRef::East)),
-                altitude: Some(GpsAltitude {
-                    meters: Rational { num: 35, den: 1 },
-                    reference: AltitudeRef::AboveSeaLevel,
-                }),
-            }
-        }
-
-        #[test]
-        fn wgs84_conversion_uses_axis_signs_and_drops_altitude() {
-            let north_east = Wgs84::try_from(position()).unwrap();
-            assert!((north_east.lat - 48.858_333_333_333_334).abs() < 1e-12);
-            assert!((north_east.lon - 2.350_555_555_555_555_4).abs() < 1e-12);
-
-            let mut south_west = position();
-            south_west.latitude.as_mut().unwrap().reference = LatitudeRef::South;
-            south_west.longitude.as_mut().unwrap().reference = LongitudeRef::West;
-            let converted = Wgs84::try_from(south_west).unwrap();
-            assert_eq!(converted.lat, -north_east.lat);
-            assert_eq!(converted.lon, -north_east.lon);
-        }
-
-        #[test]
-        fn coordinate_conversion_preserves_the_altitude_and_its_surface() {
-            let above = Coordinate::try_from(position()).unwrap();
-            assert_eq!(above.crs, Crs::Wgs84);
-            assert_eq!(above.height, Some(Height::Orthometric(35.0)));
-            above.validate().unwrap();
-
-            let mut below = position();
-            below.altitude.as_mut().unwrap().reference = AltitudeRef::BelowSeaLevel;
-            assert_eq!(
-                Coordinate::try_from(below).unwrap().height,
-                Some(Height::Orthometric(-35.0))
-            );
-
-            for (reference, height) in [
-                (AltitudeRef::AboveEllipsoid, Height::Ellipsoidal(35.0)),
-                (AltitudeRef::BelowEllipsoid, Height::Ellipsoidal(-35.0)),
-            ] {
-                let mut ellipsoidal = position();
-                ellipsoidal.altitude.as_mut().unwrap().reference = reference;
-                assert_eq!(
-                    Coordinate::try_from(ellipsoidal).unwrap().height,
-                    Some(height)
-                );
-            }
-
-            let mut no_altitude = position();
-            no_altitude.altitude = None;
-            assert_eq!(Coordinate::try_from(no_altitude).unwrap().height, None);
-        }
-
-        #[test]
-        fn complete_coordinates_are_required() {
-            // A reference from the wrong axis is no longer representable (`LatitudeRef` has no
-            // East, `LongitudeRef` no North), so only a missing coordinate is left to refuse.
-            let mut missing_latitude = position();
-            missing_latitude.latitude = None;
-            assert_eq!(
-                Wgs84::try_from(missing_latitude),
-                Err(GpsConversionError::MissingLatitude)
-            );
-
-            let mut missing_longitude = position();
-            missing_longitude.longitude = None;
-            assert_eq!(
-                Wgs84::try_from(missing_longitude),
-                Err(GpsConversionError::MissingLongitude)
-            );
-        }
-
-        #[test]
-        fn malformed_rationals_and_dms_are_rejected() {
-            let mut zero_denominator = position();
-            zero_denominator.latitude.as_mut().unwrap().seconds.den = 0;
-            assert_eq!(
-                Wgs84::try_from(zero_denominator),
-                Err(GpsConversionError::ZeroDenominator("latitude"))
-            );
-
-            let mut invalid_dms = position();
-            invalid_dms.longitude.as_mut().unwrap().minutes.num = 60;
-            assert_eq!(
-                Wgs84::try_from(invalid_dms),
-                Err(GpsConversionError::InvalidDms("longitude"))
-            );
-
-            let mut invalid_altitude = position();
-            invalid_altitude.altitude.as_mut().unwrap().meters.den = 0;
-            assert_eq!(
-                Coordinate::try_from(invalid_altitude),
-                Err(GpsConversionError::ZeroDenominator("altitude"))
-            );
-            assert!(
-                Wgs84::try_from(invalid_altitude).is_ok(),
-                "the 2D conversion deliberately ignores altitude"
-            );
-        }
-
-        #[test]
-        fn angular_boundaries_are_valid_and_excess_is_rejected() {
-            let boundary = GpsInfo {
-                latitude: Some(lat(90, 0, 0, LatitudeRef::South)),
-                longitude: Some(lon(180, 0, 0, LongitudeRef::West)),
-                altitude: None,
-            };
-            assert_eq!(Wgs84::try_from(boundary), Ok(Wgs84::new(-90.0, -180.0)));
-
-            let mut beyond_pole = boundary;
-            beyond_pole.latitude = Some(lat(90, 0, 1, LatitudeRef::North));
-            assert_eq!(
-                Coordinate::try_from(beyond_pole),
-                Err(GpsConversionError::OutOfRange)
-            );
         }
     }
 }

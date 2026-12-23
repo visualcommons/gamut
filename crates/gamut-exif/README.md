@@ -132,13 +132,31 @@ in an edition before 3.0, which has no code for it.
 
 ## Converting to `geocoordinates`
 
-Enable the optional `geocoordinates` feature (also included by `full`) to convert a complete
-[`GpsInfo`] with `TryFrom` into `geocoordinates::Wgs84` or `geocoordinates::Coordinate`. The latter
-preserves EXIF altitude as an orthometric (sea-level) or ellipsoidal height; the 2D `Wgs84` newtype intentionally
-drops altitude. Missing coordinates, malformed rationals or DMS components, and out-of-range
-positions return the typed [`GpsConversionError`]. A latitude carries a `LatitudeRef` (N/S) and a
-longitude a `LongitudeRef` (E/W), so a reference from the wrong axis cannot be expressed; reading
-one from a file leaves that coordinate out of the [`GpsInfo`].
+Enable the optional `geocoordinates` feature (also included by `full`) to convert a file's GPS
+sub-IFD with `TryFrom<&Exif>`, through [geocoordinates](https://crates.io/crates/geocoordinates)'
+own EXIF adapter:
+
+| Target | Carries |
+| --- | --- |
+| `geocoordinates::exif::CaptureGeo` | all of the below, plus image direction, speed, track and DOP |
+| `geocoordinates::fix::Fix` | the coordinate, plus `GPSHPositioningError`, the UTC time, and how sure the datum is |
+| `geocoordinates::Coordinate` | position, height and the datum `GPSMapDatum` names |
+
+By default one invalid tag fails the conversion. To keep the position and drop the invalid tag,
+convert the file into `geocoordinates::exif::ExifGps` and choose the options yourself:
+
+```rust,ignore
+use geocoordinates::exif::{AuxiliaryTagPolicy, CaptureGeo, ExifGps, ExifOptions};
+
+let options = ExifOptions::default().with_invalid_auxiliary(AuxiliaryTagPolicy::Drop);
+let capture = CaptureGeo::from_exif_with(&ExifGps::from(&exif), options)?;
+```
+
+A [`GpsInfo`] on its own also converts, into `Coordinate` or the 2D `geocoordinates::china::Wgs84`,
+which drops altitude. It does not hold `GPSMapDatum`, so WGS-84 is assumed; convert the [`Exif`] to
+honour the datum. Every conversion fails with `geocoordinates::Error`. A latitude carries a
+`LatitudeRef` (N/S) and a longitude a `LongitudeRef` (E/W), so a reference from the wrong axis
+cannot be expressed; reading one from a file leaves that coordinate out of the [`GpsInfo`].
 
 ## Unreadable thumbnails
 

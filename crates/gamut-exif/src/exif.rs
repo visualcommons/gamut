@@ -352,7 +352,8 @@ impl Exif {
     }
 
     /// The GPS position as a typed [`GpsInfo`], or `None` if there is no GPS sub-IFD or it holds no
-    /// positioning tags. Its altitude is read by the [`edition`](Self::edition) the file declares. The full GPS directory is always available via [`gps_ifd`](Self::gps_ifd).
+    /// positioning tags. Its altitude is read by the [`edition`](Self::edition) the file declares.
+    /// The full GPS directory is always available via [`gps_ifd`](Self::gps_ifd).
     #[must_use]
     pub fn gps(&self) -> Option<GpsInfo> {
         GpsInfo::from_ifd(self.gps_ifd()?, self.edition())
@@ -427,7 +428,7 @@ impl Exif {
 }
 
 /// Extracts the first element of a `RATIONAL` value as a [`Rational`], or `None` for other types.
-fn first_rational(value: &Value) -> Option<Rational> {
+pub(crate) fn first_rational(value: &Value) -> Option<Rational> {
     match value {
         Value::Rational(rs) => rs.first().copied().map(Rational::from),
         _ => None,

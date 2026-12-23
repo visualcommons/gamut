@@ -103,8 +103,6 @@ pub use describe::{
 pub use error::{ExifError, Result};
 pub use exif::{Exif, ExifEdition};
 pub use gamut_ifd::{ByteOrder, FieldType, Ifd, Value};
-#[cfg(feature = "geocoordinates")]
-pub use gps::GpsConversionError;
 pub use gps::{
     AltitudeRef, GpsAltitude, GpsInfo, GpsLatitude, GpsLongitude, LatitudeRef, LongitudeRef,
 };
