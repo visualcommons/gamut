@@ -143,6 +143,9 @@ impl LrFrame {
                     end,
                     stripe,
                 };
+                // A stripe starts above the plane's last row (`lr_stripes` stops at the frame's
+                // height), and a unit left of its last column (`lr_unit_count` rounds to the
+                // nearest unit), so neither subtraction below wraps.
                 let y = stripe.0.max(0) as usize;
                 let h = (stripe.1 as usize).min(end.1) + 1 - y;
                 for unit_col in 0..lr.cols {

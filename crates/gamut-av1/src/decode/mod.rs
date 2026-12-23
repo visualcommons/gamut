@@ -45,6 +45,8 @@ mod block;
 mod cdef;
 mod dequant;
 pub(crate) mod header;
+#[cfg(test)]
+mod hostile;
 mod loopfilter;
 pub(crate) mod obu;
 mod predict;
@@ -564,20 +566,26 @@ fn reconstruct(
             span(&info.mi_col_starts, col),
         )?;
     }
-    // decode_frame_wrapup (§7.4) steps 1 to 5.
-    let height = frame.frame_height;
+    wrapup(&mut decoder, frame);
+    let dims = Dimensions::new(frame.upscaled_width, frame.frame_height)?;
+    Ok((dims, decoder))
+}
+
+/// `decode_frame_wrapup` (§7.4) steps 1 to 5: the in-loop filters over a frame whose tiles are all
+/// decoded, leaving the final planes and their strides in `decoder`.
+fn wrapup(decoder: &mut tile::FrameDecoder, frame: &FrameHeader) {
     loopfilter::deblock(
-        &mut decoder,
+        decoder,
         &frame.loop_filter,
-        (frame.frame_width, height),
+        (frame.frame_width, frame.frame_height),
     );
-    let mut curr = cdef::cdef(&mut decoder, &frame.cdef);
+    let mut curr = cdef::cdef(decoder, &frame.cdef);
     if frame.use_superres {
         // UpscaledCurrFrame is read only by loop restoration's stripe boundaries.
         if frame.lr.uses_lr {
-            curr = superres::upscale(&decoder, &curr, frame).0;
+            curr = superres::upscale(decoder, &curr, frame).0;
         }
-        (decoder.planes, decoder.strides) = superres::upscale(&decoder, &decoder.planes, frame);
+        (decoder.planes, decoder.strides) = superres::upscale(decoder, &decoder.planes, frame);
     }
     if frame.lr.uses_lr {
         decoder.planes =
@@ -585,7 +593,6 @@ fn reconstruct(
                 .lr
                 .restore(&curr, &decoder.planes, decoder.strides, decoder.bit_depth);
     }
-    Ok((Dimensions::new(frame.upscaled_width, height)?, decoder))
 }
 
 /// Shared fixtures for the decode-side unit tests.

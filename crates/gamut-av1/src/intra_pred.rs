@@ -116,6 +116,11 @@ pub(crate) struct IntraMode {
 }
 
 /// The `AboveRow` / `LeftCol` arrays (§7.11.2.1), each addressable from `-2`.
+///
+/// Every process indexes them by the transform's own `w` and `h` (at most 64) and never by a coded
+/// value: `gather` writes `0..w + h`, the edge filter covers at most `w + h + 1` samples from
+/// `-1`, upsampling doubles a run of at most 16, and the directional reads end at `w + h - 1`
+/// (twice that when upsampled).
 struct Edges {
     above: [i32; EDGE_LEN],
     left: [i32; EDGE_LEN],
@@ -836,6 +841,53 @@ mod tests {
                     left(i - j - 1)
                 };
                 assert_eq!(i32::from(d135[(i * 4 + j) as usize]), want, "({i}, {j})");
+            }
+        }
+    }
+
+    #[test]
+    fn every_directional_angle_reads_only_prepared_edge_samples() {
+        // The bound behind `Edges::above`/`left`'s unchecked index: over a flat 12-bit
+        // neighbourhood every kernel (corner, edge filter, upsampling, blend) returns the level it
+        // is fed, so a read past the `w + h` samples the edge preparation wrote finds a zero and
+        // moves the prediction, and one past the buffer panics. Exhaustive over what a stream can
+        // code: AV1's 19 transform shapes, the eight modes at every angle delta, each edge-filter
+        // setting, and a block at the frame's far corner or well inside it.
+        let level = 4095;
+        let samples = plane(256, 256, |_, _| level);
+        let p = PlaneRef {
+            samples: &samples,
+            stride: 256,
+        };
+        let shapes = (2..=6u32).flat_map(|w| (2..=6u32).map(move |h| (w, h)));
+        for (log2w, log2h) in shapes.filter(|(w, h)| w.abs_diff(*h) <= 2) {
+            for far in [255, 63 + (1 << log2w.min(log2h))] {
+                let e = IntraEdges {
+                    have_above_right: true,
+                    have_below_left: true,
+                    max_x: far,
+                    max_y: far,
+                    bit_depth: 12,
+                    ..edges_at(64, 64, log2w, log2h)
+                };
+                for (angle, m) in (0..56).map(|k| (k % 7 - 3, V_PRED + (k / 7) as u8)) {
+                    for (edge_filter, smooth_neighbour) in
+                        [(false, false), (true, false), (true, true)]
+                    {
+                        let m = IntraMode {
+                            angle_delta: angle,
+                            edge_filter,
+                            smooth_neighbour,
+                            ..mode(m)
+                        };
+                        let pred = predict_intra(p, &e, &m);
+                        assert!(
+                            pred.iter().all(|&s| s == level),
+                            "mode {} delta {angle} at {log2w}x{log2h}, filter {edge_filter} {smooth_neighbour}",
+                            m.mode
+                        );
+                    }
+                }
             }
         }
     }

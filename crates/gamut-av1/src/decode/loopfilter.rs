@@ -91,6 +91,8 @@ fn edge_level(
     };
     // The spec's `| subY` sets a bit `<< subY` has just cleared, so it is the sum written as `+`,
     // which leaves the `^` mutant no equivalent twin.
+    // Both cells exist: the unit starts inside the frame and `MiRows` / `MiCols` are even
+    // (§5.9.9), and the neighbour is taken only in a pass that starts at unit 1 (`filter_pass`).
     let (row, col) = ((y4 << sy) + sy as usize, (x4 << sx) + sx as usize);
     match at(row, col) {
         // `prevRow = row - (dy << subY)`, `prevCol = col - (dx << subX)`.
@@ -139,8 +141,12 @@ fn filter_pass(
             if lvl == 0 {
                 continue;
             }
+            // `level` clips to `0..=MAX_LOOP_FILTER`, one entry each.
             let strength = strengths[lvl as usize];
             let filter_size = size.min(prev).min(cap);
+            // `filter_sample` reads at most `filter_size` samples either side of the edge. The
+            // edge is a non-zero multiple of `size >= filter_size`, so they exist before it; the
+            // plane is padded to whole superblocks, a multiple of `size`, so they exist after it.
             let (step, along) = if pass == 0 { (1, stride) } else { (stride, 1) };
             let base = y4 * 4 * stride + x4 * 4;
             for i in 0..4 {

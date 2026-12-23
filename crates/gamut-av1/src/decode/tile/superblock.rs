@@ -2,6 +2,15 @@
 //! `clear_block_decoded_flags` (§5.11.3) it runs before each superblock, and the per-64×64
 //! `read_cdef` (§5.11.56) a 128×128 superblock reads up to four times.
 
+//!
+//! This walk is what bounds the tile layer's MI positions. A tile starts on a superblock boundary
+//! (`TileInfo::parse`), so every superblock visited is a whole one of the grid
+//! `FrameDecoder::new` padded each plane, the MI cells, `lf_tx` and the 64×64 units to, and a
+//! partition only divides its block: a block that starts inside the frame lies inside that grid,
+//! as does each transform block in it. A cell above or to the left is read only under `AvailU` /
+//! `AvailL`, and never precedes the tile. Block sides are at most 32 MI and coordinates under
+//! 2¹⁵, so no sum here nears `usize`.
+
 use gamut_core::{Error, Result};
 
 use super::super::ORIGIN;
@@ -75,6 +84,7 @@ impl TileDecoder<'_, '_> {
             return;
         };
         // The unit's raster position inside its superblock: always 0 under 64×64 superblocks.
+        // The masks keep it under 4 whatever the block, and `bits` is at most 3, so `idx < 8`.
         let mask = self.f.sb_mi - 1;
         let quadrant = |r: usize, c: usize| (r & mask) / UNIT64_MI * 2 + (c & mask) / UNIT64_MI;
         let (r0, c0) = (b.r & !(UNIT64_MI - 1), b.c & !(UNIT64_MI - 1));

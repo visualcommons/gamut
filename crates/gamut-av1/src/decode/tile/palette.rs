@@ -85,6 +85,8 @@ impl PaletteContext {
 impl TileDecoder<'_, '_> {
     /// `palette_mode_info` (§5.11.46).
     pub(super) fn palette_mode_info(&mut self, b: &mut Block) {
+        // The caller admits `BLOCK_8X8` (3) and up with sides of at most 16 MI, whose logs sum to
+        // `2..=8`: `bsize_ctx` is in `0..=6`, the CDFs' seven rows.
         let bsize_ctx = mi_width_log2(b.size) + mi_height_log2(b.size) - 2;
         if b.y_mode == DC_PRED {
             let ctx = usize::from(b.avail_u && self.palette.above(b.c).size[0] > 0)
@@ -161,6 +163,9 @@ impl TileDecoder<'_, '_> {
         onscreen: (usize, usize),
         plane: usize,
     ) -> Vec<u8> {
+        // Every index written is under `n <= 8`: `decode_ns(n)` is, and a symbol of the `n`-ary
+        // CDF picks one of `order`'s first `n` entries, a permutation of `0..n`. So neither the
+        // colour context's scores nor `predict_palette`'s lookup can run past 8 entries.
         let mut map = vec![0u8; bw * bh];
         map[0] = self.sym.decode_ns(n as u32) as u8;
         for (r, c) in diagonal_order(onscreen).into_iter().skip(1) {
@@ -208,6 +213,7 @@ fn palette_colors(
         for i in idx..n {
             let delta = literal(bits) + step;
             colors[i] = clip1(u32::from(colors[i - 1]) + delta, bd);
+            // `Clip1` keeps the colour at or below `(1 << bd) - 1` and `step` is at most 1.
             let range = (1usize << bd) - usize::from(colors[i]) - step as usize;
             bits = bits.min(ceil_log2(range));
         }
@@ -296,6 +302,10 @@ fn extend_offscreen(map: &mut [u8], bw: usize, (ow, oh): (usize, usize)) {
 
 /// The palette prediction process (§7.11.4): the `w × h` transform block at `(x, y)` (in 4×4 units
 /// from the block's top-left) is `palette[map]`, row-major.
+///
+/// The transform block lies inside the map: both are laid out over the same `Block_Width` ×
+/// `Block_Height` plane block, a chroma side floored at 4 in each (`map_extents`,
+/// `plane_residual_size`), and `residual` refuses a block with no chroma residual size first.
 pub(super) fn predict_palette(
     palette: &[u16; PALETTE_COLORS],
     (map, stride): (&[u8], usize),

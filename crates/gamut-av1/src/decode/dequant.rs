@@ -72,6 +72,9 @@ impl QuantizerMatrix {
 
     /// `Quantizer_Matrix[ level ][ plane > 0 ][ Qm_Offset[ txSz ] + i * tw + j ]`: the weight of
     /// the coefficient in row `i`, column `j`, where 32 is one.
+    ///
+    /// Inside the level's [`MATRIX_BYTES`]: `i < th` and `j < tw`, so `subsample` keeps each
+    /// position inside its fundamental matrix, whose last entry is 527 (the triangle) or 1039.
     fn weight(self, i: usize, j: usize) -> i32 {
         let (tw, th) = self.size;
         let at = match tw.cmp(&th) {
