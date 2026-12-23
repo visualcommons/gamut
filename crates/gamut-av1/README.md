@@ -88,7 +88,7 @@ let StillWithRecon { still, recon, .. } =
     encode_still16_with_recon(&planes, &Av1EncodeConfig::new(qindex))?;
 ```
 
-The remaining surface (quantizer matrices and the AVIF-level alpha/metadata/container features)
+The remaining surface (quantizer matrices on the encode side, and the AVIF-level alpha/metadata/container features)
 is tracked row by row in [`gamut-avif/STATUS.md`](../gamut-avif/STATUS.md), whose section N is the
 decoder's ledger. The crate docs carry the per-tool detail.
 
@@ -125,7 +125,7 @@ and per-superblock `delta_q` / `delta_lf`, and dequantization plus the inverse t
 §7.13) — the 4×4 Walsh–Hadamard transform for lossless blocks — then the deblocking filter (§7.14)
 and CDEF (§7.15) the frame header signals, superres upscaling (§7.16) and loop restoration
 (§7.17: Wiener and self-guided units on every plane, `RESTORE_SWITCHABLE` included). Quantizer
-matrices are **not implemented yet**, so a still that turns them on is refused. Either superblock
+matrices (§9.5) are applied per plane at every level. Either superblock
 size (64×64 or 128×128) is decoded. Streams are accepted at every bit depth and chroma layout
 (4:2:0, 4:2:2, 4:4:4, monochrome) and so every `seq_profile`, with intra key frames; every other
 tool is refused with a typed `ErrorKind::Unsupported` error

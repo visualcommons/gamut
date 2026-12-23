@@ -36,6 +36,9 @@ use gamut_color::{BitDepth, ChromaSubsampling, Planar16};
 /// The 10- and 12-bit, 4:2:2 and monochrome fixtures.
 #[path = "decode_profile0/formats.rs"]
 mod formats;
+/// The quantizer-matrix stills.
+#[path = "decode_profile0/quantizer_matrix.rs"]
+mod quantizer_matrix;
 /// The loop-restoration and superres stills.
 #[path = "decode_profile0/restoration.rs"]
 mod restoration;
