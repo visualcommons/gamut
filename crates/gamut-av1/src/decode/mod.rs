@@ -163,7 +163,8 @@ pub struct StreamInfo {
 /// header (§5.5), the full uncompressed frame header (§5.9), and tile-group framing (§5.11.1).
 /// [`Av1Decoder::decode`] goes on to reconstruct the samples of an 8-bit intra key frame (§5.11
 /// tile syntax, §7.11.2 intra prediction, §7.12.3 reconstruction) and apply its deblocking
-/// (§7.14) and CDEF (§7.15); the tools it does not reconstruct yet are listed on it.
+/// (§7.14), CDEF (§7.15), superres (§7.16) and loop restoration (§7.17). It refuses the coding
+/// tools [`Av1Decoder::inspect`] refuses and no others, plus a stream deeper than 8 bits.
 /// [`Av1Decoder::decode16`] does the same at 8, 10 or 12 bits, into planes at the stream's depth.
 ///
 /// Streams are accepted at every bit depth and chroma layout (4:2:0, 4:2:2, 4:4:4, monochrome)
