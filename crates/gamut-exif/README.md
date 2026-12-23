@@ -115,9 +115,26 @@ It is off by default: a display table is several kilobytes of static strings tha
 only writes or round-trips metadata never reads. A consumer of the `gamut-metadata` facade or the
 `gamut` umbrella turns it on through their `exif-describe` feature, which forwards it.
 
+## GPS altitude
+
+Exif 3.0 redefined `GPSAltitudeRef`: codes 0 and 1, which had meant above and below sea level, now
+mean above and below the ellipsoid, and new codes 2 and 3 took over sea level. The two surfaces
+are up to about 100 m apart, so [`Exif::gps`] reads the code by the edition the file declares in
+`ExifVersion` ([`Exif::edition`]) and returns the surface as an [`AltitudeRef`]:
+
+| `GPSAltitudeRef` | `ExifVersion` `0300` or later | older, absent or unreadable `ExifVersion` |
+| --- | --- | --- |
+| 0 (or absent) / 1 | above / below the ellipsoid | above / below sea level |
+| 2 / 3 | above / below sea level | reserved: the altitude is left out |
+
+[`GpsInfo::to_ifd`] takes the edition to write for, and returns `None` for an ellipsoidal altitude
+in an edition before 3.0, which has no code for it.
+
+## Converting to `geocoordinates`
+
 Enable the optional `geocoordinates` feature (also included by `full`) to convert a complete
 [`GpsInfo`] with `TryFrom` into `geocoordinates::Wgs84` or `geocoordinates::Coordinate`. The latter
-preserves EXIF sea-level altitude as an orthometric height; the 2D `Wgs84` newtype intentionally
+preserves EXIF altitude as an orthometric (sea-level) or ellipsoidal height; the 2D `Wgs84` newtype intentionally
 drops altitude. Missing coordinates, malformed rationals or DMS components, and out-of-range
 positions return the typed [`GpsConversionError`]. A latitude carries a `LatitudeRef` (N/S) and a
 longitude a `LongitudeRef` (E/W), so a reference from the wrong axis cannot be expressed; reading

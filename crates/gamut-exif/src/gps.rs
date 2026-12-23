@@ -1,4 +1,4 @@
-//! A typed view over the GPS sub-IFD (Exif 3.0 §4.6.6).
+//! A typed view over the GPS sub-IFD (Exif 3.0 §4.6.7).
 //!
 //! [`GpsInfo`] is a convenience projection of the positioning tags — latitude, longitude, and
 //! altitude — not a lossless model of the whole GPS directory. The complete directory is always
@@ -7,6 +7,7 @@
 
 use gamut_ifd::{Ifd, Value};
 
+use crate::exif::ExifEdition;
 use crate::tag::ExifTag;
 use crate::value::{Rational, as_text};
 
@@ -39,7 +40,7 @@ pub struct GpsInfo {
     pub latitude: Option<GpsLatitude>,
     /// Longitude with its E/W reference, if both are present and readable.
     pub longitude: Option<GpsLongitude>,
-    /// Altitude relative to sea level, if present.
+    /// Altitude with the surface it is measured from, if present and readable.
     pub altitude: Option<GpsAltitude>,
 }
 
@@ -71,13 +72,42 @@ pub struct GpsLongitude {
     pub reference: LongitudeRef,
 }
 
-/// An altitude: metres from sea level, with the sign carried by `below_sea_level`.
+/// An altitude: an unsigned magnitude in metres (`GPSAltitude`), plus the surface it is measured
+/// from and the side of it (`GPSAltitudeRef`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GpsAltitude {
     /// The magnitude in metres.
     pub meters: Rational,
-    /// Whether the altitude is below sea level (`GPSAltitudeRef` = 1).
-    pub below_sea_level: bool,
+    /// The surface, and whether the altitude is above or below it.
+    pub reference: AltitudeRef,
+}
+
+/// The surface an altitude is measured from, and the side of it the altitude lies on
+/// (`GPSAltitudeRef`, Exif 3.0 §4.6.7.1.6).
+///
+/// The tag's codes changed meaning in Exif 3.0, so a code names a surface only together with the
+/// [`ExifEdition`] the file declares:
+///
+/// | `GPSAltitudeRef` | [`ExifEdition::Exif3`] | [`ExifEdition::Exif2`] |
+/// | --- | --- | --- |
+/// | 0 (also when the tag is absent) | [`AboveEllipsoid`](Self::AboveEllipsoid) | [`AboveSeaLevel`](Self::AboveSeaLevel) |
+/// | 1 | [`BelowEllipsoid`](Self::BelowEllipsoid) | [`BelowSeaLevel`](Self::BelowSeaLevel) |
+/// | 2 | [`AboveSeaLevel`](Self::AboveSeaLevel) | reserved |
+/// | 3 | [`BelowSeaLevel`](Self::BelowSeaLevel) | reserved |
+///
+/// `#[repr(u8)]` with permanent discriminants, so the value crosses a C boundary unchanged. They
+/// are the Exif 3.0 codes.
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AltitudeRef {
+    /// At or above the ellipsoidal surface.
+    AboveEllipsoid = 0,
+    /// Below the ellipsoidal surface.
+    BelowEllipsoid = 1,
+    /// At or above sea level.
+    AboveSeaLevel = 2,
+    /// Below sea level.
+    BelowSeaLevel = 3,
 }
 
 /// The hemisphere of a latitude (`GPSLatitudeRef`, Exif 3.0 §4.6.7.1.2).
@@ -162,6 +192,38 @@ impl LongitudeRef {
     }
 }
 
+impl AltitudeRef {
+    /// The surface `code` names in `edition`, or `None` for a code that edition reserves.
+    fn from_code(code: u32, edition: ExifEdition) -> Option<Self> {
+        match (edition, code) {
+            (ExifEdition::Exif3, 0) => Some(AltitudeRef::AboveEllipsoid),
+            (ExifEdition::Exif3, 1) => Some(AltitudeRef::BelowEllipsoid),
+            (ExifEdition::Exif3, 2) | (ExifEdition::Exif2, 0) => Some(AltitudeRef::AboveSeaLevel),
+            (ExifEdition::Exif3, 3) | (ExifEdition::Exif2, 1) => Some(AltitudeRef::BelowSeaLevel),
+            _ => None,
+        }
+    }
+
+    /// The code that names this surface in `edition`, or `None` if it has none: before Exif 3.0
+    /// an ellipsoidal height could not be recorded.
+    fn code(self, edition: ExifEdition) -> Option<u8> {
+        match (edition, self) {
+            (ExifEdition::Exif3, _) => Some(self as u8),
+            (ExifEdition::Exif2, AltitudeRef::AboveSeaLevel) => Some(0),
+            (ExifEdition::Exif2, AltitudeRef::BelowSeaLevel) => Some(1),
+            (ExifEdition::Exif2, _) => None,
+        }
+    }
+
+    /// `-1.0` below the surface, `+1.0` at or above it.
+    fn sign(self) -> f64 {
+        match self {
+            AltitudeRef::AboveEllipsoid | AltitudeRef::AboveSeaLevel => 1.0,
+            AltitudeRef::BelowEllipsoid | AltitudeRef::BelowSeaLevel => -1.0,
+        }
+    }
+}
+
 impl GpsLatitude {
     /// The latitude as signed decimal degrees (negative south), or `None` if any rational has a
     /// zero denominator.
@@ -187,11 +249,15 @@ fn unsigned_degrees(degrees: Rational, minutes: Rational, seconds: Rational) -> 
 
 impl GpsInfo {
     /// Lifts the positioning tags out of a GPS sub-IFD, or `None` if none are present.
+    ///
+    /// `edition` is the one the file declares, [`Exif::edition`](crate::Exif::edition); it decides
+    /// what `GPSAltitudeRef` means (see [`AltitudeRef`]). An altitude whose reference is a code
+    /// that edition reserves, or is not an integer, is left out rather than guessed at.
     #[must_use]
-    pub fn from_ifd(ifd: &Ifd) -> Option<GpsInfo> {
+    pub fn from_ifd(ifd: &Ifd, edition: ExifEdition) -> Option<GpsInfo> {
         let latitude = latitude(ifd);
         let longitude = longitude(ifd);
-        let altitude = altitude(ifd);
+        let altitude = altitude(ifd, edition);
         if latitude.is_none() && longitude.is_none() && altitude.is_none() {
             None
         } else {
@@ -203,17 +269,26 @@ impl GpsInfo {
         }
     }
 
-    /// Builds a minimal, spec-valid GPS sub-IFD from this view.
+    /// Builds a minimal, spec-valid GPS sub-IFD from this view, for a file that declares `edition`.
+    ///
+    /// Returns `None` if the altitude is ellipsoidal and `edition` is [`ExifEdition::Exif2`],
+    /// which has no `GPSAltitudeRef` code for it. Write it into a file whose `ExifVersion` is
+    /// `"0300"` or later, or clear [`altitude`](Self::altitude) first.
     ///
     /// This carries only the latitude/longitude/altitude tags plus the mandatory `GPSVersionID`
-    /// (2.3.0.0); it is not the inverse of [`from_ifd`](Self::from_ifd) for a directory that held
-    /// other GPS tags (use the raw [`Exif::gps_ifd`](crate::Exif::gps_ifd) to preserve those).
+    /// (2.4.0.0 for [`ExifEdition::Exif3`], else 2.3.0.0); it is not the inverse of
+    /// [`from_ifd`](Self::from_ifd) for a directory that held other GPS tags (use the raw
+    /// [`Exif::gps_ifd`](crate::Exif::gps_ifd) to preserve those).
     #[must_use]
-    pub fn to_ifd(&self) -> Ifd {
+    pub fn to_ifd(&self, edition: ExifEdition) -> Option<Ifd> {
         let mut ifd = Ifd::new();
+        let version = match edition {
+            ExifEdition::Exif2 => [2, 3, 0, 0],
+            ExifEdition::Exif3 => [2, 4, 0, 0],
+        };
         ifd.set(
             ExifTag::GpsVersionId.tag_id(),
-            Value::Byte(vec![2, 3, 0, 0]),
+            Value::Byte(version.to_vec()),
         );
         if let Some(lat) = self.latitude {
             set_coordinate(
@@ -236,14 +311,14 @@ impl GpsInfo {
         if let Some(alt) = self.altitude {
             ifd.set(
                 ExifTag::GpsAltitudeRef.tag_id(),
-                Value::Byte(vec![u8::from(alt.below_sea_level)]),
+                Value::Byte(vec![alt.reference.code(edition)?]),
             );
             ifd.set(
                 ExifTag::GpsAltitude.tag_id(),
                 Value::Rational(vec![alt.meters.into()]),
             );
         }
-        ifd
+        Some(ifd)
     }
 
     /// Latitude in signed decimal degrees (negative for the southern hemisphere).
@@ -258,14 +333,14 @@ impl GpsInfo {
         self.longitude.and_then(GpsLongitude::to_degrees)
     }
 
-    /// Altitude in signed metres (negative below sea level).
+    /// Altitude in signed metres, negative below the surface it is measured from.
+    ///
+    /// That surface is sea level or the ellipsoid, up to about 100 m apart: read it from the
+    /// [`reference`](GpsAltitude::reference) of [`altitude`](Self::altitude).
     #[must_use]
     pub fn altitude_m(&self) -> Option<f64> {
-        self.altitude.and_then(|a| {
-            a.meters
-                .to_f64()
-                .map(|m| if a.below_sea_level { -m } else { m })
-        })
+        let altitude = self.altitude?;
+        Some(altitude.reference.sign() * altitude.meters.to_f64()?)
     }
 }
 
@@ -287,8 +362,8 @@ impl TryFrom<GpsInfo> for geocoordinates::Wgs84 {
 impl TryFrom<GpsInfo> for geocoordinates::Coordinate {
     type Error = GpsConversionError;
 
-    /// Converts a complete, valid EXIF GPS position to a WGS-84 coordinate, preserving EXIF
-    /// sea-level altitude as an orthometric height when present.
+    /// Converts a complete, valid EXIF GPS position to a WGS-84 coordinate, preserving an EXIF
+    /// altitude as an orthometric (sea-level) or ellipsoidal height when present.
     fn try_from(value: GpsInfo) -> Result<Self, Self::Error> {
         let mut coordinate = coordinate_without_height(&value)?;
         if let Some(altitude) = value.altitude {
@@ -296,12 +371,15 @@ impl TryFrom<GpsInfo> for geocoordinates::Coordinate {
                 .meters
                 .to_f64()
                 .ok_or(GpsConversionError::ZeroDenominator("altitude"))?;
-            let signed = if altitude.below_sea_level {
-                -meters
-            } else {
-                meters
-            };
-            coordinate = coordinate.with_height(geocoordinates::Height::Orthometric(signed));
+            let signed = altitude.reference.sign() * meters;
+            coordinate = coordinate.with_height(match altitude.reference {
+                AltitudeRef::AboveEllipsoid | AltitudeRef::BelowEllipsoid => {
+                    geocoordinates::Height::Ellipsoidal(signed)
+                }
+                AltitudeRef::AboveSeaLevel | AltitudeRef::BelowSeaLevel => {
+                    geocoordinates::Height::Orthometric(signed)
+                }
+            });
         }
         coordinate
             .validate()
@@ -406,17 +484,20 @@ fn set_coordinate(
     );
 }
 
-/// Reads the altitude and its above/below-sea-level reference from `ifd`.
-fn altitude(ifd: &Ifd) -> Option<GpsAltitude> {
+/// Reads the altitude from `ifd`, and its reference as `edition` defines it.
+fn altitude(ifd: &Ifd, edition: ExifEdition) -> Option<GpsAltitude> {
     let meters = match ifd.get(ExifTag::GpsAltitude.tag_id())? {
         Value::Rational(r) => (*r.first()?).into(),
         _ => return None,
     };
-    // GPSAltitudeRef: 0 = above sea level (the default when absent), 1 = below.
-    let below_sea_level = ifd.get_u32(ExifTag::GpsAltitudeRef.tag_id()).unwrap_or(0) == 1;
+    let code = match ifd.get(ExifTag::GpsAltitudeRef.tag_id()) {
+        Some(value) => value.as_u32()?,
+        // The default in every edition (Exif 2.32 §4.6.6, Exif 3.0 §4.6.7.1.6).
+        None => 0,
+    };
     Some(GpsAltitude {
         meters,
-        below_sea_level,
+        reference: AltitudeRef::from_code(code, edition)?,
     })
 }
 
@@ -430,6 +511,108 @@ mod tests {
         assert_eq!(LatitudeRef::South as u8, 1);
         assert_eq!(LongitudeRef::East as u8, 0);
         assert_eq!(LongitudeRef::West as u8, 1);
+    }
+
+    #[test]
+    fn altitude_discriminants_are_the_exif_3_codes() {
+        assert_eq!(AltitudeRef::AboveEllipsoid as u8, 0);
+        assert_eq!(AltitudeRef::BelowEllipsoid as u8, 1);
+        assert_eq!(AltitudeRef::AboveSeaLevel as u8, 2);
+        assert_eq!(AltitudeRef::BelowSeaLevel as u8, 3);
+    }
+
+    /// The altitude `GpsInfo` lifts from 35 m under `reference`, or under no `GPSAltitudeRef`.
+    fn altitude_under(reference: Option<Value>, edition: ExifEdition) -> Option<GpsAltitude> {
+        let mut ifd = sample_ifd();
+        ifd.remove(ExifTag::GpsAltitudeRef.tag_id());
+        if let Some(reference) = reference {
+            ifd.set(ExifTag::GpsAltitudeRef.tag_id(), reference);
+        }
+        GpsInfo::from_ifd(&ifd, edition)
+            .expect("the position survives whatever the altitude does")
+            .altitude
+    }
+
+    #[test]
+    fn an_altitude_code_means_what_the_declared_edition_says() {
+        // Exif 3.0 §4.6.7.1.6 and Exif 2.32's GPSAltitudeRef, code by code. A reserved code
+        // leaves the altitude out.
+        use AltitudeRef::{AboveEllipsoid, AboveSeaLevel, BelowEllipsoid, BelowSeaLevel};
+        for (code, exif3, exif2) in [
+            (None, Some(AboveEllipsoid), Some(AboveSeaLevel)),
+            (Some(0), Some(AboveEllipsoid), Some(AboveSeaLevel)),
+            (Some(1), Some(BelowEllipsoid), Some(BelowSeaLevel)),
+            (Some(2), Some(AboveSeaLevel), None),
+            (Some(3), Some(BelowSeaLevel), None),
+            (Some(4), None, None),
+        ] {
+            for (edition, expected) in [(ExifEdition::Exif3, exif3), (ExifEdition::Exif2, exif2)] {
+                let reference = code.map(|code| Value::Byte(vec![code]));
+                assert_eq!(
+                    altitude_under(reference, edition).map(|a| a.reference),
+                    expected,
+                    "{code:?} under {edition:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn an_altitude_reference_that_is_no_integer_leaves_the_altitude_out() {
+        // It is present, so the default for an absent tag does not apply.
+        let text = Some(Value::Ascii("1".into()));
+        assert_eq!(altitude_under(text, ExifEdition::Exif3), None);
+    }
+
+    #[test]
+    fn altitudes_below_either_surface_are_negative() {
+        for (reference, meters) in [
+            (AltitudeRef::AboveEllipsoid, 35.0),
+            (AltitudeRef::BelowEllipsoid, -35.0),
+            (AltitudeRef::AboveSeaLevel, 35.0),
+            (AltitudeRef::BelowSeaLevel, -35.0),
+        ] {
+            let gps = GpsInfo {
+                latitude: None,
+                longitude: None,
+                altitude: Some(GpsAltitude {
+                    meters: Rational { num: 35, den: 1 },
+                    reference,
+                }),
+            };
+            assert_eq!(gps.altitude_m(), Some(meters), "{reference:?}");
+        }
+    }
+
+    #[test]
+    fn an_altitude_writes_back_as_its_code_in_each_edition() {
+        // Before Exif 3.0 an ellipsoidal height has no code, so there is no directory to write.
+        for (reference, exif3, exif2) in [
+            (AltitudeRef::AboveEllipsoid, 0, None),
+            (AltitudeRef::BelowEllipsoid, 1, None),
+            (AltitudeRef::AboveSeaLevel, 2, Some(0)),
+            (AltitudeRef::BelowSeaLevel, 3, Some(1)),
+        ] {
+            let mut gps = GpsInfo::from_ifd(&sample_ifd(), ExifEdition::Exif2).expect("gps");
+            gps.altitude.as_mut().unwrap().reference = reference;
+            let code = |edition| {
+                let ifd = gps.to_ifd(edition)?;
+                ifd.get_u32(ExifTag::GpsAltitudeRef.tag_id())
+            };
+            assert_eq!(code(ExifEdition::Exif3), Some(exif3), "{reference:?}");
+            assert_eq!(code(ExifEdition::Exif2), exif2, "{reference:?}");
+        }
+    }
+
+    #[test]
+    fn the_gps_version_follows_the_edition() {
+        let gps = GpsInfo::from_ifd(&sample_ifd(), ExifEdition::Exif2).expect("gps");
+        let ifd = gps.to_ifd(ExifEdition::Exif3).expect("written");
+        assert_eq!(
+            ifd.get(ExifTag::GpsVersionId.tag_id()),
+            Some(&Value::Byte(vec![2, 4, 0, 0])),
+            "Exif 3.0 §4.6.7.1.1"
+        );
     }
 
     fn sample_ifd() -> Ifd {
@@ -455,7 +638,7 @@ mod tests {
 
     #[test]
     fn parses_coordinates_and_altitude() {
-        let gps = GpsInfo::from_ifd(&sample_ifd()).expect("gps present");
+        let gps = GpsInfo::from_ifd(&sample_ifd(), ExifEdition::Exif2).expect("gps present");
         assert_eq!(gps.latitude.unwrap().reference, LatitudeRef::North);
         assert_eq!(gps.longitude.unwrap().reference, LongitudeRef::East);
         assert!((gps.latitude_deg().unwrap() - 48.858_222).abs() < 1e-5);
@@ -468,7 +651,7 @@ mod tests {
         let mut ifd = sample_ifd();
         ifd.set(ExifTag::GpsLatitudeRef.tag_id(), Value::Ascii("S".into()));
         ifd.set(ExifTag::GpsAltitudeRef.tag_id(), Value::Byte(vec![1]));
-        let gps = GpsInfo::from_ifd(&ifd).expect("gps");
+        let gps = GpsInfo::from_ifd(&ifd, ExifEdition::Exif2).expect("gps");
         assert!(gps.latitude_deg().unwrap() < 0.0);
         assert_eq!(gps.altitude_m(), Some(-35.0));
     }
@@ -482,7 +665,7 @@ mod tests {
         // photograph taken in the Americas.
         let mut ifd = sample_ifd();
         ifd.set(ExifTag::GpsLongitudeRef.tag_id(), Value::Ascii("W".into()));
-        let gps = GpsInfo::from_ifd(&ifd).expect("gps");
+        let gps = GpsInfo::from_ifd(&ifd, ExifEdition::Exif2).expect("gps");
 
         assert_eq!(gps.longitude.unwrap().reference, LongitudeRef::West);
         assert!(
@@ -510,7 +693,7 @@ mod tests {
                 ExifTag::GpsLongitudeRef.tag_id(),
                 Value::Ascii(lon_text.into()),
             );
-            let gps = GpsInfo::from_ifd(&ifd).expect("gps");
+            let gps = GpsInfo::from_ifd(&ifd, ExifEdition::Exif2).expect("gps");
 
             assert_eq!(gps.latitude.unwrap().reference, lat, "{lat_text}");
             assert_eq!(gps.longitude.unwrap().reference, lon, "{lon_text}");
@@ -529,7 +712,8 @@ mod tests {
                 ExifTag::GpsLatitudeRef.tag_id(),
                 Value::Ascii(crossed.into()),
             );
-            let gps = GpsInfo::from_ifd(&ifd).expect("longitude and altitude survive");
+            let gps = GpsInfo::from_ifd(&ifd, ExifEdition::Exif2)
+                .expect("longitude and altitude survive");
             assert_eq!(gps.latitude, None, "{crossed} is not a latitude reference");
             assert!(gps.longitude.is_some());
         }
@@ -539,7 +723,8 @@ mod tests {
                 ExifTag::GpsLongitudeRef.tag_id(),
                 Value::Ascii(crossed.into()),
             );
-            let gps = GpsInfo::from_ifd(&ifd).expect("latitude and altitude survive");
+            let gps =
+                GpsInfo::from_ifd(&ifd, ExifEdition::Exif2).expect("latitude and altitude survive");
             assert_eq!(
                 gps.longitude, None,
                 "{crossed} is not a longitude reference"
@@ -555,10 +740,12 @@ mod tests {
             (LatitudeRef::North, LongitudeRef::East, "N", "E"),
             (LatitudeRef::South, LongitudeRef::West, "S", "W"),
         ] {
-            let mut gps = GpsInfo::from_ifd(&sample_ifd()).expect("gps");
+            let mut gps = GpsInfo::from_ifd(&sample_ifd(), ExifEdition::Exif2).expect("gps");
             gps.latitude.as_mut().unwrap().reference = lat;
             gps.longitude.as_mut().unwrap().reference = lon;
-            let ifd = gps.to_ifd();
+            let ifd = gps
+                .to_ifd(ExifEdition::Exif2)
+                .expect("sea level has a code");
             assert_eq!(
                 ifd.get(ExifTag::GpsLatitudeRef.tag_id()),
                 Some(&Value::Ascii(lat_text.into()))
@@ -583,7 +770,8 @@ mod tests {
             Value::Rational(vec![(48, 1), (51, 1), (296, 10)]),
         );
 
-        let gps = GpsInfo::from_ifd(&ifd).expect("a latitude alone is a GPS fix worth reporting");
+        let gps = GpsInfo::from_ifd(&ifd, ExifEdition::Exif2)
+            .expect("a latitude alone is a GPS fix worth reporting");
         assert!(gps.latitude_deg().is_some());
         assert!(gps.longitude_deg().is_none());
         assert_eq!(gps.altitude_m(), None);
@@ -599,7 +787,8 @@ mod tests {
             Value::Rational(vec![(35, 1)]),
         );
 
-        let gps = GpsInfo::from_ifd(&ifd).expect("an altitude alone is still a reading");
+        let gps = GpsInfo::from_ifd(&ifd, ExifEdition::Exif2)
+            .expect("an altitude alone is still a reading");
         assert_eq!(gps.altitude_m(), Some(35.0));
         assert!(gps.latitude_deg().is_none());
         assert!(gps.longitude_deg().is_none());
@@ -620,7 +809,7 @@ mod tests {
             );
 
             assert_eq!(
-                GpsInfo::from_ifd(&ifd),
+                GpsInfo::from_ifd(&ifd, ExifEdition::Exif2),
                 None,
                 "a {}-element DMS array is not a coordinate",
                 short.len()
@@ -634,22 +823,29 @@ mod tests {
             ExifTag::GpsLatitude.tag_id(),
             Value::Rational(vec![(48, 1), (51, 1), (296, 10)]),
         );
-        assert!(GpsInfo::from_ifd(&ifd).is_some());
+        assert!(GpsInfo::from_ifd(&ifd, ExifEdition::Exif2).is_some());
     }
 
     #[test]
     fn empty_ifd_has_no_gps_info() {
-        assert_eq!(GpsInfo::from_ifd(&Ifd::new()), None);
+        assert_eq!(GpsInfo::from_ifd(&Ifd::new(), ExifEdition::Exif2), None);
     }
 
     #[test]
     fn to_ifd_round_trips_the_typed_view() {
-        let original = GpsInfo::from_ifd(&sample_ifd()).expect("gps");
-        let rebuilt = GpsInfo::from_ifd(&original.to_ifd()).expect("rebuilt gps");
+        let original = GpsInfo::from_ifd(&sample_ifd(), ExifEdition::Exif2).expect("gps");
+        let rebuilt = GpsInfo::from_ifd(
+            &original.to_ifd(ExifEdition::Exif2).expect("written"),
+            ExifEdition::Exif2,
+        )
+        .expect("rebuilt gps");
         assert_eq!(rebuilt, original);
         // The rebuilt directory carries the mandatory version tag.
         assert_eq!(
-            original.to_ifd().get(ExifTag::GpsVersionId.tag_id()),
+            original
+                .to_ifd(ExifEdition::Exif2)
+                .expect("written")
+                .get(ExifTag::GpsVersionId.tag_id()),
             Some(&Value::Byte(vec![2, 3, 0, 0]))
         );
     }
@@ -711,7 +907,7 @@ mod tests {
                 longitude: Some(lon(2, 21, 2, LongitudeRef::East)),
                 altitude: Some(GpsAltitude {
                     meters: Rational { num: 35, den: 1 },
-                    below_sea_level: false,
+                    reference: AltitudeRef::AboveSeaLevel,
                 }),
             }
         }
@@ -731,18 +927,30 @@ mod tests {
         }
 
         #[test]
-        fn coordinate_conversion_preserves_orthometric_altitude() {
+        fn coordinate_conversion_preserves_the_altitude_and_its_surface() {
             let above = Coordinate::try_from(position()).unwrap();
             assert_eq!(above.crs, Crs::Wgs84);
             assert_eq!(above.height, Some(Height::Orthometric(35.0)));
             above.validate().unwrap();
 
             let mut below = position();
-            below.altitude.as_mut().unwrap().below_sea_level = true;
+            below.altitude.as_mut().unwrap().reference = AltitudeRef::BelowSeaLevel;
             assert_eq!(
                 Coordinate::try_from(below).unwrap().height,
                 Some(Height::Orthometric(-35.0))
             );
+
+            for (reference, height) in [
+                (AltitudeRef::AboveEllipsoid, Height::Ellipsoidal(35.0)),
+                (AltitudeRef::BelowEllipsoid, Height::Ellipsoidal(-35.0)),
+            ] {
+                let mut ellipsoidal = position();
+                ellipsoidal.altitude.as_mut().unwrap().reference = reference;
+                assert_eq!(
+                    Coordinate::try_from(ellipsoidal).unwrap().height,
+                    Some(height)
+                );
+            }
 
             let mut no_altitude = position();
             no_altitude.altitude = None;
