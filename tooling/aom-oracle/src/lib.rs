@@ -11,10 +11,11 @@
 //! **encoder** produces conformant AV1 still bitstreams for gamut's decoder to decode and check
 //! against. `encode_still_with` takes caller-chosen encoder controls (and an explicit tile
 //! layout), which is how `gamut-av1`'s `tests/decode_profile0.rs` builds its committed fixtures;
+//! [`encode_superres_still_with`] is the same with superres on, for its `restoration` module;
 //! `encode_still_intra` is exercised by this crate's own lossless round-trip self-test.
 //!
 //! The C library is built from the `third_party/aom` git submodule by `build.rs`; see that
-//! file for the build wiring. All `unsafe` FFI is confined here behind two safe entry points.
+//! file for the build wiring. All `unsafe` FFI is confined here behind safe entry points.
 
 #![allow(non_upper_case_globals, non_camel_case_types, non_snake_case)]
 
@@ -191,7 +192,18 @@ pub fn encode_still_intra(
     // SAFETY: every libaom resource acquired below (image, encoder context) is freed before
     // each return path.
     let samples = Samples::Eight([y, u, v]);
-    unsafe { encode_inner(width, height, samples, Layout::Yuv444, rate, &[], None) }
+    unsafe {
+        encode_inner(
+            width,
+            height,
+            samples,
+            Layout::Yuv444,
+            rate,
+            &[],
+            None,
+            None,
+        )
+    }
 }
 
 /// A libaom encoder control ID (`aome_enc_control_id`, e.g. [`ctrl::AV1E_SET_ENABLE_CDEF`]).
@@ -245,7 +257,9 @@ pub fn encode_still_with(
     tiles: Option<ExplicitTiles<'_>>,
 ) -> Result<Vec<u8>, String> {
     let samples = Samples::Eight([y, u, v]);
-    encode_checked(width, height, layout, samples, cq_level, controls, tiles)
+    encode_checked(
+        width, height, layout, samples, cq_level, controls, tiles, None,
+    )
 }
 
 /// [`encode_still_with`] at a deeper sample depth: reference-encodes a `bit_depth`-bit still
@@ -271,17 +285,65 @@ pub fn encode_still16_with(
         return Err(format!("a deep encode is 10- or 12-bit (got {bit_depth})"));
     }
     let samples = Samples::Deep { bit_depth, planes };
-    encode_checked(width, height, layout, samples, cq_level, controls, tiles)
+    encode_checked(
+        width, height, layout, samples, cq_level, controls, tiles, None,
+    )
+}
+
+/// [`encode_still_with`] or [`encode_still16_with`] (whichever `samples` names) with superres on
+/// (§7.16): libaom codes the frame at about `width * 8 / superres_denom` samples across and
+/// signals `SuperresDenom = superres_denom` (`rc_superres_mode = AOM_SUPERRES_FIXED`, with both
+/// `rc_superres_denominator` and the key frame's `rc_superres_kf_denominator`). It turns
+/// `AV1E_SET_ENABLE_SUPERRES` on after `controls`, which therefore cannot switch it off. Tile
+/// widths, in `tiles` or `controls`, count superblocks of the *coded* frame.
+///
+/// # Errors
+///
+/// As the function `samples` names, and a message for a `superres_denom` outside `9..=16`, the
+/// denominators that scale (`SUPERRES_DENOM_MIN` to its 3-bit maximum).
+#[allow(clippy::too_many_arguments)]
+pub fn encode_superres_still_with(
+    width: u32,
+    height: u32,
+    layout: Layout,
+    samples: Samples<'_>,
+    cq_level: u8,
+    controls: &[(ControlId, i32)],
+    tiles: Option<ExplicitTiles<'_>>,
+    superres_denom: u8,
+) -> Result<Vec<u8>, String> {
+    if let Samples::Deep { bit_depth, .. } = samples
+        && !matches!(bit_depth, 10 | 12)
+    {
+        return Err(format!("a deep encode is 10- or 12-bit (got {bit_depth})"));
+    }
+    if !(9..=16).contains(&superres_denom) {
+        return Err(format!(
+            "a superres denominator is 9..=16 (got {superres_denom})"
+        ));
+    }
+    encode_checked(
+        width,
+        height,
+        layout,
+        samples,
+        cq_level,
+        controls,
+        tiles,
+        Some(superres_denom),
+    )
 }
 
 /// The planes an encode takes, at their sample depth.
 #[derive(Clone, Copy)]
-enum Samples<'a> {
+pub enum Samples<'a> {
     /// 8-bit samples.
     Eight([&'a [u8]; 3]),
     /// 10- or 12-bit samples, one `u16` each.
     Deep {
+        /// `BitDepth`: 10 or 12.
         bit_depth: u8,
+        /// The Y, U and V planes, each sample in `0..(1 << bit_depth)`.
         planes: [&'a [u16]; 3],
     },
 }
@@ -305,6 +367,7 @@ impl Samples<'_> {
 }
 
 /// Checks the plane sizes against the frame, then encodes at constant quality.
+#[allow(clippy::too_many_arguments)]
 fn encode_checked(
     width: u32,
     height: u32,
@@ -313,6 +376,7 @@ fn encode_checked(
     cq_level: u8,
     controls: &[(ControlId, i32)],
     tiles: Option<ExplicitTiles<'_>>,
+    superres_denom: Option<u8>,
 ) -> Result<Vec<u8>, String> {
     if width == 0 || height == 0 {
         return Err("width and height must be non-zero".to_string());
@@ -329,7 +393,18 @@ fn encode_checked(
     let rate = Rate::CqLevel(i32::from(cq_level.min(63)));
     // SAFETY: every libaom resource acquired below (image, encoder context) is freed before
     // each return path.
-    unsafe { encode_inner(width, height, samples, layout, rate, controls, tiles) }
+    unsafe {
+        encode_inner(
+            width,
+            height,
+            samples,
+            layout,
+            rate,
+            controls,
+            tiles,
+            superres_denom,
+        )
+    }
 }
 
 /// The chroma layout an encode takes its planes in, which (with the bit depth) fixes its
@@ -381,6 +456,7 @@ enum Rate {
     CqLevel(i32),
 }
 
+#[allow(clippy::too_many_arguments)]
 unsafe fn encode_inner(
     width: u32,
     height: u32,
@@ -389,6 +465,7 @@ unsafe fn encode_inner(
     rate: Rate,
     controls: &[(ControlId, i32)],
     tiles: Option<ExplicitTiles<'_>>,
+    superres_denom: Option<u8>,
 ) -> Result<Vec<u8>, String> {
     let bit_depth = samples.bit_depth();
     let deep = bit_depth > 8;
@@ -428,6 +505,12 @@ unsafe fn encode_inner(
             cfg.tile_height_count = t.heights.len() as c_int;
         }
 
+        if let Some(denom) = superres_denom {
+            cfg.rc_superres_mode = sys::AOM_SUPERRES_FIXED;
+            cfg.rc_superres_denominator = u32::from(denom);
+            cfg.rc_superres_kf_denominator = u32::from(denom);
+        }
+
         let mut ctx: sys::aom_codec_ctx_t = std::mem::zeroed();
         let flags = if deep {
             sys::aom_codec_flags_t::from(sys::AOM_CODEC_USE_HIGHBITDEPTH)
@@ -447,6 +530,9 @@ unsafe fn encode_inner(
         }
         for &(id, value) in controls {
             control(&mut ctx, id, value);
+        }
+        if superres_denom.is_some() {
+            control(&mut ctx, sys::AV1E_SET_ENABLE_SUPERRES, 1);
         }
 
         // A monochrome encode takes a 4:2:0 image whose chroma libaom does not code; it is
