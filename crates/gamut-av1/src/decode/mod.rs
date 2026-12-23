@@ -248,10 +248,11 @@ impl Av1Decoder {
     /// [`max_width`](DecodeLimits::max_width) and [`max_height`](DecodeLimits::max_height), not by
     /// this budget. A thin frame makes it dominate: a 1 × 32768 8-bit 4:2:0 still, which the
     /// default limits admit, returns 65536 bytes and so passes a 65536-byte budget, yet pads to
-    /// 128 × 32768 with 128 × 128 superblocks and allocates about 14 MiB (64 × 32768 and about
-    /// 7 MiB with 64 × 64 ones). Counting the padding
-    /// against the budget would instead refuse a frame every byte of whose output fits it (a
-    /// 16 × 16 still pads to 64 × 64).
+    /// 128 × 32768 with 128 × 128 superblocks, about 12 MiB per copy of the frame (64 × 32768 and
+    /// about 6 MiB with 64 × 64 ones). The in-loop filters hold two such copies, and loop
+    /// restoration a third at the upscaled size. Counting the padding against the budget would
+    /// instead refuse a frame every byte of whose output fits it (a 16 × 16 still pads to
+    /// 64 × 64).
     #[must_use]
     pub const fn with_limits(mut self, limits: DecodeLimits) -> Self {
         self.limits = limits;
