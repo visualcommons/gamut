@@ -9,7 +9,7 @@ give it a `.avif` file, get pixels. It is orchestration only —
 reads/writes the container. On the decode side `gamut-av1`'s pure-Rust `Av1Decoder` is the
 built-in codestream decoder: it reconstructs 8-, 10- and 12-bit 4:2:0, 4:2:2, 4:4:4 and
 monochrome intra stills with their in-loop filters, and refuses what it does not implement
-(quantizer matrices, intra block copy, film grain, …) with a typed error. The pluggable
+(intra block copy, film grain, …) with a typed error. The pluggable
 `Av1CodestreamDecoder` seam puts another decoder (a platform hardware decoder, dav1d, …) ahead of
 it.
 

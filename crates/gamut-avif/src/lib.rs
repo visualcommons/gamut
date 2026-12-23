@@ -196,7 +196,7 @@
 //! container transforms on the encode side, layered/progressive still images, rate control, and a
 //! `gamut-codec-abi` adapter for the decode seam. The built-in decoder, `gamut_av1::Av1Decoder`,
 //! reconstructs 8-, 10- and 12-bit 4:2:0, 4:2:2, 4:4:4 and monochrome intra stills with every
-//! in-loop filter they signal, and refuses the rest — quantizer matrices, intra block copy and film
+//! in-loop filter they signal, and refuses the rest — intra block copy and film
 //! grain among it — with a typed error naming the tool (`STATUS.md` §N); a pushed backend decodes
 //! those. All of these land semver-minor — the current major's surface is designed so no deferred feature reshapes it.
 //!

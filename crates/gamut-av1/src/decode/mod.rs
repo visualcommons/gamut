@@ -14,6 +14,7 @@
 //! - [`tilegroup`] — the frame OBU and tile group framing (§5.10, §5.11.1).
 //! - [`tile`] — the tile body: partition, mode info, transform size, coefficients (§5.11.2–§5.11.39)
 //!   and the per-transform-block reconstruction (§7.12.3), over the `block` size tables.
+//! - [`dequant`] — the quantizer matrices (§9.5) that weight the dequantization (§7.12.3).
 //! - [`predict`] — intra prediction with the intra edge filter and recursive filter intra
 //!   (§7.11.2) and chroma-from-luma (§7.11.5).
 //! - [`loopfilter`] — the deblocking edge loop and level selection (§7.14).
@@ -42,6 +43,7 @@ use gamut_core::{DecodeLimits, Dimensions, Error, Result};
 
 mod block;
 mod cdef;
+mod dequant;
 pub(crate) mod header;
 mod loopfilter;
 pub(crate) mod obu;
@@ -302,6 +304,7 @@ impl Av1Decoder {
     ///   either way;
     /// - segmentation: the spatially predicted `segment_id`, before or after `skip`, with the
     ///   per-segment quantizer, loop-filter level and skip features;
+    /// - quantizer matrices (`using_qmatrix`) at any level, per plane;
     /// - lossless coding — whole-frame or per segment — through the 4×4 Walsh–Hadamard transform;
     /// - the deblocking filter (§7.14) at any level and sharpness, with or without the
     ///   reference deltas, and CDEF (§7.15) with any damping and up to eight strength sets;
@@ -309,9 +312,8 @@ impl Av1Decoder {
     ///   units on every plane at any unit size.
     ///
     /// Refused with [`ErrorKind::Unsupported`](gamut_core::ErrorKind::Unsupported), naming the
-    /// tool: quantizer matrices, plus everything
-    /// [`Av1Decoder::inspect`] refuses. A 10- or 12-bit stream is refused too — its samples do
-    /// not fit 8-bit planes — and decodes with [`Av1Decoder::decode16`] instead.
+    /// tool: everything [`Av1Decoder::inspect`] refuses. A 10- or 12-bit stream is refused too —
+    /// its samples do not fit 8-bit planes — and decodes with [`Av1Decoder::decode16`] instead.
     ///
     /// # Errors
     ///
@@ -542,7 +544,6 @@ fn reconstruct(
     frame: &FrameHeader,
     tiles: &[&[u8]],
 ) -> Result<(Dimensions, tile::FrameDecoder)> {
-    reject_unreconstructed_tools(frame)?;
     let info = &frame.tile_info;
     let mut decoder = tile::FrameDecoder::new(seq, frame)?;
     for (n, data) in tiles.iter().enumerate() {
@@ -576,20 +577,6 @@ fn reconstruct(
                 .restore(&curr, &decoder.planes, decoder.strides, decoder.bit_depth);
     }
     Ok((Dimensions::new(frame.upscaled_width, height)?, decoder))
-}
-
-/// Refuses, by name, each tool a frame signals that [`Av1Decoder::decode`] cannot yet reconstruct.
-///
-/// Checked once the headers are parsed, before a sample is allocated, so the error names the tool
-/// rather than surfacing as a desync in the tile data.
-fn reject_unreconstructed_tools(frame: &FrameHeader) -> Result<()> {
-    if frame.quant.using_qmatrix {
-        return Err(Error::unsupported(
-            ORIGIN,
-            "AV1 decode: quantizer matrices are not implemented",
-        ));
-    }
-    Ok(())
 }
 
 /// Shared fixtures for the decode-side unit tests.
@@ -1805,33 +1792,6 @@ mod tests {
     /// A libaom 8-bit 4:2:0 still inside the reconstructed tool set (see
     /// `tests/decode_profile0.rs`, which checks its planes against libaom and dav1d).
     const PROFILE0_STILL: &[u8] = include_bytes!("../../tests/data/av1-decode/q2-16x16.obu");
-
-    #[test]
-    fn decode_refuses_each_tool_it_cannot_reconstruct_by_name() {
-        let (_, frame, _) = Av1Decoder::new().parse_frame(PROFILE0_STILL, 1).unwrap();
-        assert!(reject_unreconstructed_tools(&frame).is_ok());
-        let frame_with = |edit: fn(&mut FrameHeader)| {
-            let mut f = frame.clone();
-            edit(&mut f);
-            reject_unreconstructed_tools(&f)
-                .unwrap_err()
-                .static_message()
-                .unwrap_or_default()
-        };
-        assert!(frame_with(|f| f.quant.using_qmatrix = true).contains("quantizer matrices"));
-        // Lossless, segmentation, `delta_lf`, deblocking, CDEF, superres and loop restoration are
-        // reconstructed, so none is refused; neither is a sequence tool (128×128 superblocks,
-        // filter intra, CDEF), which the refusal no longer reads.
-        let mut tools = frame.clone();
-        tools.use_superres = true;
-        tools.lr.uses_lr = true;
-        tools.coded_lossless = true;
-        tools.segmentation.enabled = true;
-        tools.delta_lf_present = true;
-        tools.loop_filter.level = [10, 20, 30, 40];
-        tools.cdef.y_pri[0] = 2;
-        assert!(reject_unreconstructed_tools(&tools).is_ok());
-    }
 
     #[test]
     fn decode_returns_the_frame_size_in_the_stream_layout() {

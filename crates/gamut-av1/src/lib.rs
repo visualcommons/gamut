@@ -65,7 +65,7 @@
 //! Tiles are independent in intra coding, so the stream depends on the layout only, never on the
 //! thread count. The default is the two-column layout the encoder has always used, on one thread.
 //!
-//! The remaining surface (quantizer matrices and the AVIF-level
+//! The remaining surface (quantizer matrices on the encode side, and the AVIF-level
 //! alpha/metadata/container features) is tracked in `gamut-avif/STATUS.md`.
 //!
 //! Modules mirror the spec: `headers` = OBU framing + sequence/frame headers (AV1 §5.3/§5.5/§5.9),

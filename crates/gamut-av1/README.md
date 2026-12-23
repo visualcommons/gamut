@@ -88,7 +88,7 @@ let StillWithRecon { still, recon, .. } =
     encode_still16_with_recon(&planes, &Av1EncodeConfig::new(qindex))?;
 ```
 
-The remaining surface (quantizer matrices and the AVIF-level alpha/metadata/container features)
+The remaining surface (quantizer matrices on the encode side, and the AVIF-level alpha/metadata/container features)
 is tracked row by row in [`gamut-avif/STATUS.md`](../gamut-avif/STATUS.md), whose section N is the
 decoder's ledger. The crate docs carry the per-tool detail.
 

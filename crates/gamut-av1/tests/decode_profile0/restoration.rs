@@ -20,7 +20,7 @@
 
 use gamut_av1::{Av1Decoder, Av1EncodeConfig, RestorationType};
 
-use super::formats::deep_source;
+use super::formats::encode;
 use super::{BitDepth, Filters, Fixture, Layout, ctrl, natural};
 
 /// Deblocking, CDEF and loop restoration on over the common set, which turns all three off.
@@ -125,31 +125,7 @@ const fn defaults_fixture() -> Fixture {
 #[ignore = "rewrites the committed fixtures with libaom; run by hand after changing RESTORED"]
 fn regenerate_restoration_decode_fixtures() {
     for (bit_depth, f, _) in RESTORED {
-        let encoded = if *bit_depth == BitDepth::Eight {
-            let [y, u, v] = super::source(f);
-            aom_oracle::encode_still_with(
-                f.width,
-                f.height,
-                f.layout,
-                [&y, &u, &v],
-                f.cq_level,
-                &super::controls(f),
-                None,
-            )
-        } else {
-            let [y, u, v] = deep_source(f, *bit_depth);
-            aom_oracle::encode_still16_with(
-                f.width,
-                f.height,
-                f.layout,
-                bit_depth.bits(),
-                [&y, &u, &v],
-                f.cq_level,
-                &super::controls(f),
-                None,
-            )
-        };
-        let obus = encoded.unwrap_or_else(|e| panic!("{}: libaom encode failed: {e}", f.name));
+        let obus = encode(*bit_depth, f);
         super::write_fixture(f.name, &obus);
     }
     let f = defaults_fixture();
@@ -168,7 +144,7 @@ fn regenerate_restoration_decode_fixtures() {
 }
 
 /// Decodes a fixture at its depth.
-fn decode(bit_depth: BitDepth, name: &str, obus: &[u8]) -> gamut_color::Planar16 {
+pub(super) fn decode(bit_depth: BitDepth, name: &str, obus: &[u8]) -> gamut_color::Planar16 {
     if bit_depth == BitDepth::Eight {
         super::decode_8bit(name, obus)
     } else {
