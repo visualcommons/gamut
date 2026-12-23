@@ -826,6 +826,28 @@ mod tests {
     }
 
     #[test]
+    fn dc_pred_averages_the_neighbours_in_the_tile_from_the_plane_the_path_predicts_from() {
+        // §7.11.2.5 in all four availability states, each with its own value: 10 to the left and
+        // 50 above average 30, either side alone is itself, and neither is mid-grey.
+        let p = Planar8::from_rgb8_identity(&[77u8; 12 * 12 * 3], dims(12, 12)).unwrap();
+        let mut e = FrameEncoder::new(&p, 32);
+        let cw = e.geom[0].coded_w;
+        for k in 0..4 {
+            e.recon[0][(4 + k) * cw + 3] = 10; // left of (4, 4)
+            e.recon[0][3 * cw + 4 + k] = 50; // above (4, 4)
+            e.recon[0][k * cw + 7] = 20; // left of (8, 0)
+            e.recon[0][7 * cw + k] = 40; // above (0, 8)
+        }
+        assert_eq!(e.dc_pred(0, 4, 4, 4, 4), 30);
+        assert_eq!(e.dc_pred(0, 8, 0, 4, 4), 20);
+        assert_eq!(e.dc_pred(0, 0, 8, 4, 4), 40);
+        assert_eq!(e.dc_pred(0, 0, 0, 4, 4), 128);
+        // A lossless frame keeps no reconstruction and averages the source.
+        let lossless = FrameEncoder::new(&p, 0);
+        assert_eq!(lossless.dc_pred(0, 4, 4, 4, 4), 77);
+    }
+
+    #[test]
     fn intra_edges_extend_only_over_the_decoded_above_right_and_below_left_cells() {
         // §5.11.35 asks `BlockDecoded` about one cell each: a row up and the transform's width
         // along, and a column left and its height down. The transform is 8×16 at cell (3, 5) of a
