@@ -122,7 +122,9 @@ enum Texture {
     /// Dense noise around mid-grey, which coarse quantizing blurs evenly: libaom restores it with
     /// Wiener filters.
     Grain,
-    /// A fine two-way ripple in the left half and a grainy ramp in the right, so that neighbouring
+    /// A fine two-way ripple across the frame, so that every tile has something to restore.
+    Ripple,
+    /// The ripple in the left half and a grainy ramp in the right, so that neighbouring
     /// restoration units want different filters.
     Split,
 }
@@ -253,6 +255,25 @@ const TEXTURED: &[Textured] = &[
         types: [Switchable, SgrProj, Wiener],
     },
     Textured {
+        bit_depth: BitDepth::Ten,
+        fixture: restored(
+            filters(false, 0),
+            Fixture {
+                layout: Layout::Yuv422,
+                ..natural(
+                    "d10-sr13-q42-192x64-422",
+                    (192, 64),
+                    42,
+                    0,
+                    (&[0, 30], &[0, 16]),
+                )
+            },
+        ),
+        texture: Texture::Split,
+        superres_denom: Some(13),
+        types: [SgrProj, Wiener, Wiener],
+    },
+    Textured {
         bit_depth: BitDepth::Twelve,
         fixture: restored(
             FILTERED,
@@ -287,8 +308,10 @@ const TEXTURED: &[Textured] = &[
         superres_denom: Some(14),
         types: [SgrProj, Wiener, Wiener],
     },
-    // Superres over two tile columns: §7.16 upscales the frame as one, across the tile edge, and
-    // each tile restarts `RefLrWiener`.
+    // Superres over two tile columns: §7.16 upscales the frame as one, across the tile edge. The
+    // second tile of the first two stills codes no restored unit; the third's codes Wiener and
+    // self-guided luma units and self-guided chroma ones after a first tile that does too, so it
+    // is the one that holds each tile to restarting `RefLrWiener` and `RefSgrXqd` (§5.11.2).
     Textured {
         bit_depth: BitDepth::Eight,
         fixture: restored(
@@ -328,6 +351,25 @@ const TEXTURED: &[Textured] = &[
         superres_denom: Some(12),
         types: [Switchable, Switchable, Wiener],
     },
+    Textured {
+        bit_depth: BitDepth::Eight,
+        fixture: restored(
+            filters(false, 0),
+            Fixture {
+                tiling: WIDE_LEFT_TILE,
+                ..natural(
+                    "sr16-q24-512x64-2tiles",
+                    (512, 64),
+                    24,
+                    0,
+                    (&[0, 32, 64], &[0, 16]),
+                )
+            },
+        ),
+        texture: Texture::Ripple,
+        superres_denom: Some(16),
+        types: [Switchable, SgrProj, SgrProj],
+    },
 ];
 
 /// A [`Textured`] still's source planes, computed at its depth so the low bits carry detail.
@@ -351,10 +393,10 @@ fn textured_source(t: &Textured) -> [Vec<u16>; 3] {
                 let (fx, fy) = (f64::from(x * sx), f64::from(y * sy));
                 let level = match t.texture {
                     Texture::Grain => grain / 2.0,
-                    Texture::Split if 2 * x < w => {
+                    Texture::Split if 2 * x >= w => grain / 4.0 + fx / 4.0 - 20.0,
+                    Texture::Ripple | Texture::Split => {
                         40.0 * (fx * 1.1 + fy * 0.3).sin() + 25.0 * (fy * 0.9 - fx * 0.2).cos()
                     }
-                    Texture::Split => grain / 4.0 + fx / 4.0 - 20.0,
                 };
                 plane.push(((128.0 + level) * scale).clamp(0.0, max) as u16);
             }
