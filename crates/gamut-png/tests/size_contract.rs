@@ -14,10 +14,13 @@
 
 mod common;
 
+use std::fs::{self, File};
+use std::hash::{DefaultHasher, Hasher};
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 use gamut_core::{Dimensions, EncodeImage, ImageRef, Rgb8, Rgb16, Rgba8};
-use gamut_png::stages::BRUTE_FORCE_STRATEGIES;
 use gamut_png::{FilterStrategy, Level, PngEncoder, deconstruct};
 
 /// One case's size budget against libpng at zlib level 9.
@@ -284,96 +287,88 @@ fn gamut_best(samples: &[u8], channels: usize, depth: u8, side: u32, cleanup: bo
     out
 }
 
-/// One [`gamut_best`] output, keyed by the inputs that determine it.
-struct Encoding {
-    fixture: &'static str,
-    side: u32,
-    depth: u8,
-    cleanup: bool,
-    bytes: Vec<u8>,
+/// This test binary's directory of [`gamut_best`] outputs, one file per distinct encoding.
+struct Cache {
+    dir: PathBuf,
+    /// Shared-locked for the life of the process, so another build's sweep leaves `dir` alone.
+    _in_use: File,
 }
 
-/// Every distinct encoding the tests below read, each computed once per test binary.
+/// The on-disk memo [`best`] reads and fills.
 ///
 /// A [`gamut_best`] encode is this file's whole cost: eight `BruteForce` candidates, each through
-/// the optimal parse. The five tests read 20 distinct encodings, and while each made its own they
-/// paid for 66, which dominated the coverage lane. A row's `+clean` twin and the cleaned variant
-/// `cleanup_never_costs_bytes_on_any_corpus_row` asks for are the same encoding, so the table
-/// holds it once. [`encoded_size_is_deterministic`] still encodes afresh: a second, independent
-/// encode is what it compares against this table.
+/// the optimal parse. The tests below read 20 distinct encodings some 50 times. The memo lives on
+/// disk because the tests need not share a process: cargo-nextest gives each its own, and a
+/// `static` table would be rebuilt in every one of them.
 ///
-/// The encodes are shared out over scoped workers. Built on one thread, the table made every test
-/// wait on it while the five tests it replaced had run side by side, and the file got slower in
-/// wall time despite doing half the work. The workers are bounded, not one per encoding: each
-/// encode already runs [`BRUTE_FORCE_STRATEGIES`] trials concurrently, so twenty unbounded workers
-/// meant some 180 live threads, and their per-thread allocator arenas exhausted the mutation
-/// lane's fixed address-space cap on a 16-core host. One worker per that many cores keeps the
-/// thread count near the core count on any machine.
-static ENCODINGS: LazyLock<Vec<Encoding>> = LazyLock::new(|| {
-    let mut inputs: Vec<(&Budget, bool)> = Vec::new();
-    for budget in BUDGETS {
-        for cleanup in [budget.cleanup, true] {
-            let held = inputs.iter().any(|(b, c)| {
-                (b.fixture, b.side, b.depth, *c)
-                    == (budget.fixture, budget.side, budget.depth, cleanup)
-            });
-            if !held {
-                inputs.push((budget, cleanup));
+/// The directory is named by a hash of the test binary. gamut-png is linked into it statically,
+/// so the binary identifies the code under test, and any rebuild -- a source edit, a mutant, a
+/// coverage build -- starts from an empty directory. Nothing coarser is sound: a memo of the code
+/// under test that outlives a rebuild hides mutants. A new directory replaces those of earlier
+/// builds, except one a running process still holds.
+static CACHE: LazyLock<Cache> = LazyLock::new(|| {
+    let exe = std::env::current_exe().expect("the test binary has a path");
+    let mut hasher = DefaultHasher::new();
+    hasher.write(&fs::read(exe).expect("read the test binary"));
+
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join("size_contract");
+    let dir = root.join(format!("{:016x}", hasher.finish()));
+    fs::create_dir_all(&root).expect("create the cache root");
+    // Held until `dir` is marked in use, so no sweep can fall between creating and marking it.
+    let setup = File::create(root.join("lock")).expect("create the cache root's lock");
+    setup.lock().expect("lock the cache root");
+    if !dir.exists() {
+        for entry in fs::read_dir(&root).expect("list the cache root") {
+            let stale = entry.expect("list the cache root").path();
+            if stale.is_dir() && in_use_marker(&stale).try_lock().is_ok() {
+                fs::remove_dir_all(&stale).expect("remove an earlier build's cache");
             }
         }
+        fs::create_dir(&dir).expect("create this build's cache");
     }
-    let cores = std::thread::available_parallelism().map_or(1, usize::from);
-    let workers = cores.div_ceil(BRUTE_FORCE_STRATEGIES.len());
-    let inputs = &inputs;
-    std::thread::scope(|scope| {
-        let handles: Vec<_> = (0..workers)
-            .map(|worker| {
-                scope.spawn(move || {
-                    inputs
-                        .iter()
-                        .skip(worker)
-                        .step_by(workers)
-                        .map(|&(budget, cleanup)| {
-                            let (samples, channels) = pixels(budget.fixture, budget.side);
-                            Encoding {
-                                fixture: budget.fixture,
-                                side: budget.side,
-                                depth: budget.depth,
-                                cleanup,
-                                bytes: gamut_best(
-                                    &samples,
-                                    channels,
-                                    budget.depth,
-                                    budget.side,
-                                    cleanup,
-                                ),
-                            }
-                        })
-                        .collect::<Vec<_>>()
-                })
-            })
-            .collect();
-        handles
-            .into_iter()
-            .flat_map(|handle| {
-                handle
-                    .join()
-                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
-            })
-            .collect()
-    })
+    let in_use = in_use_marker(&dir);
+    in_use
+        .lock_shared()
+        .expect("mark this build's cache in use");
+    Cache {
+        dir,
+        _in_use: in_use,
+    }
 });
 
-/// This row's fixture through [`gamut_best`], with cleanup as asked, from [`ENCODINGS`].
-fn best(budget: &Budget, cleanup: bool) -> &'static [u8] {
-    &ENCODINGS
-        .iter()
-        .find(|e| {
-            (e.fixture, e.side, e.depth, e.cleanup)
-                == (budget.fixture, budget.side, budget.depth, cleanup)
-        })
-        .expect("ENCODINGS holds every row, with and without cleanup")
-        .bytes
+/// The file in a cache directory whose lock says whether a process is using the directory.
+fn in_use_marker(dir: &Path) -> File {
+    File::create(dir.join("in-use")).expect("open the cache's in-use marker")
+}
+
+/// This row's fixture through [`gamut_best`], with cleanup as asked, from [`CACHE`].
+///
+/// The first caller to want an encoding makes it, holding that encoding's lock; the others wait
+/// and read the result. The lock belongs to the open file, so it orders the threads of one process
+/// as it does separate processes. The rename publishes only a complete file: a run killed part-way
+/// through a write leaves no entry behind.
+fn best(budget: &Budget, cleanup: bool) -> Vec<u8> {
+    let Budget {
+        fixture,
+        side,
+        depth,
+        ..
+    } = budget;
+    let entry = CACHE
+        .dir
+        .join(format!("{fixture}-{side}-{depth}-{cleanup}.png"));
+    let lock = File::create(entry.with_extension("lock")).expect("create the encoding's lock");
+    lock.lock().expect("lock the encoding");
+    match fs::read(&entry) {
+        Ok(bytes) => return bytes,
+        Err(e) => assert_eq!(e.kind(), ErrorKind::NotFound, "read {entry:?}: {e}"),
+    }
+    let (samples, channels) = pixels(fixture, *side);
+    let bytes = gamut_best(&samples, channels, *depth, *side, cleanup);
+    let partial = entry.with_extension("partial");
+    fs::write(&partial, &bytes).expect("write the encoding");
+    fs::rename(&partial, &entry).expect("publish the encoding");
+    bytes
 }
 
 /// The same source layout through libpng at zlib level 9 — no palette hint, default adaptive
@@ -479,7 +474,7 @@ fn the_codestream_is_no_larger_where_both_encoders_choose_the_same_representatio
         let ours = best(budget, false);
         let theirs = libpng9(&samples, channels, budget.depth, budget.side);
         let (a, b) = (
-            deconstruct(ours).expect("gamut output deconstructs"),
+            deconstruct(&ours).expect("gamut output deconstructs"),
             deconstruct(&theirs).expect("libpng output deconstructs"),
         );
 
@@ -503,7 +498,8 @@ fn the_codestream_is_no_larger_where_both_encoders_choose_the_same_representatio
 
 #[test]
 fn encoded_size_is_deterministic() {
-    // Without this the budget table is measuring noise rather than the encoder.
+    // Without this the budget table is measuring noise rather than the encoder. `second` is always a
+    // fresh encode; `first` may come from another process, so this compares across processes too.
     for budget in BUDGETS {
         let (samples, channels) = pixels(budget.fixture, budget.side);
         let first = best(budget, budget.cleanup);
