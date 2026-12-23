@@ -24,7 +24,7 @@ use gamut_color::linalg::mat_mul3;
 use gamut_color::matrix::{D50, D65, bradford_adapt, rgb_to_xyz_matrix};
 use gamut_core::{Dimensions, PixelFormat, RawImage, Sample};
 use gamut_icc::{
-    Clut, ColorSpace, Curve, CurveOrParametric, IccProfile, KnownTag, RenderingIntent, Tag, TagData,
+    Clut, ColorSpace, Curve, CurveOrParametric, IccProfile, KnownTag, RenderingIntent, TagData,
 };
 
 use crate::profiles::{display_srgb, signature_text};
@@ -208,12 +208,8 @@ fn encoding(curve: &CurveOrParametric) -> String {
 /// [`CmmError`] if a curve cannot be built (an unsupported parametric type).
 pub fn trc_curves(profile: &IccProfile) -> Result<Vec<TrcCurve>, CmmError> {
     let mut out = Vec::new();
-    for Tag {
-        signature: sig,
-        data,
-    } in &profile.tags
-    {
-        let curve = match data {
+    for tag in &profile.tags {
+        let curve = match tag.data() {
             TagData::Curve(c) => CurveOrParametric::Curve(c.clone()),
             TagData::ParametricCurve(p) => CurveOrParametric::Parametric(p.clone()),
             _ => continue,
@@ -232,7 +228,7 @@ pub fn trc_curves(profile: &IccProfile) -> Result<Vec<TrcCurve>, CmmError> {
                 .fold(0.0, f64::max)
         });
         out.push(TrcCurve {
-            tag: signature_text(*sig),
+            tag: signature_text(tag.signature),
             encoding: encoding(&curve),
             forward,
             inverse,
@@ -377,19 +373,14 @@ pub fn inspect(profile: &IccProfile) -> Inspection {
     let tags = profile
         .tags
         .iter()
-        .map(
-            |Tag {
-                 signature: sig,
-                 data,
-             }| {
-                let (element, summary) = describe(data);
-                TagRow {
-                    signature: signature_text(*sig),
-                    element,
-                    summary,
-                }
-            },
-        )
+        .map(|tag| {
+            let (element, summary) = describe(tag.data());
+            TagRow {
+                signature: signature_text(tag.signature),
+                element,
+                summary,
+            }
+        })
         .collect();
     let colorants = match (
         xyz_tag(profile, KnownTag::RedColorant),
@@ -484,19 +475,14 @@ pub fn clut_tags(profile: &IccProfile) -> Vec<(String, &Clut)> {
     profile
         .tags
         .iter()
-        .filter_map(
-            |Tag {
-                 signature: sig,
-                 data,
-             }| {
-                let clut = match data {
-                    TagData::LutAToB(l) => l.clut.as_ref(),
-                    TagData::LutBToA(l) => l.clut.as_ref(),
-                    _ => None,
-                }?;
-                Some((signature_text(*sig), clut))
-            },
-        )
+        .filter_map(|tag| {
+            let clut = match tag.data() {
+                TagData::LutAToB(l) => l.clut.as_ref(),
+                TagData::LutBToA(l) => l.clut.as_ref(),
+                _ => None,
+            }?;
+            Some((signature_text(tag.signature), clut))
+        })
         .collect()
 }
 
