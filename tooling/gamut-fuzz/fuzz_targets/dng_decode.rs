@@ -50,7 +50,10 @@
 //! `DngDecoder::metadata`, the entry point the #311 audit (#1273) found no target driving, runs on
 //! every input. Its documented contract is a **differential** against `decode`: for every file
 //! `decode` accepts, it returns `decode`'s `DecodedDng::metadata`, read by the same code over a
-//! shorter walk, so the target asserts the two equal. The decoded raw is also linearised
+//! shorter walk, so the target asserts the two equal. Floats are compared by bit pattern: a file
+//! may hold a NaN, which `PartialEq` finds unequal to itself, so a plain `assert_eq!` reported two
+//! identical models as different (#1338). [`split_floats`] lifts the bits out and leaves everything
+//! else to the models' own `PartialEq`. The decoded raw is also linearised
 //! (`RawImage::to_linear`), since a model parsed from file bytes is itself untrusted input; its
 //! result is the crash oracle's alone.
 //!
@@ -65,8 +68,55 @@
 
 #![no_main]
 
-use gamut_dng::{DecodeLimits, DigestCheck, DngDecoder};
+use gamut_dng::{DecodeLimits, DigestCheck, DngDecoder, DngMetadata, Ifd, Value};
 use libfuzzer_sys::fuzz_target;
+
+/// `metadata` with every float zeroed, and the bit patterns those floats held, in walk order.
+///
+/// Two models are bit-identical exactly when both halves are equal: the zeroed model still pins
+/// each float field's tag, type and count. Only the Exif and Interoperability sub-IFDs are walked,
+/// the two `DngMetadata::exif` documents the decoder as populating; a NaN in any other directory
+/// would fail the comparison rather than be skipped by it.
+fn split_floats(metadata: &DngMetadata) -> (DngMetadata, Vec<u64>) {
+    let mut zeroed = metadata.clone();
+    let mut bits = Vec::new();
+    if let Some(exif) = &mut zeroed.exif {
+        // The `_mut` accessors insert an absent directory, which would hide its absence.
+        if exif.exif_ifd().is_some() {
+            zero_floats(exif.exif_ifd_mut(), &mut bits);
+        }
+        if exif.interop_ifd().is_some() {
+            zero_floats(exif.interop_ifd_mut(), &mut bits);
+        }
+    }
+    (zeroed, bits)
+}
+
+/// Zeroes every float in `ifd` and its sub-IFDs, appending the bits each one held to `bits`.
+fn zero_floats(ifd: &mut Ifd, bits: &mut Vec<u64>) {
+    let mut zeroed = Vec::new();
+    for field in ifd.fields() {
+        match &field.value {
+            Value::Float(v) => {
+                bits.extend(v.iter().map(|x| u64::from(x.to_bits())));
+                zeroed.push((field.tag, Value::Float(vec![0.0; v.len()])));
+            }
+            Value::Double(v) => {
+                bits.extend(v.iter().map(|x| x.to_bits()));
+                zeroed.push((field.tag, Value::Double(vec![0.0; v.len()])));
+            }
+            _ => {}
+        }
+    }
+    for (tag, value) in zeroed {
+        ifd.set(tag, value);
+    }
+    for group in ifd.sub_ifds_mut() {
+        for child in &mut group.ifds {
+            zero_floats(child, bits);
+        }
+    }
+}
 
 fuzz_target!(|data: &[u8]| {
     let decoder = DngDecoder::new().with_limits(DecodeLimits::new().with_max_image_bytes(64 << 20));
@@ -81,10 +131,10 @@ fuzz_target!(|data: &[u8]| {
     };
 
     // Differential: `metadata` documents that it equals `decode`'s metadata for every file
-    // `decode` accepts.
+    // `decode` accepts, floats by bit pattern (see the module docs).
     assert_eq!(
-        metadata.as_ref().ok(),
-        Some(&decoded.metadata),
+        metadata.as_ref().ok().map(split_floats),
+        Some(split_floats(&decoded.metadata)),
         "metadata() disagrees with decode()'s metadata"
     );
     let _ = decoded.raw.to_linear();
