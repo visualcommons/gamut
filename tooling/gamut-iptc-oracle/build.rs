@@ -6,7 +6,7 @@
 //! checked out (`git submodule update --init --recursive`) and a C++ toolchain + CMake/Ninja (from
 //! mise); nothing else.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::Command;
 
 fn main() {
@@ -22,7 +22,7 @@ fn main() {
 
     // ---- CMake-build a static libexiv2 with XMP/PNG and all optional features disabled. ----------
     let build = out.join("exiv2-build");
-    configure(
+    build_env::configure(
         Command::new("cmake")
             .arg("-S")
             .arg(&src)
@@ -79,22 +79,6 @@ fn main() {
 
     println!("cargo:rerun-if-changed=src/oracle_shim.cpp");
     println!("cargo:rerun-if-changed=build.rs");
-}
-
-/// Configures the CMake build tree `build` with `cmd`, on every run of this script (issue #1349).
-///
-/// A configure that fails still leaves `CMakeCache.txt` behind, holding whatever it had cached, the
-/// compiler included. That file is therefore no proof of a finished configure, and a plain retry
-/// would keep a broken compiler after `CC`/`CXX` were corrected. So a marker is written once a
-/// configure succeeds and withdrawn before the next one, and where it is missing `--fresh` discards
-/// the old cache. Over a finished tree the cache and the objects stay, so rebuilds are incremental.
-fn configure(cmd: &mut Command, build: &Path) {
-    let finished = build.join("gamut-configured");
-    if std::fs::remove_file(&finished).is_err() {
-        cmd.arg("--fresh");
-    }
-    run(cmd);
-    std::fs::write(&finished, "").unwrap_or_else(|e| panic!("write {}: {e}", finished.display()));
 }
 
 /// Runs a build-step command, panicking (this is a build script) if it fails.

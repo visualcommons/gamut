@@ -23,21 +23,22 @@ fn main() {
 
     // ---- CMake-build a static zlib. -------------------------------------------------------
     let build = out_dir.join("zlib-build");
-    // Always configure: a configure that fails still leaves `CMakeCache.txt` behind, so that file
-    // must not be read as a finished one (issue #1345). Over an unchanged tree this is quick.
-    run(Command::new("cmake")
-        .arg("-S")
-        .arg(&src)
-        .arg("-B")
-        .arg(&build)
-        .args([
-            "-DCMAKE_BUILD_TYPE=Release",
-            // Rust links into a position-independent executable; the static archive must be
-            // PIC or the final link fails with R_X86_64_32S relocation errors.
-            "-DCMAKE_POSITION_INDEPENDENT_CODE=ON",
-            // No examples/minigzip; we only need the static archive.
-            "-DZLIB_BUILD_EXAMPLES=OFF",
-        ]));
+    build_env::configure(
+        Command::new("cmake")
+            .arg("-S")
+            .arg(&src)
+            .arg("-B")
+            .arg(&build)
+            .args([
+                "-DCMAKE_BUILD_TYPE=Release",
+                // Rust links into a position-independent executable; the static archive must be
+                // PIC or the final link fails with R_X86_64_32S relocation errors.
+                "-DCMAKE_POSITION_INDEPENDENT_CODE=ON",
+                // No examples/minigzip; we only need the static archive.
+                "-DZLIB_BUILD_EXAMPLES=OFF",
+            ]),
+        &build,
+    );
     // `--parallel` takes an explicit count. Bare, it becomes `make -j` with no limit *and*
     // overrides CMAKE_BUILD_PARALLEL_LEVEL, so the shared dial would be silently ignored.
     run(Command::new("cmake").arg("--build").arg(&build).args([
