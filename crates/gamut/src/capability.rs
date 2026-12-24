@@ -192,7 +192,7 @@ pub const fn supports(format: Format, carrier: Carrier, direction: Direction) ->
         (Format::Tiff | Format::Dng, Carrier::C2pa) => read,
 
         // Every other cell is `false`, in one arm because they share the answer:
-        // gamut-jpeg STATUS.md "Not implemented" (APP13 IPTC-IIM deferred; no APP11 C2PA
+        // gamut-jpeg STATUS.md "Deferred / out of scope" (APP13 IPTC-IIM, APP11 C2PA
         // carriage); gamut-png (no IPTC-IIM chunk), gamut-webp (RIFF has no IPTC-IIM chunk),
         // gamut-avif and gamut-heic (HEIF has no IPTC-IIM item type) STATUS.md; gamut-jxl STATUS.md
         // (no IPTC-IIM box; the `jumb` C2PA box is neither located nor written). The arm also

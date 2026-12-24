@@ -14,7 +14,7 @@ use gamut_deflate::Level;
 use crate::values::Compression;
 
 /// Whether `gamut-dng` can decode `scheme`: uncompressed, lossless JPEG, Deflate and JPEG XL.
-/// Lossy JPEG is out of codec scope (see `STATUS.md`), and the TIFF-only schemes are not DNG's.
+/// Lossy JPEG is deferred (see `STATUS.md`), and the TIFF-only schemes are not DNG's.
 ///
 /// Every decodable scheme also encodes, with two caveats: [`Compression::JpegXl`] encoding needs
 /// the `jxl-encode` cargo feature, and [`Compression::Deflate`] encoding is limited to 8/16-bit
@@ -100,7 +100,7 @@ mod tests {
     }
 
     /// Each decodable scheme is named separately (one per or-pattern alternative), and the
-    /// out-of-scope lossy JPEG and a TIFF-only scheme are not decodable.
+    /// deferred lossy JPEG and a TIFF-only scheme are not decodable.
     #[test]
     fn is_decodable_names_the_four_decoded_schemes() {
         for scheme in [
