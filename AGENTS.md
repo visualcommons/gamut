@@ -159,6 +159,9 @@ The list is the one place edges are written; each crate's oracle is kept in the 
   crate) and encodes only with gamut crates, and exposes `primitives` re-exports as inspection
   subcommands. ← gamut, `clap`, `image`, `thiserror`, `tracing`, `tracing-subscriber`.
 - **gamut-ffi** (cdylib/staticlib). ← gamut, codec-abi, color.
+- **gamut-uniffi** (cdylib) — UniFFI bindings over the umbrella, generated for Python: AVIF encode
+  and container parse. `publish = false`, so `uniffi` (MPL-2.0) reaches no published crate, and
+  `forbid(unsafe_code)` holds: only UniFFI's macros emit any. ← gamut, color, `thiserror`, `uniffi`.
 
 ## Code correctness
 
@@ -344,7 +347,8 @@ repo — nothing here sets file modes — so do not work around it by editing bu
   discriminants, or payloads reachable through accessors; new extension hooks follow the
   `gamut_heic::HevcCodestreamDecoder` shape (object-safe, borrowed bytes in, owned plain data
   out). The C ABI contract is `crates/gamut-ffi/DESIGN.md`; `gamut-ffi`'s feature table
-  strictly mirrors `gamut`'s (`mise run check-ffi-features`, enforced in CI).
+  strictly mirrors `gamut`'s and `gamut-uniffi`'s is a subset of it (`mise run
+  check-ffi-features`, enforced in CI).
 - Exposing the codestream: a format crate that lets callers swap in a foreign or alternate
   codestream backend does so through **one** seam, `gamut-codec-abi`, never a bespoke one.
   Pattern: a **typed trait per format and direction**, named for the codestream it carries —
