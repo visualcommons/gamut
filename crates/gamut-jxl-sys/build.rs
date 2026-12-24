@@ -24,11 +24,11 @@
 const JPEGXL_SRC_VERSION: &str = "0.12.0";
 
 fn main() {
-    // Escape hatch for `cargo check`-only environments (the extended `check-cross`/`check-msrv` CI
-    // boxes) that lack cmake or a cross C++ toolchain. This is safe because `cargo check` compiles
-    // but never *links*, so the absent native library is never referenced. When set, we skip the
-    // native build and emit no link lines — anything that actually links (tests, binaries) must
-    // NOT set it. The build re-runs if either variable's value changes.
+    // Escape hatch for `cargo check`-only environments (the CI boxes that run `check-cross` and
+    // `check-msrv`) that lack cmake or a cross C++ toolchain. This is safe because `cargo check`
+    // compiles but never *links*, so the absent native library is never referenced. When set, we
+    // skip the native build and emit no link lines — anything that actually links (tests, binaries)
+    // must NOT set it. The build re-runs if either variable's value changes.
     println!("cargo:rerun-if-env-changed=GAMUT_JXL_SYS_SKIP_NATIVE");
     println!("cargo:rerun-if-env-changed=GAMUT_JXL_SYS_LIBJXL_DIR");
     println!("cargo:rerun-if-env-changed=CMAKE_BUILD_PARALLEL_LEVEL");

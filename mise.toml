@@ -118,7 +118,8 @@ env = { GAMUT_JXL_SYS_SKIP_NATIVE = "1" }
 run = "cargo clippy --workspace -- -D warnings"
 depends_post = ["check-ffi"]
 
-# Extended portability checks (run on master / manual dispatch in CI, see .github/workflows/extended.yml).
+# Portability checks. In CI, `check-cross` runs on master / manual dispatch (extended.yml) and
+# `check-msrv` on every pull request and master push (ci.yml), both under .github/workflows/.
 # Both `cargo check` the shipped library surface only — no `--all-targets`/`--tests`, so the C-oracle
 # dev-deps never compile and no submodules/C toolchain are needed. `gamut-cli` (a binary sandbox pulling
 # clap/image) is excluded as it is not a shipped "core library".
@@ -168,8 +169,23 @@ test -n "$msrv" || { echo "could not read rust-version from Cargo.toml"; exit 1;
 grep -qF "$msrv" README.md || { echo "README.md does not document MSRV $msrv"; exit 1; }
 rustup toolchain install "$msrv" --profile minimal
 # GAMUT_JXL_SYS_SKIP_NATIVE=1: skip gamut-jxl-sys's libjxl cmake build; safe because `cargo check`
-# compiles but never links.
-GAMUT_JXL_SYS_SKIP_NATIVE=1 cargo +"$msrv" check --workspace --exclude gamut-cli --all-features
+# compiles but never links. The library targets only: `--all-targets` would compile the
+# dev-dependency oracles, which build vendored C codecs from the submodules.
+# The committed Cargo.lock, unchanged (`--locked`): what contributors and CI build must stay
+# installable on the MSRV.
+GAMUT_JXL_SYS_SKIP_NATIVE=1 cargo +"$msrv" check --locked --workspace --exclude gamut-cli --all-features
+# A fresh resolution, which is what a downstream user gets: resolver 3 prefers dependency releases
+# whose `rust-version` the MSRV satisfies. The committed lock is put back on success, failure or
+# interruption: a `sh` such as dash skips the EXIT trap when a signal kills it, so HUP, INT and TERM
+# are turned into ordinary exits.
+lock="$(mktemp)"
+cp Cargo.lock "$lock"
+trap 'cp "$lock" Cargo.lock; rm -f "$lock"' EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+cargo +stable generate-lockfile
+GAMUT_JXL_SYS_SKIP_NATIVE=1 cargo +"$msrv" check --locked --workspace --exclude gamut-cli --all-features
 """
 
 [tasks.check-commits]
