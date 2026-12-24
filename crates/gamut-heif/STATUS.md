@@ -15,7 +15,7 @@ bind onto it — `gamut-avif` with `Av1` (#1085), `gamut-heic` with `Hevc` (#108
 | `irot`/`imir` composed into an EXIF `Orientation` | ISO/IEC 23008-12:2022 §6.5 (`imir` §6.5.12) | ✅ |
 | Derivation walk (`iden`, `grid`), cycle/depth guard | ISO/IEC 23008-12 §6.6.2 | ✅ |
 | `iovl` compositing (RGBA surfaces only) | ISO/IEC 23008-12 §6.6.2.4 | ✅ |
-| `gamut_core::DecodeLimits` size bounds (per side and pixel count) and byte budget (each output buffer on its own: a planar frame — a coded item's, a `grid`'s tiled canvas — at two bytes per luma and chroma sample, an RGBA buffer or `iovl` canvas at 4 samples per pixel of the surface's 1- or 2-byte sample; the scan bound is not consulted), `DecodeOptions` work caps, fallible allocation | — | ✅ (#1292 adopted the core type) |
+| `gamut_core::DecodeLimits` size bounds (per side and pixel count) and byte budget (each output buffer on its own: a planar frame — a coded item's, a `grid`'s tiled canvas — at two bytes per luma and chroma sample, an RGBA buffer, `iovl` canvas or output of a `grid` with transformed tiles at 4 samples per pixel of the surface's 1- or 2-byte sample; the scan bound is not consulted), `DecodeOptions` work caps, fallible allocation | — | ✅ (#1292 adopted the core type) |
 | YCbCr → RGBA8 / RGBA16, matrices 0/1/2/5/6/9, monochrome | ITU-T H.273 §8.3 | ✅ |
 | `ChromaUpsampling::Interpolated` (libavif bilinear) / `Nearest` | — | ✅ |
 | `clap` crop, `irot`, `imir` on RGBA | ISO/IEC 14496-12 §12.1.4; ISO/IEC 23008-12 §6.5 | ✅ |
