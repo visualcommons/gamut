@@ -29,6 +29,7 @@ use crate::filter::{FilterStrategy, FilterType};
 /// — and a dial named for effort must never be the thing that silently changes what a file stores.
 /// Enable it beside a rung when you want it. Ancillary chunks, metadata and pushed backends are
 /// untouched for the same reason: they are what the file *says*, not how hard the encoder worked.
+/// Nor does a rung set [`with_threads`](PngEncoder::with_threads), which changes no byte.
 ///
 /// # Choosing a rung, not a setting
 ///
@@ -64,11 +65,12 @@ pub enum Effort {
     /// bytes or fewer. Intended for write-once assets where size dominates, and worth measuring on
     /// your own material rather than assuming — see `STATUS.md`.
     ///
-    /// Also the most memory-hungry rung: the filter search's eight candidates run concurrently,
-    /// each with its own whole-image filtered copy and 8 MiB-span parse, so peak memory grows with
-    /// image size times the candidate count. A 2048x2048 RGB photograph peaked near 1115 MiB
-    /// resident where the same search run serially peaked near 229 MiB (both at refinement budget
-    /// 1; `STATUS.md` has the table).
+    /// The filter search is what [`with_threads`](PngEncoder::with_threads) parallelises, up to
+    /// eight candidates at a time; it runs on the calling thread by default. Each concurrent
+    /// candidate holds its own whole-image filtered copy and 8 MiB-span parse, so peak memory
+    /// grows with image size times the threads. A 2048x2048 RGB photograph peaked near 229 MiB
+    /// resident on one thread and near 1115 MiB with all eight candidates at once (both at
+    /// refinement budget 1; `STATUS.md` has the table).
     Smallest = 3,
 }
 
@@ -99,10 +101,10 @@ pub(crate) struct EffortKnobs {
 /// photograph at [`Level::Best`]: **1130.8 MiB** unbounded against **290.9 MiB** at this span and
 /// **178.6 MiB** at the 1 MiB default.
 ///
-/// Those are **one** stream's figures, and the rung does not parse one stream at a time. Its
-/// [`FilterStrategy::BruteForce`] runs eight candidates concurrently (#624), each with its own
-/// filtered image and its own span-length buffers, so the rung's own peak is several times a
-/// single encode's. Measured for a whole `BruteForce` encode at this span, refinement budget 1,
+/// Those are **one** stream's figures, which is what the rung costs on its default one thread.
+/// Under [`PngEncoder::with_threads`] its [`FilterStrategy::BruteForce`] runs up to eight
+/// candidates concurrently (#624), each with its own filtered image and its own span-length
+/// buffers, so the rung's peak is then several times a single encode's. Measured for a whole `BruteForce` encode at this span, refinement budget 1,
 /// concurrent against the serial search it replaced: **424.0 against 84.2 MiB** at 1024x1024,
 /// **1114.5 against 228.8 MiB** at 2048x2048, and **1431.9 against 533.0 MiB** at 4096x4096. The
 /// concurrent figures are typical rather than a bound, since they depend on scheduling. The span

@@ -26,6 +26,8 @@
 //! here. What is left -- compression level, filter strategy, auto-reduce, and the corpus itself --
 //! are the four axes the encoder actually chooses between.
 
+use std::num::NonZeroUsize;
+
 use divan::counter::BytesCount;
 use divan::{Bencher, black_box};
 use gamut_core::{Dimensions, EncodeImage, ImageRef, Rgb8, Rgba8};
@@ -108,6 +110,11 @@ impl Case {
             .with_filter(filter)
             .with_auto_reduce(auto_reduce)
             .with_transparent_cleanup(cleanup);
+        self.encoded_by(&encoder)
+    }
+
+    /// Encodes with `encoder` as configured.
+    fn encoded_by(&self, encoder: &PngEncoder) -> Vec<u8> {
         let dims = Dimensions::new(self.width, self.height).expect("corpus dimensions are valid");
         let mut out = Vec::new();
         match &self.pixels {
@@ -332,7 +339,7 @@ fn encode_filter_strategy(bencher: Bencher, filter: FilterStrategy) {
 /// `BruteForce` did before #624, plus seven PNG framings that cost microseconds against eight
 /// DEFLATE streams. The candidates are the encoder's own `BRUTE_FORCE_STRATEGIES`, imported
 /// through `stages` rather than copied, so this arm cannot drift from the list `BruteForce`
-/// races (issue #940). `brute_force` is the encoder's own race, which now runs them concurrently.
+/// races (issue #940). `brute_force` is the encoder's own race with a thread per candidate.
 /// The ratio of the two is the win, and it is bounded by the slowest single candidate and by the
 /// cores available, not by eight.
 ///
@@ -350,7 +357,12 @@ fn brute_force_trials(bencher: Bencher, mode: &str) {
                     .map(|filter| case.gamut(Level::Best, black_box(filter), false))
                     .min_by_key(Vec::len)
             } else {
-                Some(case.gamut(Level::Best, FilterStrategy::BruteForce, false))
+                let threads = gamut_png::stages::BRUTE_FORCE_STRATEGIES.len();
+                let encoder = PngEncoder::new()
+                    .with_level(Level::Best)
+                    .with_filter(FilterStrategy::BruteForce)
+                    .with_threads(NonZeroUsize::new(threads).expect("the list is not empty"));
+                Some(case.encoded_by(&encoder))
             }
         });
 }

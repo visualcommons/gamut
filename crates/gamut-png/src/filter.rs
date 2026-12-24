@@ -68,10 +68,11 @@ pub enum FilterStrategy {
     /// Encode the whole image under several filter strategies, DEFLATE each, and keep the smallest.
     /// Pairs with [`Level::Best`] for maximum compression; slowest.
     ///
-    /// The candidates run concurrently where the platform can create threads, so the encode's
-    /// peak memory is that of all of them at once — each holds a whole-image filtered copy, so it
-    /// grows with image size times the candidate count. Measured at 2.7x to 5.0x a serial
-    /// search's peak on a photograph at `Level::Best`, with all eight candidates (`STATUS.md`).
+    /// The candidates run one after another on the calling thread, or concurrently under
+    /// [`PngEncoder::with_threads`](crate::PngEncoder::with_threads). Each concurrent one holds a
+    /// whole-image filtered copy, so peak memory grows with image size times the threads: with all
+    /// eight at once, 2.7x to 5.0x a serial search's on a photograph at `Level::Best`
+    /// (`STATUS.md`).
     BruteForce,
 }
 

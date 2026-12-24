@@ -90,7 +90,7 @@ impl PngDecoder {
         }
     }
 
-    /// Appends a pluggable [`ZlibInflater`] backend for the IDAT zlib stream (issue #278).
+    /// Adds a pluggable [`ZlibInflater`] backend for the IDAT zlib stream (issue #278).
     ///
     /// Backends are tried in **push order**; the built-in `miniz_oxide` inflater is the implicit
     /// tail, so pushing nothing keeps today's behaviour exactly. A backend that returns `false`
@@ -117,9 +117,10 @@ impl PngDecoder {
     /// decoding takes `&self`), while a backend pushed to one afterwards is not seen by the other.
     /// Push a fresh backend instance if you need independent state.
     ///
-    /// Takes `&mut self` and returns `&mut Self` — unlike the `with_*` builder setters — because a
-    /// registry accumulates rather than replaces.
-    pub fn push_backend(&mut self, backend: impl ZlibInflater + Send + 'static) -> &mut Self {
+    /// Unlike the other `with_*` setters, calling this again **adds** a backend behind the earlier
+    /// ones instead of replacing them.
+    #[must_use]
+    pub fn with_backend(mut self, backend: impl ZlibInflater + Send + 'static) -> Self {
         self.backends
             .push(std::sync::Arc::new(std::sync::Mutex::new(backend)));
         self

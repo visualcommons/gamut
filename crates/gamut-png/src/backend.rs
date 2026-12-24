@@ -48,7 +48,7 @@
 //!    function would slot into the decode tail with no change to this surface.
 //!
 //! `Send` is not a supertrait of either trait: the encoder and decoder bound it where they insert
-//! a backend (`push_backend`), because they hold their registry behind `Arc<Mutex<…>>`.
+//! a backend (`with_backend`), because they hold their registry behind `Arc<Mutex<…>>`.
 //!
 //! # Security invariant: the host owns the zlib-bomb cap
 //!
@@ -83,8 +83,7 @@
 //!     }
 //! }
 //!
-//! let mut encoder = PngEncoder::new();
-//! encoder.push_backend(EightBitOnly);
+//! let encoder = PngEncoder::new().with_backend(EightBitOnly);
 //! ```
 
 use gamut_codec_abi::{Registry, RegistryError};

@@ -31,7 +31,9 @@ seam_handle! {
     host = gamut::png::PngDecoder,
     new = gamut::png::PngDecoder::new(),
     seam = decoder,
-    push = |host, backend| { host.push_backend(gamut::png::AbiZlibInflater::new(backend)); },
+    push = |host, backend| {
+        *host = core::mem::take(host).with_backend(gamut::png::AbiZlibInflater::new(backend));
+    },
     fns = (gamut_png_decoder_new, gamut_png_decoder_free, gamut_png_decoder_push_backend),
     tests = png_decoder_tests,
 }
@@ -41,7 +43,9 @@ seam_handle! {
     host = gamut::png::PngEncoder,
     new = gamut::png::PngEncoder::new(),
     seam = encoder,
-    push = |host, backend| { host.push_backend(gamut::png::AbiZlibDeflater::new(backend)); },
+    push = |host, backend| {
+        *host = core::mem::take(host).with_backend(gamut::png::AbiZlibDeflater::new(backend));
+    },
     fns = (gamut_png_encoder_new, gamut_png_encoder_free, gamut_png_encoder_push_backend),
     tests = png_encoder_tests,
 }

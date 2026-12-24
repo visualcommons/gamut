@@ -67,6 +67,35 @@ requests (16-bit files as 8-bit layouts, dropping alpha or transparency) with an
 `ErrorKind::Unsupported` error. Format-agnostic *lossy* pixel conversion is deliberately out of
 scope here and belongs in a shared gamut-core facility.
 
+### Every quality, effort and thread knob
+
+PNG is lossless, so there is no quality to set. `Effort` (levels 0 to 3) is the size/time dial and
+`with_threads` caps the threads the `Smallest` rung's filter search may use. The default is one
+thread, and the output bytes do not depend on the count:
+
+```rust
+use std::num::NonZeroUsize;
+
+use gamut_core::{DecodeImage, Dimensions, EncodeImage, ImageBuf, ImageRef, Rgb8};
+use gamut_png::{Effort, PngDecoder, PngEncoder};
+
+let (w, h) = (16, 16);
+let rgb: Vec<u8> = (0..w * h * 3).map(|i| (i * 7) as u8).collect();
+let image = ImageRef::<Rgb8>::new(&rgb, Dimensions::new(w, h)?)?;
+
+let png = PngEncoder::new()
+    .with_effort(Effort::Smallest)                      // or `Effort::from_level(3)`
+    .with_threads(NonZeroUsize::new(4).unwrap())
+    .encode_to_vec(image)?;
+
+let decoded: ImageBuf<Rgb8> = PngDecoder::new().decode_image(&png)?;
+assert_eq!(decoded.as_samples(), rgb);
+# Ok::<(), gamut_core::Error>(())
+```
+
+An `Effort` sets five knobs that can also be set one at a time after it: `with_level`,
+`with_deflate_passes`, `with_filter`, `with_optimal_parse_limit` and `with_auto_reduce`.
+
 ## Status
 
 Built incrementally; each phase is conformance-checked against libpng (see [STATUS.md](STATUS.md)).

@@ -47,7 +47,7 @@
 //!
 //! The PNG codestream is the concatenated-IDAT **zlib stream**, and it is where PNG spends its
 //! time. One seam opens it: push a [`ZlibDeflater`] or [`ZlibInflater`] with
-//! [`PngEncoder::push_backend`] / [`PngDecoder::push_backend`] to route it through a hardware
+//! [`PngEncoder::with_backend`] / [`PngDecoder::with_backend`] to route it through a hardware
 //! DEFLATE engine (Intel QAT/IAA, IBM zEDC, POWER nx-gzip) or a faster software library (zlib-ng,
 //! libdeflate), with [`AbiZlibDeflater`] / [`AbiZlibInflater`] adapting a [`gamut_codec_abi`]
 //! backend under [`ZLIB_CODEC_ID`]. The built-ins ([`gamut_deflate`] and `miniz_oxide`) stay the
