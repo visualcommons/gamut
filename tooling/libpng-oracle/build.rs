@@ -29,8 +29,8 @@ fn main() {
     // ---- 1. Build + install a static, PIC zlib so libpng can find it and we can link it. -------
     let zlib_build = out_dir.join("zlib-build");
     let zlib_prefix = out_dir.join("zlib-prefix");
-    if !zlib_build.join("CMakeCache.txt").exists() {
-        run(Command::new("cmake")
+    configure(
+        Command::new("cmake")
             .arg("-S")
             .arg(&zlib_src)
             .arg("-B")
@@ -41,8 +41,9 @@ fn main() {
                 "-DZLIB_BUILD_EXAMPLES=OFF",
                 &format!("-DCMAKE_INSTALL_PREFIX={}", path_str(&zlib_prefix)),
                 "-DCMAKE_INSTALL_LIBDIR=lib",
-            ]));
-    }
+            ]),
+        &zlib_build,
+    );
     // `--parallel` takes an explicit count. Bare, it becomes `make -j` with no limit *and*
     // overrides CMAKE_BUILD_PARALLEL_LEVEL, so the shared dial would be silently ignored.
     run(Command::new("cmake").arg("--build").arg(&zlib_build).args([
@@ -56,8 +57,8 @@ fn main() {
 
     // ---- 2. Build a static, PIC libpng against that zlib. -------------------------------------
     let png_build = out_dir.join("libpng-build");
-    if !png_build.join("CMakeCache.txt").exists() {
-        run(Command::new("cmake")
+    configure(
+        Command::new("cmake")
             .arg("-S")
             .arg(&png_src)
             .arg("-B")
@@ -72,8 +73,9 @@ fn main() {
                 "-DPNG_FRAMEWORK=OFF",
                 &format!("-DZLIB_ROOT={}", path_str(&zlib_prefix)),
                 &format!("-DCMAKE_PREFIX_PATH={}", path_str(&zlib_prefix)),
-            ]));
-    }
+            ]),
+        &png_build,
+    );
     run(Command::new("cmake").arg("--build").arg(&png_build).args([
         "--config",
         "Release",
@@ -176,6 +178,22 @@ fn path_str(p: &Path) -> String {
     p.to_str()
         .unwrap_or_else(|| panic!("non-UTF-8 path: {}", p.display()))
         .to_string()
+}
+
+/// Configures the CMake build tree `build` with `cmd`, on every run of this script (issue #1349).
+///
+/// A configure that fails still leaves `CMakeCache.txt` behind, holding whatever it had cached, the
+/// compiler included. That file is therefore no proof of a finished configure, and a plain retry
+/// would keep a broken compiler after `CC`/`CXX` were corrected. So a marker is written once a
+/// configure succeeds and withdrawn before the next one, and where it is missing `--fresh` discards
+/// the old cache. Over a finished tree the cache and the objects stay, so rebuilds are incremental.
+fn configure(cmd: &mut Command, build: &Path) {
+    let finished = build.join("gamut-configured");
+    if std::fs::remove_file(&finished).is_err() {
+        cmd.arg("--fresh");
+    }
+    run(cmd);
+    std::fs::write(&finished, "").unwrap_or_else(|e| panic!("write {}: {e}", finished.display()));
 }
 
 fn run(cmd: &mut Command) {
