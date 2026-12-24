@@ -43,6 +43,14 @@ check() {
         failed=$((failed + 1))
         return
     }
+    # A fixture whose anchor AGENTS.md no longer carries edits nothing, and then tests the unchanged
+    # file under its own name (#1344). Only the deliberate `unchanged` transform may leave the file
+    # as it found it.
+    if [ "$1" != unchanged ] && cmp -s "$base" "$work/AGENTS.md"; then
+        echo "FAIL  $name -- the transform changed nothing; re-anchor it on text $base carries"
+        failed=$((failed + 1))
+        return
+    fi
     out="$("$guard" "$work/AGENTS.md" 2>&1)"
     got=$?
     if [ "$got" != "$want" ]; then
@@ -51,7 +59,9 @@ check() {
         failed=$((failed + 1))
         return
     fi
-    if [ -n "$fragment" ] && ! printf '%s\n' "$out" | grep -qF -- "$fragment"; then
+    # A here-string, not a pipe: `grep -q` exits at its first match, and under `pipefail` the
+    # writer's SIGPIPE would fail a fixture whose output does carry the fragment.
+    if [ -n "$fragment" ] && ! grep -qF -- "$fragment" <<<"$out"; then
         echo "FAIL  $name -- exit $got as expected, but the output does not say '$fragment'"
         printf '%s\n' "$out" | sed 's/^/        /'
         failed=$((failed + 1))
@@ -93,8 +103,8 @@ check "an external edge is held to the graph too" 1 \
     "gamut-cli: cargo metadata has an edge to clap (normal)" \
     sedx 's/← gamut, `clap`, /← gamut, /'
 check "the clause ends at the first full stop" 1 \
-    "gamut-tonemap: cargo metadata has an edge to gamut-core (normal)" \
-    sedx '/gamut-tonemap/,/gamut-codec-abi/s/re-encode\. ← core\./re-encode. ←. core./'
+    "gamut-tonemap: cargo metadata has an edge to gamut-color (normal)" \
+    sedx '/^- \*\*gamut-tonemap\*\*/,/^- \*\*gamut-codec-abi\*\*/s/ ← core, color (/ ← core. color (/'
 
 # Grammar.
 check "a bullet with two clauses is rejected" 1 "exactly one" \
