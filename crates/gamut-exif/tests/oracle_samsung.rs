@@ -4,8 +4,9 @@
 //! The note — a bare IFD at byte 0 whose value offsets count from the note's own start, with a
 //! `Preview` sub-IFD, as a genuine Samsung body writes it — is built here and placed by gamut's
 //! own writer; exiv2 then has to find it through `Make` and the Exif sub-IFD exactly as it does in
-//! a camera file. The corpus holds no Samsung file, so the note is synthetic. Requires the
-//! `third_party/exiv2` + `third_party/expat` submodules and a C++ toolchain.
+//! a camera file. The corpus's one Samsung file, a GX10 DNG, carries a Pentax-format note
+//! instead, so this note is synthetic. Requires the `third_party/exiv2` + `third_party/expat`
+//! submodules and a C++ toolchain.
 
 use exiv2_oracle::exif_get;
 use gamut_exif::{

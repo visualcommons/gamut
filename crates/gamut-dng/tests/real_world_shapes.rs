@@ -3,7 +3,7 @@
 //!
 //! The real files that motivated each case live in the `gamut-dng-samples` corpus and are checked
 //! by `tooling/gamut-dng-real-conformance`, which is deliberately outside the workspace — a
-//! 212 MiB submodule has no business on the per-PR path. These tests are the workspace-side proof
+//! 228 MiB submodule has no business on the per-PR path. These tests are the workspace-side proof
 //! of the same behaviour, built by encoding a synthetic DNG and then editing it through
 //! [`DngRewrite`], the one path that can produce a structurally valid file the encoder would
 //! never write.

@@ -162,5 +162,8 @@ from the SDK, in both cases following ExifTool's case-sensitive `SAMSUNG\0`: it 
 at byte 7, where the SDK takes any name starting `SAMSUNG`, so a block such as `SAMSUNGX…` has no
 layout here; and it matches the name byte for byte, where the SDK ignores case, so a block opening
 `Samsung\0` has no layout here either. Why the match stays narrow is recorded in
-[`../pentax/README.md`](../pentax/README.md#the-note-in-a-dngs-dngprivatedata-issue-1306). No
-in-camera Samsung DNG is in `third_party/gamut-dng-samples`.
+[`../pentax/README.md`](../pentax/README.md#the-note-in-a-dngs-dngprivatedata-issue-1306).
+
+The shape is checked against a body's own bytes: `third_party/gamut-dng-samples` carries a CC0
+in-camera Samsung GX10 DNG whose `DNGPrivateData` opens `SAMSUNG\0MM` (issue #1334), read by
+`tooling/gamut-dng-real-conformance/tests/dng_maker_note.rs`.

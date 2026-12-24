@@ -70,5 +70,7 @@ well-formed note holds, whatever `note_at` it is given.
 - **A one-entry IFD is required**, as for every dialect (`../README.md`): 8 + 14 bytes. The SDK
   asks for 8 bytes before the branch and 14 for the IFD in `ParseMakerNoteIFD`, the same bound.
 
-No in-camera Ricoh DNG or JPEG is in `third_party/gamut-dng-samples`; a CC0 sample would let the
-shape be checked against a body's own bytes.
+The shape is checked against a body's own bytes: `third_party/gamut-dng-samples` carries a CC0
+in-camera Ricoh GR IIIx DNG whose `DNGPrivateData` opens `RICOH\0II` (issue #1325), read by
+`tooling/gamut-dng-real-conformance/tests/dng_maker_note.rs`. No sample there carries the shape
+under `0x927C`, which only unit tests hold.

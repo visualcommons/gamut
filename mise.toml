@@ -185,12 +185,12 @@ run = "cargo test --workspace --all-features"
 description = "Fetch the aom/dav1d submodules (~440 MiB; needed by the AV1/AVIF oracle tests)"
 run = "git submodule update --init --checkout third_party/aom third_party/dav1d"
 
-# Real camera DNGs (issue #174). The corpus is the `gamut-dng-samples` submodule — ~212 MiB of
+# Real camera DNGs (issue #174). The corpus is the `gamut-dng-samples` submodule — ~228 MiB of
 # CC0 files written by actual cameras — and the harness is `tooling/gamut-dng-real-conformance`,
 # excluded from the workspace so `test` above never drags either in. Off the per-PR path by
 # design; the `real-dng` job in `.github/workflows/extended.yml` runs it on master and on demand.
 [tasks.fetch-dng-samples]
-description = "Fetch the real-camera DNG corpus submodule (~212 MiB; needed by test-dng-real)"
+description = "Fetch the real-camera DNG corpus submodule (~228 MiB; needed by test-dng-real)"
 run = "git submodule update --init --checkout third_party/gamut-dng-samples"
 
 # Coverage-guided fuzzing of the `invariants` laws (issues #264, #311). Deliberately NOT in the
