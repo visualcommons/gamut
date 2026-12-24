@@ -32,136 +32,97 @@ The list is the one place edges are written; each crate's oracle is kept in the 
   (optional), png (optional), riff (optional), tiff (optional), tonemap (optional), vvc
   (optional), webp (optional), xmp (optional).
 - **gamut-core** — `EncodeImage`/`DecodeImage` traits, image buffers, `Dimensions`, `Error`, plus the
-  format-agnostic `convert` module: the one place any `Pixel` layout converts to another
-  (grey↔RGB, alpha add/drop/composite, 8↔16-bit), lossless by default with loss opted into per
-  decoder via a `ConvertPolicy`. Format crates decode to what the file carries and delegate the
-  layout change there rather than hand-rolling it. No internal deps of its own; each entry below
-  states its own edges, and most — not all — of them include `gamut-core`. ← `thiserror`,
+  format-agnostic `convert` module: the one place any `Pixel` layout converts to another, lossless by
+  default with loss opted into per decoder via a `ConvertPolicy`. Format crates decode to what the
+  file carries and delegate the layout change there rather than hand-rolling it. ← `thiserror`,
   `serde` (optional, `serde` feature).
 - **gamut-color** — shared primitive: coded-plane formats, CICP code points, planar buffers and
-  `f64` colour science; its 4:2:0 BT.601 conversion runs `gamut-dsp`'s chroma upsampling kernels.
-  ← core, dsp, `serde` (optional, `serde` feature).
+  `f64` colour science. ← core, dsp, `serde` (optional, `serde` feature).
 - **gamut-bitstream** — shared primitive: bit readers/writers and entropy coders. ← core.
 - **gamut-dsp** — shared primitive: per-spec transform kernels, the reference decoders' chroma
   upsampling kernels, and integer arithmetic (rounding, pixel-range clamps). ← nothing.
-  Like `gamut-codec-abi`, it depends on no crate at all (`gamut-deflate` does too in its default
-  build).
-- **gamut-tonemap** — tone-mapping math for HDR→SDR pipelines: the scalar `ToneCurve` trait over
-  nine operators (Linear/Clamp/Exposure/Reinhard/ReinhardExtended/ACES/Hable/Drago and the
-  BT.2390 EETF) and the RGB-aware `ToneMapper` trait, whose `CurveToneMapper` applies a curve per
-  channel, from luma or from max-RGB between explicit peaks with ffmpeg's desaturation, and
-  `Bt2446a`, ITU-R BT.2446 Method A as a direct `ToneMapper`; between `gamut-color`'s transfer
-  functions and the SDR re-encode. ← core, color (the ST 2084 PQ pair the BT.2390 EETF
-  round-trips through, and the BT.1886 EOTF and exponent Method A linearizes with).
-- **gamut-codec-abi** — shared codestream-backend seam: `repr(C)` vtables
-  (`DecoderVTable`/`EncoderVTable` + `StreamConfig`/`EncodeConfig`/`ImageDesc`) and their
-  object-safe Rust twin traits, plus the one `Registry<T>` (behind its `std` feature) that
-  implements the fallback contract by which a foreign (C/FFI) or alternate codestream backend
-  plugs into a format crate. `#![no_std]` + `alloc` by default and **dependency-free** (not even
+- **gamut-tonemap** — tone-mapping math for HDR→SDR pipelines, between `gamut-color`'s transfer
+  functions and the SDR re-encode. ← core, color (the ST 2084 and BT.1886 transfer functions).
+- **gamut-codec-abi** — shared codestream-backend seam: `repr(C)` vtables, their object-safe Rust
+  twin traits, and the one `Registry<T>` (behind its `std` feature) by which a foreign (C/FFI) or
+  alternate codestream backend plugs into a format crate; see "Exposing the codestream" under
+  [Conventions](#conventions). `#![no_std]` + `alloc` by default and **dependency-free** (not even
   on `gamut-core`); `unsafe` confined to its `bridge` module. ← nothing.
 - **gamut-isobmff** (AVIF/HEIC container) / **gamut-riff** (WebP container). ← core.
 - **gamut-av1** — AV1 codec. ← core, color, dsp, bitstream.
 - **gamut-av2** / **gamut-vvc** — placeholder codecs: module docs only, no items. ← nothing.
 - **gamut-jxl** — JPEG XL, uniquely a **wrapper** over the format's reference implementations
-  rather than clean-slate (maintainer-approved departure from the pure-Rust rule): encode
-  wraps **libjxl 0.12.0** statically via `gamut-jxl-sys` (off wasm32), decode wraps the
-  pure-Rust external `jxl` crate. Both are pushable backend tails over `gamut-codec-abi`:
-  the seam is the bare `FF 0A` codestream, `with_backend` tries an alternate implementation
-  first (and supplies encode on wasm32), and `encode`/`decode` features mean "include the
-  built-in tail", not "enable the direction"; container features (ISOBMFF/Exif/XMP/jbrd)
-  stay pinned to the built-in path by a host-side veto. ← core, codec-abi, color, jxl-sys (optional,
+  rather than clean-slate (maintainer-approved departure from the pure-Rust rule): encode wraps
+  libjxl via `gamut-jxl-sys` (off wasm32), decode the pure-Rust external `jxl` crate. Both are
+  backend tails over `gamut-codec-abi`, so the `encode`/`decode` features mean "include the
+  built-in tail", not "enable the direction". ← core, codec-abi, color, jxl-sys (optional,
   `encode` feature; off wasm32 except emscripten), `jxl` (optional, `decode` feature), metadata
   (optional, `metadata` feature).
-- **gamut-jxl-sys** — declarations-only `-sys` crate statically building/linking
-  **libjxl 0.12.0** via BSD-3-Clause `jpegxl-src` (`links = "jxl"`); native backend for
-  gamut-jxl's encoder and its libjxl decode-oracle tests. No gamut deps (C/FFI only);
-  honors `GAMUT_JXL_SYS_SKIP_NATIVE=1` to skip cmake for check-only (cross/MSRV) jobs.
+- **gamut-jxl-sys** — declarations-only `-sys` crate statically building and linking libjxl from
+  BSD-3-Clause `jpegxl-src` (`links = "jxl"`). No gamut deps (C/FFI only); honors
+  `GAMUT_JXL_SYS_SKIP_NATIVE=1` to skip cmake for check-only (cross/MSRV) jobs.
   ← `cmake` (build), `jpegxl-src` (build).
-- **gamut-jpeg** — JPEG-1 (ISO/IEC 10918-1 / ITU-T T.81) codec: baseline sequential DCT
-  Huffman encoder (gray + YCbCr 4:4:4/4:2:2/4:2:0/4:4:0, JFIF; opt-in jpegli-style XYB colour mode
-  with a static vendored ICC profile), sequential/progressive decoder and progressive encoder
-  phased in per its STATUS.md, plus the T.81 lossless process (SOF3, the `lossless` module) that
-  gamut-dng's `Compression = 7` codes with.
+- **gamut-jpeg** — JPEG-1 (ISO/IEC 10918-1 / ITU-T T.81) codec, plus the T.81 lossless process
+  (SOF3, the `lossless` module) that gamut-dng's `Compression = 7` codes with.
   ← core, bitstream (the T.81 Annex K.2 optimal-table builder and Annex C canonical codes),
   codec-abi, color, dsp, cmm (optional, `cmm` feature: `decode_srgb` applies the embedded ICC
   profile), icc (optional, `cmm` feature), metadata (optional, `metadata` feature).
-- **gamut-avif** — the AV1 binding over gamut-heif. ← av1, bitstream (the `leb128()` writer
-  `full_stream` re-frames a sizeless OBU with), isobmff, core, color, codec-abi
-  (the `Av1CodestreamEncoder`/`Av1CodestreamDecoder` seams; `gamut-av1` is the implicit
-  software tail of both), heif (the shared item model, derivation walk and RGBA presentation),
-  metadata (optional, `metadata` feature).
+- **gamut-avif** — the AV1 binding over gamut-heif; `gamut-av1` is the implicit software tail of
+  both its codestream seams. ← av1, bitstream (the `leb128()` writer), isobmff, core, color,
+  codec-abi, heif, metadata (optional, `metadata` feature).
 - **gamut-webp** — WebP codec. ← core, bitstream (the length-limited Huffman builder and canonical
   codes of the VP8L prefix coder, and the LSB-first reader VP8L reads through), codec-abi, color,
-  dsp, riff, metadata (optional, `metadata` feature). Like gamut-png it carries the `ICCP`/`EXIF`/`XMP ` chunks verbatim as raw
-  `MetadataBlock`-ready payloads, and wires them to the facade's typed models only behind that
-  feature.
-- **gamut-heic** — decode-only HEIC: the HEVC binding over gamut-heif (`Hevc` + a `HeifDecoder`
-  implementing `DecodeImage`), full-fidelity byte-accounting parse (every input byte maps to a
-  box, appended motion-photo stream, or explicit trailer), typed `hvcC`/NAL layer, pluggable
-  `HevcCodestreamDecoder` backends for platform HEVC decoders (HEVC bitstream decode itself is
-  out of scope here). ← heif, isobmff, core, codec-abi, color, bitstream (the `ue(v)` reader
-  that sizes `AbiHevcDecoder`'s planes from the SPS), metadata (optional, `metadata` feature).
-- **gamut-heif** — the shared HEIF/MIAF still-image layer (issue #1078) under gamut-avif and
-  gamut-heic: the role-typed item model, the `iden`/`grid` derivation walk, `DecodeLimits` /
-  `DecodeOptions`, planar-to-RGBA presentation (with `iovl`, alpha and `clap`/`irot`/`imir`) and
-  the C2PA locator and summary, generic over a per-codec `Codestream` binding whose backends sit in
-  a `gamut-codec-abi` `Registry`. ← core, codec-abi, color, dsp (libavif's bilinear chroma
-  upsampling), isobmff. `gamut-avif` binds onto it with `Av1` (#1085), `gamut-heic` with `Hevc`
-  (#1086).
+  dsp, riff, metadata (optional, `metadata` feature).
+- **gamut-heic** — decode-only HEIC: the HEVC binding over gamut-heif, with byte-accounting parse
+  and pluggable `HevcCodestreamDecoder` backends for platform HEVC decoders. HEVC bitstream decode
+  itself is out of scope here. ← heif, isobmff, core, codec-abi, color, bitstream (the `ue(v)`
+  reader), metadata (optional, `metadata` feature).
+- **gamut-heif** — the shared HEIF/MIAF still-image layer under gamut-avif and gamut-heic: item
+  model, derivation walk, RGBA presentation and C2PA locator, generic over a per-codec
+  `Codestream` binding. Behaviour both formats share goes here, not in either binding. ← core,
+  codec-abi, color, dsp (libavif's bilinear chroma upsampling), isobmff.
 - **gamut-deflate** — pure-Rust DEFLATE/zlib **encoder** (zopfli-class) under gamut-png,
-  gamut-tiff and gamut-dng, and their one shared bounded inflate (`inflate_zlib`, behind the
-  optional `inflate` feature, over `miniz_oxide`; no in-house decoder by design). ← core
-  (optional, `inflate` feature), `miniz_oxide` (optional, `inflate` feature). The default build
-  has no dependency at all.
-- **gamut-png** — PNG codec (3rd edition, W3C): space-efficient encoder and spec-compliant
-  decoder — all colour types/bit depths, Adam7 *decoding*, all filters, decode limits for
-  hostile input, ancillary metadata surfaced as raw `MetadataBlock`-ready payloads
-  (eXIf/iCCP/XMP/text) plus parsed gAMA/cHRM/sRGB/cICP. APNG out of scope (decodes as the
-  default image). ← core, codec-abi, deflate (encode, and inflate via its `inflate` feature),
+  gamut-tiff and gamut-dng, and their one shared bounded inflate (`inflate_zlib`, over
+  `miniz_oxide`; no in-house decoder by design). The default build has no dependency at all.
+  ← core (optional, `inflate` feature), `miniz_oxide` (optional, `inflate` feature).
+- **gamut-png** — PNG codec (3rd edition, W3C). APNG is out of scope (decodes as the default
+  image). ← core, codec-abi, deflate (encode, and inflate via its `inflate` feature),
   `crc32fast` (**maintainer-approved** for the chunk CRC that every encode pays on its critical
-  path — hardware CRC-32 on x86-64/aarch64, table fallback elsewhere including wasm32, and it
-  keeps its `unsafe` to itself, so gamut-png stays `#![deny(unsafe_code)]`), metadata
+  path; it keeps its `unsafe` to itself, so gamut-png stays `#![deny(unsafe_code)]`), metadata
   (optional, `metadata` feature).
 - **gamut-ifd** — TIFF/IFD container core (byte order, field types, IFD read/write); a
-  low-level container primitive (sibling to bitstream), shared by `gamut-tiff` and EXIF
-  metadata. ← core. Optional `bigtiff` feature adds 64-bit BigTIFF. The per-format metadata
-  crates below and the `gamut-metadata` facade layer on top under the `metadata` feature;
-  format crates consume the facade for embedded metadata.
+  low-level container primitive (sibling to bitstream) under `gamut-tiff`, `gamut-dng` and EXIF
+  metadata. Optional `bigtiff` feature adds 64-bit BigTIFF. ← core.
 - **gamut-exif** — EXIF over the shared IFD container. ← core, ifd, `thiserror`,
   `geocoordinates` (optional, `geocoordinates` feature).
 - **gamut-icc** — ICC profiles. ← core, color, `md-5`, `thiserror`.
 - **gamut-xmp** — XMP packets. ← core, `quick-xml`, `thiserror`.
 - **gamut-iptc** — IPTC metadata. ← core, xmp, `thiserror`.
-- **gamut-metadata** — the metadata facade. ← core, exif, icc, iptc, xmp, `thiserror`.
-- **gamut-cmm** — ICC colour management module (epic #323): the transform engine — a
-  validated pipeline/stage model behind the object-safe `Transform` trait — that builds and
-  applies colour transforms from the profiles `gamut-icc` parses; f64 Tier-1. ← icc, color, core,
+- **gamut-metadata** — the metadata facade over the four crates above. Format crates carry embedded
+  metadata as verbatim bytes (TIFF and DNG carry EXIF as `gamut-exif`'s model) and wire it to the
+  facade's typed models only behind their `metadata` feature. ← core, exif, icc, iptc, xmp,
   `thiserror`.
+- **gamut-cmm** — ICC colour management module: builds and applies colour transforms from the
+  profiles `gamut-icc` parses. ← icc, color, core, `thiserror`.
 - **gamut-tiff** — natively still-image TIFF 6.0; its IFD/tag container is the shared
-  **gamut-ifd** primitive (with `bigtiff`), not isobmff/riff. Adds pixel modes plus
-  compressions (None/PackBits/LZW/CCITT/Deflate; JPEG-in-TIFF deferred). ← ifd, core,
-  bitstream, deflate (Deflate encode, and decode via its `inflate` feature), exif (the
-  `TiffMetadata::exif` model), metadata (optional, `metadata` feature).
+  **gamut-ifd** primitive (with `bigtiff`), not isobmff/riff. ← ifd, core, bitstream, deflate
+  (Deflate encode, and decode via its `inflate` feature), exif (the `TiffMetadata::exif` model),
+  metadata (optional, `metadata` feature).
 - **gamut-dng** — DNG (Adobe Digital Negative) 1.7.1 raw encoder + decoder, a TIFF/EP
-  profile on the shared **gamut-ifd** sub-IFD tree (with `bigtiff`). CFA/LinearRaw
-  photometry, uncompressed/Deflate/lossless-JPEG/JPEG XL, colour-calibration profile,
-  EXIF/XMP/ICC metadata. ← ifd, bitstream, color, core, deflate (Deflate encode, and
-  decode via its `inflate` feature), jpeg (lossless JPEG, `Compression = 7`: gamut-jpeg's SOF3
-  coder), jxl (JPEG XL, `Compression = 52546`), exif (the `DngMetadata::exif` model), `md-5`
-  (the `NewRawImageDigest` MD5), metadata (optional, `metadata` feature). MSB-first sub-byte
-  packing reuses `gamut-bitstream`; the DNG §6 `AsShotWhiteXY` → camera-neutral conversion
-  reuses `gamut-color`'s chromaticity/3×3/CCT math; `DngMetadata` carries the `ExifIFD` as
-  `gamut-exif`'s `Exif` model in every build — the `TiffMetadata::exif` shape — and the
-  XMP/IPTC-IIM/ICC payloads verbatim as bytes, wired to the facade's typed models
-  (`TypedMetadata`, `MetadataSink`) only behind that feature.
-- **gamut-cli** (binary `gamut`) — the sandbox exercising implemented features: decodes
-  PNG/JPEG/WebP/JXL input with gamut's own decoders (only PPM uses the third-party `image`
-  crate) and encodes only with gamut crates, and exposes `primitives` re-exports as inspection
-  subcommands. ← gamut, `clap`, `image`, `thiserror`, `tracing`, `tracing-subscriber`.
+  profile on the shared **gamut-ifd** sub-IFD tree (with `bigtiff`). ← ifd, bitstream, color, core,
+  deflate (Deflate encode, and decode via its `inflate` feature), jpeg (lossless JPEG,
+  `Compression = 7`: gamut-jpeg's SOF3 coder), jxl (JPEG XL, `Compression = 52546`), exif (the
+  `DngMetadata::exif` model), `md-5` (the `NewRawImageDigest` MD5), metadata (optional, `metadata`
+  feature).
+- **gamut-cli** (binary `gamut`) — the sandbox exercising implemented features: it encodes only
+  with gamut crates and decodes images with them (the third-party `image` crate reads PPM input, and
+  the `icc` subcommand's JPEG and PNG containers), and exposes `primitives` re-exports as inspection
+  subcommands. ← gamut, `clap`, `image`, `thiserror`,
+  `tracing`, `tracing-subscriber`.
 - **gamut-ffi** (cdylib/staticlib). ← gamut, codec-abi, color.
-- **gamut-uniffi** (cdylib) — UniFFI bindings over the umbrella, generated for Python: AVIF encode
-  and container parse. `publish = false`, so `uniffi` (MPL-2.0) reaches no published crate, and
-  `forbid(unsafe_code)` holds: only UniFFI's macros emit any. ← gamut, color, `thiserror`, `uniffi`.
+- **gamut-uniffi** (cdylib) — UniFFI bindings over the umbrella, generated for Python.
+  `publish = false`, so `uniffi` (MPL-2.0) reaches no published crate, and `forbid(unsafe_code)`
+  holds: only UniFFI's macros emit any. ← gamut, color, `thiserror`, `uniffi`.
 
 ## Code correctness
 
@@ -409,9 +370,11 @@ routine changes. `mise run versions` lists every crate's current version; `mise 
 <crate> <level>` is a manual escape hatch.
 
 Merging the release pull request is the only act that publishes. `.github/workflows/release.yml`
-opens or refreshes that pull request once `master`'s head has passed CI, Coverage, Extended and
-Mutants, and publishes only on the push that merges it; `tooling/release-gate/run.sh` answers both
-questions and `mise run check-release-gate` tests it. Do not add another trigger that publishes.
+opens or refreshes that pull request once `master`'s head has passed CI, and publishes only on the
+push that merges it; `tooling/release-gate/run.sh` answers both questions and `mise run
+check-release-gate` tests it. Coverage, Extended and Mutants report on `master` and hold no release.
+CI holds no full test run, so whoever merges the release pull request first checks that Coverage
+passed on its head commit. Do not add another trigger that publishes.
 The one exception is a crate crates.io has never seen, which Trusted Publishing cannot create: its
 first version is published by hand.
 

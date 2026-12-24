@@ -3,7 +3,7 @@
 #
 # Crates are published by one act only: a maintainer merging the release pull request. These
 # checks are what make every other push to master inert, and what keep a release pull request
-# from being offered on a master that has not passed its own gates.
+# from being offered on a master that has not passed CI.
 #
 # Subcommands, each writing `run=true` or `run=false` to $GITHUB_OUTPUT (stdout when unset) with
 # the reason on stdout. An API failure is a non-zero exit with no `run=` line, so the jobs that
@@ -19,12 +19,10 @@
 #                answer is asked again: LOOKUP_TRIES times (default 5), LOOKUP_NAP seconds apart
 #                (default 10). If the answer is still wrong, re-running the workflow run asks anew.
 #
-#   release-pr   Is $SHA still master's head, and did its push pass all four master workflows?
-#                Each is judged by its newest push-triggered run at $SHA. Coverage and Mutants can
-#                conclude `success` with their real work skipped (`tooling/ci-quiet/run.sh wait`
-#                emitting `run=false`), so for those two the job that does the work must itself
-#                have succeeded. release.yml asks this each time one of the four finishes; the
-#                last one to finish gets `run=true`.
+#   release-pr   Is $SHA still master's head, and did its push pass CI? CI is judged by its newest
+#                push-triggered run at $SHA. Nothing else holds a release (issue #1354): Coverage,
+#                Extended and Mutants take hours and only report. CI has no full test run, so
+#                whoever merges the release pull request checks its Coverage run first.
 #
 # Environment: SHA (full commit id), GH_TOKEN (any token that can read Actions, contents and pull
 # requests), GITHUB_REPOSITORY (owner/name). Needs gh and jq.
@@ -33,14 +31,6 @@ set -euo pipefail
 repo="${GITHUB_REPOSITORY:?GITHUB_REPOSITORY must be owner/name}"
 sha="${SHA:?SHA must be a full commit id}"
 out="${GITHUB_OUTPUT:-/dev/stdout}"
-
-# <workflow file>|<name prefix of the job that must have succeeded, empty for the run's own word>
-gates=(
-  "ci.yml|"
-  "coverage.yml|Coverage (test gate)"
-  "extended.yml|"
-  "mutants.yml|Incremental (push diff)"
-)
 
 answer() {
   echo "$2"
@@ -74,33 +64,20 @@ cmd_publish() {
 }
 
 cmd_release_pr() {
-  local head gate workflow job run state id worked
+  local head state
   head=$(gh api "repos/$repo/commits/master" --jq .sha)
   if [ "$head" != "$sha" ]; then
     answer false "master moved on to $head since $sha; its own runs decide"
     return 0
   fi
-  for gate in "${gates[@]}"; do
-    workflow="${gate%%|*}"
-    job="${gate#*|}"
-    run=$(gh api \
-      "repos/$repo/actions/workflows/$workflow/runs?branch=master&event=push&head_sha=$sha&per_page=1" \
-      --jq '.workflow_runs[0] // {} | "\(.id) \(.conclusion // .status // "not started")"')
-    read -r id state <<< "$run"
-    if [ "$state" != success ]; then
-      answer false "$workflow at $sha: $state; no release pull request until it passes"
-      return 0
-    fi
-    [ -n "$job" ] || continue
-    worked=$(gh api "repos/$repo/actions/runs/$id/jobs?per_page=100" |
-      jq -r --arg job "$job" '[.jobs[] | select(.name | startswith($job)) | .conclusion]
-        | length > 0 and all(. == "success")')
-    if [ "$worked" != true ]; then
-      answer false "$workflow at $sha: '$job' did not run; no release pull request until it passes"
-      return 0
-    fi
-  done
-  answer true "$sha is master's head and passed all ${#gates[@]} workflows"
+  state=$(gh api \
+    "repos/$repo/actions/workflows/ci.yml/runs?branch=master&event=push&head_sha=$sha&per_page=1" \
+    --jq '.workflow_runs[0] // {} | .conclusion // .status // "not started"')
+  if [ "$state" != success ]; then
+    answer false "ci.yml at $sha: $state; no release pull request until it passes"
+    return 0
+  fi
+  answer true "$sha is master's head and passed CI"
 }
 
 case "${1:-}" in

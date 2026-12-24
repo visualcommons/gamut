@@ -116,7 +116,7 @@ pub use gamut_core::DecodeLimits;
 // rules are stated once there for every TIFF-based codec — re-exported whole so a signer
 // reading `DngEncodeReport`/`DecodedDng`, or checking the tag and the minimum store length this
 // crate's own docs name (the latter `gamut-core`'s), needs no direct `gamut-ifd` dependency (the
-// re-export closure of `STATUS.md`'s freeze decisions).
+// re-export rule of README.md's "API stability").
 // The non-validating report a host prints — `c2pa_summary`, the store `DecodedDng::c2pa_exclusions`
 // names plus every tag-52545 entry that yields none, with the reason — is gamut-ifd's too, so it
 // is stated once for TIFF and DNG alike (issue #530).
