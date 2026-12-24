@@ -14,8 +14,8 @@ use std::path::PathBuf;
 
 use common::Decode;
 use gamut_avif::{
-    Av1CodestreamDecoder, Av1Config, AvifContainer, AvifEncoder, ChromaUpsampling, DecodeOptions,
-    DecodedFrame, HeifImage, ItemKind, SegmentKind,
+    Av1CodestreamDecoder, Av1Config, AvifContainer, AvifEncoder, ChromaUpsampling, DecodeLimits,
+    DecodeOptions, DecodedFrame, HeifImage, ItemKind, SegmentKind,
 };
 use gamut_color::{ChromaSubsampling, ColorRange, MatrixCoefficients};
 use gamut_core::{Dimensions, EncodeImage, Error, ErrorKind, ImageRef, Orientation, Result, Rgb8};
@@ -35,7 +35,12 @@ impl Av1CodestreamDecoder for Dav1dDecoder {
         true
     }
 
-    fn decode_still(&mut self, config: &Av1Config, payload: &[u8]) -> Result<DecodedFrame> {
+    fn decode_still(
+        &mut self,
+        config: &Av1Config,
+        payload: &[u8],
+        _limits: DecodeLimits,
+    ) -> Result<DecodedFrame> {
         let mut stream = Vec::new();
         config.full_stream(payload, &mut stream)?;
         let pic = dav1d_oracle::decode_obu(&stream).map_err(|_| {
@@ -172,7 +177,7 @@ fn structure_agrees_with_libavif() {
             .as_isobmff_item()
             .properties
             .iter()
-            .find_map(|p| match &p.kind {
+            .find_map(|p| match &*p.kind {
                 gamut_isobmff::PropertyKind::Colour(ColourInformation::Nclx(n)) => Some(n),
                 _ => None,
             });
@@ -228,7 +233,7 @@ fn metadata_payloads_agree_with_libavif() {
         .as_isobmff_item()
         .properties
         .iter()
-        .find_map(|p| match &p.kind {
+        .find_map(|p| match &*p.kind {
             gamut_isobmff::PropertyKind::Colour(ColourInformation::RestrictedIcc(b))
             | gamut_isobmff::PropertyKind::Colour(ColourInformation::UnrestrictedIcc(b)) => {
                 Some(b.clone())
@@ -798,7 +803,7 @@ fn strip_colr(bytes: &[u8]) -> Vec<u8> {
     let mut model = gamut_isobmff::IsoBmffImage::parse(bytes).unwrap();
     for item in &mut model.items {
         item.properties
-            .retain(|p| !matches!(p.kind, PropertyKind::Colour(_)));
+            .retain(|p| !matches!(*p.kind, PropertyKind::Colour(_)));
     }
     model.to_bytes().unwrap()
 }

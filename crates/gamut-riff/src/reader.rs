@@ -3,7 +3,7 @@
 
 use gamut_core::{Error, Result};
 
-use crate::chunk::{CHUNK_HEADER_LEN, Chunk, pad_len};
+use crate::chunk::{CHUNK_HEADER_LEN, Chunk, RIFF_HEADER_LEN, pad_len};
 use crate::fourcc::FourCc;
 
 /// Iterator over the top-level chunks of a WebP file's `RIFF`/`WEBP` payload.
@@ -32,41 +32,58 @@ impl<'a> RiffReader<'a> {
     /// is shorter than the 12-byte header, does not begin with the `RIFF` magic, has a form other
     /// than `WEBP`, or declares a file size that runs past the end of `data`.
     pub fn new(data: &'a [u8]) -> Result<Self> {
-        // 12-byte header: 'RIFF' (4) + file size (4, little-endian) + form (4).
-        if data.len() < 12 {
+        // 12-byte header: 'RIFF' (4) + file size (4, little-endian) + form (4). Destructured rather
+        // than indexed, so no byte below is read without the pattern having proved it present.
+        let &[r0, r1, r2, r3, s0, s1, s2, s3, f0, f1, f2, f3, ..] = data else {
             return Err(Error::invalid_input(
                 env!("CARGO_PKG_NAME"),
                 "RIFF: shorter than 12-byte file header",
             )
             .with_byte_offset(data.len() as u64));
-        }
-        if &data[0..4] != FourCc::RIFF.as_bytes() {
+        };
+        if FourCc([r0, r1, r2, r3]) != FourCc::RIFF {
             return Err(
                 Error::invalid_input(env!("CARGO_PKG_NAME"), "RIFF: missing RIFF magic")
                     .with_byte_offset(0),
             );
         }
-        if &data[8..12] != FourCc::WEBP.as_bytes() {
+        if FourCc([f0, f1, f2, f3]) != FourCc::WEBP {
             return Err(
                 Error::invalid_input(env!("CARGO_PKG_NAME"), "RIFF: form is not WEBP")
                     .with_byte_offset(8),
             );
         }
-        // file_size counts everything after the size field: the 'WEBP' form (4) plus the chunks. It
-        // must cover at least the form and must not claim more bytes than are present.
-        let file_size = u32::from_le_bytes([data[4], data[5], data[6], data[7]]) as usize;
-        if file_size < 4 || file_size > data.len() - 8 {
+        // file_size counts everything after the size field: the 'WEBP' form (4) plus the chunks, so
+        // the chunk region is bytes 12..(8 + file_size). The checked split rejects a file_size
+        // claiming more bytes than are present, and the `get` one below 4, which would end the
+        // region before it starts. The sum is checked because `usize` is 32 bits on wasm32, where
+        // `8 + u32::MAX` would wrap. Any trailing data past the region is ignored (RFC 9649 §2.4).
+        let file_size = u32::from_le_bytes([s0, s1, s2, s3]) as usize;
+        let Some((rest, trailing)) = file_size
+            .checked_add(8)
+            .and_then(|end| data.split_at_checked(end))
+            .and_then(|(region, trailing)| Some((region.get(RIFF_HEADER_LEN..)?, trailing)))
+        else {
             return Err(Error::invalid_input(
                 env!("CARGO_PKG_NAME"),
                 "RIFF: declared file size out of range",
             )
             .with_byte_offset(4));
-        }
-        // Chunks occupy bytes 12..(8 + file_size); ignore any trailing data past that point.
+        };
         Ok(Self {
-            rest: &data[12..8 + file_size],
-            offset: 12,
-            trailing: data.len() - (8 + file_size),
+            rest,
+            offset: RIFF_HEADER_LEN,
+            trailing: trailing.len(),
+        })
+    }
+
+    /// Pairs each chunk with the input offset of its 8-byte header — the one offset walk behind
+    /// [`WebpLayout::parse`](crate::WebpLayout::parse)'s error offsets and
+    /// [`c2pa_span`](crate::c2pa_span)'s ranges, so neither re-derives the framing arithmetic.
+    pub(crate) fn located(mut self) -> impl Iterator<Item = Result<(usize, Chunk<'a>)>> {
+        core::iter::from_fn(move || {
+            let start = self.offset;
+            self.next().map(|chunk| chunk.map(|chunk| (start, chunk)))
         })
     }
 
@@ -90,7 +107,12 @@ impl<'a> Iterator for RiffReader<'a> {
         if self.rest.is_empty() {
             return None;
         }
-        if self.rest.len() < CHUNK_HEADER_LEN {
+        // Framed by `split_*` rather than indexed: each split either proves the bytes present or
+        // yields the typed error, so the size field — the number a hostile file chooses — never
+        // drives a slice bound of its own.
+        let Some((&[c0, c1, c2, c3, s0, s1, s2, s3], body)) =
+            self.rest.split_first_chunk::<CHUNK_HEADER_LEN>()
+        else {
             let offset = self.offset;
             self.rest = &[];
             return Some(Err(Error::invalid_input(
@@ -98,12 +120,11 @@ impl<'a> Iterator for RiffReader<'a> {
                 "RIFF: truncated chunk header",
             )
             .with_byte_offset(offset as u64)));
-        }
-        let fourcc = FourCc([self.rest[0], self.rest[1], self.rest[2], self.rest[3]]);
-        let size =
-            u32::from_le_bytes([self.rest[4], self.rest[5], self.rest[6], self.rest[7]]) as usize;
-        let avail = self.rest.len() - CHUNK_HEADER_LEN;
-        if size > avail {
+        };
+        let fourcc = FourCc([c0, c1, c2, c3]);
+        let size = u32::from_le_bytes([s0, s1, s2, s3]);
+        // `u32` → `usize` widens on every supported target (32- and 64-bit).
+        let Some((payload, after)) = body.split_at_checked(size as usize) else {
             let offset = self.offset;
             self.rest = &[];
             return Some(Err(Error::invalid_input(
@@ -111,30 +132,30 @@ impl<'a> Iterator for RiffReader<'a> {
                 "RIFF: chunk size exceeds remaining data",
             )
             .with_byte_offset(offset as u64)));
-        }
-        let payload = &self.rest[CHUNK_HEADER_LEN..CHUNK_HEADER_LEN + size];
-        let pad = pad_len(size as u32);
+        };
+        // `offset` plus the bytes framed so far stays within the input, whose length is a `usize`,
+        // so neither this sum nor `end + pad` below can overflow.
+        let end = self.offset + CHUNK_HEADER_LEN + payload.len();
+        let pad = pad_len(size);
         // An odd payload is followed by a pad byte "which MUST be 0 to conform with RIFF"
         // (RFC 9649 §2.3). A non-conforming final chunk may omit it entirely — the `get` below
         // clamps for that — but a pad byte that is present and non-zero is malformed, and silently
         // skipping it would hide a byte an attacker controls.
-        if let Some(&byte) = self.rest.get(CHUNK_HEADER_LEN + size)
+        if let Some(&byte) = after.first()
             && pad == 1
             && byte != 0
         {
-            let offset = self.offset + CHUNK_HEADER_LEN + size;
             self.rest = &[];
             return Some(Err(Error::invalid_input(
                 env!("CARGO_PKG_NAME"),
                 "RIFF: chunk pad byte is not zero",
             )
-            .with_byte_offset(offset as u64)));
+            .with_byte_offset(end as u64)));
         }
-        // Advance past header + payload + the RIFF pad byte. A non-conforming final chunk may omit
-        // the pad byte; `get` clamps so the reader simply ends instead of erroring on it.
-        let consumed = CHUNK_HEADER_LEN + size + pad;
-        self.rest = self.rest.get(consumed..).unwrap_or(&[]);
-        self.offset += consumed;
+        // Advance past the RIFF pad byte. A non-conforming final chunk may omit it; `get` clamps so
+        // the reader simply ends instead of erroring on it.
+        self.rest = after.get(pad..).unwrap_or(&[]);
+        self.offset = end + pad;
         Some(Ok(Chunk { fourcc, payload }))
     }
 }
@@ -221,6 +242,22 @@ mod tests {
     }
 
     #[test]
+    fn rejects_a_file_size_that_does_not_cover_the_form() {
+        // The file size counts the 'WEBP' form, so 0..=3 would end the chunk region before byte 12.
+        // No mutant reaches this guard — it is the `get` that refuses the inverted range — so each
+        // value is asserted, and 4 (an empty chunk list) pins the boundary from the other side.
+        for size in 0u32..4 {
+            let mut file = build(&[]);
+            file[4..8].copy_from_slice(&size.to_le_bytes());
+            let error = RiffReader::new(&file).expect_err("a file size below 4 is refused");
+            assert_eq!(error.byte_offset(), Some(4), "file size {size}");
+        }
+        let file = build(&[]);
+        assert_eq!(file[4..8], 4u32.to_le_bytes());
+        assert_eq!(RiffReader::new(&file).unwrap().count(), 0);
+    }
+
+    #[test]
     fn reads_final_empty_payload_chunk() {
         // A zero-payload final chunk leaves exactly CHUNK_HEADER_LEN bytes — the `<` boundary. It is
         // a complete header, so it must be read (not rejected as "truncated").
@@ -301,9 +338,8 @@ mod tests {
     #[test]
     fn errors_on_chunk_size_exceeding_data() {
         let mut file = build(&[(FourCc::VP8L, &[0; 4])]);
-        // The chunk has 4 payload bytes available; declare 5 — one past the end. This pins the
-        // `rest.len() - CHUNK_HEADER_LEN` available-bytes computation: a wrong sign would admit the
-        // chunk and slice the payload out of bounds.
+        // The chunk has 4 payload bytes available; declare 5 — one past the end, the boundary the
+        // checked payload split must refuse rather than admit.
         file[16..20].copy_from_slice(&5u32.to_le_bytes());
         let mut reader = RiffReader::new(&file).unwrap();
         let error = reader.next().unwrap().unwrap_err();

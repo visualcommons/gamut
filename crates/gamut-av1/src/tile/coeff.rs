@@ -20,7 +20,7 @@ const COEFF_BASE_PLUS_RANGE: i32 = 14;
 /// square tables (`cdf::DEFAULT_SCAN_*`) are what `default_scan` is tested against, and a square
 /// shortcut beside the generator was a choice between two equal answers — four match arms whose
 /// deletion no input could see.
-static SCANS: LazyLock<[[Vec<usize>; 4]; 4]> = LazyLock::new(|| {
+pub(crate) static SCANS: LazyLock<[[Vec<usize>; 4]; 4]> = LazyLock::new(|| {
     std::array::from_fn(|i| std::array::from_fn(|j| cdf::default_scan(4 << i, 4 << j)))
 });
 
@@ -28,13 +28,15 @@ static SCANS: LazyLock<[[Vec<usize>; 4]; 4]> = LazyLock::new(|| {
 /// [`cdf::CdfContext`]. Naming the CDF rather than borrowing it lets one walk of the syntax either
 /// code the symbols or only price them.
 #[derive(Clone, Copy)]
-enum CoeffCdf {
+pub(crate) enum CoeffCdf {
     /// `all_zero`: `[txSzCtx][ctx]`.
     TxbSkip(usize, usize),
     /// `intra_tx_type` under `TX_SET_INTRA_2`: `[Tx_Size_Sqr][intraDir]`.
     TxType(usize, usize),
-    /// `eob_pt_*`: the [`eob_pt_class`] of the coded area, then `[ptype]`.
-    EobPt(usize, usize),
+    /// `eob_pt_*`: the [`eob_pt_class`] of the coded area, then `[ptype][ctx]`, `ctx` being 1 for
+    /// a one-dimensional transform class and 0 for `TX_CLASS_2D` (the 512- and 1024-coefficient
+    /// tables have no `ctx`: only `DCT_DCT` reaches them).
+    EobPt(usize, usize, usize),
     /// `eob_extra`: `[txSzCtx][ptype][eobPt - 3]`.
     EobExtra(usize, usize, usize),
     /// `coeff_base_eob`: `[txSzCtx][ptype][ctx]`.
@@ -49,16 +51,16 @@ enum CoeffCdf {
 
 impl CoeffCdf {
     /// The adapting CDF this names, for coding a symbol against it.
-    fn slot(self, cdfs: &mut cdf::CdfContext) -> cdf::CdfSlot<'_> {
+    pub(crate) fn slot(self, cdfs: &mut cdf::CdfContext) -> cdf::CdfSlot<'_> {
         match self {
             Self::TxbSkip(sz, ctx) => cdfs.txb_skip[sz][ctx].slot(),
             Self::TxType(sqr, dir) => cdfs.intra_tx_type_set2[sqr][dir].slot(),
-            Self::EobPt(class, ptype) => match class {
-                0 => cdfs.eob_pt_16[ptype].slot(),
-                1 => cdfs.eob_pt_32[ptype].slot(),
-                2 => cdfs.eob_pt_64[ptype].slot(),
-                3 => cdfs.eob_pt_128[ptype].slot(),
-                4 => cdfs.eob_pt_256[ptype].slot(),
+            Self::EobPt(class, ptype, ctx) => match class {
+                0 => cdfs.eob_pt_16[ptype][ctx].slot(),
+                1 => cdfs.eob_pt_32[ptype][ctx].slot(),
+                2 => cdfs.eob_pt_64[ptype][ctx].slot(),
+                3 => cdfs.eob_pt_128[ptype][ctx].slot(),
+                4 => cdfs.eob_pt_256[ptype][ctx].slot(),
                 5 => cdfs.eob_pt_512[ptype].slot(),
                 _ => cdfs.eob_pt_1024[ptype].slot(),
             },
@@ -75,12 +77,12 @@ impl CoeffCdf {
         match self {
             Self::TxbSkip(sz, ctx) => cdfs.txb_skip[sz][ctx].probs(),
             Self::TxType(sqr, dir) => cdfs.intra_tx_type_set2[sqr][dir].probs(),
-            Self::EobPt(class, ptype) => match class {
-                0 => cdfs.eob_pt_16[ptype].probs(),
-                1 => cdfs.eob_pt_32[ptype].probs(),
-                2 => cdfs.eob_pt_64[ptype].probs(),
-                3 => cdfs.eob_pt_128[ptype].probs(),
-                4 => cdfs.eob_pt_256[ptype].probs(),
+            Self::EobPt(class, ptype, ctx) => match class {
+                0 => cdfs.eob_pt_16[ptype][ctx].probs(),
+                1 => cdfs.eob_pt_32[ptype][ctx].probs(),
+                2 => cdfs.eob_pt_64[ptype][ctx].probs(),
+                3 => cdfs.eob_pt_128[ptype][ctx].probs(),
+                4 => cdfs.eob_pt_256[ptype][ctx].probs(),
                 5 => cdfs.eob_pt_512[ptype].probs(),
                 _ => cdfs.eob_pt_1024[ptype].probs(),
             },
@@ -100,7 +102,7 @@ impl CoeffCdf {
 /// Taking the [`TxSize`] rather than a coefficient count makes the function total: every one of
 /// the 19 transform sizes has a capped area in that set, so no count without a table of its own
 /// can reach the coder.
-fn eob_pt_class(tx: TxSize) -> usize {
+pub(crate) fn eob_pt_class(tx: TxSize) -> usize {
     (tx.log2_width().min(5) + tx.log2_height().min(5) - 4) as usize
 }
 
@@ -170,7 +172,7 @@ fn eobpt_from_eob(eob: usize) -> usize {
 /// `get_coeff_base_ctx` for the end-of-block coefficient (§8.3.2), `isEob == 1`, for a square
 /// `TX_CLASS_2D` block of `area` (`= width * height`) coefficients. Maps the scan index `c` to one
 /// of the 4 `coeff_base_eob` contexts.
-fn coeff_base_eob_ctx(c: usize, area: usize) -> usize {
+pub(crate) fn coeff_base_eob_ctx(c: usize, area: usize) -> usize {
     if c == 0 {
         0
     } else if c <= area / 8 {
@@ -186,7 +188,7 @@ fn coeff_base_eob_ctx(c: usize, area: usize) -> usize {
 /// `Tx_Width_Log2`, `n = 1 << bwl` is the (square) transform side, and `offset` is the
 /// `Coeff_Base_Ctx_Offset[txSz]` table. `levels` holds the magnitudes already decoded along the
 /// reverse scan, indexed by the linear coefficient position.
-fn coeff_base_ctx(
+pub(crate) fn coeff_base_ctx(
     pos: usize,
     levels: &[i32],
     bwl: usize,
@@ -211,7 +213,7 @@ fn coeff_base_ctx(
 
 /// `get_coeff_br_ctx` for a `TX_CLASS_2D` block (§8.3.2): `bwl = Tx_Width_Log2`; the coded region is
 /// `w × h` (`w == h` for a square transform, the top-left `32 × 32` for `TX_64X64`).
-fn coeff_br_ctx(pos: usize, levels: &[i32], bwl: usize, w: usize, h: usize) -> usize {
+pub(crate) fn coeff_br_ctx(pos: usize, levels: &[i32], bwl: usize, w: usize, h: usize) -> usize {
     let (row, col) = (pos >> bwl, pos & (w - 1));
     let mut mag = 0i32;
     for &(dr, dc) in &cdf::MAG_REF_OFFSET_2D {
@@ -396,7 +398,10 @@ impl FrameEncoder<'_> {
         // (`area`): 16/32/64/128/256/512/1024. The 512 and 1024 tables have no neighbour-context
         // dimension. 32 is reachable only with subsampled chroma (TX_4X8 / TX_8X4).
         let eobpt = eobpt_from_eob(eob);
-        sink.symbol(eobpt - 1, CoeffCdf::EobPt(eob_pt_class(job.tx_size), ptype));
+        sink.symbol(
+            eobpt - 1,
+            CoeffCdf::EobPt(eob_pt_class(job.tx_size), ptype, 0),
+        );
         if eobpt >= 3 {
             let nbits = eobpt - 2;
             // §5.11.39 codes `eob - (1 << nbits) - 1` in `nbits` bits. `eob - 1` lies in
@@ -646,14 +651,17 @@ mod tests {
         let mut cdfs = cdf::CdfContext::new(0);
         for class in 0..=6 {
             for ptype in 0..2 {
-                let c = CoeffCdf::EobPt(class, ptype);
-                let priced = c.probs(&cdfs).to_vec();
-                assert_eq!(priced.len(), class + 5, "class {class}");
-                assert_eq!(
-                    priced,
-                    c.slot(&mut cdfs).probs(),
-                    "class {class}, ptype {ptype}"
-                );
+                // The 512/1024 tables take no class context.
+                for ctx in 0..if class < 5 { 2 } else { 1 } {
+                    let c = CoeffCdf::EobPt(class, ptype, ctx);
+                    let priced = c.probs(&cdfs).to_vec();
+                    assert_eq!(priced.len(), class + 5, "class {class}");
+                    assert_eq!(
+                        priced,
+                        c.slot(&mut cdfs).probs(),
+                        "class {class}, ptype {ptype}, ctx {ctx}"
+                    );
+                }
             }
         }
     }

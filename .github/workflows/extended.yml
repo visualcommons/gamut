@@ -95,7 +95,7 @@ jobs:
       - name: Build and run the JXL tests under node
         run: mise run test-jxl-wasm
 
-  # Real camera DNGs (issue #174). The corpus lives in the `gamut-dng-samples` submodule — ~178 MiB
+  # Real camera DNGs (issue #174). The corpus lives in the `gamut-dng-samples` submodule — ~228 MiB
   # of CC0 files written by actual cameras — and is marked `update = none` in .gitmodules so no
   # other job or contributor checkout pays for it; this job fetches it explicitly. It also builds
   # the Adobe DNG SDK oracle and libjxl for the differential, which is why it is a slow, off-PR

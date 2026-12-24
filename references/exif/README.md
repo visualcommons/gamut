@@ -6,10 +6,12 @@ builds on).
 ## Authoritative editions (vendored)
 
 - `exif-3.0-dc-008-translation-2023.pdf` — **Exif 3.0 — CIPA DC-008-Translation-2023-E / JEITA
-  CP-3461** — the current standard and the edition `gamut-exif` targets. This is the freely-published
-  English translation of CIPA DC-008-2023; the later DC-008-2024 is an editorial-corrected reprint of
-  the same Exif 3.0. Source: Camera & Imaging Products Association,
-  <https://www.cipa.jp/std/std-sec_e.html> (English translation also mirrored at the Internet
+  CP-3461** — the edition `gamut-exif` targets, and the newest vendored here, but **no longer the
+  current standard**: CIPA published **Exif 3.1 (CIPA DC-008-Translation-2026)** on 2026-01-30 as
+  the revision of DC-008-2024. Neither of those two texts is vendored or has been read for this
+  crate; CIPA offers them only behind a disclaimer form. This file is the freely-published English
+  translation of CIPA DC-008-2023. Source: Camera & Imaging Products Association,
+  <https://www.cipa.jp/e/std/std-sec.html> (English translation also mirrored at the Internet
   Archive).
 - `exif-2.32-dc-008-2019.pdf` — **Exif 2.32 — CIPA DC-008-Translation-2019-E** — the long-deployed
   prior edition; retained as the reference for legacy tag compatibility (most cameras in the wild emit
@@ -35,6 +37,21 @@ stream (byte-order header + IFD chain). The JPEG `APP1` carriage of that blob (D
 implemented by `gamut-jpeg` — see [`../jpeg`](../jpeg/README.md#appn-metadata-embedding-exif--xmp--icc). The 0th/1st IFDs plus the Exif, GPS, and Interoperability
 sub-IFDs are all parsed through the shared [`gamut-ifd`](../../crates/gamut-ifd) primitive, whose
 structural reference is **TIFF 6.0** (see [`../tiff`](../tiff)).
+
+## `GPSAltitudeRef` changed meaning in Exif 3.0
+
+Codes 0 and 1 name another surface from Exif 3.0 on, so a reader needs the file's `ExifVersion` to
+interpret them (issue #1046):
+
+| Code | Exif 3.0 §4.6.7.1.6 (pp. 92–93) | Exif 2.32 §4.6.6 (pp. 78–79) |
+| --- | --- | --- |
+| 0 (the default) | at or above the ellipsoidal surface | above sea level |
+| 1 | below the ellipsoidal surface | below sea level |
+| 2 | at or above sea level | reserved |
+| 3 | below sea level | reserved |
+
+DC-010-2026 §8.3 Table 17 lists the same four values for `exifEX:GPSAltitudeRef`, and notes that
+the tag's definition "is changed in Exif 3.0".
 
 ## Not vendored (cross-checked via oracle)
 
@@ -68,6 +85,8 @@ dialects:
 | Panasonic | `Panasonic` | 12, no next pointer | outer | TIFF header |
 | Pentax (also Ricoh, Samsung) | `AOC\0` | 6 | mark at 4, else outer | TIFF header |
 | Pentax DNG (also Ricoh, Samsung) | `PENTAX \0` | 10 | mark at 8, else outer | note start |
+| Samsung DNG (also Pentax, Ricoh) | `SAMSUNG\0` | 10 | mark at 8, else outer | note start |
+| Ricoh DNG (also Pentax, Samsung) | `RICOH\0` + `II`/`MM` | 8 | the mark | note start |
 | Sigma | `SIGMA\0\0\0` or `FOVEON\0\0` | 10 | outer | TIFF header |
 | Casio 2 | `QVC\0\0\0` | 6 | big-endian | TIFF header |
 | Apple | `Apple iOS\0` | 14 | mark at 12, else outer | note start |
@@ -107,11 +126,29 @@ The vendor tags themselves are staked per vendor in a subdirectory, before that 
 implemented: [`canon/`](canon/README.md) (issue #977), [`leica/`](leica/README.md)
 (issue #978), [`sony/`](sony/README.md) (issue #980), [`fujifilm/`](fujifilm/README.md)
 (issue #981), [`apple/`](apple/README.md) (issue #976, after ExifTool's `Apple.pm`, since exiv2
-has no Apple module) and [`nikon/`](nikon/README.md) (issue #979).
+has no Apple module), [`nikon/`](nikon/README.md) (issue #979), [`olympus/`](olympus/README.md)
+(issue #982, Olympus and OM System), [`panasonic/`](panasonic/README.md) (issue #983, Leica's
+Panasonic-format `Leica10` included) and [`pentax/`](pentax/README.md) (issue #984, Ricoh and
+the Pentax-built Samsung bodies included).
+Samsung's own note is staked in [`samsung/`](samsung/README.md) (issue #985).
+[`sigma/`](sigma/README.md) (issue #986) stakes Sigma's, Foveon's signature included.
+[`casio/`](casio/README.md) (issue #987) stakes Casio's, both of its dialects included.
+[`minolta/`](minolta/README.md) (issue #988) stakes Minolta's and Konica Minolta's.
 
 Other vendors that exiv2 does not cover (Kodak and the rest) have no dialect yet. Each one is
-staked here by its vendor's sub-issue of #418 before it is implemented. A Canon note that Adobe DNG Converter moved into `DNGPrivateData` (`Adobe\0MakN`)
-is outside the `0x927C` tag. That is its own sub-issue, #989.
+staked here by its vendor's sub-issue of #418 before it is implemented.
+
+A note that Adobe DNG Converter moved out of `0x927C` into the DNG's `DNGPrivateData`
+(`Adobe\0MakN`) is staked in [`dng-makn/`](dng-makn/README.md) (issue #989), after Adobe's DNG
+SDK and ExifTool, since exiv2 has no reader for it. The record keeps the raw file's byte order
+and the note's original offset. These stand in for the outer order and the note's position, so
+the dialects above apply to it unchanged. The note a Pentax, Samsung or Ricoh body puts straight
+into `DNGPrivateData`, with no `MakN` wrapper (issue #1306), is the whole block in the Pentax DNG,
+Samsung DNG or Ricoh DNG shape above, staked after the same SDK and ExifTool in
+[`pentax/`](pentax/README.md#the-note-in-a-dngs-dngprivatedata-issue-1306),
+[`samsung/`](samsung/README.md#the-pentax-format-note-under-samsung0-issue-1306) and
+[`ricoh/`](ricoh/README.md). The Samsung DNG and Ricoh DNG rows are not exiv2's, which reads
+neither shape.
 
 ## Conformance
 

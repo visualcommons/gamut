@@ -482,7 +482,7 @@ const ADOBE_JXL_SAMPLE: &str = "01_jxl_linear_raw_integer.dng";
 /// How many real-camera frames `decode_dng_file` measures when the corpus is checked out: the
 /// largest files both implementations decode. Large is the point — cache behaviour and strip/tile
 /// geometry at a full sensor frame are what the synthetic 512×384 fixture cannot show — and three
-/// keeps an opt-in run to minutes rather than the whole ~178 MiB corpus.
+/// keeps an opt-in run to minutes rather than the whole ~228 MiB corpus.
 const REAL_CAMERA_COUNT: usize = 3;
 
 /// Samples divan takes per `decode_dng_file` arm. A real frame decodes in a large fraction of a
@@ -543,7 +543,7 @@ static FILE_CASES: LazyLock<FileCases> = LazyLock::new(load_file_cases);
 /// Loads Adobe's JPEG XL sample and, where the corpus is checked out, its [`REAL_CAMERA_COUNT`]
 /// largest frames that both implementations decode.
 ///
-/// An absent corpus is a skip, not a failure: the corpus is an opt-in ~178 MiB submodule, and a
+/// An absent corpus is a skip, not a failure: the corpus is an opt-in ~228 MiB submodule, and a
 /// default `cargo bench` must stay runnable without it. The skip is printed, not silent.
 fn load_file_cases() -> FileCases {
     let mut cases = Vec::new();

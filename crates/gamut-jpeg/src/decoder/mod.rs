@@ -4,7 +4,8 @@
 //! accepts any spec-valid baseline (SOF0), extended-sequential (SOF1) **or progressive (SOF2)** 8-bit
 //! stream, resolves the colour space from the JFIF/Adobe application segments, and rejects malformed
 //! input with a typed [`Error`] rather than panicking. Its [`DecodeLimits`] reject hostile frame
-//! geometry before the built-in decoder allocates from it. The pipeline is:
+//! geometry before the built-in decoder allocates from it, and a frame carrying more scans than
+//! [`DecodeLimits::max_scans`] before the scan past it is decoded. The pipeline is:
 //! walk the marker segments
 //! (SOI → tables → frame → scans → EOI, [`crate::syntax`]); decode each scan's entropy data into
 //! per-component sample planes ([`crate::scan`]); upsample the chroma planes to full resolution
@@ -104,7 +105,12 @@ use crate::syntax::{ColorInfo, Frame};
 /// 6000 × 4000 photograph decodes. That is narrower than the format's own 16-bit ceiling (T.81
 /// Table B.2: `X`, `Y` ≤ 65535): a frame with a side over 32768 is refused by default, and a
 /// caller that trusts its input widens the bounds with [`with_limits`](Self::with_limits). No
-/// byte budget applies unless one is set with [`DecodeLimits::with_max_image_bytes`].
+/// byte budget applies unless one is set with [`DecodeLimits::with_max_image_bytes`]. A frame
+/// carrying more than 500 scans ([`DecodeLimits::DEFAULT_MAX_SCANS`]) is refused. Each admitted
+/// progressive scan walks the whole block grid, and one that walks more blocks than its entropy
+/// data could code (about 17 476 per byte, an EOB14 run's 32 767 blocks per 15 bits, T.81
+/// §G.1.2.2) is refused as invalid, so decode work stays proportional to the input. That ratio is
+/// the format's own and still large: untrusted input wants a lower pixel bound or `max_scans` too.
 ///
 /// # Example
 ///
@@ -152,7 +158,7 @@ impl Default for JpegDecoder {
 
 impl JpegDecoder {
     /// Creates a decoder with the default limits ([`DecodeLimits::new`]: 32768 per side,
-    /// 16384 × 16384 pixels, no byte budget), libjpeg-turbo's fancy chroma upsampling
+    /// 16384 × 16384 pixels, no byte budget, 500 scans per frame), libjpeg-turbo's fancy chroma upsampling
     /// ([`ChromaUpsampling::Interpolated`]) and no pluggable backends: every stream is decoded by
     /// the built-in decoder.
     #[must_use]
@@ -173,11 +179,24 @@ impl JpegDecoder {
     /// 8-bit raster, `width × height × frame components`, independently of the requested
     /// presentation type: a one-component grayscale JPEG costs one byte per pixel even when decoded
     /// as [`Rgb8`]. For a DNL-deferred height the decoder derives a safe MCU-row ceiling from that
-    /// budget before growing its sample planes. A breach is an
-    /// [`ErrorKind::Unsupported`](gamut_core::ErrorKind::Unsupported) error.
+    /// budget before growing its sample planes. The scan bound ([`DecodeLimits::max_scans`])
+    /// counts the frame's scans as the built-in decoder reaches them and refuses the first one
+    /// past it before decoding it: a progressive scan walks the component's whole block grid
+    /// whatever its entropy data holds, so a frame's decode time is its grid times its scan count.
+    /// The bound caps that count, not the product. The product is held to the input by the format
+    /// itself, independently of these limits: a scan that walks more blocks than its entropy bytes
+    /// could code (about 17 476 per byte, T.81 §G.1.2.2's longest EOB run per its cheapest code)
+    /// is refused as invalid input, but a conformant scan of a few hundred bytes can still cover a
+    /// 16384² grid, so a caller decoding untrusted input lowers the pixel bound or `max_scans` as
+    /// well. A breach is an [`ErrorKind::Unsupported`](gamut_core::ErrorKind::Unsupported) error.
     ///
     /// The default, [`DecodeLimits::new`], caps each side at 32768 and the frame at 16384 × 16384
-    /// pixels, and sets no byte budget.
+    /// pixels, sets no byte budget, and admits at most 500 scans
+    /// ([`DecodeLimits::DEFAULT_MAX_SCANS`], libjpeg-turbo's fuzzer scan limit). T.81 sets no
+    /// maximum and its §G.1.1.1 progression admits up to 896 scans per component, so a progressive
+    /// stream with more than 500 scans is refused by default; no known encoder writes one
+    /// (libjpeg's default script is about ten, jpegtran/mozjpeg scripts tens). A sequential frame
+    /// codes each component in exactly one scan, so it never reaches the default.
     #[must_use]
     pub fn with_limits(mut self, limits: DecodeLimits) -> Self {
         self.limits = limits;
@@ -278,7 +297,8 @@ impl JpegDecoder {
                     Error::invalid_input(env!("CARGO_PKG_NAME"), "JPEG: image dimensions overflow")
                 })?
         };
-        if native_bytes > self.limits.max_image_bytes() {
+        // `usize` widens into `u64` losslessly on every target Rust supports.
+        if !self.limits.admits_bytes(native_bytes as u64) {
             return Err(Error::unsupported(
                 env!("CARGO_PKG_NAME"),
                 "JPEG: image exceeds the size limit",

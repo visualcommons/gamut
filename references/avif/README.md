@@ -1,6 +1,6 @@
 # AVIF (AV1 Image File Format)
 
-Reference for **`gamut-avif`** — the AVIF still-image encoder and **container decoder**
+Reference for **`gamut-avif`** — the AVIF still-image encoder and **decoder**
 (issue #250). AVIF is a layering, not a new codec: an AV1 intra-frame bitstream carried as an item
 in an ISOBMFF/MIAF container. This crate is the glue; the substantive specs live with the layers
 it composes:

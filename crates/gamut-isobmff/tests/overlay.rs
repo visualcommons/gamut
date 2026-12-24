@@ -205,3 +205,15 @@ fn rejects_reference_count_mismatch() {
         ErrorKind::InvalidInput
     );
 }
+
+#[test]
+fn a_reference_count_past_the_payload_is_truncation_not_a_capacity_panic() {
+    // #1271: `parse` reserved `reference_count` offsets up front, so `usize::MAX` panicked with
+    // "capacity overflow" before the first read.
+    assert_eq!(
+        ImageOverlay::parse(&GOLDEN_16, usize::MAX)
+            .unwrap_err()
+            .kind(),
+        ErrorKind::InvalidInput
+    );
+}

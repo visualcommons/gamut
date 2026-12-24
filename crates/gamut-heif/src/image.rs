@@ -8,6 +8,8 @@
 //! ISO/IEC 23000-22; see `references/heif`). Nothing here reads a codec configuration record or a
 //! coded payload: that is the codec binding's ([`Codestream`](crate::Codestream)).
 
+use std::collections::BTreeMap;
+
 /// The typed `clli`/`mdcv` property values are the workspace's shared HDR static-metadata types,
 /// owned by `gamut-core` (#1244), and re-exported so the accessors here and the [`PropertyKind`]
 /// variants share one type.
@@ -44,12 +46,18 @@ const DEPTH_AUX_URNS: [&str; 2] = [
 ///
 /// It owns the underlying [`IsoBmffImage`]; [`as_isobmff`](Self::as_isobmff) exposes it for
 /// callers that want the raw box-tree model. Every accessor is a computed lens — no role is
-/// cached into a peer field — so the model stays the single source of truth.
+/// cached into a peer field — so the model stays the single source of truth. The one derived
+/// state is an id-to-position table, built once at construction so [`item`](Self::item) is a
+/// binary search rather than a scan (#1311).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HeifImage {
     inner: IsoBmffImage,
     /// Index of the primary item within `inner.items`, resolved and validated at construction.
     primary_index: usize,
+    /// Every `(id, position)` pair of `inner.items`, sorted, so the first entry for an id is
+    /// that id's first item in `iinf` order. One entry per item: its size is bounded by the
+    /// item list the parse already holds.
+    by_id: Vec<(u32, usize)>,
 }
 
 impl HeifImage {
@@ -61,16 +69,20 @@ impl HeifImage {
     /// `pitm` primary-item id names no item, or if that item is hidden (ISO/IEC 23008-12: the
     /// primary item shall not be hidden).
     pub fn new(inner: IsoBmffImage) -> Result<Self> {
-        let primary_index = inner
+        let mut by_id: Vec<(u32, usize)> = inner
             .items
             .iter()
-            .position(|item| item.id == inner.primary_item_id)
-            .ok_or_else(|| {
-                Error::invalid_input(
-                    env!("CARGO_PKG_NAME"),
-                    "HEIF: primary item id names no item",
-                )
-            })?;
+            .enumerate()
+            .map(|(position, item)| (item.id, position))
+            .collect();
+        // The pairs are distinct (positions are), so an unstable sort is deterministic.
+        by_id.sort_unstable();
+        let primary_index = position_of(&by_id, inner.primary_item_id).ok_or_else(|| {
+            Error::invalid_input(
+                env!("CARGO_PKG_NAME"),
+                "HEIF: primary item id names no item",
+            )
+        })?;
         if inner.items[primary_index].hidden {
             return Err(Error::invalid_input(
                 env!("CARGO_PKG_NAME"),
@@ -80,6 +92,7 @@ impl HeifImage {
         Ok(Self {
             inner,
             primary_index,
+            by_id,
         })
     }
 
@@ -123,14 +136,13 @@ impl HeifImage {
         self.inner.items.iter().map(|inner| HeifItem { inner })
     }
 
-    /// The item with `id`, if present.
+    /// The item with `id`, if present: the first in `iinf` order when ids repeat. Logarithmic in
+    /// the item count.
     #[must_use]
     pub fn item(&self, id: u32) -> Option<HeifItem<'_>> {
-        self.inner
-            .items
-            .iter()
-            .find(|item| item.id == id)
-            .map(|inner| HeifItem { inner })
+        position_of(&self.by_id, id).map(|position| HeifItem {
+            inner: &self.inner.items[position],
+        })
     }
 
     /// The `grpl` entity groups, in file order.
@@ -167,6 +179,28 @@ impl HeifImage {
     #[must_use]
     pub fn alpha_auxiliary_of(&self, item_id: u32) -> Option<HeifItem<'_>> {
         self.auxiliary_of(item_id, &ALPHA_AUX_URNS)
+    }
+
+    /// Every master's [`alpha_auxiliary_of`](Self::alpha_auxiliary_of), as `(master, alpha)` item
+    /// ids: the whole relation in one pass over the items, for a caller that asks about every tile
+    /// of a `grid` and would otherwise scan the items once per tile. Its size is bounded by the
+    /// reference lists the parse already holds.
+    pub(crate) fn alpha_auxiliaries(&self) -> BTreeMap<u32, u32> {
+        let mut alphas = BTreeMap::new();
+        for item in self
+            .items()
+            .filter(|item| item.is_auxiliary(&ALPHA_AUX_URNS))
+        {
+            for reference in &item.inner.references {
+                if &reference.reference_type == b"auxl" {
+                    for &master in &reference.to_item_ids {
+                        // The first in `iinf` order wins, as it does for `alpha_auxiliary_of`.
+                        alphas.entry(master).or_insert(item.id());
+                    }
+                }
+            }
+        }
+        alphas
     }
 
     /// The depth-map auxiliary of `item_id`, if any: an auxiliary whose `auxC` `aux_type` is
@@ -316,7 +350,7 @@ impl HeifImage {
     fn auxiliary_of(&self, item_id: u32, urns: &[&str]) -> Option<HeifItem<'_>> {
         self.auxiliaries_of(item_id)
             .into_iter()
-            .find(|aux| aux.auxiliary_type().is_some_and(|urn| urns.contains(&urn)))
+            .find(|aux| aux.is_auxiliary(urns))
     }
 
     /// Items carrying an outgoing reference of type `ref_type` whose target list contains
@@ -333,6 +367,16 @@ impl HeifImage {
             .map(|inner| HeifItem { inner })
             .collect()
     }
+}
+
+/// The position of the first item with `id` in a sorted `(id, position)` table: the lower bound
+/// of `id` is its smallest position, i.e. its first item in `iinf` order.
+fn position_of(by_id: &[(u32, usize)], id: u32) -> Option<usize> {
+    let lower = by_id.partition_point(|&(key, _)| key < id);
+    by_id
+        .get(lower)
+        .filter(|&&(key, _)| key == id)
+        .map(|&(_, position)| position)
 }
 
 /// A single HEIF item, viewed by role. A zero-cost borrow of the underlying
@@ -441,7 +485,7 @@ impl<'a> HeifItem<'a> {
     /// for monochrome).
     #[must_use]
     pub fn bits_per_channel(&self) -> Option<&'a [u8]> {
-        self.inner.properties.iter().find_map(|p| match &p.kind {
+        self.inner.properties.iter().find_map(|p| match &*p.kind {
             PropertyKind::PixelInformation { bits_per_channel } => {
                 Some(bits_per_channel.as_slice())
             }
@@ -454,7 +498,7 @@ impl<'a> HeifItem<'a> {
     /// de-matrix with, and [`icc_profile`](Self::icc_profile) the profile regardless of order.
     #[must_use]
     pub fn colour(&self) -> Option<&'a ColourInformation> {
-        self.inner.properties.iter().find_map(|p| match &p.kind {
+        self.inner.properties.iter().find_map(|p| match &*p.kind {
             PropertyKind::Colour(info) => Some(info),
             _ => None,
         })
@@ -470,7 +514,7 @@ impl<'a> HeifItem<'a> {
     pub fn presentation_colour(&self) -> Option<&'a ColourInformation> {
         let mut first = None;
         for property in &self.inner.properties {
-            if let PropertyKind::Colour(info) = &property.kind {
+            if let PropertyKind::Colour(info) = &*property.kind {
                 if matches!(info, ColourInformation::Nclx(_)) {
                     return Some(info);
                 }
@@ -484,7 +528,7 @@ impl<'a> HeifItem<'a> {
     /// `prof`), if any — the bytes `gamut-icc` parses, whatever order it shares with an `nclx`.
     #[must_use]
     pub fn icc_profile(&self) -> Option<&'a [u8]> {
-        self.inner.properties.iter().find_map(|p| match &p.kind {
+        self.inner.properties.iter().find_map(|p| match &*p.kind {
             PropertyKind::Colour(
                 ColourInformation::RestrictedIcc(profile)
                 | ColourInformation::UnrestrictedIcc(profile),
@@ -517,7 +561,7 @@ impl<'a> HeifItem<'a> {
     /// opaque. `None` if the item has no codec configuration. The codec binding types it.
     #[must_use]
     pub fn codec_configuration(&self) -> Option<(&'a [u8; 4], &'a [u8])> {
-        self.inner.properties.iter().find_map(|p| match &p.kind {
+        self.inner.properties.iter().find_map(|p| match &*p.kind {
             PropertyKind::CodecConfiguration { kind, data } => Some((kind, data.as_slice())),
             _ => None,
         })
@@ -531,7 +575,7 @@ impl<'a> HeifItem<'a> {
         self.inner
             .properties
             .iter()
-            .filter_map(|p| match p.kind {
+            .filter_map(|p| match *p.kind {
                 PropertyKind::CleanAperture(clap) => {
                     Some(TransformativeProperty::CleanAperture(clap))
                 }
@@ -574,7 +618,7 @@ impl<'a> HeifItem<'a> {
         self.inner
             .properties
             .iter()
-            .any(|p| p.essential && matches!(p.kind, PropertyKind::Other { .. }))
+            .any(|p| p.essential && matches!(*p.kind, PropertyKind::Other { .. }))
     }
 
     /// The target ids of the item's `dimg` reference (its derivation sources), in order; empty
@@ -587,7 +631,7 @@ impl<'a> HeifItem<'a> {
     /// The `auxC` auxiliary-type URN, if the item carries one.
     #[must_use]
     pub fn auxiliary_type(&self) -> Option<&'a str> {
-        self.inner.properties.iter().find_map(|p| match &p.kind {
+        self.inner.properties.iter().find_map(|p| match &*p.kind {
             PropertyKind::AuxiliaryType { aux_type, .. } => Some(aux_type.as_str()),
             _ => None,
         })
@@ -600,6 +644,11 @@ impl<'a> HeifItem<'a> {
             .iter()
             .find(|r| &r.reference_type == ref_type)
             .map(|r| r.to_item_ids.as_slice())
+    }
+
+    /// Whether the item's `auxC` `aux_type` is one of `urns`.
+    fn is_auxiliary(&self, urns: &[&str]) -> bool {
+        self.auxiliary_type().is_some_and(|urn| urns.contains(&urn))
     }
 
     /// Finds the first property whose kind maps to `Some` under `f`.
@@ -639,7 +688,12 @@ pub enum ItemKind {
 }
 
 /// One transformative item property, in `ipma` association (application) order.
+///
+/// `#[non_exhaustive]`: ISO/IEC 23008-12 defines a further transformative property, `iscl`
+/// (image scaling), which this reader does not model yet; a match outside this crate needs a
+/// wildcard arm so that adding it is not a breaking change.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum TransformativeProperty {
     /// `clap` clean aperture (crop).
     CleanAperture(CleanAperture),
@@ -811,6 +865,48 @@ mod tests {
         assert_eq!(image.groups().len(), 2);
         let alternatives: Vec<u32> = image.alternatives().iter().map(|g| g.group_id).collect();
         assert_eq!(alternatives, [21]);
+    }
+
+    /// `item` resolves ids out of `iinf` order and returns the first item when an id repeats.
+    #[test]
+    fn item_returns_the_first_item_in_iinf_order_for_each_id() {
+        let image = image_with(vec![
+            coded(5, vec![]),
+            Item::new(9, *b"grid"),
+            coded(2, vec![]),
+            Item::new(9, *b"iovl"),
+            coded(7, vec![]),
+        ]);
+        let ty = |id| image.item(id).map(|item| item.as_isobmff_item().item_type);
+        assert_eq!(ty(9), Some(*b"grid"));
+        for id in [2, 5, 7] {
+            assert_eq!(image.item(id).map(|item| item.id()), Some(id));
+        }
+        for absent in [0, 1, 3, 6, 8, 10, u32::MAX] {
+            assert!(image.item(absent).is_none(), "id {absent}");
+        }
+    }
+
+    /// The primary is resolved by the same first-match rule, so a hidden first item with the
+    /// primary's id is refused even when a visible duplicate follows it.
+    #[test]
+    fn new_validates_the_first_item_carrying_the_primary_id() {
+        let hidden = coded(4, vec![]).with_hidden(true);
+        let model = IsoBmffImage::new(
+            *b"heic",
+            vec![*b"heic"],
+            4,
+            vec![coded(1, vec![]), hidden, coded(4, vec![])],
+        );
+        assert!(HeifImage::new(model).is_err());
+        let visible = IsoBmffImage::new(
+            *b"heic",
+            vec![*b"heic"],
+            4,
+            vec![coded(1, vec![]), coded(4, vec![]), Item::new(4, *b"grid")],
+        );
+        let image = HeifImage::new(visible).unwrap();
+        assert_eq!(image.primary_item().as_isobmff_item().item_type, *b"hvc1");
     }
 
     #[test]
@@ -1074,6 +1170,30 @@ mod tests {
             );
             assert_eq!(image.alpha_auxiliary_of(1), None, "{urn}");
         }
+    }
+
+    #[test]
+    fn alpha_auxiliaries_maps_each_master_to_its_first_alpha() {
+        let aux = |id: u32, urn: &str, reference: &[u8; 4], masters: Vec<u32>| {
+            Item::new(id, *b"hvc1")
+                .with_hidden(true)
+                .with_properties(vec![property(PropertyKind::AuxiliaryType {
+                    aux_type: urn.to_owned(),
+                    aux_subtype: Vec::new(),
+                })])
+                .with_references(vec![ItemReference::new(*reference, masters)])
+        };
+        let image = image_with(vec![
+            coded(1, vec![]),
+            coded(2, vec![]),
+            coded(3, vec![]),
+            aux(4, DEPTH_AUX_URNS[0], b"auxl", vec![1]),
+            aux(5, ALPHA_AUX_URNS[0], b"thmb", vec![3]),
+            aux(6, ALPHA_AUX_URNS[0], b"auxl", vec![1, 2]),
+            aux(7, ALPHA_AUX_URNS[1], b"auxl", vec![2]),
+        ]);
+        let alphas: Vec<_> = image.alpha_auxiliaries().into_iter().collect();
+        assert_eq!(alphas, [(1, 6), (2, 6)]);
     }
 
     #[test]

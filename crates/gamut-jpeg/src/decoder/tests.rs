@@ -1554,6 +1554,134 @@ fn decode_gray(jpeg: &[u8]) -> Vec<u8> {
     out.as_samples().to_vec()
 }
 
+/// The first `n` scans of the longest progression T.81 §G.1.1.1 admits for one component — for
+/// each of the 64 zig-zag positions a first pass at `Al = 13` and its 13 refinements, 896 scans —
+/// over one all-zero 8 × 8 grey block, then EOI. Generated, not a fixture: ~10 bytes per scan.
+fn longest_progression(n: usize) -> Vec<u8> {
+    let (ldc, lac, ..) = std_enc();
+    let block = [[0i32; 64]];
+    let scans: Vec<(u8, u8, u8)> = (0..64u8)
+        .flat_map(|k| {
+            std::iter::once((k, 0, 13)).chain((0..13u8).rev().map(move |al| (k, al + 1, al)))
+        })
+        .collect();
+    assert_eq!(scans.len(), 896);
+    let mut jpeg = prog_gray_prefix(&quant::LUMINANCE, 8, 8);
+    let mut pred = 0;
+    for &(k, ah, al) in &scans[..n] {
+        write_sos_prog(&mut jpeg, &[(1, 0, 0)], k, k, ah, al);
+        let band = usize::from(k);
+        append_entropy(&mut jpeg, |w| match (k, ah) {
+            (0, 0) => pg_dc_first(w, &block, al, &ldc, &mut pred),
+            (0, _) => pg_dc_refine(w, &block, al),
+            (_, 0) => pg_ac_first(w, &block, band, band, al, &lac),
+            _ => pg_ac_refine(w, &block, band, band, al, &lac),
+        });
+    }
+    marker::write_marker(&mut jpeg, marker::code::EOI);
+    jpeg
+}
+
+/// Decodes as Gray8 under `limits`, returning the error message (or `"ok"`).
+fn gray_msg_under(limits: DecodeLimits, data: &[u8]) -> &'static str {
+    err_msg(<JpegDecoder as DecodeImage<Gray8>>::decode_image(
+        &JpegDecoder::new().with_limits(limits),
+        data,
+    ))
+}
+
+#[test]
+fn a_progressive_frame_past_the_default_scan_limit_is_refused() {
+    // Issue #1286: each scan walks the whole block grid, so 896 near-empty scan headers cost 896
+    // full-grid passes. The default refuses the stream; the same stream is otherwise valid.
+    let jpeg = longest_progression(896);
+    assert!(jpeg.len() < 16 * 1024, "{} bytes", jpeg.len());
+    assert_eq!(
+        gray_msg(&jpeg),
+        "JPEG: frame exceeds the scan limit",
+        "default limits"
+    );
+    assert_eq!(
+        gray_msg_under(DecodeLimits::new().with_max_scans(896), &jpeg),
+        "ok",
+        "raised limit"
+    );
+}
+
+#[test]
+fn the_scan_limit_admits_exactly_max_scans_and_refuses_one_more() {
+    let limits = DecodeLimits::new().with_max_scans(15);
+    assert_eq!(gray_msg_under(limits, &longest_progression(15)), "ok");
+    assert_eq!(
+        gray_msg_under(limits, &longest_progression(16)),
+        "JPEG: frame exceeds the scan limit"
+    );
+    // The default bound sits at exactly 500.
+    assert_eq!(gray_msg(&longest_progression(500)), "ok");
+    assert_eq!(
+        gray_msg(&longest_progression(501)),
+        "JPEG: frame exceeds the scan limit"
+    );
+}
+
+/// A progressive stream whose DC first pass (`Al = 1`) codes every block of the frame's grid as a
+/// zero difference -- `00` in the standard DC table, so all-zero bytes -- followed by a DC
+/// refinement scan of a single entropy byte, whose remaining blocks decode from the `1`-padding
+/// past its marker. `comps` are `(Hi, Vi)`, all coded in one interleaved scan when there are
+/// several; `blocks` is the block count of that scan's walk.
+fn one_byte_dc_refinement(x: u16, y: u16, comps: &[(u8, u8)], blocks: usize) -> Vec<u8> {
+    let mut jpeg = Vec::new();
+    marker::write_marker(&mut jpeg, marker::code::SOI);
+    quant::emit_dqt(&mut jpeg, &[(0, &quant::LUMINANCE)]);
+    let sof: Vec<_> = (1u8..)
+        .zip(comps)
+        .map(|(id, &(h, v))| (id, h, v, 0))
+        .collect();
+    write_sof2(&mut jpeg, x, y, &sof);
+    huffman::emit_dht(&mut jpeg, &[(0, 0, &huffman::STD_LUMA_DC)]);
+    let sos: Vec<_> = sof.iter().map(|&(id, ..)| (id, 0, 0)).collect();
+    write_sos_prog(&mut jpeg, &sos, 0, 0, 0, 1);
+    jpeg.resize(jpeg.len() + blocks.div_ceil(4), 0);
+    write_sos_prog(&mut jpeg, &sos, 0, 0, 1, 0);
+    jpeg.push(0);
+    marker::write_marker(&mut jpeg, marker::code::EOI);
+    jpeg
+}
+
+#[test]
+fn a_progressive_scan_past_its_entropy_capacity_is_refused() {
+    // Issue #1322: one entropy byte codes at most 17 475 blocks (an EOB14 run is 32 767 blocks
+    // for 15 bits, T.81 §G.1.2.2). A one-component scan walks the component's own block grid:
+    // 233 × 75 = 17 475 blocks are admitted, 68 × 257 = 17 476 refused.
+    let refused = "JPEG: progressive scan visits more blocks than its entropy data can code";
+    assert_eq!(
+        gray_msg(&one_byte_dc_refinement(233 * 8, 75 * 8, &[(1, 1)], 17_475)),
+        "ok"
+    );
+    assert_eq!(
+        gray_msg(&one_byte_dc_refinement(68 * 8, 257 * 8, &[(1, 1)], 17_476)),
+        refused
+    );
+    // An interleaved scan walks the MCU grid, `Hi × Vi` blocks per component per MCU: with
+    // sampling (1, 2), (1, 1), (1, 1) that is four, so 48 × 91 MCUs of 8 × 16 samples are 17 472
+    // visits, admitted, and 17 × 257 MCUs are 17 476, refused.
+    let rgb_msg = |jpeg: &[u8]| {
+        err_msg(<JpegDecoder as DecodeImage<Rgb8>>::decode_image(
+            &JpegDecoder::new(),
+            jpeg,
+        ))
+    };
+    let sampling = [(1, 2), (1, 1), (1, 1)];
+    assert_eq!(
+        rgb_msg(&one_byte_dc_refinement(48 * 8, 91 * 16, &sampling, 17_472)),
+        "ok"
+    );
+    assert_eq!(
+        rgb_msg(&one_byte_dc_refinement(17 * 8, 257 * 16, &sampling, 17_476)),
+        refused
+    );
+}
+
 #[test]
 fn progressive_dc_then_ac_first_matches_sequential() {
     // Spectral selection with no successive approximation (Al = 0): a DC-only scan followed by

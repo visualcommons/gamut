@@ -9,19 +9,23 @@
 //! makes this tier worth more here than in a crate with a reference implementation to differ
 //! against: an unbounded search is the closest thing to a second opinion the crate can have.
 //!
+//! Beyond the curves it drives the mapper laws: over `CurveToneMapper` (#1236) for each curve, and
+//! over `Bt2446a` (#1255), which is a `ToneMapper` but no curve, on every input.
+//!
 //! A crash found here is **minimised and promoted into a named deterministic test** in
 //! `gamut-tonemap`'s own suite. The corpus is a search aid, not the regression record.
 
 #![no_main]
 
 use gamut_tonemap::invariants::{
-    common_gain_preserves_channel_ratios, map_rgb_slice_is_pixelwise_map_rgb,
-    map_slice_is_elementwise_map, map_slice_is_order_independent, monotonic_non_decreasing,
-    normalise_input, output_is_non_negative_and_never_nan,
-    rgb_output_is_non_negative_and_never_nan, source_peak_grey_maps_to_target_peak,
+    common_gain_preserves_channel_ratios, grey_saturates_at_source_peak, grey_stays_grey,
+    map_rgb_slice_is_pixelwise_map_rgb, map_slice_is_elementwise_map,
+    map_slice_is_order_independent, monotonic_non_decreasing, normalise_input,
+    output_is_non_negative_and_never_nan, rgb_output_is_non_negative_and_never_nan,
+    source_peak_grey_maps_to_target_peak,
 };
 use gamut_tonemap::{
-    Aces, ApplyMode, Clamp, CurveToneMapper, Drago, Exposure, Hable, Linear, Reinhard,
+    Aces, ApplyMode, Bt2446a, Clamp, CurveToneMapper, Drago, Exposure, Hable, Linear, Reinhard,
     ReinhardExtended,
 };
 use libfuzzer_sys::fuzz_target;
@@ -62,8 +66,8 @@ impl Operator {
 /// Parameters go through `normalise_input`, the same mapping the property's strategies use, so
 /// both tiers search the same space rather than merely calling the same functions. A constructor
 /// that rejects its parameter yields `None` and the input is skipped: the rejected ranges are
-/// pinned by the `*_rejects_invalid_*` unit tests in `operators.rs`, and a law about curve *shape*
-/// has nothing to say about a curve that was never built.
+/// pinned by the `*_rejects_invalid_*` unit tests in `operators/{simple,hable,drago}.rs`, and a
+/// law about curve *shape* has nothing to say about a curve that was never built.
 fn build(selector: u8, param: f32) -> Option<Operator> {
     Some(match selector % 8 {
         0 => Operator::Linear(Linear),
@@ -79,6 +83,52 @@ fn build(selector: u8, param: f32) -> Option<Operator> {
     })
 }
 
+/// A peak in `[0, 10 000]` cd/m² from four bytes, as a fraction of the PQ peak.
+///
+/// `Bt2446a::new` admits exactly `(0, 10 000]`, so drawing over that box rather than through
+/// `normalise_input`'s whole `f32` range keeps nearly every input constructible; the one rejected
+/// value, `0`, is skipped like any other constructor refusal.
+fn peak(bytes: [u8; 4]) -> f32 {
+    let fraction = f64::from(u32::from_le_bytes(bytes)) / f64::from(u32::MAX);
+    (fraction * 10_000.0) as f32
+}
+
+/// BT.2446 Method A (#1255) through the mapper laws and its own two grey laws.
+///
+/// `Bt2446a` is a `ToneMapper` and not a curve, so it sits outside the selector's operator set
+/// and runs on every input: the source peak from the parameter bytes, the target peak from the
+/// first sample's bytes, and the levels and pixels from the samples through `normalise_input` —
+/// the same spaces `invariants/tests.rs`'s `method_a()`, `inputs()` and `pixels()` draw from.
+fn method_a(param_bytes: [u8; 4], sample_bytes: &[u8]) {
+    let Some(&first) = sample_bytes.as_chunks::<4>().0.first() else {
+        return;
+    };
+    let Ok(mapper) = Bt2446a::new(peak(param_bytes), peak(first)) else {
+        return;
+    };
+    let levels: Vec<f32> = sample_bytes
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|c| normalise_input(u32::from_le_bytes(*c)))
+        .collect();
+    let pixels: Vec<[f32; 3]> = levels.as_chunks::<3>().0.to_vec();
+    if let Err(violation) = rgb_output_is_non_negative_and_never_nan(&mapper, &pixels) {
+        panic!("{violation}");
+    }
+    if let Err(violation) = map_rgb_slice_is_pixelwise_map_rgb(&mapper, &pixels) {
+        panic!("{violation}");
+    }
+    if let Err(violation) = grey_stays_grey(&mapper, &levels) {
+        panic!("{violation}");
+    }
+    if let Err(violation) =
+        grey_saturates_at_source_peak(&mapper, mapper.source_peak(), mapper.target_peak(), &levels)
+    {
+        panic!("{violation}");
+    }
+}
+
 fuzz_target!(|data: &[u8]| {
     // One selector byte, four parameter bytes, then four bytes per sample.
     let Some((&selector, rest)) = data.split_first() else {
@@ -88,12 +138,14 @@ fuzz_target!(|data: &[u8]| {
         return;
     }
     let (param_bytes, sample_bytes) = rest.split_at(4);
-    let param = normalise_input(u32::from_le_bytes([
+    let param_bytes = [
         param_bytes[0],
         param_bytes[1],
         param_bytes[2],
         param_bytes[3],
-    ]));
+    ];
+    method_a(param_bytes, sample_bytes);
+    let param = normalise_input(u32::from_le_bytes(param_bytes));
     let Some(operator) = build(selector, param) else {
         return;
     };

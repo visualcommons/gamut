@@ -27,7 +27,7 @@ geocoordinates = ["dep:geocoordinates"]
 [dependencies]
 gamut-core.workspace = true
 gamut-ifd.workspace = true
-geocoordinates = { workspace = true, optional = true }
+geocoordinates = { workspace = true, optional = true, features = ["exif"] }
 thiserror.workspace = true
 
 [dev-dependencies]

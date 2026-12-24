@@ -15,6 +15,7 @@
 //! reconstruction"), so it depends on nothing the encoder decides later, and it reads the
 //! edge-replicated padded planes, which equal libwebp's per-macroblock import.
 
+use super::quant;
 use super::transform::fdct4x4;
 
 /// The largest susceptibility (`MAX_ALPHA` in `analysis_enc.c`).
@@ -23,7 +24,7 @@ const MAX_ALPHA: i32 = 255;
 const MAX_COEFF_THRESH: usize = 31;
 /// k-means rounds (`MAX_ITERS_K_MEANS`).
 const MAX_ITERS_K_MEANS: usize = 6;
-/// Segments libwebp codes by default (`WebPConfig::segments`).
+/// Segments the bitstream can carry (`NUM_MB_SEGMENTS`), and the most a plan uses.
 const NUM_SEGMENTS: usize = 4;
 
 /// Scales SNS strength into a quantizer exponent (`SNS_TO_DQ`).
@@ -40,14 +41,19 @@ const MAX_DQ_UV: i32 = 6;
 const MIN_DQ_UV: i32 = -4;
 
 /// The quantizer plan SNS settles on: which segment each macroblock is in, each segment's base
-/// quantizer index, and the frame's chroma deltas.
+/// quantizer index and loop-filter level, and the frame's chroma deltas.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct SegmentPlan {
     /// The segment of each macroblock, in raster order.
     pub map: Vec<usize>,
-    /// Each segment's quantizer index; entries past `count` repeat the last used one.
+    /// Each segment's quantizer index; entries past `count` repeat a used one (the segment header
+    /// codes all four).
     pub quant: [u8; NUM_SEGMENTS],
-    /// Distinct segments after equal quantizers are merged; `1` means segmentation is off.
+    /// Each segment's loop-filter level ([`quant::filter_level`]); entries past `count` repeat a
+    /// used one.
+    pub filter: [u8; NUM_SEGMENTS],
+    /// Distinct segments after segments equal in both quantizer and filter level are merged; `1`
+    /// means segmentation is off.
     pub count: usize,
     /// Chroma DC quantizer delta (`dq_uv_dc`).
     pub uv_dc_delta: i8,
@@ -216,16 +222,16 @@ fn best_alpha(planes: &[&[u8]], stride: usize, x: usize, y: usize, size: usize) 
     best
 }
 
-/// `AssignSegments`: clusters the alpha histogram into [`NUM_SEGMENTS`] by k-means, returning
-/// each alpha's cluster, the cluster centres, and their weighted mean.
+/// `AssignSegments`: clusters the alpha histogram into `segments` (`1..=`[`NUM_SEGMENTS`]) by
+/// k-means, returning each alpha's cluster, the cluster centres (only the first `segments` mean
+/// anything), and their weighted mean.
 fn k_means(
     histogram: &[u32; MAX_ALPHA as usize + 1],
+    segments: usize,
 ) -> ([usize; MAX_ALPHA as usize + 1], [i32; NUM_SEGMENTS], i32) {
-    let nb = NUM_SEGMENTS as i32;
-    let min_a = histogram
-        .iter()
-        .position(|&n| n > 0)
-        .unwrap_or(MAX_ALPHA as usize + 1) as i32;
+    let nb = segments as i32;
+    // A frame has at least one macroblock, so some bin is occupied and the default is never used.
+    let min_a = histogram.iter().position(|&n| n > 0).unwrap_or(0) as i32;
     let max_a = (min_a..=MAX_ALPHA)
         .rev()
         .find(|&a| histogram[a as usize] > 0)
@@ -240,15 +246,19 @@ fn k_means(
         let mut dist_accum = [0i64; NUM_SEGMENTS];
         let mut n = 0;
         for a in min_a..=max_a {
+            // libwebp skips an alpha no macroblock has. Visiting it changes nothing: it weighs 0,
+            // its map entry is never read, and the centres ascend, so any step it takes the next
+            // occupied alpha would take too.
             let count = i64::from(histogram[a as usize]);
-            if count > 0 {
-                while n + 1 < NUM_SEGMENTS && (a - centers[n + 1]).abs() < (a - centers[n]).abs() {
-                    n += 1;
+            for next in n + 1..segments {
+                if (a - centers[next]).abs() >= (a - centers[n]).abs() {
+                    break;
                 }
-                map[a as usize] = n;
-                dist_accum[n] += i64::from(a) * count;
-                accum[n] += count;
+                n = next;
             }
+            map[a as usize] = n;
+            dist_accum[n] += i64::from(a) * count;
+            accum[n] += count;
         }
         let mut displaced = 0;
         let (mut weighted, mut total_weight) = (0i64, 0i64);
@@ -269,30 +279,73 @@ fn k_means(
     (map, centers, weighted_average)
 }
 
-/// `SetSegmentAlphas`: each centre's distance from `mid`, scaled to the centres' spread and
-/// clipped to `-127..=127`.
-fn segment_alphas(centers: &[i32; NUM_SEGMENTS], mid: i32) -> [i32; NUM_SEGMENTS] {
+/// `SetSegmentAlphas`: each centre's susceptibility `alpha`, its distance from `mid` scaled to the
+/// centres' spread and clipped to `-127..=127`, and its complexity `beta`, its distance from the
+/// lowest centre on the same scale (`0..=255`), which [`quant::filter_level`] divides by. Slots
+/// past the centres given hold `0`, as libwebp's cleared `dqm_` does.
+fn segment_alphas(centers: &[i32], mid: i32) -> ([i32; NUM_SEGMENTS], [u8; NUM_SEGMENTS]) {
     let min = centers.iter().copied().min().unwrap_or(0);
     let mut max = centers.iter().copied().max().unwrap_or(0);
     if max == min {
         max = min + 1;
     }
-    centers.map(|c| (255 * (c - mid) / (max - min)).clamp(-127, 127))
+    let mut alphas = [0; NUM_SEGMENTS];
+    let mut betas = [0; NUM_SEGMENTS];
+    for ((&c, alpha), beta) in centers.iter().zip(&mut alphas).zip(&mut betas) {
+        *alpha = (255 * (c - mid) / (max - min)).clamp(-127, 127);
+        // `c ≥ min` and `c − min ≤ max − min`, so this lies in `0..=255` without libwebp's clip.
+        *beta = (255 * (c - min) / (max - min)) as u8;
+    }
+    (alphas, betas)
+}
+
+/// libwebp's `SimplifySegments` over the first `segments` slots: segments equal in both quantizer
+/// and filter level merge into the first of them, the survivors move to the front in order, and
+/// the slots they vacate repeat the last survivor, since the segment header codes all four
+/// whatever the count. Slots past `segments` are left as given. Returns the
+/// compacted `(quantizer, filter level)` pairs, each original segment's new index, and the count.
+fn simplify_segments(
+    mut params: [(u8, u8); NUM_SEGMENTS],
+    segments: usize,
+) -> ([(u8, u8); NUM_SEGMENTS], [usize; NUM_SEGMENTS], usize) {
+    let mut remap = [0usize; NUM_SEGMENTS];
+    let mut count = 1;
+    for s in 1..segments {
+        match (0..count).find(|&t| params[t] == params[s]) {
+            Some(t) => remap[s] = t,
+            None => {
+                params[count] = params[s];
+                remap[s] = count;
+                count += 1;
+            }
+        }
+    }
+    for s in count..segments {
+        params[s] = params[count - 1];
+    }
+    (params, remap, count)
 }
 
 /// Runs the analysis and SNS over `src` for a frame coded at `quality` with SNS `strength`
-/// (`0..=100`; `0` leaves every segment at the base quantizer, which merges them into one).
-/// `fast` is libwebp's `method <= 1` path, which skips the luma predictors and scores luma as
-/// perfectly predictable.
+/// (`0..=100`; `0` leaves every segment at the base quantizer) and loop-filter
+/// `filter_strength` (`0..=100`, [`quant::filter_level`]). Segments merge where both their
+/// quantizer and their filter level agree, so at SNS `0` they still differ by filter level unless
+/// `filter_strength` is `0` too, as in libwebp. `segments` (`1..=4`, saturating) is the most
+/// segments the macroblocks are clustered into (libwebp's `WebPConfig::segments`). `fast` is
+/// libwebp's `method <= 1` path, which skips the luma predictors and scores luma as perfectly
+/// predictable.
 pub(super) fn plan_segments(
     src: &Source<'_>,
     quality: u8,
     strength: u8,
+    filter_strength: u8,
+    segments: u8,
     fast: bool,
 ) -> SegmentPlan {
     // libwebp's `WebPValidateConfig` refuses a strength above 100; gamut saturates instead, as
     // it does `quality`.
     let strength = strength.min(100);
+    let segments = usize::from(segments).clamp(1, NUM_SEGMENTS);
     let total = src.mb_cols * src.mb_rows;
     let mut histogram = [0u32; MAX_ALPHA as usize + 1];
     let mut mb_alpha = Vec::with_capacity(total);
@@ -312,31 +365,27 @@ pub(super) fn plan_segments(
             uv_alpha_sum += i64::from(uv);
         }
     }
-    let (alpha_map, centers, mid) = k_means(&histogram);
-    let alphas = segment_alphas(&centers, mid);
+    let (alpha_map, centers, mid) = k_means(&histogram, segments);
+    let (alphas, betas) = segment_alphas(&centers[..segments], mid);
 
     let amp = SNS_TO_DQ * f64::from(strength) / 100.0 / 128.0;
     let c_base = quality_to_compression(quality);
-    let mut quant = alphas.map(|a| segment_quant(c_base, amp, a));
+    // Each segment's (quantizer, loop-filter level): `VP8SetSegmentParams`, then
+    // `SetupFilterStrength`. A slot past `segments` takes segment 0's quantizer.
+    let params: [(u8, u8); NUM_SEGMENTS] = core::array::from_fn(|s| {
+        let q = segment_quant(c_base, amp, alphas[if s < segments { s } else { 0 }]);
+        (q, quant::filter_level(q, betas[s], filter_strength))
+    });
+    let (params, remap, count) = simplify_segments(params, segments);
 
-    // `SimplifySegments`: segments with equal quantizers merge into the first of them.
-    let mut remap = [0usize; NUM_SEGMENTS];
-    let mut count = 1;
-    for s in 1..NUM_SEGMENTS {
-        match (0..count).find(|&t| quant[t] == quant[s]) {
-            Some(t) => remap[s] = t,
-            None => {
-                quant[count] = quant[s];
-                remap[s] = count;
-                count += 1;
-            }
-        }
-    }
-    for s in count..NUM_SEGMENTS {
-        quant[s] = quant[count - 1];
-    }
-
-    let uv_alpha = (uv_alpha_sum / total as i64) as i32;
+    // libwebp skips the analysis for one segment above method 1 (`ResetAllMBInfo`), which leaves
+    // the chroma susceptibility at 0 rather than measured. One cluster is every macroblock at
+    // `alpha = beta = 0` whatever the analysis found, so only this value shows the difference.
+    let uv_alpha = if segments == 1 && !fast {
+        0
+    } else {
+        (uv_alpha_sum / total as i64) as i32
+    };
     let dq_uv_ac =
         (uv_alpha - MID_UV_ALPHA) * (MAX_DQ_UV - MIN_DQ_UV) / (MAX_UV_ALPHA - MIN_UV_ALPHA);
     let dq_uv_ac = (dq_uv_ac * i32::from(strength) / 100).clamp(MIN_DQ_UV, MAX_DQ_UV);
@@ -344,7 +393,8 @@ pub(super) fn plan_segments(
 
     SegmentPlan {
         map: mb_alpha.iter().map(|&a| remap[alpha_map[a]]).collect(),
-        quant,
+        quant: params.map(|(q, _)| q),
+        filter: params.map(|(_, f)| f),
         count,
         uv_dc_delta: dq_uv_dc as i8,
         uv_ac_delta: dq_uv_ac as i8,
@@ -364,6 +414,24 @@ mod tests {
     use crate::vp8::encoder::pad_plane;
     use crate::vp8::header::{self, UNCOMPRESSED_CHUNK_LEN};
 
+    /// `SimplifySegments` replicates the last survivor over the trailing slots, which the header
+    /// codes; the slot after the survivors held a merged duplicate of segment 0, not of the last
+    /// survivor, so a copy of the wrong slot shows.
+    #[test]
+    fn simplify_segments_merges_equal_pairs_and_repeats_the_last_survivor() {
+        let (a, b) = ((30, 12), (44, 20));
+        assert_eq!(
+            simplify_segments([a, b, a, a], 4),
+            ([a, b, b, b], [0, 1, 0, 0], 2)
+        );
+        let c = (50, 25);
+        assert_eq!(
+            simplify_segments([a, b, b, c], 4),
+            ([a, b, c, c], [0, 1, 1, 2], 3)
+        );
+        assert_eq!(simplify_segments([a; 4], 4), ([a; 4], [0; 4], 1));
+    }
+
     /// BT.601 limited-range planes of an RGBA fixture, as the lossy encoder converts them.
     fn planes(rgba: &[u8], w: u32, h: u32) -> Vp8Planes {
         let rgb: Vec<u8> = rgba.chunks(4).flat_map(|p| [p[0], p[1], p[2]]).collect();
@@ -376,8 +444,20 @@ mod tests {
         .unwrap()
     }
 
+    /// [`plan_segments_of`] at libwebp's default of four segments.
+    fn plan(yuv: &Vp8Planes, quality: u8, strength: u8, filter: u8, fast: bool) -> SegmentPlan {
+        plan_segments_of(yuv, quality, strength, filter, 4, fast)
+    }
+
     /// Runs [`plan_segments`] over `yuv` padded the way the frame coder pads it.
-    fn plan(yuv: &Vp8Planes, quality: u8, strength: u8, fast: bool) -> SegmentPlan {
+    fn plan_segments_of(
+        yuv: &Vp8Planes,
+        quality: u8,
+        strength: u8,
+        filter: u8,
+        segments: u8,
+        fast: bool,
+    ) -> SegmentPlan {
         let (w, h) = (
             yuv.dimensions().width() as usize,
             yuv.dimensions().height() as usize,
@@ -397,7 +477,7 @@ mod tests {
             mb_cols,
             mb_rows,
         };
-        plan_segments(&source, quality, strength, fast)
+        plan_segments(&source, quality, strength, filter, segments, fast)
     }
 
     /// Differential against libwebp: fed the same planes, libwebp codes every macroblock at the
@@ -424,10 +504,11 @@ mod tests {
                         segments: 4,
                         method: i32::from(method),
                         filter_strength: 60,
+                        filter_sharpness: 0,
                         sns_strength: i32::from(strength),
                     };
                     let (webp, lib_quant) = libwebp_encode_yuv_mb_quants(yuv.planes(), w, h, &cfg);
-                    let plan = plan(&yuv, quality, strength, method <= 1);
+                    let plan = plan(&yuv, quality, strength, 60, method <= 1);
                     let ours: Vec<u8> = plan.map.iter().map(|&s| plan.quant[s]).collect();
                     assert_eq!(ours, lib_quant, "per-macroblock quantizers, {label}");
 
@@ -444,6 +525,152 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Differential against libwebp's segment header: fed the same planes, libwebp codes the same
+    /// segments — merged where quantizer *and* filter level agree — at the same absolute
+    /// quantizers and loop-filter levels (`SetupFilterStrength` over each segment's `beta`), and
+    /// its frame level is their maximum. Methods 0-2 only: from method 3 libwebp's
+    /// `VP8AdjustFilterStrength` can raise a level by an edge statistic its RD mode search gathers,
+    /// which gamut's encoder has no equivalent of. Filter strengths span off, low, libwebp's
+    /// default and full; sharpness never moves the level (see [`quant::filter_level`]).
+    #[test]
+    fn segment_filter_levels_match_libwebp() {
+        for (w, h, rgba) in [
+            (96u32, 80u32, photo_like_rgba(96, 80, 0x5e9)),
+            (73, 41, photo_like_rgba(73, 41, 0x77)),
+            (64, 48, pattern_rgba(64, 48)),
+        ] {
+            let yuv = planes(&rgba, w, h);
+            for method in [0u8, 1, 2] {
+                for (quality, sns) in [(75u8, 50u8), (20, 100), (90, 0), (40, 0)] {
+                    for (filter, sharpness) in [(60u8, 0u8), (0, 0), (25, 3), (100, 7)] {
+                        let label = format!(
+                            "{w}x{h} method {method} q{quality} sns {sns} f{filter} s{sharpness}"
+                        );
+                        let cfg = LibwebpLossyConfig {
+                            quality: f32::from(quality),
+                            filter_type: 1,
+                            segments: 4,
+                            method: i32::from(method),
+                            filter_strength: i32::from(filter),
+                            filter_sharpness: i32::from(sharpness),
+                            sns_strength: i32::from(sns),
+                        };
+                        let (webp, _) = libwebp_encode_yuv_mb_quants(yuv.planes(), w, h, &cfg);
+                        let plan = plan(&yuv, quality, sns, filter, method <= 1);
+
+                        let vp8 = &webp[20..];
+                        let chunk = header::read_uncompressed_chunk(vp8).unwrap();
+                        let end = UNCOMPRESSED_CHUNK_LEN + chunk.first_partition_size as usize;
+                        let mut modes = BoolDecoder::new(&vp8[UNCOMPRESSED_CHUNK_LEN..end]);
+                        let (head, _) = header::read_frame_header(&chunk, &mut modes);
+                        let seg = head.segmentation;
+                        assert_eq!(seg.enabled, plan.count > 1, "segmented, {label}");
+                        if seg.enabled {
+                            assert!(seg.abs_delta, "libwebp writes absolute values");
+                            assert_eq!(seg.quantizer, plan.quant.map(|q| q as i8), "{label}");
+                            assert_eq!(
+                                seg.filter_strength,
+                                plan.filter.map(|f| f as i8),
+                                "{label}"
+                            );
+                        }
+                        let max = plan.filter.iter().copied().max().unwrap_or(0);
+                        assert_eq!(head.loop_filter.level, max, "frame level, {label}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// Differential against libwebp's `segments` knob: asked for one to three segments, libwebp
+    /// codes every macroblock at gamut's quantizer and its header carries gamut's segment slots
+    /// (the unused ones too), frame level and chroma deltas. One segment is where they could part:
+    /// above method 1 libwebp skips the analysis, chroma susceptibility included. Filter levels
+    /// are compared at methods 0-2 only, for the reason `segment_filter_levels_match_libwebp`
+    /// gives.
+    #[test]
+    fn fewer_segments_match_libwebp() {
+        for (w, h, rgba) in [
+            (96u32, 80u32, photo_like_rgba(96, 80, 0x5e9)),
+            (73, 41, photo_like_rgba(73, 41, 0x77)),
+            (64, 48, pattern_rgba(64, 48)),
+        ] {
+            let yuv = planes(&rgba, w, h);
+            let mut most = [0usize; 4];
+            for segments in 1u8..=3 {
+                for method in [0u8, 1, 2, 4] {
+                    for (quality, sns, filter) in [(75u8, 50u8, 60u8), (20, 100, 100), (50, 0, 0)] {
+                        let label = format!(
+                            "{w}x{h} segments {segments} method {method} q{quality} sns {sns} \
+                             f{filter}"
+                        );
+                        let cfg = LibwebpLossyConfig {
+                            quality: f32::from(quality),
+                            filter_type: 1,
+                            segments: i32::from(segments),
+                            method: i32::from(method),
+                            filter_strength: i32::from(filter),
+                            filter_sharpness: 0,
+                            sns_strength: i32::from(sns),
+                        };
+                        let (webp, lib_quant) =
+                            libwebp_encode_yuv_mb_quants(yuv.planes(), w, h, &cfg);
+                        let plan =
+                            plan_segments_of(&yuv, quality, sns, filter, segments, method <= 1);
+                        most[usize::from(segments)] = most[usize::from(segments)].max(plan.count);
+                        let ours: Vec<u8> = plan.map.iter().map(|&s| plan.quant[s]).collect();
+                        assert_eq!(ours, lib_quant, "per-macroblock quantizers, {label}");
+
+                        let vp8 = &webp[20..];
+                        let chunk = header::read_uncompressed_chunk(vp8).unwrap();
+                        let end = UNCOMPRESSED_CHUNK_LEN + chunk.first_partition_size as usize;
+                        let mut modes = BoolDecoder::new(&vp8[UNCOMPRESSED_CHUNK_LEN..end]);
+                        let (head, _) = header::read_frame_header(&chunk, &mut modes);
+                        assert_eq!(
+                            (head.quant.uv_dc_delta, head.quant.uv_ac_delta),
+                            (plan.uv_dc_delta, plan.uv_ac_delta),
+                            "chroma deltas, {label}"
+                        );
+                        let seg = head.segmentation;
+                        assert_eq!(seg.enabled, plan.count > 1, "segmented, {label}");
+                        if seg.enabled {
+                            assert_eq!(seg.quantizer, plan.quant.map(|q| q as i8), "{label}");
+                        }
+                        if method <= 2 {
+                            if seg.enabled {
+                                let levels = plan.filter.map(|f| f as i8);
+                                assert_eq!(seg.filter_strength, levels, "{label}");
+                            }
+                            let max = plan.filter.iter().copied().max().unwrap_or(0);
+                            assert_eq!(head.loop_filter.level, max, "frame level, {label}");
+                        }
+                    }
+                }
+            }
+            assert_eq!(most, [0, 1, 2, 3], "each count is reached at {w}x{h}");
+        }
+    }
+
+    /// Counts outside `1..=4` behave as the nearest end.
+    #[test]
+    fn segment_count_saturates() {
+        let yuv = planes(&photo_like_rgba(96, 80, 0x5e9), 96, 80);
+        let at = |segments| plan_segments_of(&yuv, 75, 50, 60, segments, false);
+        assert_eq!(at(0), at(1));
+        assert_eq!(at(u8::MAX), at(4));
+        assert_eq!((at(1).count, at(4).count), (1, 4));
+    }
+
+    /// `beta` is each centre's distance from the lowest on the `0..=255` scale `alpha` uses, and a
+    /// single distinct centre (no spread) gives every segment `beta = 0`.
+    #[test]
+    fn segment_betas_span_the_centres() {
+        let (alphas, betas) = segment_alphas(&[10, 20, 30, 61], 30);
+        assert_eq!(alphas, [-100, -50, 0, 127]);
+        assert_eq!(betas, [0, 50, 100, 255]);
+        assert_eq!(segment_alphas(&[7; 4], 7).1, [0; 4]);
     }
 
     /// The unmodulated base quantizer is libwebp's `QualityToCompression` index: the endpoints,

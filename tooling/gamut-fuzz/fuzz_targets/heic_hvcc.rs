@@ -61,6 +61,20 @@
 //! an empty slice, so no input reaches an `Ok` that fails it. It pins that early return staying
 //! where it is, at the cost of one `is_empty` on a slice already in hand.
 //!
+//! ## The SPS walk and the adapter's decode-limit law (#1270)
+//!
+//! `AbiHevcDecoder` reads the picture size from the record's SPS — or, for an `hev1` record with
+//! none, from the payload's inband one — and lends a codec-abi backend planes of that size, so
+//! the SPS is the one file-chosen size in the crate that meets an allocation. The target drives
+//! `supports` and `decode_still` over a `Blank` backend under 1024-a-side, 2¹⁶-pixel limits and
+//! checks the law: **no backend is lent planes past the limits**, and a frame that comes back is
+//! the size its planes were lent. Injection, reported by the committed seeds alone: drop
+//! `self.limits` from the limits `AbiHevcDecoder::decode_still` checks the picture against — *"planes of (2048, 2048) were
+//! lent past the limits"*, on `corpus/heic_hvcc/sps-past-limits-2048x2048.bin`. That seed and
+//! `sps-420-64x48-window.bin` (a 4:2:0 SPS with a conformance window) and
+//! `sps-inband-400-40x24.bin` (no SPS in the record, one in the payload) are why the walk starts
+//! from a real SPS prefix instead of the placeholder parameter sets of the seeds before them.
+//!
 //! ## Input framing
 //!
 //! `u16` big-endian record length, the `hvcC` record, then the item payload. A two-byte length
@@ -73,12 +87,47 @@
 
 #![no_main]
 
-use gamut_heic::{HevcConfig, NalHeader, iter_nal_units};
+use gamut_codec_abi::{Decoder, ImageDesc, Status, StreamConfig};
+use gamut_heic::{
+    AbiHevcDecoder, DecodeLimits, HevcCodestreamDecoder, HevcConfig, NalHeader, iter_nal_units,
+};
 use libfuzzer_sys::fuzz_target;
 
 /// The bytes a reused scratch buffer is pre-filled with, so an emitter that replaces rather than
 /// appends is visible as a missing prefix rather than as a length that happens to match.
 const SCRATCH: [u8; 3] = [0xEE; 3];
+
+/// The adapter's limits: small enough that a run allocates at most 384 KiB of planes, and that
+/// an SPS the engine inflates crosses them in a few mutations.
+const LIMITS: DecodeLimits = DecodeLimits::new()
+    .with_max_width(1024)
+    .with_max_height(1024)
+    .with_max_pixels(1 << 16);
+
+/// A codec-abi backend that accepts every job, records the plane size it was lent, and leaves
+/// the planes as the adapter zeroed them.
+#[derive(Default)]
+struct Blank {
+    lent: Option<(u32, u32)>,
+}
+
+impl Decoder for Blank {
+    fn supports(&mut self, _cfg: &StreamConfig) -> bool {
+        true
+    }
+
+    fn decode(&mut self, _cfg: &StreamConfig, _codestream: &[u8], out: &mut ImageDesc) -> Status {
+        self.lent = Some((out.width, out.height));
+        Status::OK
+    }
+}
+
+/// Whether a `width` × `height` picture is inside [`LIMITS`].
+fn within_limits((width, height): (u32, u32)) -> bool {
+    width <= LIMITS.max_width()
+        && height <= LIMITS.max_height()
+        && u64::from(width) * u64::from(height) <= LIMITS.max_pixels()
+}
 
 fuzz_target!(|data: &[u8]| {
     let Some((length, rest)) = data.split_first_chunk::<2>() else {
@@ -129,5 +178,26 @@ fuzz_target!(|data: &[u8]| {
         // slice, so this cannot fail by input while that early return stands (module docs).
         assert!(!nal.is_empty(), "iter_nal_units yielded an empty NAL unit");
         let _ = NalHeader::parse(nal);
+    }
+
+    // The SPS walk on its own reach, under the adapter's decode-limit law (#1270): the planes it
+    // lends a backend are sized from the record's or the payload's SPS, so no backend may be lent
+    // planes, and no frame returned, past the limits.
+    let mut adapter = AbiHevcDecoder::new(Blank::default()).with_limits(LIMITS);
+    let _ = adapter.supports(&config);
+    // The call's own limits stay at the defaults, so the law rests on the adapter's.
+    let decoded = adapter.decode_still(&config, payload, DecodeLimits::default());
+    if let Some(lent) = adapter.get_ref().lent {
+        assert!(
+            within_limits(lent),
+            "planes of {lent:?} were lent past the limits"
+        );
+    }
+    if let Ok(frame) = decoded {
+        assert_eq!(
+            Some((frame.width(), frame.height())),
+            adapter.get_ref().lent,
+            "the frame is not the size the backend was lent"
+        );
     }
 });

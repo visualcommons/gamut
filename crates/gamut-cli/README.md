@@ -136,15 +136,16 @@ in-tool. Only PPM input uses the `image` crate. Because the encoders take a fixe
 buffer, the CLI asks every decoder for one with
 `ConvertPolicy::permissive()`: a 16-bit PNG narrows, a grayscale JPEG replicates, and a transparent
 image asked for RGB drops its alpha — losses the gamut libraries refuse by default and the CLI opts
-into on your behalf. AVIF/AV1 output still has no
-in-workspace decoder, so verify it externally (`avifdec` / `dav1d`). `avif`, `webp`, `tiff`, `png`,
+into on your behalf. The gamut libraries decode AVIF too (`gamut_avif::AvifDecoder`, with
+`gamut-av1` decoding the codestream), but the CLI does not wire that in yet: `convert` takes no
+AVIF/AV1 input, so check that output through the library or externally (`avifdec` / `dav1d`). `avif`, `webp`, `tiff`, `png`,
 `jxl`, and `jpg`/`jpeg` are the supported output formats; `convert` reports a clear error for
 anything else.
 
 ## Roadmap
 
-As the codecs grow, so does the sandbox: an in-tool AVIF/AV1 decode path once a gamut AV1 decoder
-exists (WebP and JPEG XL already decode), an explicit `info`/decode-to-pixels command, more output
+As the codecs grow, so does the sandbox: AVIF/AV1 input wired to the decoders
+`gamut-avif` and `gamut-av1` already ship (WebP and JPEG XL already decode), an explicit `info`/decode-to-pixels command, more output
 formats as the codecs fill in, and a subcommand for each new primitive (e.g. the `gamut-bitstream`
 symbol coder).
 

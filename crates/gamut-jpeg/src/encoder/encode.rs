@@ -16,7 +16,7 @@ use super::entropy::{
 };
 use super::{
     JpegColorMode, JpegEncoder, Process, ProgressiveScript, RdOptimization, XYB_ICC_PROFILE,
-    luma_factors,
+    jpegli, luma_factors,
 };
 use crate::backend::{self, JpegEncodeRequest, RasterRef};
 #[cfg(doc)]
@@ -216,11 +216,13 @@ impl JpegEncoder {
             data: x,
             width: w,
             height: h,
+            coefficients: None,
         };
         let y_plane = Plane {
             data: y,
             width: w,
             height: h,
+            coefficients: None,
         };
         // Only B is subsampled: X and Y take the ratio as their sampling factors (`hx`, `vx`), B
         // stays 1×1 — the same frame shape the YCbCr path gives luma and chroma.
@@ -350,10 +352,21 @@ impl EncodeImage<Gray8> for JpegEncoder {
         }
         let start = out.len();
 
-        let plane = Plane {
-            data: image.as_samples().to_vec(),
-            width: usize::from(width),
-            height: usize::from(height),
+        let dims = (usize::from(width), usize::from(height));
+        let plane = if self.jpegli_adaptive() {
+            let spec = jpegli::ComponentSpec {
+                sampling: (1, 1),
+                tq: usize::from(fq.tq(0)),
+                table: fq.table(0),
+            };
+            Plane::from_coefficients(jpegli::gray_coefficients(image.as_samples(), dims, spec))
+        } else {
+            Plane {
+                data: image.as_samples().to_vec(),
+                width: dims.0,
+                height: dims.1,
+                coefficients: None,
+            }
         };
         let luma_rd = self.rd_ctx(false);
 
@@ -430,26 +443,49 @@ impl EncodeImage<Rgb8> for JpegEncoder {
             return Ok(out.len() - start);
         }
 
-        // RGB → full-resolution Y/Cb/Cr planes (T.871 §7 full-range BT.601, fixed-point).
         let rgb = image.as_samples();
-        let mut y = vec![0u8; w * h];
-        let mut cb = vec![0u8; w * h];
-        let mut cr = vec![0u8; w * h];
-        for i in 0..w * h {
-            let (yy, u, v) =
-                bt601_rgb_to_ycbcr(rgb[i * 3], rgb[i * 3 + 1], rgb[i * 3 + 2], ColorRange::Full);
-            y[i] = yy;
-            cb[i] = u;
-            cr[i] = v;
-        }
-        let (sx, sy) = (usize::from(yh), usize::from(yv));
-        let luma_plane = Plane {
-            data: y,
-            width: w,
-            height: h,
+        let [luma_plane, cb_plane, cr_plane] = if self.jpegli_adaptive() {
+            let spec = |c: usize, sampling| jpegli::ComponentSpec {
+                sampling,
+                tq: usize::from(fq.tq(c)),
+                table: fq.table(c),
+            };
+            let specs = [
+                spec(0, (usize::from(yh), usize::from(yv))),
+                spec(1, (1, 1)),
+                spec(2, (1, 1)),
+            ];
+            jpegli::ycbcr_coefficients(rgb, (w, h), specs, fq.tables(), self.input_transfer)
+                .map(Plane::from_coefficients)
+        } else {
+            // RGB → full-resolution Y/Cb/Cr planes (T.871 §7 full-range BT.601, fixed-point).
+            let mut y = vec![0u8; w * h];
+            let mut cb = vec![0u8; w * h];
+            let mut cr = vec![0u8; w * h];
+            for i in 0..w * h {
+                let (yy, u, v) = bt601_rgb_to_ycbcr(
+                    rgb[i * 3],
+                    rgb[i * 3 + 1],
+                    rgb[i * 3 + 2],
+                    ColorRange::Full,
+                );
+                y[i] = yy;
+                cb[i] = u;
+                cr[i] = v;
+            }
+            let (sx, sy) = (usize::from(yh), usize::from(yv));
+            let luma_plane = Plane {
+                data: y,
+                width: w,
+                height: h,
+                coefficients: None,
+            };
+            [
+                luma_plane,
+                downsample(&cb, w, h, sx, sy),
+                downsample(&cr, w, h, sx, sy),
+            ]
         };
-        let cb_plane = downsample(&cb, w, h, sx, sy);
-        let cr_plane = downsample(&cr, w, h, sx, sy);
 
         let luma_rd = self.rd_ctx(false);
         let chroma_rd = self.rd_ctx(true);

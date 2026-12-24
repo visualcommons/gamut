@@ -163,8 +163,8 @@ pub const STUB_MAX_SIDE: u8 = 16;
 ///
 /// Small by construction, so a file can make the pipeline ask for a large canvas while every
 /// frame the "codec" returns stays cheap. It serves every call it is given: how many a file can
-/// demand is the pipeline's own bound ([`DecodeLimits::max_decoded_items`] and
-/// [`DecodeLimits::max_derived_items`]), which the law exercises rather than a budget of the
+/// demand is the pipeline's own bound ([`DecodeOptions::max_decoded_items`] and
+/// [`DecodeOptions::max_derived_items`]), which the law exercises rather than a budget of the
 /// stub's.
 #[derive(Debug, Clone, Default)]
 pub struct StubDecoder;
@@ -174,7 +174,12 @@ impl Av1CodestreamDecoder for StubDecoder {
         true
     }
 
-    fn decode_still(&mut self, config: &Av1Config, payload: &[u8]) -> CoreResult<DecodedFrame> {
+    fn decode_still(
+        &mut self,
+        config: &Av1Config,
+        payload: &[u8],
+        _limits: DecodeLimits,
+    ) -> CoreResult<DecodedFrame> {
         let from_end = |back: usize| {
             payload
                 .len()
@@ -219,7 +224,9 @@ pub(crate) fn runs_agree_within_limits(
     match (tight, loose) {
         (Ok(tight), Ok(loose)) => {
             let (w, h, _) = tight;
-            if w.max(h) > limits.max_dimension || u64::from(w) * u64::from(h) > limits.max_pixels {
+            // The limits hold the image as decoded; a quarter-turn `irot` may then swap its axes.
+            let fits = |w: u32, h: u32| w <= limits.max_width() && h <= limits.max_height();
+            if !(fits(w, h) || fits(h, w)) || u64::from(w) * u64::from(h) > limits.max_pixels() {
                 return Err(Violation::new(
                     LAW,
                     format!("{surface} item {id}: {w}x{h} returned under {limits:?}"),
@@ -252,55 +259,54 @@ pub(crate) fn runs_agree_within_limits(
     }
 }
 
-/// The law: decoding any item of `file` on any surface under `limits` either refuses or returns
-/// an image within `limits` — the very image a decode under `ceiling` returns — and any refusal
-/// `limits` add over `ceiling` is a limit refusal. See [the module docs](self).
+/// The law: decoding any item of `file` on any surface under `options` either refuses or returns
+/// an image within `options.limits` — the very image a decode under `ceiling` returns — and any
+/// refusal `options` add over `ceiling` is a limit refusal. See [the module docs](self).
 ///
-/// `limits` are clamped into `ceiling` field by field, so a driver may pass any pair. A file that
-/// does not parse satisfies the law vacuously; parsing is the robustness targets' subject.
+/// The dimensional limits and the work caps of `options` are clamped into `ceiling`'s field by
+/// field, so a driver may pass any pair; every other field is `ceiling`'s. A file that does not
+/// parse satisfies the law vacuously; parsing is the robustness targets' subject.
 pub fn decoding_stays_within_limits(
     file: &[u8],
-    limits: DecodeLimits,
-    ceiling: DecodeLimits,
+    options: DecodeOptions,
+    ceiling: DecodeOptions,
 ) -> Result<(), Violation> {
     let Ok(container) = AvifContainer::parse(file) else {
         return Ok(());
     };
     let image = container.image();
-    let limits = DecodeLimits::new(
-        limits.max_dimension.min(ceiling.max_dimension),
-        limits.max_pixels.min(ceiling.max_pixels),
-    )
-    .with_item_limits(
-        limits.max_decoded_items.min(ceiling.max_decoded_items),
-        limits.max_derived_items.min(ceiling.max_derived_items),
+    let (l, c) = (options.limits, ceiling.limits);
+    let limits = c
+        .with_max_width(l.max_width().min(c.max_width()))
+        .with_max_height(l.max_height().min(c.max_height()))
+        .with_max_pixels(l.max_pixels().min(c.max_pixels()));
+    let tight = ceiling.with_limits(limits).with_item_limits(
+        options.max_decoded_items.min(ceiling.max_decoded_items),
+        options.max_derived_items.min(ceiling.max_derived_items),
     );
     let mut backends: Registry<dyn Av1CodestreamDecoder + Send> = Registry::new();
     backends.push(Arc::new(Mutex::new(StubDecoder)));
-    let options = |l| DecodeOptions::default().with_limits(l);
     for item in image.items() {
         let id = item.id();
-        let planar = |l| {
+        let planar = |o| {
             image
-                .decode_item_planar::<Av1>(id, &backends, l)
+                .decode_item_planar::<Av1>(id, &backends, o)
                 .map(|f| (f.width(), f.height(), [f.y(), f.cb(), f.cr()].concat()))
         };
-        runs_agree_within_limits("planar", id, limits, planar(limits), planar(ceiling))?;
-        let rgba8 = |l| {
-            image
-                .decode_item_rgba8::<Av1>(id, &backends, options(l))
-                .map(|b| {
-                    let samples = b.as_samples().iter().map(|&s| u16::from(s)).collect();
-                    (b.width(), b.height(), samples)
-                })
+        runs_agree_within_limits("planar", id, limits, planar(tight), planar(ceiling))?;
+        let rgba8 = |o| {
+            image.decode_item_rgba8::<Av1>(id, &backends, o).map(|b| {
+                let samples = b.as_samples().iter().map(|&s| u16::from(s)).collect();
+                (b.width(), b.height(), samples)
+            })
         };
-        runs_agree_within_limits("rgba8", id, limits, rgba8(limits), rgba8(ceiling))?;
-        let rgba16 = |l| {
+        runs_agree_within_limits("rgba8", id, limits, rgba8(tight), rgba8(ceiling))?;
+        let rgba16 = |o| {
             image
-                .decode_item_rgba16::<Av1>(id, &backends, options(l))
+                .decode_item_rgba16::<Av1>(id, &backends, o)
                 .map(|b| (b.width(), b.height(), b.as_samples().to_vec()))
         };
-        runs_agree_within_limits("rgba16", id, limits, rgba16(limits), rgba16(ceiling))?;
+        runs_agree_within_limits("rgba16", id, limits, rgba16(tight), rgba16(ceiling))?;
     }
     Ok(())
 }
@@ -319,7 +325,10 @@ mod tests {
     use super::{composite_is_unchanged, premultiply, runs_agree_within_limits};
     use crate::DecodeLimits;
 
-    const LIMITS: DecodeLimits = DecodeLimits::new(4, 12);
+    const LIMITS: DecodeLimits = DecodeLimits::new()
+        .with_max_width(4)
+        .with_max_height(4)
+        .with_max_pixels(12);
 
     #[test]
     fn an_image_past_the_limits_violates_the_decode_law() {

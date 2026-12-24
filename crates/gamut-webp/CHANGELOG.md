@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- *(webp)* lossy presets: `LossyPreset` and `WebpConfig::with_lossy_preset` set the noise-shaping,
+  loop-filter and segment knobs libwebp's `WebPConfigPreset` sets (cwebp's `-preset`, libvips'
+  `preset`); set a knob afterwards to override it (issue #1208).
+- *(webp)* scaled decode: `WebpDecoder::with_scaled_size(ScaledSize)` decodes straight to a scaled
+  size (libwebp's `use_scaling`, libvips' `webpload` `scale`) through a port of libwebp's
+  `WebPRescaler`, byte-identical to libwebp's scaled decode; the decode limits then bound the
+  output size. Off by default (issue #1212).
+- *(webp)* `WebpConfig::segments` / `WebpEncoder::with_segments`: the most segments a lossy frame
+  is split into, `1..=4` (libwebp's `segments`). The default `4` leaves output unchanged (issue
+  #1208).
+
 ### Changed
 
 - *(webp)* [**breaking**] **output-changing for every lossy encode:** `WebpConfig::quality` now selects the VP8

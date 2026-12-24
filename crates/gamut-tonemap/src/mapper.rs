@@ -7,8 +7,8 @@
 //! pixel, scaling all three channels by one gain so hue survives. Both also place the curve between
 //! an explicit source and target peak. [`CurveToneMapper`] is that shape, built on the frozen scalar
 //! trait so every built-in curve (and every closure) is usable as-is; [`ToneMapper`] is the trait a
-//! pixel-level operator implements, which is the extension point operators that are not a scalar
-//! curve in a mode (BT.2390's EETF, #1254; BT.2446 Method A, #1255) will implement.
+//! pixel-level operator implements: the extension point for an operator that is not a scalar curve
+//! in a mode, as BT.2446 Method A ([`Bt2446a`](crate::Bt2446a), #1255) is.
 //!
 //! The formula, with the ffmpeg source it is transcribed from, is recorded in
 //! `references/tonemap/README.md` ("ffmpeg `tonemap`: desaturation and max-RGB application").
@@ -36,7 +36,7 @@ const SIGNAL_FLOOR: f32 = 1e-6;
 /// the pixel's luminance or brightest channel, keep hue by scaling every channel by one gain, and
 /// desaturate colours a curve would otherwise push out of gamut. [`CurveToneMapper`] builds one from
 /// any [`ToneCurve`]; implement the trait directly for an operator that is not a scalar curve
-/// applied in a mode.
+/// applied in a mode, as [`Bt2446a`](crate::Bt2446a) does.
 ///
 /// Implementors provide only [`map_rgb`](ToneMapper::map_rgb);
 /// [`map_rgb_slice`](ToneMapper::map_rgb_slice) is derived from it.
@@ -44,8 +44,9 @@ const SIGNAL_FLOOR: f32 = 1e-6;
 /// # Contract
 ///
 /// Channels are linear light, finite and non-negative, in whatever unit the operator's peaks are
-/// stated in. For such a pixel, [`CurveToneMapper`] over any built-in curve returns non-negative
-/// channels and **never NaN**; a channel may saturate to `+∞` only where the curve itself does.
+/// stated in. For such a pixel, [`CurveToneMapper`] over any built-in curve and
+/// [`Bt2446a`](crate::Bt2446a) return non-negative channels and **never NaN**; a channel may
+/// saturate to `+∞` only where the curve itself does.
 /// Behaviour on negative or NaN channels is operator-defined — linearize and clamp upstream.
 ///
 /// # Precision

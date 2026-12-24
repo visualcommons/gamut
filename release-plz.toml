@@ -16,7 +16,13 @@ dependencies_update = true
 # Create a GitHub release and tag for each published version.
 git_release_enable = true
 git_tag_enable = true
+# Publish only when the checked-out commit came from a release PR, never because some version is
+# ahead of crates.io (issue #826). release-plz decides that by the PR's branch name, so the prefix
+# is spelled out: `tooling/release-gate/run.sh`, the stricter check release.yml makes first,
+# matches it too, and its fixtures hold the two together.
+release_always = false
+pr_branch_prefix = "release-plz-"
 # All workspace crates publish to crates.io by default — this reserves the `gamut-*`
-# namespace. To stop distributing a crate via crates.io later (e.g. move gamut-wasm
-# to npm or gamut-ffi to compiled artifacts), add a `[[package]]` block with
+# namespace. To stop distributing a crate via crates.io later (e.g. move
+# gamut-ffi to compiled artifacts), add a `[[package]]` block with
 # `publish = false`.

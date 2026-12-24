@@ -107,7 +107,9 @@ pub(crate) fn decode_chunk(bytes: &[u8], cols: usize, rows: usize, spp: usize) -
     // The chunk's size is the IFD's tile/strip geometry, which the header is checked against
     // below, so the decoder is bounded to exactly that raster rather than the workspace's general
     // default (32768 per side, 16384 × 16384 pixels): a single-strip raw can legitimately exceed
-    // it, and nothing beyond it is ever asked.
+    // it, and nothing beyond it is ever asked. The caller's own `DngDecoder::with_limits` needs no
+    // second application here: `decode_image_data` has already held this strip's or tile's
+    // geometry to them, so the geometry is the tighter of the two bounds.
     let side = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
     let pixels = cols.saturating_mul(rows);
     let budget = pixels.saturating_mul(spp).saturating_mul(2);

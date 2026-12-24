@@ -12,21 +12,47 @@
 //! - [`obu`] — OBU framing (§5.3) and the sequence header (§5.5).
 //! - [`header`] — the uncompressed frame header (§5.9).
 //! - [`tilegroup`] — the frame OBU and tile group framing (§5.10, §5.11.1).
+//! - [`tile`] — the tile body: partition, mode info, transform size, coefficients (§5.11.2–§5.11.39)
+//!   and the per-transform-block reconstruction (§7.12.3), over the `block` size tables.
+//! - [`dequant`] — the quantizer matrices (§9.5) that weight the dequantization (§7.12.3).
+//! - [`predict`] — intra prediction with the intra edge filter and recursive filter intra
+//!   (§7.11.2) and chroma-from-luma (§7.11.5).
+//! - [`loopfilter`] — the deblocking edge loop and level selection (§7.14).
+//! - [`cdef`] — the CDEF block walk (§7.15).
+//! - [`superres`] — the upscaling process (§7.16).
+//! - [`restoration`] — the restoration units and the loop restoration walk (§7.17).
+//!
+//! The in-loop filters' sample arithmetic is the encoder's `filter` module, which already
+//! transcribes §7.14.6, §7.15.1–§7.15.3, §7.16 and §7.17.2–§7.17.6 to match a conformant decoder.
 //!
 //! Reconstruction reuses the normative machinery the encoder already carries: `transform`'s
 //! [`inverse_transform_2d`](crate::transform::inverse_transform_2d), `quant`'s
-//! [`dequant`](crate::quant::dequant), the `cdf` tables, and `filter`'s in-loop filters.
+//! [`dequant`](crate::quant::dequant), the `cdf` tables and the encoder's coefficient-context
+//! derivations.
 //!
-//! **Implemented scope.** `seq_profile = 1` (8-bit 4:4:4) intra key frames. The pixel-format
-//! matrix (10/12-bit, 4:2:0/4:2:2, monochrome), intra block copy, and film grain are refused;
-//! each is a ☐ row in `gamut-avif/STATUS.md`.
+//! **Implemented scope.** Intra key frames across the whole pixel-format matrix — 8, 10 or 12
+//! bits; 4:2:0, 4:2:2, 4:4:4 or monochrome; every `seq_profile`: [`Av1Decoder::inspect`] reads
+//! their headers, [`Av1Decoder::decode16`] reconstructs their samples at the stream's depth, and
+//! [`Av1Decoder::decode`] does so for an 8-bit stream into 8-bit planes, when the frame stays
+//! inside the tool set [`Av1Decoder::decode`] documents. Intra block copy and film grain are
+//! refused by all three; each is a ☐ row in `gamut-avif/STATUS.md`.
 
 use gamut_bitstream::BitReader;
-use gamut_color::BitDepth;
-use gamut_core::{DecodeLimits, Error, Result};
+use gamut_color::{BitDepth, Planar8, Planar16};
+use gamut_core::{DecodeLimits, Dimensions, Error, Result};
 
+mod block;
+mod cdef;
+mod dequant;
 pub(crate) mod header;
+#[cfg(test)]
+mod hostile;
+mod loopfilter;
 pub(crate) mod obu;
+mod predict;
+mod restoration;
+mod superres;
+mod tile;
 pub(crate) mod tilegroup;
 
 /// Origin tag on every error the decoder raises.
@@ -38,9 +64,12 @@ pub use header::{
 };
 pub use obu::{ColorConfig, Obu, ObuIter, SequenceHeader};
 
-/// The decoded size in bytes of a `width × height` frame of `color`'s layout: every plane it
-/// carries, one byte per sample at 8 bits and two above.
-fn decoded_bytes(color: &ColorConfig, width: u32, height: u32) -> u64 {
+/// The decoded size in bytes of a `width × height` frame of `color`'s layout, as the call that
+/// asks returns it: every plane it carries, at `output_sample_bytes` per sample — one for
+/// [`Av1Decoder::decode`]'s `u8` planes, two for [`Av1Decoder::decode16`]'s `u16` ones — and never
+/// fewer than the stream's own depth needs (one byte at 8 bits, two above), so
+/// [`Av1Decoder::inspect`] passing one counts what the narrowest call accepting the stream returns.
+fn decoded_bytes(color: &ColorConfig, width: u32, height: u32, output_sample_bytes: u64) -> u64 {
     let luma = u64::from(width) * u64::from(height);
     let (cw, ch) = color.subsampling.chroma_dimensions(width, height);
     let chroma = if color.subsampling.num_planes() == 1 {
@@ -48,12 +77,33 @@ fn decoded_bytes(color: &ColorConfig, width: u32, height: u32) -> u64 {
     } else {
         2 * u64::from(cw) * u64::from(ch)
     };
-    let sample_bytes = if color.bit_depth == BitDepth::Eight {
+    let stream_sample_bytes = if color.bit_depth == BitDepth::Eight {
         1
     } else {
         2
     };
-    (luma + chroma) * sample_bytes
+    (luma + chroma) * stream_sample_bytes.max(output_sample_bytes)
+}
+
+/// Whether both of a decode's largest planes can be allocated on this target: `padded`, the luma
+/// plane of `CurrFrame` padded to whole superblocks, and `upscaled`, the luma plane superres
+/// (§7.16) writes, up to twice as wide as the coded frame. Each is `(width, height)` in samples.
+///
+/// The [`DecodeLimits`] do not settle it: they count the bytes a call returns, one per sample for
+/// [`Av1Decoder::decode`], where these planes hold `u16`.
+fn planes_fit(padded: (usize, usize), upscaled: (usize, usize)) -> bool {
+    plane_fits(padded) && plane_fits(upscaled)
+}
+
+/// Whether a `width × height` plane of `u16` samples stays within `usize::MAX` samples and the
+/// `isize::MAX` bytes past which `Vec` panics.
+///
+/// Written without a binary operator: on a 64-bit target no grid `frame_*_bits ≤ 16` can code
+/// comes near either bound, so a mutant of one would be indistinguishable through `decode`.
+fn plane_fits((width, height): (usize, usize)) -> bool {
+    width
+        .checked_mul(height)
+        .is_some_and(|n| std::alloc::Layout::array::<u16>(n).is_ok())
 }
 
 /// Checks a frame's declared geometry against `limits` and the tile cap.
@@ -81,8 +131,7 @@ fn check_limits(
             "AV1 decode: frame dimensions exceed the configured limit",
         ));
     }
-    // `usize` is at most 64 bits on every target Rust supports, so the widening is lossless.
-    if bytes > limits.max_image_bytes() as u64 {
+    if !limits.admits_bytes(bytes) {
         return Err(Error::unsupported(
             ORIGIN,
             "AV1 decode: decoded frame size exceeds the configured limit",
@@ -114,23 +163,24 @@ pub struct StreamInfo {
 
 /// The pure-Rust AV1 still-image decoder.
 ///
-/// Reads one AV1 temporal unit — a sequence header plus an intra key frame. This is the software
-/// tail behind `gamut_avif`'s decoder seam, and is usable standalone for a bare AV1 still
+/// Reads one AV1 temporal unit — a sequence header plus an intra key frame. It is the
+/// software tail behind `gamut_avif`'s decoder seam, and is usable standalone for a bare AV1 still
 /// bitstream.
 ///
 /// # Implemented scope
 ///
-/// Today this decodes the **framing and header layer**: OBU walk (§5.3), the full sequence header
-/// (§5.5), the full uncompressed frame header (§5.9), and tile-group framing (§5.11.1), surfaced
-/// by [`Av1Decoder::inspect`]. Sample decoding — the tile body, reconstruction and the in-loop
-/// filters — is not here yet and no entry point pretends otherwise; it arrives in the next slices
-/// of issue #259.
+/// [`Av1Decoder::inspect`] reads the framing and header layer: OBU walk (§5.3), the full sequence
+/// header (§5.5), the full uncompressed frame header (§5.9), and tile-group framing (§5.11.1).
+/// [`Av1Decoder::decode`] goes on to reconstruct the samples of an 8-bit intra key frame (§5.11
+/// tile syntax, §7.11.2 intra prediction, §7.12.3 reconstruction) and apply its deblocking
+/// (§7.14), CDEF (§7.15), superres (§7.16) and loop restoration (§7.17). It refuses the coding
+/// tools [`Av1Decoder::inspect`] refuses and no others, plus a stream deeper than 8 bits.
+/// [`Av1Decoder::decode16`] does the same at 8, 10 or 12 bits, into planes at the stream's depth.
 ///
-/// Streams are accepted only at `seq_profile = 1` (8-bit 4:4:4) with intra key frames. Anything
-/// else is refused with a typed [`ErrorKind::Unsupported`](gamut_core::ErrorKind::Unsupported)
-/// error naming the
-/// tool — never approximated. The remaining surface is tracked row by row in
-/// `gamut-avif/STATUS.md`.
+/// Streams are accepted at every bit depth and chroma layout (4:2:0, 4:2:2, 4:4:4, monochrome)
+/// AV1 defines, with intra key frames. Anything else is refused with a typed
+/// [`ErrorKind::Unsupported`](gamut_core::ErrorKind::Unsupported) error naming the tool — never
+/// approximated. The remaining surface is tracked row by row in `gamut-avif/STATUS.md`.
 ///
 /// # Resource limits
 ///
@@ -138,8 +188,10 @@ pub struct StreamInfo {
 /// attacker chose. The [`DecodeLimits`] and the tile cap are checked against the *header* before
 /// a single sample is allocated, so a hostile stream is refused rather than serviced. The
 /// [`DecodeLimits`] bound the frame's width, height, pixel count and, when the caller sets one,
-/// decoded size in bytes (every plane it carries, one byte per sample at 8 bits and two above); the
-/// tile cap bounds `TileCols * TileRows`.
+/// decoded size in bytes — the bytes the call returns, over every plane: one per sample for
+/// [`Av1Decoder::decode`], two per sample at every depth for [`Av1Decoder::decode16`], and the
+/// stream's own sample width (one byte at 8 bits, two above) for [`Av1Decoder::inspect`], as
+/// [`Av1Decoder::with_limits`] details; the tile cap bounds `TileCols * TileRows`.
 ///
 /// ```
 /// use gamut_av1::Av1Decoder;
@@ -182,6 +234,25 @@ impl Av1Decoder {
     }
 
     /// This decoder with caller-chosen resource ceilings.
+    ///
+    /// The [`max_image_bytes`](DecodeLimits::max_image_bytes) budget counts the bytes the call
+    /// returns, over every plane: one per sample for [`Av1Decoder::decode`]'s 8-bit planes and two
+    /// for [`Av1Decoder::decode16`]'s 16-bit ones — whatever the stream's depth, so an 8-bit still
+    /// that fits the budget under `decode` can exceed it under `decode16`.
+    /// [`Av1Decoder::inspect`] counts the stream's own sample width: one byte at 8 bits, two above.
+    ///
+    /// The budget is not the decode's peak. The working frame (`CurrFrame`) holds `u16` samples
+    /// for the frame padded to whole superblocks of `S = 64` or `128` (`use_128x128_superblock`),
+    /// `⌈W/S⌉·S × ⌈H/S⌉·S` luma samples, so padding adds fewer than `S·(W + H) + S²` luma
+    /// samples to `W × H` — an overhead additive in the frame's perimeter, bounded by
+    /// [`max_width`](DecodeLimits::max_width) and [`max_height`](DecodeLimits::max_height), not by
+    /// this budget. A thin frame makes it dominate: a 1 × 32768 8-bit 4:2:0 still, which the
+    /// default limits admit, returns 65536 bytes and so passes a 65536-byte budget, yet pads to
+    /// 128 × 32768 with 128 × 128 superblocks, about 12 MiB per copy of the frame (64 × 32768 and
+    /// about 6 MiB with 64 × 64 ones). The in-loop filters hold two such copies, and superres or
+    /// loop restoration a third at the upscaled size. Counting the padding against the budget
+    /// would instead refuse a frame every byte of whose output fits it (a 16 × 16 still pads to
+    /// 64 × 64).
     #[must_use]
     pub const fn with_limits(mut self, limits: DecodeLimits) -> Self {
         self.limits = limits;
@@ -221,7 +292,7 @@ impl Av1Decoder {
     /// [`ErrorKind::Unsupported`](gamut_core::ErrorKind::Unsupported) error if it exceeds this
     /// decoder's limits or uses a coding tool that is not implemented.
     pub fn inspect(&self, temporal_unit: &[u8]) -> Result<StreamInfo> {
-        let (sequence, frame, tiles) = self.parse_frame(temporal_unit)?;
+        let (sequence, frame, tiles) = self.parse_frame(temporal_unit, 1)?;
         Ok(StreamInfo {
             sequence,
             frame,
@@ -229,13 +300,103 @@ impl Av1Decoder {
         })
     }
 
+    /// Decodes an 8-bit still into its `Y/Cb/Cr` planes, at the frame's size and chroma layout.
+    ///
+    /// The output is the frame after the in-loop filters it signals — the normative output for
+    /// the frames accepted here, which carry no film grain. Accepted:
+    ///
+    /// - 8-bit 4:2:0, 4:2:2, 4:4:4 or monochrome, 64×64 or 128×128 superblocks, any uniform or
+    ///   explicit tile layout;
+    /// - every partition, every intra mode with `angle_delta`, the intra edge filter and
+    ///   upsampling, chroma-from-luma, recursive filter intra, luma and chroma palettes,
+    ///   `TX_MODE_SELECT` and every intra transform size;
+    /// - every intra transform type: `TX_SET_DCTONLY`, `TX_SET_INTRA_2` and, with
+    ///   `reduced_tx_set = 0`, `TX_SET_INTRA_1` and its one-dimensional `V_DCT` / `H_DCT`;
+    /// - per-superblock `delta_q` and `delta_lf` (single or multi), and `disable_cdf_update`
+    ///   either way;
+    /// - segmentation: the spatially predicted `segment_id`, before or after `skip`, with the
+    ///   per-segment quantizer, loop-filter level and skip features;
+    /// - quantizer matrices (`using_qmatrix`) at any level, per plane;
+    /// - lossless coding — whole-frame or per segment — through the 4×4 Walsh–Hadamard transform;
+    /// - the deblocking filter (§7.14) at any level and sharpness, with or without the
+    ///   reference deltas, and CDEF (§7.15) with any damping and up to eight strength sets;
+    /// - superres (§7.16), and loop restoration (§7.17) with Wiener, self-guided and switchable
+    ///   units on every plane at any unit size.
+    ///
+    /// Refused with [`ErrorKind::Unsupported`](gamut_core::ErrorKind::Unsupported), naming the
+    /// tool: everything [`Av1Decoder::inspect`] refuses. A 10- or 12-bit stream is refused too —
+    /// its samples do not fit 8-bit planes — and decodes with [`Av1Decoder::decode16`] instead.
+    ///
+    /// # Errors
+    ///
+    /// Returns an [`ErrorKind::InvalidInput`](gamut_core::ErrorKind::InvalidInput) error if the
+    /// bitstream is malformed or truncated, and an
+    /// [`ErrorKind::Unsupported`](gamut_core::ErrorKind::Unsupported) error if it exceeds this
+    /// decoder's limits, is deeper than 8 bits, or uses a coding tool that is not implemented.
+    pub fn decode(&self, temporal_unit: &[u8]) -> Result<Planar8> {
+        let (seq, frame, tiles) = self.parse_frame(temporal_unit, 1)?;
+        // Refused before a sample is allocated: narrowing a deeper frame would discard its low
+        // bits, which is the caller's decision to make, not this decoder's.
+        if seq.color.bit_depth != BitDepth::Eight {
+            return Err(Error::unsupported(
+                ORIGIN,
+                "AV1 decode: decode returns 8-bit planes; decode a 10- or 12-bit stream with decode16",
+            ));
+        }
+        let (dims, decoder) = reconstruct(&seq, &frame, &tiles)?;
+        let size = (dims.width() as usize, dims.height() as usize);
+        let sub = seq.color.subsampling;
+        // Lossless: the stream is 8-bit, so every sample lies in 0..=255 (`into_planes`).
+        Planar8::from_planes_subsampled(dims, sub, decoder.into_planes(size, sub, |s| s as u8))
+    }
+
+    /// Decodes a still of any AV1 sample depth into its `Y/Cb/Cr` planes, at the frame's size,
+    /// chroma layout and bit depth — the mirror of [`encode_still16`](crate::encode_still16).
+    ///
+    /// The samples are those [`Av1Decoder::decode`] would produce, held at the stream's own
+    /// `BitDepth` (§5.5.2): a 10-bit still decodes to samples in `0..=1023` tagged
+    /// [`BitDepth::Ten`], a 12-bit one to `0..=4095` tagged [`BitDepth::Twelve`], and an 8-bit one
+    /// to `0..=255` tagged [`BitDepth::Eight`]. Every tool [`Av1Decoder::decode`] accepts is
+    /// accepted here at every depth, and everything it refuses but the depth is refused here too.
+    ///
+    /// ```
+    /// use gamut_av1::{Av1Decoder, Av1EncodeConfig, encode_still16};
+    /// use gamut_color::{BitDepth, Planar16};
+    /// use gamut_core::Dimensions;
+    ///
+    /// let dims = Dimensions::new(16, 8)?;
+    /// let planes = std::array::from_fn(|i| (0..16 * 8).map(|s| (s * 8 + i as u16) % 1024).collect());
+    /// let source = Planar16::from_planes(dims, BitDepth::Ten, planes)?;
+    /// let still = encode_still16(&source, &Av1EncodeConfig::new(0))?;
+    /// let decoded = Av1Decoder::new().decode16(&still.obus)?;
+    /// assert_eq!(decoded.bit_depth(), BitDepth::Ten);
+    /// // `base_q_idx = 0` is lossless, so the planes come back exactly.
+    /// assert_eq!(decoded.planes(), source.planes());
+    /// # Ok::<(), gamut_core::Error>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// As [`Av1Decoder::decode`], less its refusal of a 10- or 12-bit stream.
+    pub fn decode16(&self, temporal_unit: &[u8]) -> Result<Planar16> {
+        // Two bytes per sample at every depth: `Planar16` holds even an 8-bit still in `u16`s.
+        let (seq, frame, tiles) = self.parse_frame(temporal_unit, 2)?;
+        let (dims, decoder) = reconstruct(&seq, &frame, &tiles)?;
+        let size = (dims.width() as usize, dims.height() as usize);
+        let sub = seq.color.subsampling;
+        let planes = decoder.into_planes(size, sub, |s| s);
+        Planar16::from_planes_subsampled(dims, sub, seq.color.bit_depth, planes)
+    }
+
     /// Walks the temporal unit and parses everything up to (but not including) the tile bodies.
     ///
-    /// Backs [`Av1Decoder::inspect`], and is where sample decoding will attach once the tile
-    /// body lands: it already produces the per-tile byte slices that step consumes.
+    /// Backs [`Av1Decoder::inspect`] and [`Av1Decoder::decode`], which consumes the per-tile byte
+    /// slices it produces. `output_sample_bytes` is the caller's bytes per returned sample, which
+    /// the byte budget counts (see [`decoded_bytes`]).
     fn parse_frame<'a>(
         &self,
         temporal_unit: &'a [u8],
+        output_sample_bytes: u64,
     ) -> Result<(SequenceHeader, FrameHeader, Vec<&'a [u8]>)> {
         let mut seq: Option<SequenceHeader> = None;
         let mut frame: Option<(FrameHeader, Vec<&'a [u8]>)> = None;
@@ -290,7 +451,7 @@ impl Av1Decoder {
                     let mut r = BitReader::new(obu.payload);
                     let fh = FrameHeader::parse(&mut r, sh)?;
                     r.align()?;
-                    self.validate(sh, &fh)?;
+                    self.validate(sh, &fh, output_sample_bytes)?;
                     let tiles = tilegroup::split_tiles(r.remaining_bytes(), &fh.tile_info)?;
                     frame = Some((fh, tiles));
                 }
@@ -316,7 +477,7 @@ impl Av1Decoder {
                     // §5.3.1: the frame header OBU ends in trailing bits spanning the rest of the
                     // payload, so a header parsed at the wrong bit positions is refused here.
                     obu::obu_trailing_bits(&mut r)?;
-                    self.validate(sh, &fh)?;
+                    self.validate(sh, &fh, output_sample_bytes)?;
                     // The tiles arrive in a separate OBU_TILE_GROUP; record the header and wait.
                     frame = Some((fh, Vec::new()));
                 }
@@ -368,16 +529,70 @@ impl Av1Decoder {
     }
 
     /// Applies the resource ceilings and the unsupported-tool refusals to a parsed header.
-    fn validate(&self, seq: &SequenceHeader, frame: &FrameHeader) -> Result<()> {
+    fn validate(
+        &self,
+        seq: &SequenceHeader,
+        frame: &FrameHeader,
+        output_sample_bytes: u64,
+    ) -> Result<()> {
         let size = (frame.upscaled_width, frame.frame_height);
         check_limits(
             self.limits,
             self.max_tiles,
             size,
-            decoded_bytes(&seq.color, size.0, size.1),
+            decoded_bytes(&seq.color, size.0, size.1, output_sample_bytes),
             frame.tile_info.tile_cols * frame.tile_info.tile_rows,
         )?;
-        frame.reject_unsupported_tools(seq)
+        frame.reject_unsupported_tools()
+    }
+}
+
+/// Reconstructs a parsed frame at its own bit depth: every tile (§5.11), then
+/// `decode_frame_wrapup`'s (§7.4) deblocking, CDEF, superres and loop restoration. Backs
+/// [`Av1Decoder::decode`] and [`Av1Decoder::decode16`], which differ only in the sample type they
+/// crop the restored frame into.
+fn reconstruct(
+    seq: &SequenceHeader,
+    frame: &FrameHeader,
+    tiles: &[&[u8]],
+) -> Result<(Dimensions, tile::FrameDecoder)> {
+    let info = &frame.tile_info;
+    let mut decoder = tile::FrameDecoder::new(seq, frame)?;
+    for (n, data) in tiles.iter().enumerate() {
+        let (row, col) = (n / info.tile_cols, n % info.tile_cols);
+        let span = |starts: &[u32], i: usize| (starts[i] as usize, starts[i + 1] as usize);
+        decoder.decode_tile(
+            data,
+            span(&info.mi_row_starts, row),
+            span(&info.mi_col_starts, col),
+        )?;
+    }
+    wrapup(&mut decoder, frame);
+    let dims = Dimensions::new(frame.upscaled_width, frame.frame_height)?;
+    Ok((dims, decoder))
+}
+
+/// `decode_frame_wrapup` (§7.4) steps 1 to 5: the in-loop filters over a frame whose tiles are all
+/// decoded, leaving the final planes and their strides in `decoder`.
+fn wrapup(decoder: &mut tile::FrameDecoder, frame: &FrameHeader) {
+    loopfilter::deblock(
+        decoder,
+        &frame.loop_filter,
+        (frame.frame_width, frame.frame_height),
+    );
+    let mut curr = cdef::cdef(decoder, &frame.cdef);
+    if frame.use_superres {
+        // UpscaledCurrFrame is read only by loop restoration's stripe boundaries.
+        if frame.lr.uses_lr {
+            curr = superres::upscale(decoder, &curr, frame).0;
+        }
+        (decoder.planes, decoder.strides) = superres::upscale(decoder, &decoder.planes, frame);
+    }
+    if frame.lr.uses_lr {
+        decoder.planes =
+            decoder
+                .lr
+                .restore(&curr, &decoder.planes, decoder.strides, decoder.bit_depth);
     }
 }
 
@@ -388,6 +603,19 @@ pub(crate) mod testutil {
 
     use crate::decode::header::tile_log2;
     use crate::headers::{Av1Color, Av1StillConfig};
+
+    /// Asserts [`super::Av1Decoder::decode`] reconstructs `obus` to `recon`, the encoder's
+    /// reconstruction — for the encoder's oracle tests, which hold `recon` to libaom and dav1d
+    /// first, so the three agree sample for sample.
+    pub(crate) fn decodes_to(obus: &[u8], recon: &[Vec<u16>; 3], case: &str) {
+        let ours = super::Av1Decoder::new()
+            .decode(obus)
+            .unwrap_or_else(|e| panic!("gamut decode, {case}: {e}"));
+        for (p, (mine, theirs)) in ours.planes().iter().zip(recon).enumerate() {
+            let mine: Vec<u16> = mine.iter().map(|&s| u16::from(s)).collect();
+            assert!(mine == *theirs, "gamut plane {p} differs, {case}");
+        }
+    }
 
     /// The `color_config()` (§5.5.2) a [`StillBuilder`] codes. Every form is 8-bit; they differ in
     /// the chroma subsampling and the plane count, which several later syntax conditions read.
@@ -1229,20 +1457,99 @@ mod tests {
             separate_uv_delta_q: false,
         };
         use gamut_color::ChromaSubsampling::{Cs400, Cs420, Cs422, Cs444};
-        for (depth, ss, want) in [
-            (BitDepth::Eight, Cs444, 45),
-            (BitDepth::Eight, Cs420, 15 + 2 * 6),
-            (BitDepth::Eight, Cs422, 15 + 2 * 9),
-            (BitDepth::Eight, Cs400, 15),
-            (BitDepth::Ten, Cs444, 90),
-            (BitDepth::Twelve, Cs400, 30),
+        // A one-byte output counts the stream's own width; a two-byte output (`decode16`) counts
+        // two bytes even for an 8-bit stream, whose samples it returns as `u16`.
+        for (depth, ss, output, want) in [
+            (BitDepth::Eight, Cs444, 1, 45),
+            (BitDepth::Eight, Cs420, 1, 15 + 2 * 6),
+            (BitDepth::Eight, Cs422, 1, 15 + 2 * 9),
+            (BitDepth::Eight, Cs400, 1, 15),
+            (BitDepth::Ten, Cs444, 1, 90),
+            (BitDepth::Twelve, Cs400, 1, 30),
+            (BitDepth::Eight, Cs444, 2, 90),
+            (BitDepth::Ten, Cs444, 2, 90),
         ] {
             assert_eq!(
-                decoded_bytes(&color(depth, ss), 5, 3),
+                decoded_bytes(&color(depth, ss), 5, 3, output),
                 want,
-                "{depth:?} {ss:?}"
+                "{depth:?} {ss:?} {output}"
             );
         }
+    }
+
+    #[test]
+    #[cfg(target_pointer_width = "64")]
+    fn a_plane_past_the_targets_allocation_bounds_does_not_fit() {
+        // The `u16` plane's bytes must stay within `isize::MAX`: 2^62 samples are 2^63 bytes.
+        assert!(plane_fits((1 << 31, 1 << 30)));
+        assert!(!plane_fits((1 << 31, 1 << 31)));
+        // And the sample count within `usize`: (2^32)^2 wraps to zero.
+        assert!(!plane_fits((1 << 32, 1 << 32)));
+    }
+
+    #[test]
+    #[cfg(target_pointer_width = "64")]
+    fn a_frame_fits_only_if_its_padded_and_its_upscaled_plane_both_do() {
+        // Superres upscales by up to 2, so the coded frame's plane can fit where the upscaled
+        // one does not: on a 32-bit target, a 65536 × 16384 still coded at half its width.
+        let (fits, too_big) = ((1 << 31, 1 << 30), (1 << 31, 1 << 31));
+        assert!(planes_fit(fits, fits));
+        assert!(!planes_fit(fits, too_big));
+        assert!(!planes_fit(too_big, fits));
+    }
+
+    #[test]
+    fn a_frame_decoder_refuses_a_padded_or_an_upscaled_plane_that_does_not_fit() {
+        // `new` must hand `planes_fit` the padded grid and the *upscaled* size. No parsed header
+        // reaches 2^31 samples a side, so each case edits one into a 64 × 64 still's header and
+        // leaves every other extent small: a check of the coded width would accept the second.
+        let still = testutil::StillBuilder::default().temporal_unit();
+        let (seq, fh, _) = Av1Decoder::new().parse_frame(&still, 1).unwrap();
+        let refusal = |edit: fn(&mut FrameHeader)| {
+            let mut fh = fh.clone();
+            edit(&mut fh);
+            let err = tile::FrameDecoder::new(&seq, &fh).err()?;
+            err.static_message()
+        };
+        let message =
+            "AV1 decode: the padded or upscaled frame does not fit this target's address space";
+        assert_eq!(refusal(|_| ()), None);
+        assert_eq!(
+            refusal(|fh| (fh.mi_cols, fh.mi_rows) = (1 << 29, 1 << 29)),
+            Some(message)
+        );
+        assert_eq!(
+            refusal(|fh| (fh.upscaled_width, fh.frame_height) = (1 << 31, 1 << 31)),
+            Some(message)
+        );
+    }
+
+    #[test]
+    fn an_output_plane_is_reserved_whole() {
+        // Growing by doubling would reserve up to twice the plane: past `isize::MAX` bytes, a
+        // panic, for a large frame on a 32-bit target. 61 × 53 is no capacity doubling reaches.
+        let still = testutil::StillBuilder::default().temporal_unit();
+        let (seq, fh, _) = Av1Decoder::new().parse_frame(&still, 1).unwrap();
+        let f = tile::FrameDecoder::new(&seq, &fh).unwrap();
+        for plane in f.into_planes((61, 53), seq.color.subsampling, |s| s) {
+            assert_eq!((plane.len(), plane.capacity()), (61 * 53, 61 * 53));
+        }
+    }
+
+    #[test]
+    fn decode16_counts_two_bytes_per_sample_against_the_byte_cap() {
+        // PROFILE0_STILL is 16x16 8-bit 4:2:0: 256 + 2 * 64 = 384 samples. `decode` returns them
+        // as 384 bytes; `decode16` returns the same samples as 768, and the budget sees that.
+        let at = |bytes: usize| {
+            Av1Decoder::new().with_limits(DecodeLimits::new().with_max_image_bytes(bytes))
+        };
+        at(384).decode(PROFILE0_STILL).unwrap();
+        let err = at(384).decode16(PROFILE0_STILL).unwrap_err();
+        assert_eq!(
+            err.static_message(),
+            Some("AV1 decode: decoded frame size exceeds the configured limit")
+        );
+        at(768).decode16(PROFILE0_STILL).unwrap();
     }
 
     #[test]
@@ -1541,5 +1848,28 @@ mod tests {
             err.static_message(),
             Some("AV1 decode: decoded frame size exceeds the configured limit")
         );
+    }
+
+    /// A libaom 8-bit 4:2:0 still inside the reconstructed tool set (see
+    /// `tests/decode_profile0.rs`, which checks its planes against libaom and dav1d).
+    const PROFILE0_STILL: &[u8] = include_bytes!("../../tests/data/av1-decode/q2-16x16.obu");
+
+    #[test]
+    fn decode_returns_the_frame_size_in_the_stream_layout() {
+        let planes = Av1Decoder::new().decode(PROFILE0_STILL).unwrap();
+        assert_eq!((planes.width(), planes.height()), (16, 16));
+        assert_eq!(planes.subsampling(), gamut_color::ChromaSubsampling::Cs420);
+        assert_eq!(planes.plane_dimensions(1), Some((8, 8)));
+    }
+
+    #[test]
+    fn decode_refuses_corrupt_tile_data() {
+        // Flipping the last byte of the tile breaks either the syntax or the §8.2.4 trailing
+        // bits; either way the frame is refused rather than returned.
+        let mut unit = PROFILE0_STILL.to_vec();
+        let last = unit.len() - 1;
+        unit[last] ^= 0xFF;
+        let err = Av1Decoder::new().decode(&unit).unwrap_err();
+        assert_eq!(err.kind(), gamut_core::ErrorKind::InvalidInput);
     }
 }

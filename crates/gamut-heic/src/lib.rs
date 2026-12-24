@@ -13,7 +13,8 @@
 //! # Decoding
 //!
 //! [`HeifDecoder`] decodes a file's primary image through [`DecodeImage`](gamut_core::DecodeImage)
-//! — to [`Rgba8`](gamut_core::Rgba8) (8-bit coded frames) or [`Rgba16`](gamut_core::Rgba16) (any
+//! — to [`Rgba8`](gamut_core::Rgba8) (8-bit coded frames, or deeper ones narrowed under
+//! [`HeifDecoder::with_narrow_to_8bit`]) or [`Rgba16`](gamut_core::Rgba16) (any
 //! coded depth from 8 to 16 bits, 10-bit BT.2020 HDR included, normalised to the full 16-bit range)
 //! — or to its planar samples through [`HeifDecoder::decode_planar`], under [`DecodeLimits`]. Its
 //! backends are [`HevcCodestreamDecoder`]s added with [`HeifDecoder::with_backend`] and kept in
@@ -98,7 +99,9 @@
 //! ```
 //! use gamut_color::ChromaSubsampling;
 //! use gamut_core::{DecodeImage, Dimensions, ImageBuf, Result, Rgba8};
-//! use gamut_heic::{DecodedFrame, HeifContainer, HeifDecoder, HevcCodestreamDecoder, HevcConfig};
+//! use gamut_heic::{
+//!     DecodeLimits, DecodedFrame, HeifContainer, HeifDecoder, HevcCodestreamDecoder, HevcConfig,
+//! };
 //! use gamut_isobmff::{IsoBmffImage, Item, Property, PropertyKind};
 //!
 //! // A stub HEVC decoder: ignores the codestream and returns a 2x2 solid-grey monochrome frame.
@@ -107,7 +110,7 @@
 //!     fn supports(&mut self, _config: &HevcConfig) -> bool {
 //!         true
 //!     }
-//!     fn decode_still(&mut self, _config: &HevcConfig, _payload: &[u8]) -> Result<DecodedFrame> {
+//!     fn decode_still(&mut self, _config: &HevcConfig, _payload: &[u8], _limits: DecodeLimits) -> Result<DecodedFrame> {
 //!         DecodedFrame::new(Dimensions::new(2, 2)?, 8, ChromaSubsampling::Cs400, vec![128; 4], vec![], vec![])
 //!     }
 //! }
@@ -167,13 +170,14 @@ pub use decoder::{HeifDecoder, Hevc};
 // The foreign types this crate's signatures name, so a caller needs no direct dependency to spell
 // them.
 pub use gamut_color::{ChromaSubsampling, ChromaUpsampling};
-pub use gamut_core::{Dimensions, Orientation, RawMetadata};
+// `DecodeLimits` is the workspace's one decode-limits shape, shared with every other decoder.
+pub use gamut_core::{DecodeLimits, Dimensions, Orientation, RawMetadata};
 // The shared HEIF layer: the item model `HeifContainer::image` returns and the types its accessors
 // return, the decode-surface types, and the C2PA locator and summary.
 pub use gamut_heif::{
     C2PA_NOT_VALIDATED, C2paBoxPosition, C2paManifestStore, C2paMerkleBox, C2paPresence,
-    C2paStoreSummary, C2paSummary, C2paUnreadBox, CleanAperture, ContentLightLevel, DecodeLimits,
-    DecodeOptions, DecodedFrame, HeifImage, HeifItem, ItemKind, MasteringDisplay, PixelAspectRatio,
+    C2paStoreSummary, C2paSummary, C2paUnreadBox, CleanAperture, ContentLightLevel, DecodeOptions,
+    DecodedFrame, HeifImage, HeifItem, ItemKind, MasteringDisplay, PixelAspectRatio,
     TransformativeProperty,
 };
 // The C2PA `ContentProvenanceBox` framing and the segment walk are `gamut-isobmff`'s.

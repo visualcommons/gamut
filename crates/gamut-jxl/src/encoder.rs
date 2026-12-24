@@ -18,7 +18,9 @@ use gamut_core::{
 use crate::backend::{
     self, EncoderRegistry, JxlCodestreamEncoder, JxlEncodeRequest, JxlImageRef, JxlSamples,
 };
-use crate::config::{ColorSpec, Container, Distance, Effort, FrameSettings, Mode, ModularMode};
+use crate::config::{
+    AlphaDistance, ColorSpec, Container, Distance, Effort, FrameSettings, Mode, ModularMode,
+};
 
 /// The refusal returned when no backend can encode: nothing was pushed, and the built-in libjxl
 /// tail is not compiled into this build (no `encode` feature, or a `wasm32` target it cannot be
@@ -70,7 +72,7 @@ pub(crate) fn resolve_coded_bits(cfg: &JxlEncoder, bits_per_sample: u32) -> Resu
 /// Encodes 8- and 16-bit grayscale, gray+alpha, RGB and RGBA images. Pick a mode at construction —
 /// [`JxlEncoder::lossless`] (bit-exact; also [`JxlEncoder::new`] and [`Default`]) or
 /// [`JxlEncoder::lossy`] with a Butteraugli [`Distance`] — then optionally set the [`Effort`],
-/// [`ModularMode`], progression and decoding-speed [`FrameSettings`] and output [`Container`] with
+/// [`ModularMode`], per-frame [`FrameSettings`] and output [`Container`] with
 /// the `with_*` builders. Encode through the [`EncodeImage`](gamut_core::EncodeImage) trait, which
 /// appends the JPEG XL stream to the caller's buffer.
 ///
@@ -92,11 +94,13 @@ pub(crate) fn resolve_coded_bits(cfg: &JxlEncoder, bits_per_sample: u32) -> Resu
 pub struct JxlEncoder {
     /// Lossless, or lossy at a validated distance.
     mode: Mode,
+    /// The alpha channel's own distance, or `None` to code it as libjxl does by default.
+    alpha_distance: Option<AlphaDistance>,
     /// The speed/density effort level.
     effort: Effort,
     /// Which coding tool (VarDCT or Modular) the encoder is told to use, if either.
     modular: ModularMode,
-    /// The progression and decoding-speed overrides, each unsent until set.
+    /// The per-frame libjxl setting overrides, each unsent until set.
     frame_settings: FrameSettings,
     /// Codestream vs. ISO BMFF container framing.
     container: Container,
@@ -127,6 +131,7 @@ impl PartialEq for JxlEncoder {
     /// [`JxlCodestreamEncoder`] is an opaque trait object with no notion of equality.
     fn eq(&self, other: &Self) -> bool {
         self.mode == other.mode
+            && self.alpha_distance == other.alpha_distance
             && self.effort == other.effort
             && self.modular == other.modular
             && self.frame_settings == other.frame_settings
@@ -146,6 +151,7 @@ impl Default for JxlEncoder {
     fn default() -> Self {
         Self {
             mode: Mode::Lossless,
+            alpha_distance: None,
             effort: Effort::default(),
             modular: ModularMode::default(),
             frame_settings: FrameSettings::default(),
@@ -187,6 +193,32 @@ impl JxlEncoder {
         }
     }
 
+    /// Codes the alpha channel at its own [`AlphaDistance`] instead of libjxl's default, as
+    /// `cjxl -a` does (`JxlEncoderSetExtraChannelDistance`). Returns the updated encoder for
+    /// chaining.
+    ///
+    /// The point is the split a single [`Distance`] cannot express: [`AlphaDistance::LOSSLESS`]
+    /// keeps alpha bit-exact under a lossy colour image, and a positive distance trades alpha
+    /// precision for size independently of colour. Layouts without alpha have no channel to apply
+    /// it to, so there it changes nothing.
+    ///
+    /// On a **lossless** encoder only [`AlphaDistance::LOSSLESS`] agrees with the mode: libjxl codes
+    /// every channel of a lossless frame losslessly whatever this says, so a positive alpha
+    /// distance there is a contradiction, rejected when encoding rather than silently ignored (as
+    /// [`ModularMode::VarDct`] is).
+    #[must_use]
+    pub fn with_alpha_distance(mut self, alpha_distance: AlphaDistance) -> Self {
+        self.alpha_distance = Some(alpha_distance);
+        self
+    }
+
+    /// The alpha channel's own [`AlphaDistance`], or `None` when alpha is left to libjxl's default
+    /// (see [`JxlEncoder::with_alpha_distance`]).
+    #[must_use]
+    pub fn alpha_distance(&self) -> Option<AlphaDistance> {
+        self.alpha_distance
+    }
+
     /// Sets the [`Effort`] (speed/density trade-off). Returns the updated encoder for chaining.
     #[must_use]
     pub fn with_effort(mut self, effort: Effort) -> Self {
@@ -205,10 +237,10 @@ impl JxlEncoder {
         self
     }
 
-    /// Sets the progression and decoding-speed [`FrameSettings`]. Returns the updated encoder for
-    /// chaining.
+    /// Sets libjxl's per-frame [`FrameSettings`] (progression, decoding speed, invisible pixels,
+    /// Brotli effort and photon noise). Returns the updated encoder for chaining.
     ///
-    /// Each field left at its encoder-default variant stays **unsent**, so
+    /// Each field left at its encoder-default value stays **unsent**, so
     /// `FrameSettings::default()` encodes exactly as an encoder that never called this. The built-in
     /// libjxl encoder forwards a set field to libjxl's matching frame setting unchanged, with no
     /// validation or reconciliation of its own — the same stream a libjxl C-API client gets by
@@ -444,6 +476,7 @@ impl JxlEncoder {
     fn encode_request(&self, image: &JxlImageRef<'_>) -> Result<JxlEncodeRequest<'_>> {
         Ok(JxlEncodeRequest::new(
             self.distance(),
+            self.alpha_distance,
             self.effort,
             self.modular,
             self.frame_settings,
@@ -472,6 +505,41 @@ impl JxlEncoder {
         Ok(())
     }
 
+    /// Rejects a lossy [`AlphaDistance`] on a lossless encoder.
+    ///
+    /// libjxl's lossless frame codes every extra channel losslessly, overriding any extra-channel
+    /// distance, so a positive alpha distance there could not be honoured; only
+    /// [`AlphaDistance::LOSSLESS`] agrees with the mode and passes.
+    fn validate_alpha_distance(&self) -> Result<()> {
+        if self.is_lossless() && self.alpha_distance.is_some_and(|d| !d.is_lossless()) {
+            return Err(Error::invalid_input(
+                env!("CARGO_PKG_NAME"),
+                "JXL: lossless encoding cannot code alpha at a lossy distance",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Rejects photon noise on a lossless encoder.
+    ///
+    /// libjxl signals the noise in the frame header even of a lossless frame, and every decoder
+    /// then adds it, so the decoded image would not be the bit-exact copy lossless promises. An ISO
+    /// of `0` adds no noise and passes.
+    fn validate_photon_noise(&self) -> Result<()> {
+        if self.is_lossless()
+            && self
+                .frame_settings
+                .photon_noise_iso()
+                .is_some_and(|iso| iso > 0)
+        {
+            return Err(Error::invalid_input(
+                env!("CARGO_PKG_NAME"),
+                "JXL: lossless encoding cannot add photon noise",
+            ));
+        }
+        Ok(())
+    }
+
     /// Encodes `image` through the backend registry, falling back to the built-in tail.
     ///
     /// The registry is skipped when a container-level feature is requested; an empty registry
@@ -480,6 +548,9 @@ impl JxlEncoder {
     fn dispatch_encode(&self, image: &JxlImageRef<'_>, out: &mut Vec<u8>) -> Result<usize> {
         // Ahead of the registry *and* the tail, so every target and every backend sees one refusal.
         self.validate_modular()?;
+        self.validate_alpha_distance()?;
+        self.validate_photon_noise()?;
+        self.frame_settings.validate()?;
         if !self.uses_container_features() {
             let request = self.encode_request(image)?;
             if let Some(codestream) =
@@ -518,12 +589,15 @@ impl JxlEncoder {
     /// (the `jbrd` box), so the original `.jpg` can later be reconstructed bit-for-bit while the
     /// stream also decodes as ordinary JPEG XL pixels. Because that metadata lives in a container
     /// box, the output is **always ISO BMFF container framing** — the configured [`Container`] does
-    /// not apply here. The transcode is inherently lossless, so the lossless/lossy mode and
-    /// [`Distance`] do not apply either; only the configured [`Effort`] is honoured. [`ModularMode`]
-    /// does not apply: the path re-packs the JPEG's own DCT coefficients, so there is no coding-tool
-    /// choice to make, and a non-default setting is ignored rather than rejected. [`FrameSettings`]
-    /// are not forwarded on this path either: a set field is ignored, as the other pixel-encode
-    /// knobs are. Metadata attached with [`JxlEncoder::with_exif`]/[`JxlEncoder::with_xmp`] is
+    /// not apply here. The transcode is inherently lossless, so the lossless/lossy mode,
+    /// [`Distance`] and [`AlphaDistance`] do not apply either; only the configured [`Effort`] and
+    /// the Brotli effort below are honoured. [`ModularMode`] does not apply: the path re-packs the
+    /// JPEG's own DCT coefficients, so there is no coding-tool choice to make, and a non-default
+    /// setting is ignored rather than rejected. Of the [`FrameSettings`] only
+    /// [`brotli_effort`](FrameSettings::brotli_effort) is forwarded — it compresses the
+    /// reconstruction data — and is validated as on a pixel encode; every other set field is
+    /// ignored, as the other pixel-encode knobs are. Metadata attached with
+    /// [`JxlEncoder::with_exif`]/[`JxlEncoder::with_xmp`] is
     /// **not** applied on this path: libjxl already carries the JPEG's own EXIF/XMP into the
     /// container automatically, and duplicating those boxes would corrupt the reconstruction
     /// metadata's byte accounting.
@@ -531,12 +605,13 @@ impl JxlEncoder {
     /// # Errors
     ///
     /// Returns an [`ErrorKind::InvalidInput`](gamut_core::ErrorKind::InvalidInput) error on an
-    /// empty or malformed JPEG codestream, and an
+    /// empty or malformed JPEG codestream or a Brotli effort above `11`, and an
     /// [`ErrorKind::Unsupported`](gamut_core::ErrorKind::Unsupported) error if the JPEG uses features whose reconstruction metadata
     /// libjxl cannot represent — or if the built-in encoder is not compiled into this build, since
     /// jbrd recompression is **never** delegated to a pushed backend (the reconstruction metadata is
     /// a container box, outside the codestream seam).
     pub fn recompress_jpeg(&self, jpeg: &[u8], out: &mut Vec<u8>) -> Result<usize> {
+        self.frame_settings.validate()?;
         #[cfg(all(
             feature = "encode",
             any(not(target_arch = "wasm32"), target_os = "emscripten")
@@ -846,6 +921,109 @@ mod tests {
     }
 
     #[test]
+    fn with_alpha_distance_is_chainable_and_touches_only_its_own_field() {
+        let alpha = AlphaDistance::new(2.0).unwrap();
+        let enc = JxlEncoder::lossy(Distance::new(3.0).unwrap())
+            .with_alpha_distance(alpha)
+            .with_effort(Effort::Kitten);
+        assert_eq!(enc.alpha_distance(), Some(alpha));
+        assert_eq!(enc.distance(), Some(Distance::new(3.0).unwrap()));
+        assert_eq!(enc.effort(), Effort::Kitten);
+        assert_eq!(JxlEncoder::new().alpha_distance(), None);
+
+        // The alpha distance participates in configuration equality.
+        assert_ne!(
+            JxlEncoder::new().with_alpha_distance(AlphaDistance::LOSSLESS),
+            JxlEncoder::new()
+        );
+    }
+
+    #[test]
+    fn lossless_rejects_a_lossy_alpha_distance_but_accepts_lossless_alpha() {
+        let error = JxlEncoder::lossless()
+            .with_alpha_distance(AlphaDistance::new(1.0).unwrap())
+            .validate_alpha_distance()
+            .unwrap_err();
+        assert_eq!(error.kind(), gamut_core::ErrorKind::InvalidInput);
+        assert_eq!(
+            error.static_message(),
+            Some("JXL: lossless encoding cannot code alpha at a lossy distance")
+        );
+        assert!(
+            JxlEncoder::lossless()
+                .with_alpha_distance(AlphaDistance::LOSSLESS)
+                .validate_alpha_distance()
+                .is_ok()
+        );
+        assert!(JxlEncoder::lossless().validate_alpha_distance().is_ok());
+        // Lossy colour takes any alpha distance.
+        assert!(
+            JxlEncoder::lossy(Distance::new(1.0).unwrap())
+                .with_alpha_distance(AlphaDistance::new(25.0).unwrap())
+                .validate_alpha_distance()
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn lossless_rejects_photon_noise_but_accepts_iso_zero() {
+        let noisy = FrameSettings::default().with_photon_noise_iso(1);
+        let error = JxlEncoder::lossless()
+            .with_frame_settings(noisy)
+            .validate_photon_noise()
+            .unwrap_err();
+        assert_eq!(
+            error.static_message(),
+            Some("JXL: lossless encoding cannot add photon noise")
+        );
+        let silent = FrameSettings::default().with_photon_noise_iso(0);
+        assert!(
+            JxlEncoder::lossless()
+                .with_frame_settings(silent)
+                .validate_photon_noise()
+                .is_ok()
+        );
+        assert!(JxlEncoder::lossless().validate_photon_noise().is_ok());
+        assert!(
+            JxlEncoder::lossy(Distance::new(1.0).unwrap())
+                .with_frame_settings(noisy)
+                .validate_photon_noise()
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn dispatch_refuses_invalid_settings_before_consulting_any_backend() {
+        for enc in [
+            JxlEncoder::lossless().with_alpha_distance(AlphaDistance::new(1.0).unwrap()),
+            JxlEncoder::lossless()
+                .with_frame_settings(FrameSettings::default().with_photon_noise_iso(100)),
+            JxlEncoder::new().with_frame_settings(FrameSettings::default().with_brotli_effort(12)),
+        ] {
+            let backend = FixedBackend::new(vec![0xFF, 0x0A, 0x55]);
+            let (supports, _) = backend.counters();
+            let enc = enc.with_backend(backend);
+            let mut out = Vec::new();
+            let error = enc.dispatch_encode(&gray_image(), &mut out).unwrap_err();
+            assert_eq!(error.kind(), gamut_core::ErrorKind::InvalidInput);
+            assert_eq!(supports.load(Ordering::SeqCst), 0);
+            assert!(out.is_empty());
+        }
+    }
+
+    #[test]
+    fn recompress_jpeg_refuses_a_brotli_effort_above_eleven() {
+        let error = JxlEncoder::new()
+            .with_frame_settings(FrameSettings::default().with_brotli_effort(12))
+            .recompress_jpeg(&[0xFF, 0xD8], &mut Vec::new())
+            .unwrap_err();
+        assert_eq!(
+            error.static_message(),
+            Some("JXL: Brotli effort must be in 0..=11")
+        );
+    }
+
+    #[test]
     fn lossless_rejects_forced_vardct_but_accepts_the_others() {
         let error = JxlEncoder::lossless()
             .with_modular(ModularMode::VarDct)
@@ -993,6 +1171,7 @@ mod tests {
     #[test]
     fn encode_request_mirrors_the_configuration() {
         let enc = JxlEncoder::lossy(Distance::new(4.0).unwrap())
+            .with_alpha_distance(AlphaDistance::LOSSLESS)
             .with_effort(Effort::Tortoise)
             .with_modular(ModularMode::Modular)
             .with_frame_settings(
@@ -1012,6 +1191,7 @@ mod tests {
         .unwrap();
         let req = enc.encode_request(&image).unwrap();
         assert_eq!(req.distance(), Some(Distance::new(4.0).unwrap()));
+        assert_eq!(req.alpha_distance(), Some(AlphaDistance::LOSSLESS));
         assert!(!req.is_lossless());
         assert_eq!(req.effort(), Effort::Tortoise);
         assert_eq!(req.modular(), ModularMode::Modular);
@@ -1030,6 +1210,7 @@ mod tests {
         let req = lossless.encode_request(&image).unwrap();
         assert!(req.is_lossless());
         assert_eq!(req.distance(), None);
+        assert_eq!(req.alpha_distance(), None);
         assert_eq!(req.coded_bit_depth(), 16);
         assert_eq!(req.modular(), ModularMode::Auto);
         assert_eq!(req.frame_settings(), FrameSettings::default());

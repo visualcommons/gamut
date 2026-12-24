@@ -193,11 +193,27 @@ impl DngRewrite {
     /// convenience for reading; edits made through [`file_mut`](Self::file_mut) are not
     /// reflected here.
     ///
+    /// Decodes with [`DngDecoder::new`], so the workspace's default
+    /// [`DecodeLimits`](crate::DecodeLimits) apply: a raw image declaring a side past 32768 or
+    /// more than 16384 × 16384 pixels (a stitched panorama DNG, say) is refused. Use
+    /// [`decode_with`](Self::decode_with) to decode with widened limits.
+    ///
     /// # Errors
     ///
     /// Returns [`gamut_core::Error`] under the same conditions as [`DngDecoder::decode`].
     pub fn decode(&self) -> Result<crate::DecodedDng> {
-        DngDecoder::new().decode(&self.data)
+        self.decode_with(&DngDecoder::new())
+    }
+
+    /// Decodes the **original** stream's typed view with a caller-configured `decoder` — its
+    /// [`with_limits`](DngDecoder::with_limits) bounds included. Otherwise as
+    /// [`decode`](Self::decode).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`gamut_core::Error`] under the same conditions as [`DngDecoder::decode`].
+    pub fn decode_with(&self, decoder: &DngDecoder) -> Result<crate::DecodedDng> {
+        decoder.decode(&self.data)
     }
 
     /// The original bytes of one unaccounted run, or an error if it lies outside the stream.
@@ -534,6 +550,23 @@ fn find_maker_note_offset(data: &[u8]) -> Result<Option<u64>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `decode_with` decodes through the decoder it is given, limits included, while `decode`
+    /// applies the defaults: the 4-wide raw is refused at a width cap of 3, admitted at 4.
+    #[test]
+    fn decode_with_applies_the_given_decoders_limits() {
+        let rewrite = DngRewrite::open(&crate::decoder::tests::small_dng()).expect("open");
+        let tight = DngDecoder::new().with_limits(crate::DecodeLimits::new().with_max_width(3));
+        let err = rewrite.decode_with(&tight).map(drop).unwrap_err();
+        assert_eq!(err.kind(), gamut_core::ErrorKind::Unsupported);
+        let exact = DngDecoder::new().with_limits(crate::DecodeLimits::new().with_max_width(4));
+        let samples = [0, 1, 2, 3, 4, 5, 6, 7];
+        assert_eq!(
+            rewrite.decode_with(&exact).expect("decode").raw.samples(),
+            &samples
+        );
+        assert_eq!(rewrite.decode().expect("decode").raw.samples(), &samples);
+    }
 
     /// The 4 GiB boundary, on the pure predicate: the largest classic length is representable,
     /// one past it is not, and BigTIFF never overflows.

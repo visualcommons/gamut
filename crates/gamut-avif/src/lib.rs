@@ -1,4 +1,4 @@
-//! AVIF (AV1 Image File Format) encoder and **container decoder** — AV1 intra-frame bitstreams
+//! AVIF (AV1 Image File Format) encoder and **decoder** — AV1 intra-frame bitstreams
 //! wrapped in an ISOBMFF/MIAF container.
 //!
 //! The encode surface is [`AvifEncoder`], which implements [`gamut_core::EncodeImage`] for
@@ -24,8 +24,9 @@
 //!
 //! gamut-avif is the AV1 binding over [`gamut_heif`], the HEIF/MIAF layer it shares with
 //! `gamut-heic`: the container and everything around the coded picture are decoded there, in pure
-//! Rust, while the AV1 codestream itself is decoded by the [`Av1CodestreamDecoder`] backends the
-//! caller adds (a platform hardware decoder, dav1d, …). Three pieces:
+//! Rust, and the AV1 codestream itself by [`gamut_av1::Av1Decoder`] — or by the
+//! [`Av1CodestreamDecoder`] backends the caller adds ahead of it (a platform hardware decoder,
+//! dav1d, …). Three pieces:
 //!
 //! - [`AvifDecoder`] — the [`DecodeImage`](gamut_core::DecodeImage) entry point for the primary
 //!   image, to [`Rgba8`](gamut_core::Rgba8) or [`Rgba16`](gamut_core::Rgba16) (colour conversion,
@@ -41,10 +42,10 @@
 //!   `gamut-heif`'s surfaces.
 //!
 //! The whole pipeline is validated differentially against **libavif + dav1d**
-//! (`tests/conformance.rs`). Every surface decodes under [`DecodeLimits`] — libavif's default
-//! dimension and pixel caps, checked before the buffer they size is allocated, and per-call caps
-//! on AV1 decodes and derived-item evaluations — so a hostile file is refused with a typed error
-//! rather than exhausting memory or time.
+//! (`tests/conformance.rs`). Every surface decodes under the workspace's [`DecodeLimits`] —
+//! libavif's default dimension and pixel caps, checked before the buffer they size is allocated —
+//! and the [`DecodeOptions`] per-call caps on AV1 decodes and derived-item evaluations, so a
+//! hostile file is refused with a typed error rather than exhausting memory or time.
 //!
 //! # Examples
 //!
@@ -54,7 +55,9 @@
 //! with [`Av1Config::full_stream`].
 //!
 //! ```
-//! use gamut_avif::{Av1CodestreamDecoder, Av1Config, AvifContainer, AvifDecoder, DecodedFrame};
+//! use gamut_avif::{
+//!     Av1CodestreamDecoder, Av1Config, AvifContainer, AvifDecoder, DecodeLimits, DecodedFrame,
+//! };
 //! use gamut_color::ChromaSubsampling;
 //! use gamut_core::{DecodeImage, Dimensions, ImageBuf, Result, Rgba8};
 //! use gamut_isobmff::{IsoBmffImage, Item, Property, PropertyKind};
@@ -65,7 +68,7 @@
 //!     fn supports(&mut self, _config: &Av1Config) -> bool {
 //!         true
 //!     }
-//!     fn decode_still(&mut self, _config: &Av1Config, _payload: &[u8]) -> Result<DecodedFrame> {
+//!     fn decode_still(&mut self, _config: &Av1Config, _payload: &[u8], _limits: DecodeLimits) -> Result<DecodedFrame> {
 //!         let size = Dimensions::new(2, 2)?;
 //!         DecodedFrame::new(size, 8, ChromaSubsampling::Cs400, vec![128; 4], vec![], vec![])
 //!     }
@@ -183,20 +186,19 @@
 //! and the [`RawMetadata`] [`AvifDecoder::metadata`] returns parses into one through its
 //! `TypedMetadata`); and the **container decode surface** above (full read of items,
 //! properties, derivations, and metadata; planar, 8-bit and high-bit-depth RGBA presentation around
-//! a caller decoder). Output is validated end-to-end against `libavif` (its dav1d-backed reference
+//! `gamut-av1`'s decoder or a caller's). Output is validated end-to-end against `libavif` (its dav1d-backed reference
 //! container decoder); the wrapped AV1 bitstream is cross-checked against `libaom` — the AV1
 //! reference codec — and `dav1d` via [`gamut_av1`].
 //!
 //! **Deferred, planned** (tracked row-by-row against the specs in `STATUS.md`, whose disposition
 //! ledger is the authority): the HDR surface beyond CICP tagging and `clli`/`mdcv` (the
 //! `cclv`/`amve`/`reve`/`ndwt` properties and film grain), `grid` / `tmap` (gain-map) / `sato` derivations and the remaining
-//! container transforms on the encode side, layered/progressive still images, rate control, a
-//! **built-in AV1 codestream decoder** behind [`Av1CodestreamDecoder`], and a `gamut-codec-abi`
-//! adapter for the decode seam. On the decoder: `gamut-av1` ships the pure-Rust one (its default
-//! `decode` feature), but today it parses only the header and tile-framing layer and reconstructs
-//! no samples, so gamut-avif does not yet register it as the implicit tail of
-//! [`AvifDecoder`]'s registry — until it does, the caller adds a backend. All of these land semver-minor — the current major's
-//! surface is designed so no deferred feature reshapes it.
+//! container transforms on the encode side, layered/progressive still images, rate control, and a
+//! `gamut-codec-abi` adapter for the decode seam. The built-in decoder, `gamut_av1::Av1Decoder`,
+//! reconstructs 8-, 10- and 12-bit 4:2:0, 4:2:2, 4:4:4 and monochrome intra stills with every
+//! in-loop filter they signal, and refuses the rest — intra block copy and film
+//! grain among it — with a typed error naming the tool (`STATUS.md` §N); a pushed backend decodes
+//! those. All of these land semver-minor — the current major's surface is designed so no deferred feature reshapes it.
 //!
 //! **Permanently out of scope** (workspace charter — gamut is image-first): image sequences and
 //! tracks (the `avis`/`avio` brands) and AV1 inter-frame coding. An `avis` file that also carries
@@ -238,13 +240,13 @@ pub use gamut_color::{
     BitDepth, ChromaSubsampling, ChromaUpsampling, ColorPrimaries, ColorRange, MatrixCoefficients,
     Planar8, Planar16, TransferCharacteristics,
 };
-pub use gamut_core::{Dimensions, Orientation, RawMetadata};
+// The workspace's one decode-limits shape, shared with every other decoder.
+pub use gamut_core::{DecodeLimits, Dimensions, Orientation, RawMetadata};
 // The shared HEIF layer: the item model `AvifContainer::image` returns, the decode-surface types,
 // and the C2PA summary `AvifContainer::c2pa_summary` returns.
 pub use gamut_heif::{
     C2PA_NOT_VALIDATED, C2paBoxPosition, C2paMerkleBox, C2paPresence, C2paStoreSummary,
-    C2paSummary, C2paUnreadBox, DecodeLimits, DecodeOptions, DecodedFrame, HeifImage, HeifItem,
-    ItemKind,
+    C2paSummary, C2paUnreadBox, DecodeOptions, DecodedFrame, HeifImage, HeifItem, ItemKind,
 };
 // The C2PA `ContentProvenanceBox` framing, the HDR property values and the segment walk are
 // `gamut-isobmff`'s.

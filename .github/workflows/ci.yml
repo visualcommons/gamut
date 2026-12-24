@@ -1,19 +1,22 @@
 name: CI
 
-# The pull-request gate, and what Release waits on for master: format and metadata guards, then
-# Clippy, doctests and rustdoc over everything. Tests and coverage are NOT here; they run in
+# The pull-request gate, and one of the four workflows release.yml waits on for master: format and
+# metadata guards, then Clippy, doctests and rustdoc over everything. Tests and coverage are NOT here; they run in
 # coverage.yml after the merge, once master is quiet, and on release PRs (issue #956).
 
 on:
   push:
     branches: [master]
   pull_request:
+  # How release.yml starts these checks on the release PR: a pull request pushed with the default
+  # token does not start them itself (issue #826). Also works by hand on any branch.
+  workflow_dispatch:
 
-# Supersede in-flight runs for the same ref. Deliberately PR-only: on `push: master` a rapid
-# second merge must not cancel the first commit's run and leave that commit with no CI result.
+# Supersede in-flight runs for the same ref. Deliberately never on master, where a rapid second
+# merge must not cancel the first commit's run and leave that commit with no CI result.
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/master' }}
 
 # The vendored C/C++ oracles (libaom, dav1d, libavif, libheif, exiv2, libjpeg-turbo, the DNG SDK,
 # libjxl, …) dominate CI: they are local path crates — the `tooling/` oracles are
@@ -79,6 +82,15 @@ jobs:
       - name: AGENTS.md dependency edges
         # Static, like the step above: `cargo metadata --no-deps` plus awk over AGENTS.md.
         run: mise run check-agents-edges
+      - name: Drift guard fixtures
+        # The regression batteries of three guards this job runs: README crates table, AGENTS.md
+        # edges, § citations. Two are cut from README.md and AGENTS.md, so an edit to either
+        # document can strand a fixture; run nowhere, one stayed broken unnoticed (issue #1344).
+        # Static: awk plus one `cargo metadata --no-deps` per fixture, well under a minute.
+        run: |
+          mise run check-readme-crates-fixtures
+          mise run check-agents-edges-fixtures
+          mise run check-citations-fixtures
       - name: Test conventions (docs/testing.md)
         # Static: greps the tree, builds nothing, sub-second. Enforces that every integration-test
         # file names what it pins, that every proptest configuration pins its seed and disables
@@ -126,11 +138,19 @@ jobs:
         # `test --workspace` nor the lint job ever builds its tests or lints it; without this step
         # they run nowhere.
         run: mise run test-spec-clauses
+      - name: Release gate fixtures
+        # Static: a stubbed `gh` and jq, sub-second. What stands between an ordinary push and
+        # crates.io is tooling/release-gate/run.sh, and nothing else exercises its refusals.
+        run: mise run check-release-gate
       - name: Check PR commit messages
         # Only PRs have a base..head range; validate just the PR's own commits so the pre-existing
-        # non-conventional history on master doesn't fail the check.
-        if: github.event_name == 'pull_request'
-        run: convco check ${{ github.event.pull_request.base.sha }}..${{ github.event.pull_request.head.sha }}
+        # non-conventional history on master doesn't fail the check. A dispatched run (the release
+        # PR) has no pull request in its event: its range is the branch's own commits over master.
+        if: github.event_name != 'push'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || 'origin/master' }}
+          HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: convco check "$BASE..$HEAD"
 
   # On every pull request, so the change that breaks the MSRV is the one that fails, rather than
   # the next master run. Pure `cargo check`: no submodules, no C toolchain, no sccache.
@@ -306,7 +326,7 @@ jobs:
       # API change breaks it unnoticed until the extended run on master. Its expensive half — the
       # Adobe DNG SDK — is already built by this job for gamut-dng's own dev-dependency on
       # `gamut-dng-oracle`, so what is added here is the tier's own Rust targets. Clippy needs no
-      # corpus, so this job does not grow the ~178 MiB fetch that `test-dng-real` requires, and it
+      # corpus, so this job does not grow the ~228 MiB fetch that `test-dng-real` requires, and it
       # holds the tier to the same `-D warnings` as the workspace (#615).
       - name: Real-DNG conformance tier compiles and lints
         run: mise run check-dng-real
@@ -318,6 +338,18 @@ jobs:
       # one-line `cargo update --workspace` in `tooling/c2pa-oracle/README.md`.
       - name: C2PA oracle compiles
         run: mise run check-c2pa
+      # Same hole for `tooling/rd-harness` (issue #1215): workspace-excluded and only a path
+      # dev-dependency, so `mise run lint` compiles it without linting it and no gate runs its
+      # tests -- including the drift guard that holds experiment #29's recorded BD-rate tables
+      # stable. Pure Rust, no corpus or submodule, and the guard reads committed CSVs (no encode),
+      # so both the Clippy and the test half are cheap enough for this job.
+      - name: RD harness lints and tests
+        run: mise run check-rd-harness
+      # Same hole for `tooling/build-env` (issue #1353), which every oracle's build script calls: its
+      # tests ran in no workflow. They configure a one-line CMake project, so they need the cmake
+      # and C compiler this job has, and take seconds.
+      - name: Oracle build helper lints and tests
+        run: mise run check-build-env
       # Same hole for `examples/icc-sandbox` (issue #1005): the workspace-excluded egui app that
       # exercises gamut-icc, gamut-cmm, gamut-png and gamut-jpeg, so an API change in any of them
       # breaks it with every other gate green. Clippy under `-D warnings` over the native build

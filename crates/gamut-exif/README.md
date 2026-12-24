@@ -114,14 +114,51 @@ names as the default (`Some(2)` for `ResolutionUnit`), and `flash` decomposes th
 It is off by default: a display table is several kilobytes of static strings that a consumer which
 only writes or round-trips metadata never reads. A consumer of the `gamut-metadata` facade or the
 `gamut` umbrella turns it on through their `exif-describe` feature, which forwards it.
+The wording is Exif 3.0's: for `GPSAltitudeRef` it holds only in a file of that edition or later
+(see [GPS altitude](#gps-altitude)).
 
-Enable the optional `geocoordinates` feature (also included by `full`) to convert a complete
-[`GpsInfo`] with `TryFrom` into `geocoordinates::Wgs84` or `geocoordinates::Coordinate`. The latter
-preserves EXIF sea-level altitude as an orthometric height; the 2D `Wgs84` newtype intentionally
-drops altitude. Missing coordinates, malformed rationals or DMS components, and out-of-range
-positions return the typed [`GpsConversionError`]. A latitude carries a `LatitudeRef` (N/S) and a
-longitude a `LongitudeRef` (E/W), so a reference from the wrong axis cannot be expressed; reading
-one from a file leaves that coordinate out of the [`GpsInfo`].
+## GPS altitude
+
+Exif 3.0 redefined `GPSAltitudeRef`: codes 0 and 1, which had meant above and below sea level, now
+mean above and below the ellipsoid, and new codes 2 and 3 took over sea level. The two surfaces
+are up to about 100 m apart, so [`Exif::gps`] reads the code by the edition the file declares in
+`ExifVersion` ([`Exif::edition`]) and returns the surface as an [`AltitudeRef`]:
+
+| `GPSAltitudeRef` | `ExifVersion` `0300` or later | older, absent or unreadable `ExifVersion` |
+| --- | --- | --- |
+| 0 (or absent) / 1 | above / below the ellipsoid | above / below sea level |
+| 2 / 3 | above / below sea level | reserved: the altitude is left out |
+
+[`GpsInfo::to_ifd`] takes the edition to write for, and returns `None` for an ellipsoidal altitude
+in an edition before 3.0, which has no code for it.
+
+## Converting to `geocoordinates`
+
+Enable the optional `geocoordinates` feature (also included by `full`) to convert a file's GPS
+sub-IFD with `TryFrom<&Exif>`, through [geocoordinates](https://crates.io/crates/geocoordinates)'
+own EXIF adapter:
+
+| Target | Carries |
+| --- | --- |
+| `geocoordinates::exif::CaptureGeo` | all of the below, plus image direction, speed, track and DOP |
+| `geocoordinates::fix::Fix` | the coordinate, plus `GPSHPositioningError`, the UTC time, and how sure the datum is |
+| `geocoordinates::Coordinate` | position, height and the datum `GPSMapDatum` names |
+
+By default one invalid tag fails the conversion. To keep the position and drop the invalid tag,
+convert the file into `geocoordinates::exif::ExifGps` and choose the options yourself:
+
+```rust,ignore
+use geocoordinates::exif::{AuxiliaryTagPolicy, CaptureGeo, ExifGps, ExifOptions};
+
+let options = ExifOptions::default().with_invalid_auxiliary(AuxiliaryTagPolicy::Drop);
+let capture = CaptureGeo::from_exif_with(&ExifGps::from(&exif), options)?;
+```
+
+A [`GpsInfo`] on its own also converts, into `Coordinate` or the 2D `geocoordinates::china::Wgs84`,
+which drops altitude. It does not hold `GPSMapDatum`, so WGS-84 is assumed; convert the [`Exif`] to
+honour the datum. Every conversion fails with `geocoordinates::Error`. A latitude carries a
+`LatitudeRef` (N/S) and a longitude a `LongitudeRef` (E/W), so a reference from the wrong axis
+cannot be expressed; reading one from a file leaves that coordinate out of the [`GpsInfo`].
 
 ## Unreadable thumbnails
 
@@ -174,14 +211,37 @@ the catalogue and vendor enums are `#[non_exhaustive]`):
   `references/exif/canon/`), and Leica's into a `LeicaMakerNote` view (`MakerNote::leica`, issue
   #978; typed accessors for the M9/M Monochrom and M10/S tables, staked in
   `references/exif/leica/`), and Sony's into a `SonyMakerNote` view (`MakerNote::sony`, issue
-  #980; the headerless `Sony2` dialect only, staked in `references/exif/sony/`; a `SONY DSC`
-  note has no view until issue #1033), and Fujifilm's into a `FujifilmMakerNote` view
+  #980; the headerless `Sony2` dialect and, since issue #1033, the `SONY DSC` `Sony1` one,
+  staked in `references/exif/sony/`), and Fujifilm's into a `FujifilmMakerNote` view
   (`MakerNote::fujifilm`, issue #981; Leica's Fujifilm-built bodies included, staked in
   `references/exif/fujifilm/`), and Apple's into an `AppleMakerNote` view (`MakerNote::apple`,
   issue #976; after ExifTool's `Apple.pm`, staked in `references/exif/apple/`), and Nikon's into a
   `NikonMakerNote` view (`MakerNote::nikon`, issue #979; all three Nikon dialects, the enciphered
-  `ShotInfo`/`ColorBalance`/`LensData` records kept opaque, staked in `references/exif/nikon/`);
-  every other
+  `ShotInfo`/`ColorBalance`/`LensData` records deciphered and typed since issue #1283, staked in
+  `references/exif/nikon/`),
+  and Olympus's and OM System's into an `OlympusMakerNote` view (`MakerNote::olympus`, issue
+  #982; all three Olympus dialects and the `Equipment`/`CameraSettings`/… subdirectories, staked
+  in `references/exif/olympus/`), and Panasonic's into a `PanasonicMakerNote` view
+  (`MakerNote::panasonic`, issue #983; Leica's Panasonic-format D-Lux 7 note included, staked in
+  `references/exif/panasonic/`), Pentax's into a `PentaxMakerNote` view (`MakerNote::pentax`,
+  issue #984; all four Pentax-format dialects, Ricoh's and Pentax-built Samsung bodies' notes included,
+  staked in `references/exif/pentax/`),
+  Samsung's into a `SamsungMakerNote` view (`MakerNote::samsung`, issue #985; genuine Samsung
+  bodies' notes and their preview IFD, staked in `references/exif/samsung/`),
+  Sigma's into a `SigmaMakerNote` view (`MakerNote::sigma`, issue #986; Foveon's signature
+  included, staked in `references/exif/sigma/`),
+  Casio's into a `CasioMakerNote` view (`MakerNote::casio`, issue #987; both Casio dialects,
+  staked in `references/exif/casio/`), and
+  Minolta's into a `MinoltaMakerNote` view (`MakerNote::minolta`, issue #988; Konica Minolta's
+  included, the camera-settings arrays as raw octets, staked in `references/exif/minolta/`).
+  A note Adobe DNG Converter moved into a DNG's `DNGPrivateData` as an `Adobe\0MakN` record is
+  read by `MakerNote::from_adobe_makn` / `Exif::dng_maker_note` (issue #989, staked in
+  `references/exif/dng-makn/`), with the raw file's byte order and the note's original offset,
+  which the views above take unchanged; the note a Pentax, Pentax-built Samsung or Ricoh body
+  writes there directly (`PENTAX \0`, `SAMSUNG\0`, `RICOH\0` + mark) is read by
+  `MakerNote::from_dng_private_data`, which `Exif::dng_maker_note` calls, and decoded by the
+  Pentax view (issue #1306, staked in `references/exif/pentax/`, `samsung/` and `ricoh/`).
+  Every other
   vendor's are not yet — that is the rest of the per-vendor
   work of issue #418. Since issue #263 a parsed model records the
   note's absolute source offset and the writer **pins** the byte range there on a rewrite, so

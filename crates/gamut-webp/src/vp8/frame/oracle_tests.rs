@@ -16,12 +16,13 @@ use gamut_riff::write_simple_lossy;
 use libwebp_oracle::fixtures::{LARGE_DIMENSIONS, pattern_rgba, photo_like_rgba};
 use libwebp_oracle::{
     LibwebpLossyConfig, libwebp_decode_yuv, libwebp_encode_lossy_rgba,
-    libwebp_encode_lossy_rgba_config,
+    libwebp_encode_lossy_rgba_config, try_libwebp_decode_yuv,
 };
 
 use super::fixtures::{detailed, photo_like, synthetic};
 use super::{
-    EncodeOptions, LoopFilterDeltas, Sns, decode_frame, encode_frame, encode_frame_filtered,
+    EncodeOptions, LoopFilterDeltas, Sns, decode_frame, decode_frame_with_loop_filter,
+    encode_frame, encode_frame_filtered,
 };
 use crate::Effort;
 
@@ -254,10 +255,12 @@ fn gamut_lossy_loop_filter_deltas_match_libwebp_bit_exact() {
 
     // Guard: the deltas must actually change libwebp's decoded output, else a silently-dropped
     // delta would make the conformance assertions below vacuous.
+    // Quantizer 48 filters at level 15 by default (issue #1205's `SetupFilterStrength`). At 16 the
+    // level is 5, and this fixture's decoded luma came out the same with and without the delta.
     {
         let yuv = detailed(48, 48);
         let base = write_simple_lossy(
-            &encode_frame(&yuv, 16)
+            &encode_frame(&yuv, 48)
                 .expect("fixture fits the partition-size fields")
                 .0,
         )
@@ -265,7 +268,7 @@ fn gamut_lossy_loop_filter_deltas_match_libwebp_bit_exact() {
         let with = write_simple_lossy(
             &encode_frame_filtered(
                 &yuv,
-                16,
+                48,
                 EncodeOptions {
                     loop_filter_deltas: cases[0],
                     ..Default::default()
@@ -379,6 +382,7 @@ fn gamut_decodes_libwebp_lossy_forced_features_bit_exact() {
         segments: 1,
         method: 4,
         filter_strength: 60,
+        filter_sharpness: 0,
         sns_strength: 50,
     };
 
@@ -504,5 +508,59 @@ fn libwebp_decodes_every_effort_level_bit_exactly() {
                 }
             }
         }
+    }
+}
+
+/// A cut-short frame is judged as libwebp judges it (#1264): every prefix of a `VP8 ` payload is
+/// accepted by gamut exactly when libwebp accepts it, and then decodes to libwebp's planes. The
+/// verdict turns on libwebp's `eof_` latch — a decision that needs a byte past a partition's end
+/// — and on its refusal of an empty last partition, at each partition boundary, so every length
+/// of one, two and eight-partition gamut streams and of a libwebp stream is tried.
+#[test]
+fn gamut_refuses_a_cut_short_frame_exactly_where_libwebp_does() {
+    let mut streams: Vec<(String, Vec<u8>)> = [1u8, 2, 8]
+        .into_iter()
+        .map(|partitions| {
+            let opts = EncodeOptions {
+                partitions,
+                ..EncodeOptions::default()
+            };
+            let (payload, _) = encode_frame_filtered(&detailed(33, 40), 40u8, opts)
+                .expect("fixture fits the partition-size fields");
+            (format!("gamut, {partitions} partitions"), payload)
+        })
+        .collect();
+    let webp = libwebp_encode_lossy_rgba(&pattern_rgba(40, 24), 40, 24, 50.0);
+    streams.push(("libwebp".to_owned(), vp8_payload(&webp)));
+    for (label, payload) in &streams {
+        let mut accepted = 0;
+        for len in 0..=payload.len() {
+            let cut = &payload[..len];
+            // `write_simple_lossy` pads an odd cut, and libwebp reads that pad byte.
+            let reference = try_libwebp_decode_yuv(&write_simple_lossy(cut).unwrap());
+            match (
+                reference,
+                decode_frame_with_loop_filter(cut, len % 2 == 1, true),
+            ) {
+                (None, Err(_)) => {}
+                (Some(lib), Ok(frame)) => {
+                    let ours = frame.to_yuv420().expect("crop");
+                    assert_eq!(ours.planes()[0], lib.y.as_slice(), "Y {label} at {len}");
+                    assert_eq!(ours.planes()[1], lib.u.as_slice(), "U {label} at {len}");
+                    assert_eq!(ours.planes()[2], lib.v.as_slice(), "V {label} at {len}");
+                    accepted += 1;
+                }
+                (reference, ours) => panic!(
+                    "{label} cut to {len} of {} bytes: libwebp accepts {}, gamut {:?}",
+                    payload.len(),
+                    reference.is_some(),
+                    ours.map(|_| ()),
+                ),
+            }
+        }
+        assert!(
+            (1..payload.len()).contains(&accepted),
+            "{label}: {accepted} cuts accepted, so the boundary was not crossed"
+        );
     }
 }

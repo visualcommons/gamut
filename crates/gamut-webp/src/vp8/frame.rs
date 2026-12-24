@@ -5,8 +5,8 @@
 //! neighbors in a recon buffer (the encoder predicts exactly as the decoder does), so the encoder's
 //! reconstruction is bit-identical to any conformant decoder's output. Luma uses whole-block 16×16
 //! DC/V/H/TM **or** per-4×4 `B_PRED` (ten directional submodes), and chroma whole-block 8×8 DC/V/H/TM;
-//! the encoder picks the lowest-SAD candidate per macroblock. A whole-block macroblock carries a Y2
-//! (luma-DC WHT) block; a `B_PRED` one codes luma DC inline (plane 3). The reconstruction is deblocked
+//! the encoder picks one candidate per macroblock, by rate–distortion search or by lowest SAD
+//! depending on the effort. A whole-block macroblock carries a Y2 (luma-DC WHT) block; a `B_PRED` one codes luma DC inline (plane 3). The reconstruction is deblocked
 //! by the simple or normal loop filter as a final pass. Tokens may be split across 1/2/4/8 partitions
 //! by macroblock row, and all-zero macroblocks are coded as skipped. Per-macroblock loop-filter
 //! adjustments (RFC 6386 §9.4) shift each macroblock's filter level. STATUS.md section L.
@@ -25,7 +25,7 @@
 // like `1..16`), where explicit indices read closer to the spec than iterator adaptors.
 #![allow(clippy::needless_range_loop)]
 
-pub(crate) use super::decoder::decode_frame;
+pub(crate) use super::decoder::{decode_frame, decode_frame_with_loop_filter, pad_byte_follows};
 #[cfg(test)]
 pub(crate) use super::encoder::encode_frame;
 pub(crate) use super::encoder::{EncodeOptions, Sns, encode_frame_filtered};
@@ -303,6 +303,7 @@ pub(super) mod fixtures {
 mod tests {
     use super::fixtures::{banded, chroma_dims, detailed, pattern, stepped, yuv420};
     use super::*;
+    use crate::config::Effort;
     use crate::vp8::bool_coder::BoolDecoder;
     use crate::vp8::decoder::read_bmodes;
     use crate::vp8::header::{self, UNCOMPRESSED_CHUNK_LEN};
@@ -371,10 +372,18 @@ mod tests {
     ///
     /// The combination is asserted directly, not just the two counts separately, so this cannot
     /// quietly stop covering the pair if the encoder's mode decisions shift.
+    ///
+    /// Encoded at effort 2: a rate–distortion decision will not spend sixteen submodes on a
+    /// macroblock it codes no coefficient for, not on this fixture.
     #[test]
     fn a_skipped_bpred_macroblock_reconstructs_from_prediction_alone() {
         let yuv = stepped(48, 48);
-        let (bits, recon) = encode_frame(&yuv, 110).expect("fixture fits the size fields");
+        let opts = EncodeOptions {
+            effort: Effort::Fast,
+            ..EncodeOptions::default()
+        };
+        let (bits, recon) =
+            encode_frame_filtered(&yuv, 110, opts).expect("fixture fits the size fields");
 
         let modes = mode_stats(&bits);
         assert!(
@@ -589,7 +598,15 @@ mod tests {
             mb_cols: w / 16,
             mb_rows: h / 16,
         };
-        let plan = crate::vp8::analysis::plan_segments(&source, sns.quality, sns.strength, false);
+        let filter = EncodeOptions::default().filter_strength;
+        let plan = crate::vp8::analysis::plan_segments(
+            &source,
+            sns.quality,
+            sns.strength,
+            filter,
+            4,
+            false,
+        );
         assert!(plan.count > 1, "segmentation must be on");
         assert_eq!(plan.map.iter().filter(|&&s| s != 0).count(), 1);
 

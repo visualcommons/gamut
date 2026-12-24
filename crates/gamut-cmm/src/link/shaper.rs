@@ -351,7 +351,7 @@ mod tests {
 
         // Colorant tag holding a curve.
         let mut profile = rgb_profile(R_COL, G_COL, B_COL, [gamma_tag(), gamma_tag(), gamma_tag()]);
-        profile.tags[0].data = gamma_tag();
+        *profile.tags[0].data_mut() = gamma_tag();
         let err = rgb_device_to_pcs(&profile, false).unwrap_err();
         assert_eq!(
             err.to_string(),
@@ -360,7 +360,7 @@ mod tests {
 
         // Colorant tag with an empty XYZType.
         let mut profile = rgb_profile(R_COL, G_COL, B_COL, [gamma_tag(), gamma_tag(), gamma_tag()]);
-        profile.tags[1].data = TagData::Xyz(Vec::new());
+        *profile.tags[1].data_mut() = TagData::Xyz(Vec::new());
         let err = rgb_device_to_pcs(&profile, false).unwrap_err();
         assert_eq!(
             err.to_string(),
@@ -374,7 +374,7 @@ mod tests {
             B_COL,
             [gamma_tag(), gamma_tag(), xyz_tag(B_COL)],
         );
-        profile.tags[3].data = xyz_tag(R_COL);
+        *profile.tags[3].data_mut() = xyz_tag(R_COL);
         let err = rgb_device_to_pcs(&profile, false).unwrap_err();
         assert_eq!(
             err.to_string(),

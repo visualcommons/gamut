@@ -64,12 +64,14 @@ fn container_metadata_boxes(data: &[u8]) -> Result<MetadataBoxes> {
     let mut rest = data;
     while !rest.is_empty() {
         let (box_type, header_len, box_len) = parse_box_header(rest)?;
-        if box_len > rest.len() {
+        // The split is the overrun check: `tail` is what the walk continues with, so no later
+        // slice of `rest` rests on an index the header chose.
+        let Some((this_box, tail)) = rest.split_at_checked(box_len) else {
             return Err(Error::invalid_input(
                 env!("CARGO_PKG_NAME"),
                 "JXL: box overruns the stream",
             ));
-        }
+        };
         // §4.2: a box's `size` counts its own header, so it is never below `MIN_BOX_HEADER`. The
         // walk enforces that here rather than trusting the header parser, which also makes the
         // loop's progress local: every iteration consumes at least `MIN_BOX_HEADER` bytes of
@@ -82,7 +84,7 @@ fn container_metadata_boxes(data: &[u8]) -> Result<MetadataBoxes> {
         }
         // `header_len > box_len` is the 64-bit form declaring a `largesize` smaller than the
         // header it is part of; the body is then not a range at all.
-        let Some(body) = rest.get(header_len..box_len) else {
+        let Some(body) = this_box.get(header_len..) else {
             return Err(Error::invalid_input(
                 env!("CARGO_PKG_NAME"),
                 "JXL: malformed box size",
@@ -107,7 +109,7 @@ fn container_metadata_boxes(data: &[u8]) -> Result<MetadataBoxes> {
             b"xml " if xmp.is_none() => xmp = Some(body.to_vec()),
             _ => {}
         }
-        rest = &rest[box_len..];
+        rest = tail;
     }
     Ok((exif, xmp))
 }
@@ -262,7 +264,8 @@ pub(crate) fn check_limits(
     let bytes = (width as usize)
         .checked_mul(height as usize)
         .and_then(|pixels| pixels.checked_mul(bytes_per_pixel));
-    if bytes.is_none_or(|bytes| bytes > limits.max_image_bytes()) {
+    // `usize` widens into `u64` losslessly on every target Rust supports.
+    if bytes.is_none_or(|bytes| !limits.admits_bytes(bytes as u64)) {
         return Err(Error::unsupported(
             env!("CARGO_PKG_NAME"),
             "JXL: image exceeds the size limit",
@@ -303,8 +306,9 @@ impl JxlDecoder {
     /// stream cut short after its headers, too.
     ///
     /// The limits only ever tighten what the decoder accepts: the built-in tail's fixed jxl-rs
-    /// pixel limit of `1 << 28` samples still applies on top. A raster an added backend returns is
-    /// held to the same limits.
+    /// pixel limit of `1 << 28` samples still applies on top. With an added backend, the header the
+    /// built-in parser reads is checked before any backend is asked (a backend sizes its output
+    /// from it), and the raster a backend returns is held to the same limits.
     #[must_use]
     pub fn with_limits(mut self, limits: DecodeLimits) -> Self {
         self.limits = limits;
@@ -488,8 +492,10 @@ impl JxlDecoder {
 
     /// The stream's dimensions when the built-in header parser can determine them, else `None`.
     ///
-    /// Used only to populate [`JxlStreamInfo::dimensions`](crate::JxlStreamInfo::dimensions), and
-    /// only when a backend has actually been added, so the default decode path never pays for it.
+    /// Used for two things: the pre-dispatch `check_limits` call, which refuses an over-limit header
+    /// before any backend runs, and populating
+    /// [`JxlStreamInfo::dimensions`](crate::JxlStreamInfo::dimensions). Both happen only when a
+    /// backend has actually been added, so the default decode path never pays for it.
     fn probe_dimensions(&self, data: &[u8]) -> Option<gamut_core::Dimensions> {
         #[cfg(feature = "decode")]
         {
@@ -504,14 +510,28 @@ impl JxlDecoder {
 
     /// Runs the added backends over `data` in push order, returning the first accepted raster or
     /// `None` when every backend declined (so the caller falls through to the built-in tail).
+    ///
+    /// The limits are checked twice: against the header's declared dimensions before any backend
+    /// runs, so no backend sizes a buffer from an unchecked header (issue #1291), and against the
+    /// raster the accepting backend returns, which the header parser may not have seen (it is
+    /// absent without the `decode` feature) and which a backend is free to misreport.
     fn dispatch_backends(&self, data: &[u8], format: PixelFormat) -> Result<Option<JxlDecoded>> {
         if self.backends.is_empty() {
             return Ok(None);
         }
+        let declared = self.probe_dimensions(data);
+        if let Some(dims) = declared {
+            check_limits(
+                self.limits,
+                dims.width(),
+                dims.height(),
+                format.bytes_per_pixel(),
+            )?;
+        }
         let info = JxlStreamInfo::new(
             format,
             JxlFraming::detect(data),
-            self.probe_dimensions(data),
+            declared,
             self.codestream_bit_depth,
         );
         let Some(decoded) = backend::decode_with_backends(&self.backends, &info, data)? else {

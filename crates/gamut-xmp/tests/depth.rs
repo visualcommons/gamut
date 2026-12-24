@@ -1,6 +1,7 @@
 //! The reader's element-nesting bound (issue #1260): at most 256 elements open at once, the
 //! outermost counting as one, so a hostile packet is refused with a typed error rather than
-//! overflowing the stack or `quick-xml`'s `u16` nesting counter.
+//! overflowing the stack (or, before #1278 replaced its namespace resolver, `quick-xml`'s `u16`
+//! nesting counter).
 
 use gamut_xmp::{XmpError, XmpMeta};
 
@@ -51,8 +52,9 @@ fn plain_elements_at_the_bound_pass_the_depth_check() {
 
 #[test]
 fn plain_elements_past_quick_xmls_counter_are_refused() {
-    // 70 000 open elements would overflow quick-xml's `u16` nesting level (a panic with overflow
-    // checks, silent namespace-scope corruption without); the bound stops the read long before.
+    // 70 000 open elements overflowed quick-xml's `u16` nesting level (a panic with overflow
+    // checks, silent namespace-scope corruption without) while the reader used quick-xml's
+    // namespace resolver, before #1278; the bound stops the read long before either depth.
     assert_eq!(
         XmpMeta::parse(nested_plain(70_000).as_bytes()),
         Err(XmpError::NestingTooDeep(LIMIT))

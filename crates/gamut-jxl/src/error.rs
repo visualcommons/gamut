@@ -157,14 +157,16 @@ mod decode {
     /// - features gamut can't present — a colour image requested as grayscale, or output that would
     ///   need a colour-management transform we don't run — →
     ///   [`ErrorKind::Unsupported`](gamut_core::ErrorKind::Unsupported);
-    /// - buffer-count/-size mismatches, which can only be a bug in this wrapper's own driver → a
+    /// - a buffer-count mismatch, which can only be a bug in this wrapper's own driver → a
     ///   `debug_assert!` plus [`ErrorKind::InvalidInput`](gamut_core::ErrorKind::InvalidInput);
     /// - everything else (malformed codestream, unsupported-but-valid feature, allocation failure) →
-    ///   the generic [`ErrorKind::InvalidInput`](gamut_core::ErrorKind::InvalidInput) fallback.
+    ///   the generic [`ErrorKind::InvalidInput`](gamut_core::ErrorKind::InvalidInput) fallback. This
+    ///   includes `InvalidOutputBufferSize`: jxl-rs runs that check over its own reference- and
+    ///   LF-frame stores as well as the caller's buffer, so a hostile stream can raise it.
     ///
-    /// Truncation is *not* handled here: jxl-rs signals "needs more input" as a
-    /// [`ProcessingResult::NeedsMoreInput`](jxl::api::ProcessingResult), never an `Err`, so the
-    /// decoder maps truncation to an [`ErrorKind::InvalidInput`](gamut_core::ErrorKind::InvalidInput)
+    /// Truncation is *not* handled here: jxl-rs signals "needs more input" as an
+    /// [`Event::NeedMoreInput`](jxl::api::Event::NeedMoreInput), never an `Err`, so the decoder
+    /// maps truncation to an [`ErrorKind::InvalidInput`](gamut_core::ErrorKind::InvalidInput)
     /// error itself (see [`crate::decoder`]).
     pub(crate) fn map_decode_error(err: JxlError) -> Error {
         let detail = err.to_string();
@@ -173,7 +175,7 @@ mod decode {
                 env!("CARGO_PKG_NAME"),
                 "JXL: not a valid JPEG XL codestream",
             ),
-            // The decoder's `pixel_limit` guard rejects oversized images with this error.
+            // The decoder's `sample_limit` guard rejects oversized images with this error.
             JxlError::ImageSizeTooLarge(..)
             | JxlError::ImageDimensionTooLarge(..)
             | JxlError::InvalidImageSize(..)
@@ -187,21 +189,17 @@ mod decode {
                 env!("CARGO_PKG_NAME"),
                 "JXL: cannot decode a color image as grayscale",
             ),
-            // Output paths that would require a colour-management (ICC/CMS) transform, which gamut
-            // does not configure.
-            JxlError::ICCOutputNoCMS
-            | JxlError::NonXybOutputNoCMS
-            | JxlError::IccUnsupportedTransferFunction
-            | JxlError::TransferFunctionUnknown
-            | JxlError::CmsError(_)
-            | JxlError::CmsChannelCountIncrease { .. }
-            | JxlError::CmsConsumedChannelRequested { .. } => Error::unsupported(
-                env!("CARGO_PKG_NAME"),
-                "JXL: color management (ICC/CMS) is not supported",
-            ),
-            // The wrapper always hands jxl-rs exactly one correctly sized output buffer; a mismatch
-            // is a bug in `crate::decoder`, not bad input.
-            JxlError::WrongBufferCount(..) | JxlError::InvalidOutputBufferSize(..) => {
+            // Output whose colour encoding jxl-rs cannot express as an ICC profile; gamut runs no
+            // colour-management transform that could stand in for it.
+            JxlError::IccUnsupportedTransferFunction | JxlError::TransferFunctionUnknown => {
+                Error::unsupported(
+                    env!("CARGO_PKG_NAME"),
+                    "JXL: color management (ICC/CMS) is not supported",
+                )
+            }
+            // The wrapper always hands jxl-rs exactly one output buffer, and jxl-rs counts only the
+            // buffers it was handed; a mismatch is a bug in `crate::jxlrs`, not bad input.
+            JxlError::WrongBufferCount(..) => {
                 debug_assert!(
                     false,
                     "JXL: internal decoder buffer mismatch (bug in gamut-jxl)"
@@ -240,7 +238,7 @@ mod decode {
 
         #[test]
         fn oversized_maps_to_pixel_limit() {
-            // The `pixel_limit` decoder option rejects oversized images with `ImageSizeTooLarge`.
+            // The `sample_limit` decoder option rejects oversized images with `ImageSizeTooLarge`.
             for error in [
                 JxlError::ImageSizeTooLarge(1 << 20, 1 << 20),
                 JxlError::ImageDimensionTooLarge(1 << 40),
@@ -263,19 +261,23 @@ mod decode {
             );
         }
 
+        // One assertion per or-pattern alternative: the mutation gate deletes whole arms only.
         #[test]
-        fn color_management_errors_map_to_unsupported() {
-            for error in [
-                JxlError::ICCOutputNoCMS,
-                JxlError::NonXybOutputNoCMS,
-                JxlError::CmsError("boom".into()),
-            ] {
-                assert_mapped(
-                    map_decode_error(error),
-                    gamut_core::ErrorKind::Unsupported,
-                    "JXL: color management (ICC/CMS) is not supported",
-                );
-            }
+        fn an_unsupported_icc_transfer_function_maps_to_unsupported() {
+            assert_mapped(
+                map_decode_error(JxlError::IccUnsupportedTransferFunction),
+                gamut_core::ErrorKind::Unsupported,
+                "JXL: color management (ICC/CMS) is not supported",
+            );
+        }
+
+        #[test]
+        fn an_unknown_transfer_function_maps_to_unsupported() {
+            assert_mapped(
+                map_decode_error(JxlError::TransferFunctionUnknown),
+                gamut_core::ErrorKind::Unsupported,
+                "JXL: color management (ICC/CMS) is not supported",
+            );
         }
 
         #[test]
@@ -289,10 +291,10 @@ mod decode {
             }
         }
 
-        // `WrongBufferCount` / `InvalidOutputBufferSize` fire a `debug_assert!` (an internal
-        // buffer-sizing bug in this crate's own decoder driver). As with the encoder half, the debug
-        // panic is pinned with a `should_panic` test — which also kills the "delete this arm" mutant.
-        // Gated to debug builds because the assertion is compiled out under `--release`.
+        // `WrongBufferCount` fires a `debug_assert!` (an internal bug in this crate's own decoder
+        // driver). As with the encoder half, the debug panic is pinned with a `should_panic` test —
+        // which also kills the "delete this arm" mutant. Gated to debug builds because the assertion
+        // is compiled out under `--release`.
         #[cfg(debug_assertions)]
         #[test]
         #[should_panic = "internal decoder buffer mismatch"]

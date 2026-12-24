@@ -280,9 +280,15 @@ impl<'a> BitReader<'a> {
                 "JPEG: restart marker out of sequence",
             ));
         }
+        self.step_past_marker();
+        Ok(())
+    }
+
+    /// Moves the cursor past the two-byte marker [`Self::fetch`] parked it on, so the entropy data
+    /// after it is read next.
+    fn step_past_marker(&mut self) {
         self.pos = self.marker_off + 2;
         self.marker = None;
-        Ok(())
     }
 
     /// Byte-aligns and advances to the marker that ends the scan, returning `(code, offset)` without
@@ -315,6 +321,25 @@ impl<'a> BitReader<'a> {
         }
         None
     }
+}
+
+/// The length in bytes of the entropy-coded data a scan starting at byte `start` spans: up to the
+/// first marker other than a restart marker (§E.2.5 puts `RSTm` inside the scan's data), or to
+/// the end of `data` when no marker ends it. Stuffed `0x00` bytes, fill `0xFF` bytes and the restart
+/// markers count, so this is never less than the data the decoder reads.
+///
+/// Each restart marker found moves the cursor two bytes on, so the walk is a `for` over the bytes
+/// rather than a loop that ends only when the cursor lands on a terminating marker.
+pub(super) fn entropy_len(data: &[u8], start: usize) -> usize {
+    let mut r = BitReader::new(data, start);
+    for _ in start..data.len() {
+        match r.next_marker() {
+            Some(0xD0..=0xD7) => r.step_past_marker(),
+            Some(_) => return r.marker_off - start,
+            None => break,
+        }
+    }
+    data.len().saturating_sub(start)
 }
 
 /// `DECODE` (Figure F.16): resolves the canonical code at the head of the bit stream, returning its
@@ -657,5 +682,18 @@ mod tests {
         let mut r = BitReader::new(&[0x56, 0xFF, 0xFF, 0xD3, 0x78], 0);
         r.take_restart(3).unwrap();
         assert!(matches!(r.fetch(), Fetch::Data(0x78)));
+    }
+
+    /// `entropy_len` spans the data from `start` -- a stuffed `0xFF 0x00`, an `RST0` and an `RST7`
+    /// with their fill, all inside the scan -- to the first other marker (`EOI` at 11), not the
+    /// bytes after it; a scan no marker ends spans the rest of the input.
+    #[test]
+    fn entropy_len_spans_restarts_to_the_terminating_marker() {
+        let bytes = [
+            0xAA, 0x12, 0xFF, 0x00, 0xFF, 0xD0, 0x34, 0xFF, 0xFF, 0xD7, 0x56, 0xFF, 0xD9, 0x78,
+        ];
+        assert_eq!(entropy_len(&bytes, 1), 10);
+        assert_eq!(entropy_len(&bytes[..11], 1), 10);
+        assert_eq!(entropy_len(&bytes, 13), 1);
     }
 }

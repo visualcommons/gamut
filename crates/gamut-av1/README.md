@@ -88,7 +88,7 @@ let StillWithRecon { still, recon, .. } =
     encode_still16_with_recon(&planes, &Av1EncodeConfig::new(qindex))?;
 ```
 
-The remaining surface (quantizer matrices and the AVIF-level alpha/metadata/container features)
+The remaining surface (quantizer matrices on the encode side, and the AVIF-level alpha/metadata/container features)
 is tracked row by row in [`gamut-avif/STATUS.md`](../gamut-avif/STATUS.md), whose section N is the
 decoder's ledger. The crate docs carry the per-tool detail.
 
@@ -116,20 +116,42 @@ println!(
 # }
 ```
 
-Sample decoding — the tile body, reconstruction and the in-loop filters — is **not implemented
-yet**, and no entry point pretends otherwise. Streams are accepted only at `seq_profile = 1`
-(8-bit 4:4:4) with intra key frames; every other tool is refused with a typed
-`ErrorKind::Unsupported` error naming it, never approximated. `default-features = false` drops the decoder
-entirely and leaves the encoder-only crate unchanged.
+`Av1Decoder::decode16` goes on to reconstruct the samples into a `Planar16` at the stream's own
+bit depth (8, 10 or 12), and `Av1Decoder::decode` into a `Planar8` for an 8-bit stream (a deeper
+one it refuses, rather than drop the low bits): the tile body (§5.11),
+intra prediction including chroma-from-luma, recursive filter intra, palette (§7.11.4) and the
+intra edge filter (§7.11.2), every intra transform type (`TX_SET_INTRA_1` included), segmentation
+and per-superblock `delta_q` / `delta_lf`, and dequantization plus the inverse transforms (§7.12.3,
+§7.13) — the 4×4 Walsh–Hadamard transform for lossless blocks — then the deblocking filter (§7.14)
+and CDEF (§7.15) the frame header signals, superres upscaling (§7.16) and loop restoration
+(§7.17: Wiener and self-guided units on every plane, `RESTORE_SWITCHABLE` included). Quantizer
+matrices (§9.5) are applied per plane at every level. Either superblock
+size (64×64 or 128×128) is decoded. Streams are accepted at every bit depth and chroma layout
+(4:2:0, 4:2:2, 4:4:4, monochrome) and so every `seq_profile`, with intra key frames; every other
+tool is refused with a typed `ErrorKind::Unsupported` error
+naming it, never approximated. `default-features = false` drops the decoder entirely and leaves the
+encoder-only crate unchanged.
 
 It is checked against **libaom**, the AV1 reference codec, in the direction that matters for a
 decoder: libaom *encodes* the stills and its own decoder says what they mean, so the suite
-exercises tools this crate's encoder never emits.
+exercises tools this crate's encoder never emits. Reconstructed planes are compared sample for
+sample against libaom's decoder and, as an independent corroboration, **dav1d** on libaom-encoded
+4:2:0 and 4:4:4 stills (`tests/decode_profile0.rs`), including per-superblock `delta_q` and
+`delta_lf`, lossless stills, non-adapting CDFs, tile rows, explicit tile spacing, and deblocking
+plus CDEF at libaom's choices, and on libaom's 10- and 12-bit, 4:2:2 and monochrome stills
+(`tests/decode_profile0/formats.rs`). Loop restoration and superres are held to libaom's
+self-guided, Wiener (luma and chroma) and `RESTORE_SWITCHABLE` stills, and to its 4:2:0 and 4:2:2
+superres stills at 8, 10 and 12 bits, some over two tile columns, plus this crate's own
+8-bit 4:4:4 superres and luma-Wiener encodes (`tests/decode_profile0/restoration.rs`).
+libaom's one-pass all-intra encoder codes no segmentation, so the
+segmented streams are this crate's own syntax-exercise encodes, held to libaom and dav1d first.
 
 ## Roadmap
 
-- #259: the pure-Rust decoder — headers ✅, then tile parsing, reconstruction, the in-loop
-  filters, and the 10/12-bit + 4:2:0/4:2:2/monochrome pixel-format matrix.
+- #259: the pure-Rust decoder — headers ✅, 8-bit 4:2:0/4:4:4 reconstruction without in-loop
+  filters ✅ (#1013), deblocking and CDEF ✅ (#1294), the full intra tool set ✅ (#1295), the
+  10/12-bit + 4:2:2/monochrome pixel-format matrix through `decode16` ✅ (#1297), loop
+  restoration and superres ✅ (#1324).
 
 Inter coding is out of scope: gamut is image-first, so animated AVIF is not planned.
 

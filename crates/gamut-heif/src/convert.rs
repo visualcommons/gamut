@@ -34,10 +34,11 @@ pub(crate) trait RgbaSample: sample_sealed::Sealed + Copy + Default + Eq {
     /// The all-ones sample: `255` for `u8`, `65535` for `u16`.
     const MAX: u32;
 
-    /// The deepest coded frame this surface will present. The `u8` surface stops at 8 so that
-    /// narrowing a 10/12-bit frame is an explicit
+    /// The deepest coded frame this surface will present unasked. The `u8` surface stops at 8 so
+    /// that narrowing a 10/12-bit frame is an explicit
     /// [`ErrorKind::Unsupported`](gamut_core::ErrorKind::Unsupported) error rather than silent
-    /// quality loss; the `u16` surface accepts everything [`DecodedFrame`] can carry.
+    /// quality loss, unless the caller opts in with `DecodeOptions::narrow_to_8bit`; the `u16`
+    /// surface accepts everything [`DecodedFrame`] can carry.
     const MAX_CODED_DEPTH: u8;
 
     /// The refusal message for a frame deeper than [`Self::MAX_CODED_DEPTH`].
@@ -57,8 +58,8 @@ pub(crate) trait RgbaSample: sample_sealed::Sealed + Copy + Default + Eq {
 impl RgbaSample for u8 {
     const MAX: u32 = 255;
     const MAX_CODED_DEPTH: u8 = 8;
-    const TOO_DEEP: &'static str =
-        "HEIF: >8-bit RGBA presentation needs the 16-bit surface (or the planar surface)";
+    const TOO_DEEP: &'static str = "HEIF: >8-bit RGBA presentation needs the 16-bit surface, the planar surface, or \
+         DecodeOptions::narrow_to_8bit";
 
     fn narrow(v: u32) -> Self {
         v as Self
@@ -177,15 +178,17 @@ fn generic_matrix(
 
 /// Converts a planar [`DecodedFrame`] to an interleaved RGBA buffer (opaque alpha) at the
 /// presentation sample width `T`, de-matrixing with `matrix` at `range` and reconstructing
-/// subsampled chroma with `upsampling`.
+/// subsampled chroma with `upsampling`. A frame deeper than [`RgbaSample::MAX_CODED_DEPTH`] is
+/// refused unless `narrow` is set, when it is rescaled round-to-nearest like any other.
 pub(crate) fn frame_to_rgba<T: RgbaSample>(
     frame: &DecodedFrame,
     (matrix, range): (u16, ColorRange),
     upsampling: ChromaUpsampling,
+    narrow: bool,
     origin: &'static str,
 ) -> Result<Vec<T>> {
     let depth = frame.bit_depth();
-    if depth > T::MAX_CODED_DEPTH {
+    if depth > T::MAX_CODED_DEPTH && !narrow {
         return Err(Error::unsupported(origin, T::TOO_DEEP));
     }
     let (w, h) = (frame.width() as usize, frame.height() as usize);
@@ -321,6 +324,47 @@ pub(crate) fn apply_alpha<T: RgbaSample>(
     policy: AlphaChroma,
     origin: &'static str,
 ) -> Result<()> {
+    check_alpha((w, h), alpha, policy, origin)?;
+    let max = (1u32 << alpha.bit_depth()) - 1;
+    for (px, &a) in rgba.as_chunks_mut::<4>().0.iter_mut().zip(alpha.y()) {
+        // Depth 8 onto the `u8` surface needs no special case: `(s * 255 + 127) / 255 == s` for
+        // every `s` in `0..=255`, so the general rescale is already the identity there.
+        px[3] = rescale::<T>(a, max);
+    }
+    Ok(())
+}
+
+/// Merges one grid tile's alpha auxiliary into the assembled grid's RGBA buffer, `canvas_w`
+/// pixels wide, with the tile's top-left corner at `(x, y)`: [`apply_alpha`] over the tile's
+/// rectangle, whatever of it the grid's output crop kept. Under `premultiplied` that rectangle's
+/// colour is also divided by it ([`unpremultiply`]). The caller has run [`check_alpha`].
+pub(crate) fn apply_tile_alpha<T: RgbaSample>(
+    rgba: &mut [T],
+    canvas_w: usize,
+    (x, y): (usize, usize),
+    alpha: &DecodedFrame,
+    premultiplied: bool,
+) {
+    let max = (1u32 << alpha.bit_depth()) - 1;
+    let alpha_rows = alpha.y().chunks_exact(alpha.width() as usize);
+    for (row, alphas) in rgba.chunks_exact_mut(canvas_w * 4).skip(y).zip(alpha_rows) {
+        for (px, &a) in row.as_chunks_mut::<4>().0.iter_mut().skip(x).zip(alphas) {
+            px[3] = rescale::<T>(a, max);
+            if premultiplied {
+                unpremultiply(px);
+            }
+        }
+    }
+}
+
+/// Refuses an alpha auxiliary `policy` does not accept, or one whose dimensions are not its
+/// `w × h` master's.
+pub(crate) fn check_alpha(
+    (w, h): (u32, u32),
+    alpha: &DecodedFrame,
+    policy: AlphaChroma,
+    origin: &'static str,
+) -> Result<()> {
     if policy == AlphaChroma::Monochrome && alpha.chroma() != ChromaSubsampling::Cs400 {
         return Err(Error::invalid_input(
             origin,
@@ -333,13 +377,29 @@ pub(crate) fn apply_alpha<T: RgbaSample>(
             "HEIF: alpha auxiliary dimensions do not match the master image",
         ));
     }
-    let max = (1u32 << alpha.bit_depth()) - 1;
-    for (px, &a) in rgba.as_chunks_mut::<4>().0.iter_mut().zip(alpha.y()) {
-        // Depth 8 onto the `u8` surface needs no special case: `(s * 255 + 127) / 255 == s` for
-        // every `s` in `0..=255`, so the general rescale is already the identity there.
-        px[3] = rescale::<T>(a, max);
-    }
     Ok(())
+}
+
+/// Divides premultiplied colour back out by its alpha, in place — libavif's
+/// `avifRGBImageUnpremultiplyAlpha`: a fully transparent pixel becomes black, and otherwise each
+/// channel becomes `min(round(c·MAX/a), MAX)`, rounded half up. libavif evaluates that quotient
+/// in `f32`; this evaluates it exactly in integers, so the two agree except where `f32` rounding
+/// moves an exact half.
+///
+/// libavif skips an opaque pixel; no guard does that here, because at `a = MAX` the quotient is
+/// exactly `c` already (`(2·c·MAX + MAX) / (2·MAX)` floors to `c`) — a skip would be a branch no
+/// input can tell from its absence.
+pub(crate) fn unpremultiply<T: RgbaSample>(rgba: &mut [T]) {
+    let max = u64::from(T::MAX);
+    for px in rgba.as_chunks_mut::<4>().0 {
+        let a = u64::from(px[3].widen());
+        for c in &mut px[..3] {
+            // `a = 0` divides by nothing, and libavif blacks the pixel out; `checked_div` makes
+            // that the `None` arm rather than a separate test.
+            let quotient = (2 * u64::from(c.widen()) * max + a).checked_div(2 * a);
+            *c = T::narrow(quotient.map_or(0, |q| q.min(max)) as u32);
+        }
+    }
 }
 
 // ---- transformative properties ---------------------------------------------------------------
@@ -489,10 +549,16 @@ pub(crate) fn crop_clap<T: Copy + Default>(
 /// `left = (dim - crop)/2 + off_n/off_d`, evaluated exactly as
 /// `((dim - crop)·off_d + 2·off_n) / (2·off_d)`, or `None` when that is not an integer. `off_n`
 /// is signed (two's-complement bits); `off_d` is a positive denominator.
+///
+/// Evaluated in `i128`: `dim` and `crop` are `u32`s and `off_d` a `u32` the file chooses, so
+/// `(dim - crop)·off_d` spans ±2⁶⁴ and overflows `i64` (#1269). The quotient is at most
+/// `|dim - crop|/2 + |off_n|/off_d < 2³²` in magnitude, so it always fits back into `i64`.
 fn clap_offset(dim: i64, crop: i64, off_n: u32, off_d: u32) -> Option<i64> {
-    let num = (dim - crop) * i64::from(off_d) + 2 * i64::from(off_n as i32);
-    let den = 2 * i64::from(off_d);
-    (num % den == 0).then_some(num / den)
+    let num = i128::from(dim - crop) * i128::from(off_d) + 2 * i128::from(off_n as i32);
+    let den = 2 * i128::from(off_d);
+    (num % den == 0)
+        .then_some(num / den)
+        .and_then(|left| i64::try_from(left).ok())
 }
 
 // ---- overlay compositing ---------------------------------------------------------------------
@@ -576,7 +642,7 @@ mod tests {
         colour: (u16, ColorRange),
         up: ChromaUpsampling,
     ) -> Result<Vec<u8>> {
-        frame_to_rgba::<u8>(f, colour, up, ORIGIN)
+        frame_to_rgba::<u8>(f, colour, up, false, ORIGIN)
     }
 
     #[test]
@@ -655,6 +721,7 @@ mod tests {
                 &f,
                 (matrix, ColorRange::Full),
                 ChromaUpsampling::Nearest,
+                false,
                 ORIGIN,
             )
             .unwrap()
@@ -705,9 +772,51 @@ mod tests {
             &f(9),
             (1, ColorRange::Full),
             ChromaUpsampling::Nearest,
+            false,
             ORIGIN,
         );
         assert_eq!(refusal(nine).0, ErrorKind::Unsupported);
+    }
+
+    #[test]
+    fn narrowing_rescales_a_deeper_frame_onto_the_8_bit_surface() {
+        // Monochrome full range, so the samples are rescaled and nothing else.
+        let f = frame(
+            (3, 1),
+            10,
+            ChromaSubsampling::Cs400,
+            [vec![1023, 512, 2], vec![], vec![]],
+        );
+        let narrowed = frame_to_rgba::<u8>(
+            &f,
+            (1, ColorRange::Full),
+            ChromaUpsampling::Nearest,
+            true,
+            ORIGIN,
+        )
+        .unwrap();
+        // (512·255 + 511) / 1023 = 128.1…, (2·255 + 511) / 1023 = 0.99…
+        let gray = |g: u8| [g, g, g, 255];
+        assert_eq!(narrowed, [gray(255), gray(128), gray(0)].concat());
+    }
+
+    #[test]
+    fn unpremultiply_divides_colour_by_alpha_rounding_half_up() {
+        let mut px: Vec<u8> = vec![
+            100, 0, 1, 255, // opaque: unchanged
+            9, 9, 9, 0, // transparent: black
+            50, 25, 1, 100, // 50·255/100 = 127.5 → 128; 63.75 → 64; 2.55 → 3
+            200, 7, 0, 100, // colour past its alpha saturates
+        ];
+        unpremultiply::<u8>(&mut px);
+        assert_eq!(
+            px,
+            [100, 0, 1, 255, 0, 0, 0, 0, 128, 64, 3, 100, 255, 18, 0, 100]
+        );
+        let mut deep: Vec<u16> = vec![1000, 1, 0, 2000, 7, 7, 7, 65535];
+        unpremultiply::<u16>(&mut deep);
+        // 1000·65535/2000 = 32767.5 → 32768; 32.7675 → 33.
+        assert_eq!(deep, [32768, 33, 0, 2000, 7, 7, 7, 65535]);
     }
 
     #[test]
@@ -855,6 +964,31 @@ mod tests {
     }
 
     #[test]
+    fn a_tiles_alpha_fills_only_its_rectangle_of_the_canvas() {
+        // A 2×2 tile at (2, 1) of a 3×3 canvas: the crop keeps its left column only.
+        let alpha = frame(
+            (2, 2),
+            10,
+            ChromaSubsampling::Cs400,
+            [vec![0, 511, 1023, 511], vec![], vec![]],
+        );
+        let alphas = |premultiplied| {
+            let mut rgba = vec![9u16; 36];
+            apply_tile_alpha(&mut rgba, 3, (2, 1), &alpha, premultiplied);
+            rgba
+        };
+        let mut expected = vec![9u16; 36];
+        expected[5 * 4 + 3] = 0;
+        // The 10-bit white level is the surface's exactly.
+        expected[8 * 4 + 3] = 65535;
+        assert_eq!(alphas(false), expected);
+        // Premultiplied, the transparent pixel blacks out; those outside the tile keep their
+        // colour though their alpha is not opaque.
+        expected[5 * 4..5 * 4 + 3].fill(0);
+        assert_eq!(alphas(true), expected);
+    }
+
+    #[test]
     fn a_coloured_alpha_is_refused_only_under_the_monochrome_policy() {
         let alpha = frame(
             (2, 1),
@@ -988,6 +1122,24 @@ mod tests {
         assert_eq!(crop(clap((2, 1), (5, 1), (0, 1), (1, 2))), outside);
         // The whole image is a window inside it.
         assert!(crop_clap(&src, 4, 4, &clap((4, 1), (4, 1), (0, 1), (0, 1)), ORIGIN).is_ok());
+    }
+
+    #[test]
+    fn clap_offset_holds_a_window_and_denominator_near_u32_max() {
+        // `(w - crop)·off_d` here is −4294967290 · 4294967295 ≈ −1.8·10¹⁹, past `i64::MIN`: every
+        // field is a `u32` the file chooses, and before #1269 this overflowed `clap_offset`'s
+        // `i64` (a debug-build panic; a wrapped offset in release). Exactly, the window starts
+        // 2147483645 pixels left of (above) the image.
+        let src = numbered(4, 4);
+        let (wide, far) = (u32::MAX - 1, u32::MAX);
+        let outside = Some("HEIF: clap crop window lies outside the image");
+        let crop = |c| refusal(crop_clap(&src, 4, 4, &c, ORIGIN)).1;
+        assert_eq!(crop(clap((wide, 1), (2, 1), (0, far), (0, 1))), outside);
+        assert_eq!(crop(clap((2, 1), (wide, 1), (0, 1), (0, far))), outside);
+        assert_eq!(
+            clap_offset(4, i64::from(wide), 0, far),
+            Some(-2_147_483_645)
+        );
     }
 
     #[test]

@@ -1,11 +1,18 @@
 //! A read-only view of a Nikon `MakerNote` (issue #979).
 
+mod cipher;
+mod fields;
 mod record;
 
-use gamut_ifd::{ByteOrder, Ifd, ReadAt, Value};
-pub use record::{NikonRecord, NikonRecordKind};
+pub use cipher::NikonCipherKey;
+pub use fields::{NikonColorBalance, NikonLensData, NikonShotInfo};
+use gamut_ifd::{ByteOrder, Ifd, ReadAt};
+pub use record::{NikonRecord, NikonRecordKind, NikonRecordLayout};
 
-use super::{MakerNote, MakerNoteDialect, MakerNoteLayout, Placed, read_note_ifd, single, text};
+use super::{
+    MakerNote, MakerNoteDialect, MakerNoteLayout, NO_COPY_CAP, Placed, byte, rational, rationals,
+    read_note_ifd, short, shorts, srational, sshort, sshorts, text, undefined,
+};
 use crate::error::Result;
 use crate::value::{Rational, SRational};
 
@@ -122,7 +129,7 @@ impl MakerNote {
             bytes: &self.bytes,
             at: note_at,
         };
-        NikonMakerNote::read(placed, note_at, layout)
+        NikonMakerNote::read_capped(placed, note_at, layout, self.copy_limit())
     }
 }
 
@@ -135,14 +142,15 @@ impl MakerNote {
 /// the outer TIFF header — and `Nikon\0`, four version bytes and an embedded TIFF header at byte
 /// 10 whose byte order the IFD follows and from which its offsets count
 /// ([`Nikon3`](MakerNoteDialect::Nikon3), every Nikon body since the early 2000s). The view
-/// decodes the IFD through [`gamut_ifd`] at that layout and keeps every entry as a [`Value`]
-/// ([`NikonMakerNote::ifd`]). Typed accessors follow exiv2's tables
+/// decodes the IFD through [`gamut_ifd`] at that layout and keeps every entry as a
+/// [`gamut_ifd::Value`] ([`NikonMakerNote::ifd`]). Typed accessors follow exiv2's tables
 /// (`third_party/exiv2/src/nikonmn_int.cpp`), which are also the differential oracle:
 /// [`nikon3`](Self::nikon3) for a `Nikon3` or `Nikon1` note, whose numbering `Nikon1` shares,
 /// and [`nikon2`](Self::nikon2) for a `Nikon2` note.
 ///
-/// Values are returned raw. The enciphered records (`ShotInfo`, `ColorBalance`, `LensData`) come
-/// back opaque, as a [`NikonRecord`] naming the record and its version.
+/// Values are returned raw. The version-gated records (`ShotInfo`, `ColorBalance`, `LensData`)
+/// come back as a [`NikonRecord`] holding the stored bytes, and deciphered and typed by
+/// [`Nikon3Tags`]' `*_fields` accessors (issue #1283).
 ///
 /// The view never writes. The block it was read from re-emits byte-identically, because nothing
 /// here changes it; see [`MakerNote`] on how the writer keeps file-absolute offsets valid.
@@ -152,6 +160,7 @@ impl MakerNote {
 #[derive(Debug, Clone, PartialEq)]
 pub struct NikonMakerNote {
     dialect: MakerNoteDialect,
+    byte_order: ByteOrder,
     ifd: Ifd,
     unreadable: Vec<u16>,
 }
@@ -176,13 +185,25 @@ impl NikonMakerNote {
         note_at: u64,
         layout: MakerNoteLayout,
     ) -> Result<Option<Self>> {
+        Self::read_capped(stream, note_at, layout, NO_COPY_CAP)
+    }
+
+    /// [`read`](Self::read) with the reader's copy budget capped at `copy_limit` bytes, as the
+    /// view over the note's own bytes reads it (`open_note_ifd`).
+    pub(crate) fn read_capped<S: ReadAt>(
+        stream: S,
+        note_at: u64,
+        layout: MakerNoteLayout,
+        copy_limit: u64,
+    ) -> Result<Option<Self>> {
         use MakerNoteDialect as D;
         if !matches!(layout.dialect, D::Nikon1 | D::Nikon2 | D::Nikon3) {
             return Ok(None);
         }
-        let (ifd, unreadable) = read_note_ifd(stream, note_at, layout)?;
+        let (ifd, unreadable) = read_note_ifd(stream, note_at, layout, copy_limit)?;
         Ok(Some(Self {
             dialect: layout.dialect,
+            byte_order: layout.byte_order,
             ifd,
             unreadable,
         }))
@@ -214,7 +235,15 @@ impl NikonMakerNote {
     /// table) are reachable through [`ifd`](Self::ifd) alone.
     #[must_use]
     pub fn nikon3(&self) -> Option<Nikon3Tags<'_>> {
-        (self.dialect != MakerNoteDialect::Nikon2).then_some(Nikon3Tags { ifd: &self.ifd })
+        let records_order = match self.dialect {
+            MakerNoteDialect::Nikon2 => return None,
+            MakerNoteDialect::Nikon3 => Some(self.byte_order),
+            _ => None,
+        };
+        Some(Nikon3Tags {
+            ifd: &self.ifd,
+            records_order,
+        })
     }
 
     /// The tags of exiv2's `Nikon2` table, or `None` for a note of another dialect.
@@ -229,9 +258,15 @@ impl NikonMakerNote {
 /// stored in another type than exiv2's, a scalar also for a count other than one — except
 /// [`image_count`](Self::image_count) and [`shutter_count`](Self::shutter_count), whose `LONG`
 /// also reads from a `BYTE` or `SHORT` entry (as `Ifd::get_u32` does).
+///
+/// The `*_fields` accessors decipher and type the version-gated records, and only for a `Nikon3`
+/// note: exiv2 splits a `Nikon1` note's same-numbered tags into no records.
 #[derive(Debug, Clone, Copy)]
 pub struct Nikon3Tags<'a> {
     ifd: &'a Ifd,
+    /// The byte order the records' fields inherit — the note's — for a `Nikon3` note; `None` for
+    /// a `Nikon1` note, whose records are not decoded.
+    records_order: Option<ByteOrder>,
 }
 
 impl<'a> Nikon3Tags<'a> {
@@ -292,10 +327,7 @@ impl<'a> Nikon3Tags<'a> {
     /// `WhiteBalanceBias` (`0x000b`): the whole `SSHORT` array.
     #[must_use]
     pub fn white_balance_bias(&self) -> Option<&'a [i16]> {
-        match self.ifd.get(WHITE_BALANCE_BIAS)? {
-            Value::SShort(values) => Some(values),
-            _ => None,
-        }
+        sshorts(self.ifd, WHITE_BALANCE_BIAS)
     }
 
     /// `WB_RBLevels` (`0x000c`): the whole `RATIONAL` array, red then blue (then any further
@@ -314,10 +346,7 @@ impl<'a> Nikon3Tags<'a> {
     /// `ExposureBracketComp` (`0x0019`), in EV, the `SRATIONAL` exactly as stored.
     #[must_use]
     pub fn exposure_bracket_comp(&self) -> Option<SRational> {
-        match self.ifd.get(EXPOSURE_BRACKET_COMP)? {
-            Value::SRational(values) => single(values).map(SRational::from),
-            _ => None,
-        }
+        srational(self.ifd, EXPOSURE_BRACKET_COMP)
     }
 
     /// `SerialNumber` (`0x001d`): the body's serial number, one of the two keys of the record
@@ -412,7 +441,7 @@ impl<'a> Nikon3Tags<'a> {
         text(self.ifd, LIGHT_SOURCE)
     }
 
-    /// `ShotInfo` (`0x0091`), opaque: see [`NikonRecord`].
+    /// `ShotInfo` (`0x0091`) as stored: see [`NikonRecord`].
     #[must_use]
     pub fn shot_info(&self) -> Option<NikonRecord<'a>> {
         NikonRecord::read(self.ifd, NikonRecordKind::ShotInfo)
@@ -421,10 +450,7 @@ impl<'a> Nikon3Tags<'a> {
     /// `HueAdjustment` (`0x0092`).
     #[must_use]
     pub fn hue_adjustment(&self) -> Option<i16> {
-        match self.ifd.get(HUE_ADJUSTMENT)? {
-            Value::SShort(values) => single(values),
-            _ => None,
-        }
+        sshort(self.ifd, HUE_ADJUSTMENT)
     }
 
     /// `NEFCompression` (`0x0093`).
@@ -439,13 +465,13 @@ impl<'a> Nikon3Tags<'a> {
         text(self.ifd, NOISE_REDUCTION)
     }
 
-    /// `ColorBalance` (`0x0097`), opaque: see [`NikonRecord`].
+    /// `ColorBalance` (`0x0097`) as stored: see [`NikonRecord`].
     #[must_use]
     pub fn color_balance(&self) -> Option<NikonRecord<'a>> {
         NikonRecord::read(self.ifd, NikonRecordKind::ColorBalance)
     }
 
-    /// `LensData` (`0x0098`), opaque: see [`NikonRecord`].
+    /// `LensData` (`0x0098`) as stored: see [`NikonRecord`].
     #[must_use]
     pub fn lens_data(&self) -> Option<NikonRecord<'a>> {
         NikonRecord::read(self.ifd, NikonRecordKind::LensData)
@@ -535,52 +561,10 @@ impl Nikon2Tags<'_> {
     }
 }
 
-/// `tag` of `ifd` as a whole `UNDEFINED` value, or `None` if absent or of another type.
-fn undefined(ifd: &Ifd, tag: u16) -> Option<&[u8]> {
-    match ifd.get(tag)? {
-        Value::Undefined(values) => Some(values),
-        _ => None,
-    }
-}
-
-/// `tag` of `ifd` as a whole `SHORT` array, or `None` if absent or of another type.
-fn shorts(ifd: &Ifd, tag: u16) -> Option<&[u16]> {
-    match ifd.get(tag)? {
-        Value::Short(values) => Some(values),
-        _ => None,
-    }
-}
-
-/// `tag` of `ifd` as a single `SHORT`, or `None` if absent, of another type, or not one value.
-fn short(ifd: &Ifd, tag: u16) -> Option<u16> {
-    single(shorts(ifd, tag)?)
-}
-
-/// `tag` of `ifd` as a single `BYTE`, or `None` if absent, of another type, or not one value.
-fn byte(ifd: &Ifd, tag: u16) -> Option<u8> {
-    match ifd.get(tag)? {
-        Value::Byte(values) => single(values),
-        _ => None,
-    }
-}
-
-/// `tag` of `ifd` as a whole `RATIONAL` array, or `None` if absent or of another type.
-fn rationals(ifd: &Ifd, tag: u16) -> Option<&[(u32, u32)]> {
-    match ifd.get(tag)? {
-        Value::Rational(values) => Some(values),
-        _ => None,
-    }
-}
-
-/// `tag` of `ifd` as a single `RATIONAL`, or `None` if absent, of another type, or not one value.
-fn rational(ifd: &Ifd, tag: u16) -> Option<Rational> {
-    single(rationals(ifd, tag)?).map(Rational::from)
-}
-
 #[cfg(test)]
 mod tests {
     use gamut_ifd::ByteOrder::{BigEndian as BE, LittleEndian as LE};
-    use gamut_ifd::FieldType;
+    use gamut_ifd::{FieldType, Value};
 
     use super::super::MakerNoteVendor;
     use super::*;

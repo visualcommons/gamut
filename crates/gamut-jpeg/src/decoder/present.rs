@@ -11,6 +11,7 @@ use gamut_core::{
 
 use super::upsample::Filter;
 use super::{DecodedImage, JpegDecoder};
+use crate::scan::buffer_len;
 
 /// Converts one row of full-range YCbCr (T.871 §7) to interleaved RGB in `out`, three samples per
 /// pixel, through `packed`, a scratch row of at least as many pixels.
@@ -224,7 +225,7 @@ impl JpegDecoder {
             );
             Ok(out)
         } else {
-            let samples = native_samples(img, self.upsampling, transform, format);
+            let samples = native_samples(img, self.upsampling, transform, format)?;
             convert_from_raw(RawImage::new(&samples, format, dims)?, self.policy)
         }
     }
@@ -244,7 +245,7 @@ impl JpegDecoder {
         let dims = Dimensions::new(img.width, img.height)?;
         let (transform, format) = native_layout(&img)?;
         if format != P::FORMAT {
-            let samples = native_samples(&img, self.upsampling, transform, format);
+            let samples = native_samples(&img, self.upsampling, transform, format)?;
             return self.convert_into(RawImage::new(&samples, format, dims)?, dst);
         }
         // The native layout is the requested one: write it straight into `dst` when the
@@ -287,10 +288,13 @@ fn native_samples(
     upsampling: ChromaUpsampling,
     transform: Transform,
     format: PixelFormat,
-) -> Vec<u8> {
-    let mut out = vec![0u8; img.width as usize * img.height as usize * format.channels()];
+) -> Result<Vec<u8>> {
+    // Checked like the planes it is filled from: on a 32-bit target a frame the caller's limits
+    // admit can have planes that fit while its interleaved `X · Y · channels` does not.
+    let len = buffer_len::<u8>(&[img.width as usize, img.height as usize, format.channels()])?;
+    let mut out = vec![0u8; len];
     present_native(img, upsampling, transform, format, &mut out);
-    out
+    Ok(out)
 }
 
 impl DecodeImage<Rgb8> for JpegDecoder {

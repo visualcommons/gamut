@@ -57,8 +57,8 @@ body:
         - gamut-riff
         - gamut-tiff
         - gamut-tonemap
+        - gamut-uniffi
         - gamut-vvc
-        - gamut-wasm
         - gamut-webp
         - gamut-xmp
         - not sure

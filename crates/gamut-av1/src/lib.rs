@@ -3,13 +3,17 @@
 //! [`gamut-avif`](https://crates.io/crates/gamut-avif).
 //!
 //! **Decoding** is behind the default-on `decode` feature (`default-features = false` leaves the
-//! encoder-only crate). Today `Av1Decoder` reads the **framing and header layer** of a still —
+//! encoder-only crate). `Av1Decoder::inspect` reads the **framing and header layer** of a still —
 //! the OBU walk (§5.3, also public as [`ObuIter`]), the sequence header (§5.5), the uncompressed
-//! frame header (§5.9) and tile-group framing (§5.11.1) — through `Av1Decoder::inspect`, under
-//! `gamut_core::DecodeLimits` plus a tile cap; sample decoding (tile body, reconstruction, in-loop
-//! filters) is not implemented yet. It accepts `seq_profile = 1` (8-bit 4:4:4) intra key frames
-//! only; the pixel-format matrix (10/12-bit, 4:2:0/4:2:2, monochrome), intra block copy and film
-//! grain are refused with a typed error, each a ☐ row in `gamut-avif/STATUS.md`.
+//! frame header (§5.9) and tile-group framing (§5.11.1) — under `gamut_core::DecodeLimits` plus a
+//! tile cap, and `Av1Decoder::decode16` reconstructs the samples of a still into a
+//! [`gamut_color::Planar16`] at the stream's bit depth, applying the quantizer matrices (§9.5),
+//! deblocking filter (§7.14), CDEF (§7.15), superres (§7.16) and loop restoration (§7.17) it
+//! signals; `Av1Decoder::decode` does the same for an 8-bit still into a
+//! [`Planar8`](gamut_color::Planar8). They accept intra key frames across the whole pixel-format
+//! matrix (8, 10 and 12 bits; 4:2:0, 4:2:2, 4:4:4 and monochrome). Intra block copy and film grain
+//! are refused with a typed error, each a ☐ row in `gamut-avif/STATUS.md`. All three calls refuse
+//! the same coding tools; `Av1Decoder::decode` also refuses a stream deeper than 8 bits.
 //!
 //! **Encoding** is one entry point per sample depth — [`encode_still`] for a
 //! [`Planar8`](gamut_color::Planar8), [`encode_still16`] for a [`gamut_color::Planar16`] — each
@@ -62,11 +66,12 @@
 //! Tiles are independent in intra coding, so the stream depends on the layout only, never on the
 //! thread count. The default is the two-column layout the encoder has always used, on one thread.
 //!
-//! The remaining surface (quantizer matrices and the AVIF-level
+//! The remaining surface (quantizer matrices on the encode side, and the AVIF-level
 //! alpha/metadata/container features) is tracked in `gamut-avif/STATUS.md`.
 //!
 //! Modules mirror the spec: `headers` = OBU framing + sequence/frame headers (AV1 §5.3/§5.5/§5.9),
-//! `tile` = partition/prediction/coefficient coding (§5.11), `transform` = forward/inverse 2-D
+//! `tile` = partition/prediction/coefficient coding (§5.11), `intra_pred` = the intra predictors
+//! both directions run (§7.11.2, §7.11.5), `transform` = forward/inverse 2-D
 //! transforms (§7.13), `cdf` = default CDF + scan + context tables and the adapting per-tile CDF
 //! context (§9.2/§9.4/§8.2.6/§8.3.2),
 //! `quant` = quantizer tables + dequant (§7.12), `filter` = in-loop filters (§7.14-§7.17).
@@ -86,6 +91,7 @@ mod encoder;
 mod filter;
 mod geom;
 mod headers;
+mod intra_pred;
 mod policy;
 mod quant;
 mod tile;

@@ -41,7 +41,9 @@ impl<S: ReadAt> ReadAt for Counting<S> {
 /// 68 560 bytes), two `ProfileHueSatMapData` tables and a `ProfileLookTableData` (32 400, 32 400
 /// and 55 296 bytes) and the XMP packet — so that is metadata, not payload. The bound sits above
 /// the largest with headroom and stays more than twenty times below the smallest file (6.2 MB):
-/// a parse that touched a strip or tile would cross it at once.
+/// a parse that touched a strip or tile would cross it at once. The in-camera Pentax K-50 and
+/// Ricoh GR IIIx files (issue #1325) read 103 844 and 162 652 bytes, nearly all of it the
+/// body's own MakerNote in `DNGPrivateData` (102 400 and 161 178 bytes), kept verbatim as well.
 const MAX_READ: u64 = 256 * 1024;
 
 /// The bound as a fraction of the file, so a small corpus file cannot pass by being mostly
@@ -53,7 +55,7 @@ const MAX_FRACTION_DENOMINATOR: u64 = 16;
 #[test]
 fn exif_from_every_real_dng_reads_only_its_metadata() {
     let manifest = manifest();
-    assert_eq!(manifest.samples.len(), 6, "the corpus lost files");
+    assert_eq!(manifest.samples.len(), 9, "the corpus lost files");
     for sample in &manifest.samples {
         let name = &sample.path;
         let path = corpus_dir().join(name);

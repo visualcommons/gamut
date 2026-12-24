@@ -46,7 +46,7 @@
 use gamut_codec_abi::{Registry, RegistryError};
 use gamut_core::{Dimensions, Error, Orientation, PixelFormat, Result};
 
-use crate::config::{ColorSpec, Distance, Effort, FrameSettings, ModularMode};
+use crate::config::{AlphaDistance, ColorSpec, Distance, Effort, FrameSettings, ModularMode};
 
 /// Borrowed interleaved samples handed to an encode backend, tagged with their storage width.
 ///
@@ -337,7 +337,7 @@ impl JxlDecoded {
 ///
 /// It carries exactly the knobs that shape the **codestream**: the lossless/lossy mode and its
 /// Butteraugli [`Distance`], the [`Effort`] dial, the [`ModularMode`] coding-tool selection, the
-/// [`FrameSettings`] progression and decoding-speed overrides, the coded bit depth, the colour
+/// [`FrameSettings`] per-frame overrides, the alpha distance, the coded bit depth, the colour
 /// encoding (a [`ColorSpec`], or an embedded ICC profile borrowed from the encoder) and the
 /// [`Orientation`] metadata. Container-level requests are deliberately absent — they never reach a
 /// backend (see the [container-feature veto](crate#container-feature-veto)).
@@ -348,11 +348,13 @@ impl JxlDecoded {
 pub struct JxlEncodeRequest<'a> {
     /// The lossy Butteraugli distance, or `None` for mathematically lossless.
     distance: Option<Distance>,
+    /// The alpha channel's own distance, if the caller set one.
+    alpha_distance: Option<AlphaDistance>,
     /// The speed/density effort level.
     effort: Effort,
     /// Which coding tool (VarDCT or Modular) the caller asked for, if either.
     modular: ModularMode,
-    /// The progression and decoding-speed overrides the caller set, if any.
+    /// The per-frame libjxl setting overrides the caller set, if any.
     frame_settings: FrameSettings,
     /// The declared coded bit depth, in bits per sample.
     coded_bit_depth: u32,
@@ -369,6 +371,7 @@ impl<'a> JxlEncodeRequest<'a> {
     #[expect(clippy::too_many_arguments, reason = "one argument per request field")]
     pub(crate) fn new(
         distance: Option<Distance>,
+        alpha_distance: Option<AlphaDistance>,
         effort: Effort,
         modular: ModularMode,
         frame_settings: FrameSettings,
@@ -379,6 +382,7 @@ impl<'a> JxlEncodeRequest<'a> {
     ) -> Self {
         Self {
             distance,
+            alpha_distance,
             effort,
             modular,
             frame_settings,
@@ -401,6 +405,19 @@ impl<'a> JxlEncodeRequest<'a> {
         self.distance
     }
 
+    /// The alpha channel's own [`AlphaDistance`], or `None` when the caller left alpha to the
+    /// encoder's default.
+    ///
+    /// Set only through
+    /// [`JxlEncoder::with_alpha_distance`](crate::JxlEncoder::with_alpha_distance), and never
+    /// lossy on a lossless job (the host refuses that combination first). It applies to the
+    /// raster's alpha channel and means nothing for a layout without one. A backend that cannot
+    /// code alpha at its own distance should decline the job rather than encode without it.
+    #[must_use]
+    pub fn alpha_distance(&self) -> Option<AlphaDistance> {
+        self.alpha_distance
+    }
+
     /// The requested [`Effort`] (speed/density trade-off).
     #[must_use]
     pub fn effort(&self) -> Effort {
@@ -417,7 +434,7 @@ impl<'a> JxlEncodeRequest<'a> {
         self.modular
     }
 
-    /// The requested [`FrameSettings`] (progression and decoding-speed overrides).
+    /// The requested [`FrameSettings`] (per-frame libjxl setting overrides).
     ///
     /// [`FrameSettings::default`] means every setting is left to the backend, exactly as libjxl
     /// leaves an unsent setting to itself. A backend that cannot honour a set field should decline
@@ -796,6 +813,7 @@ mod tests {
         let d = Distance::new(2.0).unwrap();
         let lossy = JxlEncodeRequest::new(
             Some(d),
+            Some(AlphaDistance::LOSSLESS),
             Effort::Kitten,
             ModularMode::Modular,
             FrameSettings::default().with_progressive_dc(ProgressiveDc::OneLevel),
@@ -806,6 +824,7 @@ mod tests {
         );
         assert!(!lossy.is_lossless());
         assert_eq!(lossy.distance(), Some(d));
+        assert_eq!(lossy.alpha_distance(), Some(AlphaDistance::LOSSLESS));
         assert_eq!(lossy.effort(), Effort::Kitten);
         assert_eq!(lossy.modular(), ModularMode::Modular);
         assert_eq!(
@@ -819,6 +838,7 @@ mod tests {
 
         let lossless = JxlEncodeRequest::new(
             None,
+            None,
             Effort::Squirrel,
             ModularMode::Auto,
             FrameSettings::default(),
@@ -829,6 +849,7 @@ mod tests {
         );
         assert!(lossless.is_lossless());
         assert_eq!(lossless.distance(), None);
+        assert_eq!(lossless.alpha_distance(), None);
         assert_eq!(lossless.modular(), ModularMode::Auto);
         assert_eq!(lossless.icc_profile(), None);
     }

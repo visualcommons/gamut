@@ -1,7 +1,7 @@
 # gamut-avif — implementation status
 
-The complete component surface a conformant AVIF encoder — and, since issue #250, the AVIF
-**container decoder** (section L) — needs, drawn from every related spec (AV1 Bitstream & Decoding
+The complete component surface a conformant AVIF encoder — and the AVIF **decoder** (the
+container, section L; the AV1 codestream, section N) — needs, drawn from every related spec (AV1 Bitstream & Decoding
 Process Specification; AVIF v1.2.0; AV1-ISOBMFF v1.3.0; ISO/IEC 14496-12 ISOBMFF; 23008-12 HEIF;
 23000-22 MIAF; ITU-T H.273 CICP). Rows are **technical components**, not user features. This is
 the map for extension: each module's doc comment cites the same spec sections, and a row flips
@@ -118,10 +118,8 @@ auxiliary, `Gray8` and the monochrome surface with #396/#397; the 10/12-bit path
 - **Encoder:** rate control.
 - **Bindings:** CLI/wasm/ffi wiring.
 - **Decode:** the **container decode surface** (issue #250) has since landed additively as new
-  crate items — section L is its ledger; the remaining decode-side gap is the **pure-Rust AV1
-  codestream decoder** (its own issue — `libaom`'s reference encoder is already staged as that
-  decoder's oracle, see [`references/av1`](../../references/av1/README.md); today the codestream is
-  supplied through the `Av1CodestreamDecoder` backends of `AvifDecoder`).
+  crate items — section L is its ledger — and `gamut-av1`'s **pure-Rust AV1 codestream decoder**
+  is its built-in tail (#1298); the coding tools that decoder still refuses are section N's ledger.
 
 **Additivity guarantee:** each lands semver-minor —
 a new builder method on the (non-`Copy`) `AvifEncoder`, a new field on the `#[non_exhaustive]`
@@ -283,7 +281,7 @@ adding it needs no container change.
 | --- | --- | --- | --- |
 | lossless dequant (q_idx 0) feeding WHT reconstruct | §7.12.2/.3 | ✅ | M0 |
 | dc_q/ac_q lookup tables (8/10/12-bit) | §7.12.2 | ✅ (all three rows exercised: 8-bit, and 10/12-bit via `encode_still16`) | M1/M2 |
-| quantizer matrices (qm_y/u/v) | §9.5 | ☐ | M1 |
+| quantizer matrices (qm_y/u/v) | §9.5 | ☐ (encoder; decoded, §N) | M1 |
 | encoder quantization (dead-zone, RDOQ) | (encoder) | ☐ | M1 |
 
 ## G. AV1 — entropy coding & tables (§8, §9)
@@ -365,7 +363,7 @@ copy, which is what a decoder does for an independently decodable tile.
 | AVIF container decode + codestream handoff (`AvifContainer`/`AvifDecoder`/`Av1` over `gamut-heif`, `Av1CodestreamDecoder`) | gamut-avif §L | ✅ | D |
 | AV1 **encode** backend seam (`Av1CodestreamEncoder`/`Av1EncodeRequest`/`with_backend`/`AbiAv1Encoder`) | gamut-avif §M | ✅ | D |
 | AV1 **decode** backend registry (`AvifDecoder::with_backend` over `Av1CodestreamDecoder`) | gamut-avif §M | ✅ (#1085; the `gamut-codec-abi` adapter is ☐) | D |
-| `gamut_core::Decoder` (AVIF → pixels with **no** external decoder; needs the pure-Rust AV1 decoder — `libaom`'s reference encoder is staged as its oracle) | gamut-avif | ☐ | D |
+| `gamut_core::DecodeImage` (AVIF → pixels with **no** external decoder: `gamut-av1`'s pure-Rust `Av1Decoder` is the tail of `AvifDecoder`'s registry; a tool section N leaves ☐ is refused by name) | gamut-avif | ✅ (#1298) | D |
 | CLI / wasm / ffi wiring for AVIF | gamut-{cli,wasm,ffi} | ☐ | D |
 
 ## L. AVIF decode surface (issue #250)
@@ -374,7 +372,7 @@ The container read + AV1 codestream handoff: the container and everything around
 picture are decoded in pure Rust — since #1085 by `gamut-heif`, the HEIF/MIAF layer shared with
 `gamut-heic`, with this crate's `Av1` binding supplying what only AV1 knows — while the AV1
 codestream itself is decoded by the `Av1CodestreamDecoder` backends the caller adds to
-`AvifDecoder` (a platform hardware decoder, dav1d, …) — the split downstream `rawshift`
+`AvifDecoder` (a platform hardware decoder, dav1d, …), then by `gamut-av1` (#1298) — the split downstream `rawshift`
 consumes. The slices below name the files they shipped in; the item model, the pipeline and the
 C2PA summary now live in `gamut-heif`. Delivered in four slices:
 **S1** byte-accounting container + role-typed view (`container.rs`/`image.rs`), **S2** typed
@@ -396,10 +394,11 @@ pipeline (`decode.rs`), **S4** the libavif/dav1d differential oracle (`tests/con
 | `Av1CodestreamDecoder` seam + validating `DecodedFrame` contract (`gamut-heif`'s) | (crate API) | ✅ | S3 |
 | Planar pipeline: coded / `iden` / `grid` assembly (uniform tiles, checked canvas, crop) | 23008-12 §6.6.2.3.2 | ✅ | S3 |
 | Derivation cycle + depth guards | (hardening) | ✅ | S3 |
-| `DecodeLimits` (max dimension 32768, max pixels 16384², libavif's defaults; `AvifDecoder::with_limits`, or the limits argument of `gamut-heif`'s surfaces): coded `ispe` before the decoder, every decoded frame, `grid` output before its tiles and tiled canvas after the first, `iovl` canvas before allocation → `Unsupported`; every full-image buffer reserved with `try_reserve_exact` → `Unsupported`, never an abort. Law `invariants::decoding_stays_within_limits`, driven by a pinned-seed proptest and the `avif_parse_decode` fuzz target | (hardening) | ✅ (#653; the law sees returned images, not the tiled-canvas cap, which unit tests pin) | — |
-| `DecodeLimits` work caps: `max_decoded_items` (default 131072 = 2 × 256², a full `grid` plus a full alpha `grid`) counts `decode_still` calls and `max_derived_items` (default 1024) counts `grid`/`iden`/`iovl` evaluations, per top-level call and per evaluation (a reused reference is counted each time), refused before the call → `Unsupported`; `with_item_limits` sets them. The fuzz stub serves every call, so `avif_parse_decode` searches this bound | (hardening) | ✅ (#762; no memoisation — a repeated reference is decoded again; defaults refuse no file libavif decodes, which takes only coded `grid` tiles and no `iovl`; the derived cap refuses e.g. a `grid` of > 1023 `iden` tiles) | — |
+| `gamut_core::DecodeLimits` (each side 32768, pixels 16384², libavif's defaults; each side against its own bound; the byte budget held per output buffer — a planar frame at two bytes per luma and chroma sample, an RGBA buffer or `iovl` canvas at 4 samples per pixel of the surface's sample size, as `gamut_heif::DecodeOptions` documents — and the scan bound not consulted; `AvifDecoder::with_limits`, or `DecodeOptions::limits` on `gamut-heif`'s surfaces; #1292 replaced gamut-heif's own type): coded `ispe` before the decoder, every decoded frame, `grid` output before its tiles and tiled canvas after the first, the RGBA buffer before conversion, `iovl` canvas before allocation → `Unsupported` (`DIMENSION_LIMIT` / `PIXEL_LIMIT` / `BYTE_LIMIT`); every full-image buffer reserved with `try_reserve_exact` → `Unsupported`, never an abort. Law `invariants::decoding_stays_within_limits`, driven by a pinned-seed proptest and the `avif_parse_decode` fuzz target | (hardening) | ✅ (#653; the law sees returned images, not the tiled-canvas cap, which unit tests pin) | — |
+| `DecodeOptions` work caps (on `DecodeLimits` before #1292): `max_decoded_items` (default 131072 = 2 × 256², a full `grid` plus a full alpha `grid`) counts `decode_still` calls and `max_derived_items` (default 1024) counts `grid`/`iden`/`iovl` evaluations, per top-level call and per evaluation (a reused reference is counted each time), refused before the call → `Unsupported`; `AvifDecoder::with_item_limits` / `DecodeOptions::with_item_limits` set them. The fuzz stub serves every call, so `avif_parse_decode` searches this bound | (hardening) | ✅ (#762; no memoisation — a repeated reference is decoded again; defaults refuse no file libavif decodes, which takes only coded `grid` tiles and no `iovl`; the derived cap refuses e.g. a `grid` of > 1023 `iden` tiles) | — |
 | RGBA path: identity / BT.601 (mc 2/5/6) / BT.709 (1) / BT.2020 NCL (9) / monochrome; missing `colr` → AV1 sequence header `color_config` (grid: first tile) | H.273; AVIF §2.2.1 | ✅ | S3/S6, #651 |
 | RGBA path chroma upsampling (4:2:0/4:2:2): default `ChromaUpsampling::Interpolated` is libavif's built-in bilinear filter (`gamut_dsp::upsample::libavif`, kept in sixteenths through `YcbcrMatrix::to_rgb_sixteenths`); `Nearest` replication through `AvifDecoder::with_chroma_upsampling` and `DecodeOptions`. Oracle: max abs diff ≤ 1 against libavif's default conversion (libyuv off), nearest held to the existing bound. libyuv's fixed-point conversion and `chroma_sample_position` are not modelled (libavif's built-in path ignores the latter too) | libavif `reformat.c`; issue #1016 | ✅ | #1016 |
+| RGBA presentation switches (`AvifDecoder::with_unpremultiply` / `with_ignore_transformations` / `with_narrow_to_8bit`, or `DecodeOptions`): a `prem` item is un-premultiplied by default, as libavif's `alphaPremultiplied = false`; transforms can be skipped; a 10/12-bit frame reaches `Rgba8` only when narrowing is opted into. Oracle (`tests/decode.rs`): a lossless `prem` file and a 10-bit file each within 1 code value of libavif's default RGBA8 decode | libavif `alpha.c`, `reformat.c`; issue #1232 | ✅ (`ignore_transformations` pinned by golden, not yet against libheif's flag: #1293) | #1232 |
 | Typed AV1 sequence header per item (`AvifContainer::av1_sequence_header`, payload then `configOBUs`, via `gamut-av1`'s parser) | AV1 §5.5; AVIF §2.1 | ✅ | #651 |
 | High-bit-depth surface `DecodeImage<Rgba16>` / `decode_item_rgba16` (8..=16-bit in, samples normalized to the full 16-bit range) | H.273 | ✅ | S6 |
 | Alpha merge (luma-plane, non-mono accepted, bit-depth rescale; the alpha auxiliary is found by the MIAF/CICP URN or the HEVC `auxid` one, `gamut-heif`'s lens, #1085) | AVIF §4.1 | ✅ | S3 |
@@ -440,9 +439,7 @@ is gone, so a caller indexing a file with one converts the bounds to `usize` its
 
 **Deferred (additive) for the decode surface:** the `gamut-codec-abi` adapter around
 `Av1CodestreamDecoder` — section M reserves its name and shape; the registry itself ships
-(`AvifDecoder::with_backend`, #1085); the pure-Rust
-AV1 codestream decoder
-(own issue; would make the seam optional and enable `gamut_core::Decoder`); ICC application on the
+(`AvifDecoder::with_backend`, #1085); ICC application on the
 RGBA path, plus the matrix coefficients outside the modeled Kr/Kb set — YCgCo (8) and the
 chromaticity-derived points (12/13/14), which the 10-bit corpus file uses — and coded depths CICP
 does not model (9/11/13…), all explicitly refused rather than approximated (planar delivers them
@@ -474,7 +471,7 @@ propagating its error rather than being silently re-encoded.
 | `AbiAv1Encoder` adapter over `gamut_codec_abi::Encoder` (codec id `av01`, `base_q_idx` in `extra[0]`; a non-`Thorough` preset's wire speed value in `extra[1]`, #654) | #272 | ✅ (8, 10 and 12-bit — `encode_still16` lowers `Planar16` as native-endian `u16` planes with the coded depth in `ImageDesc::bit_depth` and **byte** strides) | #274 |
 | `av1C`/`colr` re-derived from a backend stream's sequence header (§2.3.4 consistency) | AV1-ISOBMFF §2.3.4 | ✅ | #274 |
 | Byte-identical default output with no pushed backend (the 1.0 additivity guarantee) | (crate API) | ✅ | #274 |
-| Typed decode trait `Av1CodestreamDecoder` (`supports` + `decode_still` → `DecodedFrame`) | (crate API) | ✅ | #250, #1085 |
+| Typed decode trait `Av1CodestreamDecoder` (`supports` + `decode_still` → `DecodedFrame`; `decode_still` is handed the caller's `DecodeLimits`) | (crate API) | ✅ | #250, #1085, #1312 |
 | Decode registry `AvifDecoder::with_backend` | #241 | ✅ | #1085 |
 | `AbiAv1Decoder` adapter over `gamut_codec_abi::Decoder` | #241 | ☐ | D |
 | Backend selection beyond first-supporter (cost/priority hints, per-request negotiation) | — | ☐ | D |
@@ -493,14 +490,14 @@ surface:
 pub struct AbiAv1Decoder<D: gamut_codec_abi::Decoder>;  // StreamConfig(av01) + ImageDesc
 ```
 
-It lands semver-minor. The pure-Rust AV1 decoder, when it arrives, becomes the implicit tail
-exactly as `gamut-av1` is on the encode side.
+It lands semver-minor. Behind every pushed backend, `gamut-av1`'s pure-Rust `Av1Decoder`
+(section N) is the implicit tail (#1298), exactly as `gamut-av1` is on the encode side.
 
 ## N. Pure-Rust AV1 codestream decoder (issue #259)
 
-The last decode-side gap. Section L decodes the container and hands the AV1 codestream to a
-caller-supplied `Av1CodestreamDecoder`; this section is the **software implementation of that trait** —
-what makes the seam optional, so `AvifDecoder`'s `gamut_core::DecodeImage` impls (#1085) decode
+Section L decodes the container and hands the AV1 codestream to a caller-supplied
+`Av1CodestreamDecoder`; this section is the **software decoder behind that seam** — what makes a
+backend optional, so `AvifDecoder`'s `gamut_core::DecodeImage` impls (#1085) decode
 with no pushed backend on targets with no hardware AV1 decode.
 
 It lives in `gamut-av1` behind a default-on `decode` feature, not in a new crate: the decoder
@@ -519,7 +516,7 @@ A decoder cannot pick a subset the way the encoder does — it must accept whate
 encoder produced — so a ☐ row here is **refused with a typed `ErrorKind::Unsupported` error naming the
 tool**, never approximated and never silently mis-decoded.
 
-Oracle: libaom's reference **encoder** (`aom_oracle::encode_still_intra`), staged for this purpose
+Oracle: libaom's reference **encoder** (`aom_oracle::encode_still_intra`, and `encode_still_with` for 4:2:0 and tool-controlled stills), staged for this purpose
 in [`references/av1`](../../references/av1/README.md), with `aom_oracle::decode_av1` and
 `dav1d_oracle::decode_obu` as the authorities on what each stream means. Streams from libaom
 exercise tools `gamut-av1` never emits, which its own round-trip suite cannot reach.
@@ -538,17 +535,25 @@ exercise tools `gamut-av1` never emits, which its own round-trip suite cannot re
 | Frame OBU + tile group framing, tile-size prefixes | §5.10, §5.11.1 | ✅ | D3 |
 | `DecodeLimits`: dimension / sample-count / tile-count caps applied before allocation | (hardening) | ✅ | D3 |
 | `Av1Decoder::inspect` → `StreamInfo` (headers without decoding samples) | (crate API) | ✅ | D3 |
-| Shared intra predictors (lifted from `tile.rs`), edge filter + upsample | §7.11.2 | ☐ | D2 |
-| `decode_tile` / `decode_partition` / `decode_block`, full partition set, 128×128 SB | §5.11.2-.4 | ☐ | D4 |
-| Mode info: intra Y/UV modes, `angle_delta`, filter-intra, CfL, palette | §5.11.5-.24, §5.11.42-.50 | ☐ | D4 |
-| `coeffs()`: all tx sizes and classes, `transform_type`, `read_tx_size` | §5.11.15-.17, §5.11.39/.47/.48 | ☐ | D4 |
-| Reconstruction: dequant → inverse transform → predict → add | §7.11-§7.13 | ☐ | D5 |
-| In-loop filters driven by the parsed header (deblock, CDEF, LR incl. self-guided + chroma, superres) | §7.14-§7.17 | ☐ | D5 |
-| 10/12-bit, 4:2:0/4:2:2, monochrome, profiles 0 and 2 | §5.5.2, Annex A | ☐ | D6 |
+| Intra predictors, edge filter + upsample, CfL (`intra_pred.rs`, the general rectangular forms; the encoder and the decoder both predict with them) | §7.11.2, §7.11.5 | ✅ (#1013; the encoder folded onto them in #1299) | D2 |
+| `decode_tile` / `decode_partition` / `decode_block`, full partition set (64×64 SB) | §5.11.2-.4 | ✅ (#1013) | D4 |
+| 128×128 superblocks: the W128 partition CDF, `split_or_horz`/`split_or_vert` without the 4-way terms, the 32-MI `BlockDecoded` grid, per-64×64 residual chunks and `cdef_idx` | §5.11.2-.4, §5.11.34, §5.11.56 | ✅ (#1296; planes equal libaom's and dav1d's on libaom 4:2:0 and 4:4:4 stills with deblocking, CDEF, palette and `delta_q`/`delta_lf`) | D4 |
+| Mode info: intra Y/UV modes, `angle_delta`, CfL, `skip`, `cdef_idx`, `delta_qindex` | §5.11.5-.24, §5.11.42-.50 | ✅ (#1013) | D4 |
+| Mode info: filter-intra (`use_filter_intra` per block size, `filter_intra_mode`) and the recursive predictor, rectangles included | §5.11.24, §7.11.2.3 | ✅ (#1295; planes equal libaom's and dav1d's on libaom stills using all five filter modes) | D4 |
+| Mode info: palette — luma and chroma palettes of 2..8 colours, the neighbour colour cache, `palette_tokens` colour maps (off-screen extension included) and palette prediction | §5.11.46-.50, §7.11.4 | ✅ (#1295; planes equal libaom's and dav1d's on 4:2:0 and 4:4:4 screen-content stills) | D4 |
+| Mode info: segment IDs (`intra_segment_id` before or after `skip`, spatial prediction, `neg_deinterleave`), the `SEG_LVL_ALT_Q` / `SEG_LVL_ALT_LF_*` / `SEG_LVL_SKIP` features, and `delta_lf` (single and multi) feeding each edge's deblocking level | §5.11.7-.14, §7.12.2, §7.14.4/.5 | ✅ (#1296; planes equal libaom's and dav1d's on a libaom `deltalf_mode` still and on `gamut-av1`'s segmented, `delta_q` and `delta_lf` syntax-exercise streams — libaom's one-pass all-intra encoder codes no segmentation; `delta_lf_multi` and the pre-skip SKIP feature only under unit tests, no encoder at hand codes them) | D4 |
+| `coeffs()`: all tx sizes and classes, `transform_type` (DCT-only and `TX_SET_INTRA_2`), `read_tx_size` | §5.11.15-.17, §5.11.39/.47/.48 | ✅ (#1013) | D4 |
+| `transform_type` under `TX_SET_INTRA_1` (`reduced_tx_set = 0`, blocks whose shorter side is under 16), with the one-dimensional classes' scans, `eob_pt` context and `coeff_base`/`coeff_br` neighbourhoods | §5.11.41/.47, §8.3.2 | ✅ (#1295; planes equal libaom's and dav1d's on natural and screen-content stills) | D4 |
+| Reconstruction: dequant at the block's segment quantizer → inverse transform → predict → add (`Av1Decoder::decode` → `Planar8`, `Av1Decoder::decode16` → `Planar16`), lossless blocks through the 4×4 WHT (whole-frame or per segment), and quantizer matrices per plane at every level (`qm_y`/`qm_u`/`qm_v`, `SegQMLevel`) | §7.11-§7.13, §9.5 | ✅ (#1013, #1296, #1328; planes equal dav1d's on libaom 4:2:0 and 4:4:4 stills, lossless ones included; a frame mixing lossless and lossy segments is checked by no oracle yet — libaom never codes a lossless segment beside lossy ones, nor does `gamut-av1`; planes with quantizer matrices equal both decoders' on libaom stills at levels 0, 2, 3, 5, 8, 11, 14 and 15 over 8/10/12 bits and every layout, luma and chroma levels apart included — `tests/decode_profile0/quantizer_matrix.rs` — and every matrix equals libaom's table; `qm_v` apart from `qm_u` only under unit tests) | D5 |
+| In-loop filters driven by the parsed header: deblocking (any level, sharpness and reference deltas) and CDEF (any damping, up to eight strength sets, per-superblock `cdef_idx`), on the encoder's `filter.rs` sample kernels | §7.14, §7.15 | ✅ (#1294; planes equal libaom's and dav1d's on libaom 4:2:0 and 4:4:4 stills) | D5 |
+| In-loop filters: loop restoration (`read_lr`, Wiener + self-guided, all planes) and superres upscaling | §5.11.57, §7.16, §7.17 | ✅ (#1324; planes equal libaom's and dav1d's on libaom self-guided stills — luma at 8/10/12 bits and 4:2:0/4:4:4, all three planes over two units and stripes — and on `gamut-av1`'s luma-Wiener and 8-bit 4:4:4 single-tile-column superres encodes, superres with luma Wiener together over three units included; the filter's use of Wiener taps other than the default and the per-pass tap order are pinned by unit tests only, and the subexp read of non-default taps in `read_wiener` has no test (#1330); Wiener chroma, `RESTORE_SWITCHABLE` units, subsampled or deeper superres, superres over more than one tile column and superres with restoration at any of those follow the spec but no encoder at hand codes them, #1330) | D5 |
+| 8-bit 4:2:0 (profile 0) | §5.5.2, Annex A | ✅ (#1013) | D6 |
+| 10/12-bit (`Av1Decoder::decode16` → `Planar16` at the stream's depth; `decode` refuses a deeper stream by name), 4:2:2, monochrome, profiles 1 and 2 | §5.5.2, Annex A | ✅ (#1297; planes equal libaom's and dav1d's on libaom 10-bit 4:2:0 and 4:4:4, 12-bit 4:2:0 and 4:4:4, 4:2:2 at 8/10/12 bits and monochrome at 8/10 bits, through palette, filter intra, `TX_SET_INTRA_1`, lossless, deblocking and CDEF — `tests/decode_profile0/formats.rs`) | D6 |
 | Intra block copy (`allow_intrabc`) | §7.11.x | ☐ | D6 |
 | Film grain synthesis | §7.18.3 | ☐ | D6 |
-| `SoftwareAv1Decoder` as the implicit tail of `AvifDecoder` (which ships since #1085 with `DecodeImage` for Rgba8/Rgba16 over pushed backends), plus `DecodeImage` for Rgb8/Rgb16 | gamut-avif | ☐ | D7 |
-| libaom differential suite over the size / quantizer / content / tools matrix | (oracle) | ✅ (headers) | D3 |
+| `gamut-av1`'s `Av1Decoder` as the implicit tail of `AvifDecoder`'s registry (`Codestream::decode_tail`), run under the caller's `DecodeLimits`, its refusals returned unchanged | gamut-avif | ✅ (#1298; planes equal libavif's on nine libavif-encoded corpus files at 8/10/12 bits and 4:2:0/4:2:2/4:4:4, a `grid` included, and RGBA8 within 1 code value of its default conversion on seven, one a `grid` whose alphas are linked to its tiles — `tests/software_tail.rs`) | D7 |
+| `DecodeImage` for Rgb8/Rgb16 on `AvifDecoder` (Rgba8/Rgba16 ship since #1085) | gamut-avif | ☐ | D7 |
+| libaom differential suite over the size / quantizer / content / tools matrix | (oracle) | ✅ (headers; planes vs dav1d for the reconstructed tool set, `gamut-av1/tests/decode_profile0.rs`) | D3 |
 
 **Refused, by design.** Inter frames, `show_existing_frame`, `OBU_TILE_LIST`, a partial tile
 group, and decoder-model info are refused where they are read: each would need reference-frame or

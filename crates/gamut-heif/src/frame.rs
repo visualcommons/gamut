@@ -1,7 +1,7 @@
 //! [`DecodedFrame`]: the planar samples a codec backend returns and the planar surface delivers.
 
 use gamut_color::ChromaSubsampling;
-use gamut_core::{Dimensions, Error, Result};
+use gamut_core::{Cicp, Dimensions, Error, Result};
 
 /// The owned planar output of a codec backend: a YCbCr (or monochrome) frame at native chroma and
 /// bit depth.
@@ -16,6 +16,11 @@ use gamut_core::{Dimensions, Error, Result};
 /// `width`/`height`/`chroma` (chroma dimensions use ceiling division, so an odd luma dimension is
 /// handled) and the `bit_depth` range — an internally inconsistent frame is unrepresentable, so
 /// the pipeline downstream can trust the plane sizes.
+///
+/// A backend that reads the codestream's own colour signalling (an HEVC VUI, an AV1
+/// `color_config`) reports it with [`with_colour`](Self::with_colour); the RGBA surfaces present
+/// an item that carries no `colr` with that [`colour`](Self::colour) in preference to the codec's
+/// [`signalled_colour`](crate::Codestream::signalled_colour) default.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DecodedFrame {
     dimensions: Dimensions,
@@ -24,6 +29,8 @@ pub struct DecodedFrame {
     y: Vec<u16>,
     cb: Vec<u16>,
     cr: Vec<u16>,
+    /// The colour signalling the backend reported, if it reported one.
+    colour: Option<Cicp>,
 }
 
 impl DecodedFrame {
@@ -84,7 +91,25 @@ impl DecodedFrame {
             y,
             cb,
             cr,
+            colour: None,
         })
+    }
+
+    /// Returns this frame carrying `colour`, the CICP signalling the backend read from the
+    /// codestream (an HEVC VUI, say). An item presented on the RGBA surfaces without a `colr`
+    /// property de-matrixes with it rather than with the codec's
+    /// [`signalled_colour`](crate::Codestream::signalled_colour) default; a `colr` still wins.
+    #[must_use]
+    pub fn with_colour(mut self, colour: Cicp) -> Self {
+        self.colour = Some(colour);
+        self
+    }
+
+    /// The colour signalling the backend reported through [`with_colour`](Self::with_colour), or
+    /// `None` when it reported none (every frame [`new`](Self::new) builds).
+    #[must_use]
+    pub fn colour(&self) -> Option<Cicp> {
+        self.colour
     }
 
     /// The luma width in pixels.
@@ -178,6 +203,27 @@ mod tests {
             (5, 3, 10)
         );
         assert_eq!((frame.cb()[0], frame.cr()[0]), (1, 2));
+    }
+
+    #[test]
+    fn a_frame_carries_a_colour_only_once_the_backend_reports_one() {
+        let frame = DecodedFrame::new(
+            dims(1, 1),
+            8,
+            ChromaSubsampling::Cs400,
+            vec![0],
+            vec![],
+            vec![],
+        )
+        .unwrap();
+        assert_eq!(frame.colour(), None);
+        let bt709_full = Cicp {
+            color_primaries: 1,
+            transfer_characteristics: 1,
+            matrix_coefficients: 1,
+            full_range: true,
+        };
+        assert_eq!(frame.with_colour(bt709_full).colour(), Some(bt709_full));
     }
 
     #[test]

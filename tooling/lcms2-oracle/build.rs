@@ -27,6 +27,10 @@ fn main() {
     build.include(&include).include(&csrc);
     // Vendored reference code we do not own: silence its warnings rather than treat them as signal.
     build.flag_if_supported("-w");
+    // gamut's `f32` interpolators are compared with lcms2's bit for bit. GCC contracts `a + b * c`
+    // into a fused multiply-add wherever the target has one, which rounds once where the source
+    // rounds twice, so without this the reference values depend on the compiler's `-march`.
+    build.flag_if_supported("-ffp-contract=off");
     let mut count = 0;
     for entry in std::fs::read_dir(&csrc).expect("read lcms2 src dir") {
         let path = entry.expect("dir entry").path();

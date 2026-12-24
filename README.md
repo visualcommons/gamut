@@ -68,8 +68,8 @@ agents, used correctly, speed the work up considerably.
 compatibility tradeoff today:
 
 - **AVIF**, **WebP**, **JPEG** and **PNG** — clean-slate encoders and decoders. AVIF decode parses
-  the container natively and hands the AV1 codestream to a pluggable backend, since `gamut-av1`
-  does not reconstruct samples yet.
+  the container natively and decodes the AV1 codestream with `gamut-av1`, which refuses the coding
+  tools it does not reconstruct yet with a typed error; a pluggable backend can go ahead of it.
 - **JPEG XL** — uniquely, a wrapper over the format's reference implementations (libjxl for
   encode, the pure-Rust jxl-rs for decode) rather than clean-slate, a maintainer decision
   documented in `gamut-jxl`.
@@ -151,13 +151,13 @@ no version (`mise run versions` lists them). **Stable** means 1.0 or later: unde
 | `gamut-color`     | Coded-plane bit depths and chroma subsampling, CICP code points and planar buffers, the `ycbcr` matrixing layer (H.273, plus the libwebp-exact BT.601 one VP8 needs), and the `f64` colour science (transfer, Lab/OKLab, XYB, `matrix`/`linalg`, gamut map, CCT, profile) | stable (1.0 under #179); the colour science is Tier-1 `f64`, not bit-reproducible |
 | `gamut-dsp`       | Shared DSP kernels: AV1 DCT/ADST/identity/WHT, the JPEG 8×8 forward/inverse DCT, the reference decoders' chroma upsampling, quantization rounding and pixel clamps | stable (1.0 under #192)             |
 | `gamut-bitstream` | Bit readers/writers, LEB128, the AV1 §8.2 symbol (arithmetic) coder, MSB-first sample packing, the T.81 Annex K.2 Huffman table builder and Annex C canonical codes, a length-limited Huffman code-length builder and RFC 1951 canonical codes | pre-1.0, and stays 0.x by design: its low-level primitives are expected to churn as codecs need them, so no 1.0 is planned; the ANS and JPEG XL prefix coders are not implemented |
-| `gamut-tonemap`   | Tone-mapping curves for HDR→SDR: the `ToneCurve` trait over the Linear, Clamp, Exposure, Reinhard, ReinhardExtended, ACES, Hable and Drago operators, and the RGB-aware `ToneMapper` (`CurveToneMapper`: per-channel, luminance or max-RGB application between explicit peaks, with ffmpeg-style desaturation) | stable (#188) |
+| `gamut-tonemap`   | Tone-mapping curves for HDR→SDR: the `ToneCurve` trait over the Linear, Clamp, Exposure, Reinhard, ReinhardExtended, ACES, Hable and Drago operators and the BT.2390 EETF (`Bt2390`), and the RGB-aware `ToneMapper` (`CurveToneMapper`: per-channel, luminance or max-RGB application between explicit peaks, with ffmpeg-style desaturation; BT.2446 Method A, `Bt2446a`) | stable (#188) |
 | `gamut-codec-abi` | Shared codestream-backend seam: `repr(C)` vtables, their object-safe Rust twins, and the one `Registry` (behind its `std` feature) every host crate that offers a seam keeps its backends in, implementing the fallback contract | implemented |
 | `gamut-isobmff`   | ISOBMFF container utilities (AVIF, HEIC)                               | stable; structure only, codestream carried opaquely |
 | `gamut-riff`      | RIFF container utilities (WebP)                                        | stable (#186)                      |
-| `gamut-av1`       | AV1 still-image (intra-frame) encoder + header-layer decoder — the codec layer beneath AVIF | encoder: lossless and lossy intra keyframes; decoder (default Cargo feature `decode`): OBU, header and tile-group framing of 8-bit 4:4:4 intra frames only, no sample reconstruction yet (#259) |
+| `gamut-av1`       | AV1 still-image (intra-frame) encoder + decoder — the codec layer beneath AVIF | encoder: lossless and lossy intra keyframes; decoder (default Cargo feature `decode`): 8/10/12-bit 4:2:0/4:2:2/4:4:4/monochrome intra frames, samples reconstructed with deblocking, CDEF, superres and loop restoration, quantizer matrices included; intra block copy and film grain refused (#259) |
 | `gamut-av2`       | AV2 still-image (intra-frame) encoder/decoder — AV1's successor        | placeholder                            |
-| `gamut-avif`      | AVIF encoder + container decoder — AV1 still frames in ISOBMFF         | encoder (8/10/12-bit) + `AvifDecoder` over `gamut-heif`; AV1 codestream decode via the `Av1CodestreamDecoder` seam |
+| `gamut-avif`      | AVIF encoder + decoder — AV1 still frames in ISOBMFF                   | encoder (8/10/12-bit) + `AvifDecoder` over `gamut-heif`; AV1 codestream decode by `gamut-av1` or a pushed `Av1CodestreamDecoder` |
 | `gamut-jxl`       | JPEG XL encoder (libjxl wrap) + decoder (pure-Rust jxl-rs)             | encoder + decoder (#243)               |
 | `gamut-jxl-sys`   | Static libjxl 0.12.0 FFI declarations — native core of `gamut-jxl` encode | encoder backend (#243)                 |
 | `gamut-jpeg`      | JPEG-1 (ISO/IEC 10918-1) encoder + decoder — baseline & progressive; the jpegli-style XYB colour mode encodes natively and decodes to sRGB through `gamut-cmm` behind the `cmm` feature | encoder + decoder (#28, P1–P17) |
@@ -177,8 +177,8 @@ no version (`mise run versions` lists them). **Stable** means 1.0 or later: unde
 | `gamut-deflate`   | DEFLATE/zlib encoder (zopfli-class) — the compression under gamut's own writers | encoder (#195); no in-house decoder by design — optional `inflate` feature bounds `miniz_oxide` for workspace decoders |
 | `gamut-png`       | PNG (W3C 3rd edition) encoder + decoder, over the still-image subset   | encoder (#24) + decoder (#249); APNG out of scope, so an animated PNG decodes as its default image |
 | `gamut-cli`       | `gamut` CLI sandbox: `convert` (decode PNG/JPEG/PPM/WebP/JXL, re-encode AVIF/WebP/TIFF/PNG/JXL/JPEG), `inspect` (TIFF/DNG/PNG byte accounting, plus a C2PA manifest-store report for those and HEIC/AVIF/WebP), `icc`, `isobmff`, `av1`, and the `color`, `dsp` and `bitstream` primitive inspectors | ready for use |
-| `gamut-wasm`      | WebAssembly bindings                                                   | placeholder                            |
 | `gamut-ffi`       | C-compatible FFI bindings                                              | provider boundary shipped (#280); consumer boundary shipped for AVIF encode and container parse (#666), the other formats pending (#242) |
+| `gamut-uniffi`    | UniFFI bindings, generated for Python                                  | AVIF encode and container parse (#1301); built from a checkout, not published. Swift and Kotlin pending (#1347) |
 
 ## Prerequisites
 
@@ -202,10 +202,10 @@ serves as the headline project version.
 The lifecycle runs off commit history. Commits are
 [Conventional Commits](https://www.conventionalcommits.org), enforced by the git hooks and on every
 pull request. Pull requests gate on fast static checks; the full test suite, the 80% coverage gate
-and mutation testing run on `master` after merge. Once CI passes there,
-[release-plz](https://release-plz.dev) opens a release pull request with each changed crate's
-version bump and `CHANGELOG.md`, and merging it publishes those crates to crates.io in dependency
-order, tagged `<crate>-v<version>`.
+and mutation testing run on `master` after merge. Once `master`'s latest commit has passed all of
+its workflows, [release-plz](https://release-plz.dev) opens or refreshes a release pull request with
+each changed crate's version bump and `CHANGELOG.md`. Merging it is the only thing that publishes:
+those crates go to crates.io in dependency order, tagged `<crate>-v<version>`.
 
 ## AI Policy
 

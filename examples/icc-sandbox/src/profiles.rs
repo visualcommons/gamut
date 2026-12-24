@@ -216,11 +216,7 @@ pub fn display_srgb() -> IccProfile {
 /// A one-record `en-US` `multiLocalizedUnicodeType` — the v4 `desc`/`cprt` form.
 fn mluc(text: &str) -> TagData {
     TagData::MultiLocalizedUnicode(Mluc {
-        records: vec![MlucRecord {
-            language: *b"en",
-            country: *b"US",
-            text: text.to_owned(),
-        }],
+        records: vec![MlucRecord::new(*b"en", *b"US", text)],
     })
 }
 
@@ -253,21 +249,17 @@ fn srgb_v2() -> Result<IccProfile, String> {
         *sig != Signature::from(KnownTag::ChromaticAdaptation)
             && *sig != Signature::from(KnownTag::Cicp)
     });
-    for Tag {
-        signature: sig,
-        data,
-    } in &mut profile.tags
-    {
-        let tag = *sig;
+    for tag in &mut profile.tags {
+        let sig = tag.signature;
         if [KnownTag::RedTrc, KnownTag::GreenTrc, KnownTag::BlueTrc]
             .iter()
-            .any(|&t| Signature::from(t) == tag)
+            .any(|&t| Signature::from(t) == sig)
         {
-            *data = trc.clone();
-        } else if tag == Signature::from(KnownTag::ProfileDescription) {
-            *data = description.clone();
-        } else if tag == Signature::from(KnownTag::Copyright) {
-            *data = TagData::Text(COPYRIGHT.to_owned());
+            *tag.data_mut() = trc.clone();
+        } else if sig == Signature::from(KnownTag::ProfileDescription) {
+            *tag.data_mut() = description.clone();
+        } else if sig == Signature::from(KnownTag::Copyright) {
+            *tag.data_mut() = TagData::Text(COPYRIGHT.to_owned());
         }
     }
     Ok(profile)

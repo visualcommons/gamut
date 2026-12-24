@@ -946,13 +946,11 @@ mod tests {
         // The relative-slot A2B collapses every device value to L* = 0 (CLUT ch0 zeroed):
         // outRamp is constant → !(outRamp[0] < outRamp[255]) → zero.
         let mut profile = roundtrip_profile(2, Curve::Identity, Curve::Identity);
-        if let Some(Tag {
-            data: TagData::LutAToB(lut),
-            ..
-        }) = profile
+        if let Some(TagData::LutAToB(lut)) = profile
             .tags
             .iter_mut()
             .find(|tag| tag.signature.0 == *b"A2B1")
+            .map(Tag::data_mut)
             && let Some(clut) = lut.clut.as_mut()
         {
             for chunk in clut.samples.as_chunks_mut::<3>().0 {
@@ -975,13 +973,11 @@ mod tests {
         // would have fitted ≈ 0 instead, so this pin dies if the shortcut (or its 0.2 / 4.0
         // constants) is broken.
         let mut profile = roundtrip_profile(2, Curve::Identity, Curve::Identity);
-        if let Some(Tag {
-            data: TagData::LutBToA(lut),
-            ..
-        }) = profile
+        if let Some(TagData::LutBToA(lut)) = profile
             .tags
             .iter_mut()
             .find(|tag| tag.signature.0 == *b"B2A0")
+            .map(Tag::data_mut)
         {
             let clut = lut.clut.as_mut().unwrap();
             // The L axis is slowest: the first 4 of 8 corners carry L = 0.

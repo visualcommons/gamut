@@ -297,7 +297,11 @@ impl RawImage {
         self.dims
     }
 
-    /// Bits per stored sample.
+    /// Bits per stored sample, `1..=16`.
+    ///
+    /// The whole range is representable so that a decoded file keeps its stored depth, but DNG
+    /// 1.7.1.0 supports only 8 to 32 bits/sample, so
+    /// [`DngEncoder::encode`](crate::DngEncoder::encode) refuses a raw below 8 bits.
     #[must_use]
     pub fn bits_per_sample(&self) -> u16 {
         self.bits_per_sample

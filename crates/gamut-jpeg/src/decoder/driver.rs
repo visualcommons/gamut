@@ -25,6 +25,10 @@ impl JpegDecoder {
         // and reconstructed once at EOI. Empty for a sequential frame.
         let mut progressive = false;
         let mut prog: Vec<ProgComp> = Vec::new();
+        // Scans seen in this frame, the one being decoded included. Each SOS consumes at least its
+        // own header and the progression check caps a frame at 896 scans per component, so the
+        // count stays far below `u32::MAX`.
+        let mut scans: u32 = 0;
 
         loop {
             let (marker, after) = read_marker(data, pos)?;
@@ -63,7 +67,7 @@ impl JpegDecoder {
                             "JPEG: progressive frame with deferred height (Y=0/DNL) not supported",
                         ));
                     }
-                    prog = build_prog_comps(&f);
+                    prog = build_prog_comps(&f)?;
                     progressive = true;
                     frame = Some(f);
                     pos = next;
@@ -107,6 +111,17 @@ impl JpegDecoder {
                     })?;
                     let (payload, next) = read_segment(data, after)?;
                     let scan = parse_sos(payload, f, progressive)?;
+                    // Every scan walks the component's whole block grid whatever its entropy data
+                    // holds, so the scan count multiplies the frame's decode time (issue #1286).
+                    // This caps the count; the progressive decoder separately refuses a scan whose
+                    // grid outnumbers what its entropy bytes could code (issue #1322).
+                    scans += 1;
+                    if !self.limits.admits_scans(scans) {
+                        return Err(Error::unsupported(
+                            env!("CARGO_PKG_NAME"),
+                            "JPEG: frame exceeds the scan limit",
+                        ));
+                    }
                     if progressive {
                         pos = decode_progressive_scan(data, next, f, &scan, &tables, &mut prog)?;
                     } else {
@@ -174,10 +189,13 @@ impl JpegDecoder {
     }
 }
 
-/// Allocates one progressive coefficient accumulator per frame component, sized to the component's
-/// own block grid `ceil(comp_w/8) × ceil(comp_h/8)` (§A.2.2). The height is known (Y ≠ 0 is enforced
+/// Builds one progressive coefficient accumulator per frame component, for the component's own
+/// block grid `ceil(comp_w/8) × ceil(comp_h/8)` (§A.2.2). The height is known (Y ≠ 0 is enforced
 /// for progressive frames), so the grid is fixed before the first scan.
-fn build_prog_comps(frame: &Frame) -> Vec<ProgComp> {
+///
+/// Nothing grid-sized is allocated here: each component's coefficients are reserved by its first
+/// scan, once that scan's entropy data has been shown able to code the grid.
+fn build_prog_comps(frame: &Frame) -> Result<Vec<ProgComp>> {
     let hmax = usize::from(frame.hmax());
     let vmax = usize::from(frame.vmax());
     let x = usize::from(frame.x);
@@ -213,7 +231,10 @@ fn assemble_progressive(
             ));
         }
     }
-    let planes = comps.into_iter().map(|c| Some(c.into_plane())).collect();
+    let planes = comps
+        .into_iter()
+        .map(|c| c.into_plane().map(Some))
+        .collect::<Result<_>>()?;
     assemble(Some(frame), planes, color)
 }
 

@@ -35,6 +35,10 @@ pub struct Sample {
     pub camera: String,
     /// One line on what this file — and only this file — proves.
     pub covers: String,
+    /// The `MakerNoteDialect` (`PentaxDng`, `SamsungDng` or `RicohDng`) of the note the body
+    /// itself wrote as the whole of the 0th IFD's `DNGPrivateData` (`0xC634`); `None` when the
+    /// file carries no such note (issue #1325).
+    pub in_camera_maker_note: Option<String>,
     /// What `gamut-dng` must observe for this file.
     pub expect: Expect,
 }

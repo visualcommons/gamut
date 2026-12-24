@@ -18,6 +18,7 @@ hk                            = "1.48.0"  # git hook runner (jdx); config in hk.
 jq                            = "1.8.1"
 "cargo:convco"                = "0.6.4"   # conventional-commit linter (built from source: its release assets are named convco-{ubuntu,deb,macos}.zip, which the ubi/github backend can't match, and there's no macOS-arm64 asset)
 "aqua:taiki-e/cargo-llvm-cov" = "0.8.7"   # coverage (taiki-e prebuilt binary)
+"aqua:nextest-rs/nextest/cargo-nextest" = "0.9.154" # the second arm of experiments/1202 (prebuilt binary); no gate runs it
 "cargo:cargo-edit"            = "0.13.11" # `cargo set-version` for `mise run bump` (compiled from source)
 "cargo:cargo-mutants"         = "27.1.0"
 "cargo:cargo-fuzz"            = "0.13.1"
@@ -89,9 +90,15 @@ depends = ["ensure-nightly-rustfmt"]
 # Deliberately does not stop at the first drifting crate, so one run names every one of them.
 run = "fail=0; for m in tooling/*/Cargo.toml examples/*/Cargo.toml; do cargo +nightly fmt --manifest-path \"$m\" --check || fail=1; done; exit $fail"
 
+# The second command lints gamut-av1's documented encode-only build (`default-features = false`):
+# `--all-features` always compiles the decoder in, so an item only the decoder reads is dead code
+# that the first command cannot see. Library target only, so it builds no C oracle.
 [tasks.lint]
 description = "Lint with Clippy (warnings as errors)"
-run = "cargo clippy --workspace --all-targets --all-features -- -D warnings"
+run = [
+  "cargo clippy --workspace --all-targets --all-features -- -D warnings",
+  "cargo clippy -p gamut-av1 --no-default-features -- -D warnings",
+]
 
 [tasks.lint-fix]
 description = "Lint and auto-fix"
@@ -195,12 +202,12 @@ run = "cargo test --workspace --all-features"
 description = "Fetch the aom/dav1d submodules (~440 MiB; needed by the AV1/AVIF oracle tests)"
 run = "git submodule update --init --checkout third_party/aom third_party/dav1d"
 
-# Real camera DNGs (issue #174). The corpus is the `gamut-dng-samples` submodule — ~178 MiB of
+# Real camera DNGs (issue #174). The corpus is the `gamut-dng-samples` submodule — ~228 MiB of
 # CC0 files written by actual cameras — and the harness is `tooling/gamut-dng-real-conformance`,
 # excluded from the workspace so `test` above never drags either in. Off the per-PR path by
 # design; the `real-dng` job in `.github/workflows/extended.yml` runs it on master and on demand.
 [tasks.fetch-dng-samples]
-description = "Fetch the real-camera DNG corpus submodule (~178 MiB; needed by test-dng-real)"
+description = "Fetch the real-camera DNG corpus submodule (~228 MiB; needed by test-dng-real)"
 run = "git submodule update --init --checkout third_party/gamut-dng-samples"
 
 # Coverage-guided fuzzing of the `invariants` laws (issues #264, #311). Deliberately NOT in the
@@ -303,6 +310,34 @@ run = "cargo test --locked --manifest-path tooling/c2pa-oracle/Cargo.toml"
 [tasks.check-c2pa]
 description = "Compile the C2PA differential oracle (no signing, no corpus)"
 run = "cargo check --locked --manifest-path tooling/c2pa-oracle/Cargo.toml --all-targets"
+
+# The shared rate-distortion toolkit (issue #1215). It is workspace-excluded and only a path
+# dev-dependency of gamut-av1 and gamut-jpeg, so `clippy --workspace` compiles it without linting
+# it (Clippy lints workspace members only) and `test --workspace` never runs its own tests -- among
+# them `tests/experiment_29_records.rs`, the drift guard that recomputes every recorded experiment
+# #29 BD-rate table from its recorded measurements. Unlike the tiers above, its tests are cheap
+# enough for the per-PR lane: pure Rust (the crate and `ssimulacra2`), no corpus, no submodule, no
+# C toolchain, and no encode -- the guard reads CSVs already committed under `experiments/29/raw/`.
+# So this one task runs both halves, Clippy under `-D warnings` (#615) and then the tests, and
+# ci.yml's `lint` job calls it beside `check-dng-real`. No `--locked`: like
+# `tooling/gamut-dng-real-conformance` it commits no lockfile (`tooling/*/Cargo.lock` is ignored).
+[tasks.check-rd-harness]
+description = "Lint the shared RD toolkit with Clippy and run its tests, including the experiment #29 BD-rate drift guard"
+run = """
+cargo clippy --manifest-path tooling/rd-harness/Cargo.toml --all-targets -- -D warnings
+cargo test --manifest-path tooling/rd-harness/Cargo.toml
+"""
+
+# The build helper every oracle's build script calls (issue #1353). Workspace-excluded and reached
+# only as a build dependency, so `clippy --workspace` compiles it without linting it and
+# `test --workspace` never runs its tests. They drive real `cmake` configures of a one-line project,
+# so they need cmake and a C compiler, but no submodule. No `--locked`: it commits no lockfile.
+[tasks.check-build-env]
+description = "Lint tooling/build-env with Clippy and run its tests, including a failed then a working CMake configure"
+run = """
+cargo clippy --manifest-path tooling/build-env/Cargo.toml --all-targets -- -D warnings
+cargo test --manifest-path tooling/build-env/Cargo.toml
+"""
 
 # The interactive ICC sandbox (issue #247), the flagship gamut-icc/gamut-cmm example: an egui/eframe
 # app under `examples/icc-sandbox`, workspace-excluded so egui stays out of `test --workspace` and
@@ -429,25 +464,26 @@ run = "cargo bench --workspace --benches -- --test"
 # `run.json` (git SHA, rustc, lockfile hashes, corpus SHA-256s, CPU, load average) from scratch.
 # `RESULTS.md` beside them states the claim, the verdict and the table, and is read from that data.
 # Like `bench`, the measurement arms link the crate's oracle dev-dependencies, so they need the
-# submodules and a C toolchain.
+# submodules and a C toolchain. #1202 is the exception: its arms are CI jobs, so its `run.sh` takes
+# arguments and .github/workflows/experiment-1202.yml calls it.
 [tasks.experiment]
 description = "Regenerate one experiment's raw data and provenance, e.g. `mise run experiment 514`"
 usage = 'arg "<issue>" help="The issue number naming the experiments/ directory"'
 run = './experiments/${usage_issue?}/run.sh'
 
-# Bindings/binary crates (cli, wasm, ffi), the declarations-only `gamut-jxl-sys` FFI crate, and the
+# Bindings/binary crates (cli, ffi), the declarations-only `gamut-jxl-sys` FFI crate, and the
 # dev-only `tooling/` oracles are excluded — their entry points are not meaningfully unit-testable
 # (jxl-sys has no function bodies at all) and would otherwise skew the gate.
 [tasks.coverage]
 description = "Run tests with coverage (enforces 80% line coverage)"
-run = "cargo llvm-cov --workspace --all-features --ignore-filename-regex '(crates/gamut-(cli|wasm|ffi|jxl-sys)|tooling)/' --fail-under-lines 80"
+run = "cargo llvm-cov --workspace --all-features --ignore-filename-regex '(crates/gamut-(cli|ffi|jxl-sys)|tooling)/' --fail-under-lines 80"
 
 # What CI runs: `coverage` plus an lcov artifact. Kept as a task rather than inlined in ci.yml so
 # the exclusion regex and the 80% threshold live in exactly one place — when CI spelled its own
 # invocation, the two copies could drift silently. Keep the flags in sync with `coverage` above.
 [tasks.coverage-lcov]
 description = "Run the coverage gate and write lcov.info (what CI runs)"
-run = "cargo llvm-cov --workspace --all-features --ignore-filename-regex '(crates/gamut-(cli|wasm|ffi|jxl-sys)|tooling)/' --fail-under-lines 80 --lcov --output-path lcov.info"
+run = "cargo llvm-cov --workspace --all-features --ignore-filename-regex '(crates/gamut-(cli|ffi|jxl-sys)|tooling)/' --fail-under-lines 80 --lcov --output-path lcov.info"
 
 # Mutation testing. Every entry point — this task, the mutants CI workflow, and an agent's tight
 # debug loop — goes through `tooling/mutants/run.sh`, so the dials cannot drift between them.
@@ -530,7 +566,8 @@ run = "./tooling/check-readme-crates/run.sh"
 
 # The guard's own regression battery: single-edit fixtures over the repository README, each
 # asserting the exit code and the message the guard owes it. Not part of `check-readme-crates`,
-# and not in CI: it is for whoever changes the guard, and it costs a `cargo metadata` per fixture.
+# because it costs a `cargo metadata` per fixture; CI runs it as a step of its own, since a README
+# edit can strand a fixture's anchor as easily as a guard edit can break one.
 # `CHECK_README_AWK` selects the interpreter, so the portability claim is re-runnable rather than
 # asserted -- e.g. `CHECK_README_AWK='gawk --posix' mise run check-readme-crates-fixtures`.
 [tasks.check-readme-crates-fixtures]
@@ -559,7 +596,8 @@ actionlint -color
 """
 
 # The guard's own regression battery: single-edit fixtures over the repository AGENTS.md, each
-# asserting the exit code and the message the guard owes it. For whoever changes the guard.
+# asserting the exit code and the message the guard owes it. CI runs it, since an AGENTS.md edit can
+# strand a fixture's anchor as easily as a guard edit can break one.
 [tasks.check-agents-edges-fixtures]
 description = "Run the AGENTS.md dependency-edge guard against its own fixture battery"
 run = "./tooling/check-agents-edges/fixtures.sh"
@@ -626,7 +664,7 @@ description = "Verify every § citation in gamut-icc, gamut-cmm and gamut-png na
 run = "./tooling/check-citations/run.sh"
 
 # The guard's own regression battery: a few lines of crate prose per fixture, each asserting the
-# exit code and the message the guard owes it. For whoever changes the guard; not in CI.
+# exit code and the message the guard owes it. CI runs it beside the guard.
 # `CHECK_CITATIONS_AWK` selects the interpreter, e.g. `CHECK_CITATIONS_AWK='gawk --posix'`.
 [tasks.check-citations-fixtures]
 description = "Run the § citation guard against its own fixture battery"
@@ -656,17 +694,50 @@ run = '''cargo metadata --no-deps --format-version 1 | jq -r -e '
     end
 ' '''
 
+# `tooling/release-gate/run.sh` decides whether a push to master publishes and whether master is
+# green enough to offer a release PR (issue #826). Both answers are only ever seen for real at a
+# release, so the fixtures are where a loosened refusal shows up. Static: a stubbed `gh` and jq.
+[tasks.check-release-gate]
+description = "Run the release gate (publish only a merged release PR; offer one only on a green master) against its fixture battery"
+run = "./tooling/release-gate/fixtures.sh"
+
 # gamut-ffi's feature table must strictly mirror gamut's (issue #242): identical feature-name
 # set, each feature forwarding the same-named gamut feature, and `all`/`default` member-for-member
-# equal. Metadata-only, near-free; CI runs it in the lint job.
+# equal. gamut-uniffi lists a format only once it has a surface there, so its table is held to a
+# subset: each feature is one of gamut's and forwards exactly it, `default` is empty, and `all` names
+# every other one. Metadata-only, near-free; CI runs it in the lint job.
 [tasks.check-ffi-features]
-description = "Verify gamut-ffi's feature table strictly mirrors gamut's"
+description = "Verify gamut-ffi's feature table strictly mirrors gamut's and gamut-uniffi's is a subset of it"
 run = '''cargo metadata --no-deps --format-version 1 | jq -e '
   (.packages[] | select(.name == "gamut").features) as $g
   | (.packages[] | select(.name == "gamut-ffi").features) as $f
+  | (.packages[] | select(.name == "gamut-uniffi").features) as $u
   | ($g | with_entries(if .key == "all" or .key == "default" then . else .value = ["gamut/\(.key)"] end)) as $want
-  | if $f == $want then "gamut-ffi features in sync with gamut"
-    else error("gamut-ffi features out of sync with gamut:\nwant \($want)\ngot  \($f)") end' '''
+  | ($u | keys - ["all", "default"]) as $bound
+  | ($want | with_entries(select(.key as $k | $bound | index($k)))
+      + {default: [], all: $bound}) as $subset
+  | if $f != $want
+    then error("gamut-ffi features out of sync with gamut:\nwant \($want)\ngot  \($f)")
+    elif ($u | .all |= sort) != $subset
+    then error("gamut-uniffi features are not a subset of gamut:\nwant \($subset)\ngot  \($u)")
+    else "gamut-ffi and gamut-uniffi features in sync with gamut" end' '''
+
+# The Python module is generated from the built library, so it is never committed: it cannot drift
+# from a source it is not kept beside. The generator is gamut-uniffi's own example, which pins it to
+# the `uniffi` the library links. gamut-uniffi's `python_smoke` test runs what this produces.
+[tasks.gen-python-bindings]
+description = "Build gamut-uniffi and generate its Python module into target/python/ (import it with PYTHONPATH=target/python)"
+run = """
+set -e
+target="$(cargo metadata --no-deps --format-version 1 | jq -r .target_directory)"
+cargo build -p gamut-uniffi --all-features --release
+for name in libgamut_uniffi.so libgamut_uniffi.dylib gamut_uniffi.dll; do
+  test ! -f "$target/release/$name" || library="$target/release/$name"
+done
+mkdir -p "$target/python"
+cp "$library" "$target/python/"
+cargo run -p gamut-uniffi --example uniffi-bindgen -- generate "$library" --language python --out-dir "$target/python"
+"""
 
 # The committed C header (crates/gamut-ffi/include/gamut.h) is generated from the Rust source
 # of truth by cbindgen — plain parse on the pinned stable toolchain, never handwritten, never

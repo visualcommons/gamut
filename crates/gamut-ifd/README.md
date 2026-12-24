@@ -43,7 +43,9 @@ An `Ifd` may also carry **sub-IFD trees** — child directories under a pointer 
 `ExifIFD`, …) attached with `set_sub_ifd`. `write` lays the whole tree out and synthesises the
 pointer fields; `IfdReader::read_tree` is its inverse, following the pointer tags you name (with
 depth and cycle guards) and rebuilding the same tree. `read_ifd_at` remains the per-pointer escape
-hatch for lenient decoders.
+hatch for lenient decoders. A reader copies at most its input's length in directories and values,
+so a walk over many pointers reads them all through one `IfdReader` to keep that bound for the
+whole walk; each `read_ifd_at` call is bounded alone.
 
 ```rust
 use gamut_ifd::{ByteOrder, Ifd, IfdReader, TiffFile, Value, Variant, write};

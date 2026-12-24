@@ -17,7 +17,7 @@ exclude = [
     "tooling/lcms2-oracle",
     "tooling/gamut-dng-oracle",
     # Dev-only conformance tier over the real-camera DNG corpus in the `gamut-dng-samples`
-    # submodule (issue #174). Excluded so `cargo test --workspace` never pulls in ~178 MiB of
+    # submodule (issue #174). Excluded so `cargo test --workspace` never pulls in ~228 MiB of
     # camera files or the slow SDK oracle build; run it explicitly with `mise run test-dng-real`.
     "tooling/gamut-dng-real-conformance",
     # Dev-only fuzz tier (issues #264, #311): drives the crates' `invariants` laws under
@@ -47,6 +47,10 @@ exclude = [
     # experiment arms, over the external pure-Rust `ssimulacra2` crate. Excluded so a plain
     # `cargo build` of the shipped crates never compiles that metric tree.
     "tooling/perceptual-oracle",
+    # Dev-only rate–distortion toolkit (issue #1215): RD curves, the one BD-rate definition, the
+    # convex hull and the metric adapters every codec experiment measures with, over
+    # `perceptual-oracle`. Excluded for the same reason.
+    "tooling/rd-harness",
     # Dev-only helper that builds a vendored nasm from a committed source tarball so the
     # oracles above can assemble the aom/dav1d x86 SIMD without a system nasm. Excluded for
     # the same reason: a plain `cargo build` of the shipped crates must never compile it.
@@ -86,7 +90,7 @@ missing_docs = "warn" # becomes a hard error under `clippy -D warnings` in CI
 # Third-party
 thiserror = "2.0.18"
 serde = { version = "1", features = ["derive"] }
-geocoordinates = { version = "0.14", default-features = false }
+geocoordinates = { version = "0.15.1", default-features = false }
 # MD5 for the ICC profile ID (ICC.1:2022 §7.2.18) — a content fingerprint mandated by the format,
 # not a security primitive. RustCrypto, pure-Rust, no_std-compatible.
 md-5 = { version = "0.10", default-features = false }
@@ -107,7 +111,7 @@ image = { version = "0.25.10", default-features = false, features = ["png", "jpe
 # feature is OFF because it enables `avx512`, whose intrinsics need Rust 1.89+ and x86-only
 # nightly-adjacent paths; the listed per-arch features are cfg-gated internally and safe to enable
 # on every target (including wasm32, where they compile out).
-jxl = { version = "0.4.3", default-features = false, features = ["sse42", "avx", "neon"] }
+jxl = { version = "0.8.0", default-features = false, features = ["sse42", "avx", "neon"] }
 # libwebp FFI — used ONLY as a dev-dependency oracle, never in shipped code: gamut-riff's container
 # differential takes it from here, and gamut-webp's through `tooling/libwebp-oracle`, which, being
 # excluded from the workspace, declares its own requirement — keep the two versions in step.
@@ -142,6 +146,12 @@ serde_json = "1"
 # wait-timeout and friends), which the mutants runner's per-process `ulimit -v` makes unusable
 # anyway; `bit-set` stays, because collection shrinking is the reason to adopt proptest at all.
 proptest = { version = "1.11", default-features = false, features = ["std", "bit-set"] }
+
+# Cross-language binding scaffolding for gamut-uniffi (issue #1301), and only for it: that crate is
+# `publish = false`, so no published crate's graph reaches this MPL-2.0 tree. `macro-scaffolding` is
+# what the `#[uniffi::export]` macros need; the default `cargo-metadata` serves only the generator,
+# which gamut-uniffi enables (`cli`) as a dev-dependency.
+uniffi = { version = "0.33.0", default-features = false, features = ["macro-scaffolding"] }
 
 # Internal crates. `path` is used for local builds so cross-crate edits resolve without a
 # crates.io round-trip; `version` is the requirement recorded in the published manifest.

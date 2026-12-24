@@ -9,7 +9,8 @@
 # return and, where the reason matters, a fragment it must print -- so a fixture that starts
 # failing for a different reason is caught rather than counted as a pass. Legal citations are
 # fixtures too, with expected code 0: a guard that rejects correct prose is a guard someone turns
-# off. Not part of `check-citations`, and not in CI: it is for whoever changes the guard.
+# off. Each fixture writes its own text rather than editing a tracked file, so none can go stale by
+# losing its anchor. Not part of `check-citations`, but CI runs it beside that task.
 #
 # Usage:
 #     tooling/check-citations/fixtures.sh
@@ -43,7 +44,9 @@ check() {
         failed=$((failed + 1))
         return
     fi
-    if [ -n "$fragment" ] && ! printf '%s\n' "$out" | grep -qF -- "$fragment"; then
+    # A here-string, not a pipe: `grep -q` exits at its first match, and under `pipefail` the
+    # writer's SIGPIPE would fail a fixture whose output does carry the fragment.
+    if [ -n "$fragment" ] && ! grep -qF -- "$fragment" <<<"$out"; then
         echo "FAIL  $name -- exit $got as expected, but the output does not say '$fragment'"
         printf '%s\n' "$out" | sed 's/^/        /'
         failed=$((failed + 1))

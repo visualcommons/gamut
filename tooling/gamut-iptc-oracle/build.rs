@@ -22,8 +22,8 @@ fn main() {
 
     // ---- CMake-build a static libexiv2 with XMP/PNG and all optional features disabled. ----------
     let build = out.join("exiv2-build");
-    if !build.join("CMakeCache.txt").exists() {
-        run(Command::new("cmake")
+    build_env::configure(
+        Command::new("cmake")
             .arg("-S")
             .arg(&src)
             .arg("-B")
@@ -46,8 +46,9 @@ fn main() {
                 "-DEXIV2_BUILD_EXIV2_COMMAND=OFF",
                 "-DEXIV2_BUILD_UNIT_TESTS=OFF",
                 "-DEXIV2_BUILD_DOC=OFF",
-            ]));
-    }
+            ]),
+        &build,
+    );
     // `--parallel` with an explicit count, so this C++ exiv2 tree is bounded by the shared dial
     // rather than by whatever the default generator would pick.
     run(Command::new("cmake")

@@ -34,33 +34,44 @@
 //!   charter. Each frame is an independent key frame, but assembling them needs a non-trait API.
 //! - **Lossy quality** — the `0..=100` quality maps onto the VP8 base quantizer along libwebp's
 //!   curve, and spatial noise shaping ([`WebpConfig::sns_strength`]) spreads it over up to four
-//!   macroblock segments exactly as libwebp does. The encoder has no rate-distortion mode search,
-//!   so quality is a quantizer dial rather than a rate target; [`Effort`] tunes how hard it looks
-//!   within that dial. Sharp-YUV chroma ([`WebpConfig::chroma_downsampling`]) is opt-in.
+//!   macroblock segments exactly as libwebp does. Quality is a quantizer dial rather than a rate
+//!   target; [`Effort`] tunes how hard the encoder looks within that dial, and from
+//!   [`Effort::Default`] up it weighs every prediction mode's bits against its distortion as
+//!   libwebp does. A rate target is opt-in on top of it: [`WebpConfig::target_size`] (a byte
+//!   budget) or [`WebpConfig::target_psnr`] searches the quality over at most
+//!   [`WebpConfig::passes`] whole encodes, as libwebp's `target_size` / `target_PSNR` / `pass` do.
+//!   Sharp-YUV chroma ([`WebpConfig::chroma_downsampling`]) is opt-in.
+//!   [`WebpConfig::with_lossy_preset`] sets the shaping and loop-filter knobs for a kind of image
+//!   from a [`LossyPreset`], libwebp's `WebPConfigPreset` table; there is no dithering setting, so
+//!   libwebp's dithering under its photo preset has no equivalent.
 //! - **Lossless** — reproduces the input exactly, unless [`NearLossless`] preprocessing is
 //!   configured (see below); the quality value is the search budget there, not a fidelity dial.
 //!
 //! # Compression effort and near-lossless
 //!
 //! [`WebpEncoder::with_effort`] takes an [`Effort`] — libwebp's `method` dial, `0..=6`, defaulting
-//! to `4`. It applies to both codestreams and never changes what the format guarantees: lossless
-//! stays bit-exact at every rung and lossy keeps its quality target. Higher rungs simply search
-//! harder. On the lossless side the rungs race candidate encodings — transform chain, palette
-//! ordering, colour-cache size, entropy grouping, LZ77 depth — and keep the smallest; each rung's
-//! candidates are a superset of the rung below's, so **output size is non-increasing in effort by
-//! construction**. Lossless [`quality`](WebpConfig::quality) is the second dial libwebp ties to
-//! the same search: within a rung it caps how deep each candidate's LZ77 parse goes and how far
-//! its colour-cache size strays, so size is non-increasing in quality too, and the default `75` is
-//! the historical search. [`WebpConfig::with_lossless_preset`] sets both dials from a
-//! [`LosslessPreset`], libwebp's `cwebp -z 0..=9` table. On the lossy side the rungs add 4×4
-//! prediction search, coefficient
-//! probabilities derived from the coded frame, a measured skip probability, and a dead-zone
-//! quantizer.
+//! to `4`. It applies to both codestreams, and higher rungs search harder. Lossless stays bit-exact
+//! at every rung; lossy keeps its base quantizer, but rungs 4–6 trade distortion for rate, so at a
+//! given quality they write a smaller file that usually also scores lower. On the lossless side the
+//! rungs race candidate encodings — transform chain, palette ordering, colour-cache size, entropy
+//! grouping, LZ77 depth — and keep the smallest; each rung's candidates are a superset of the rung
+//! below's, so **output size is non-increasing in effort by construction**. Lossless
+//! [`quality`](WebpConfig::quality) is the second dial libwebp ties to the same search: within a
+//! rung it caps how deep each candidate's LZ77 parse goes and how far its colour-cache size strays,
+//! so size is non-increasing in quality too, and the default `75` is the historical search.
+//! [`WebpConfig::with_lossless_preset`] sets both dials from a [`LosslessPreset`], libwebp's
+//! `cwebp -z 0..=9` table. On the lossy side the rungs add 4×4 prediction search, then coefficient
+//! probabilities derived from the coded frame and a measured skip probability, then (rung 4, the
+//! default) libwebp's rate–distortion mode decision, and at rung 6 trellis quantization.
 //!
 //! Effort buys size with time. Measured on a 256×256 gradient: lossless takes ~9 ms at rung 0,
-//! ~156 ms at the default rung 4 and ~290 ms at rung 6; lossy is far flatter, ~2.4 ms at rung 0
-//! against ~3.3 ms at rung 4. Rungs 0–2 are the escape hatch when encode time matters more than
-//! bytes.
+//! ~156 ms at the default rung 4 and ~290 ms at rung 6; lossy, on a 768×512
+//! photograph, takes about three times as long at rung 4 as at rung 3. Rungs 0–2 are the escape
+//! hatch when encode time matters more than bytes.
+//!
+//! [`WebpEncoder::with_threads`] spends a thread budget on that search — racing a `VP8L`
+//! encode's candidate plans concurrently, and coding a transparent lossy image's `ALPH` plane
+//! beside its colour — without changing a byte of the output. The default is one thread.
 //!
 //! [`WebpEncoder::with_near_lossless`] takes a [`NearLossless`] strength on libwebp's scale. It
 //! rounds the source's colour channels to a coarser grid **before** lossless coding, so the coded
@@ -77,14 +88,32 @@
 //! produce. See [`WebpConfig::alpha_quality`] for the level mapping and the size trade-off. A
 //! lossless encode carries alpha inside its VP8L bitstream and keeps it bit-exact regardless.
 //!
+//! How the `ALPH` plane is stored is chosen too, without touching the decoded alpha:
+//! [`WebpEncoder::with_alpha_filter`] (libwebp's `alpha_filtering`) picks which of the four
+//! RFC 9649 pre-filters an [`AlphaFilter`] setting tries, and
+//! [`WebpEncoder::with_alpha_compression`] (libwebp's `alpha_compression`) stores the plane raw
+//! ([`AlphaCompression::Raw`]) instead of coding it through `VP8L`.
+//!
+//! On decode, alpha comes back straight, as WebP stores it;
+//! [`WebpDecoder::with_premultiplied_output`] (libwebp's `MODE_rgbA`) premultiplies an
+//! [`Rgba8`](gamut_core::Rgba8) decode through [`gamut_core::convert::premultiply_alpha`].
+//!
+//! # Scaled decode
+//!
+//! [`WebpDecoder::with_scaled_size`] decodes straight to a [`ScaledSize`] — libwebp's
+//! `use_scaling`, the path libvips' `webpload` `scale` takes for thumbnails — through a port of
+//! libwebp's rescaler, byte-identical to libwebp's scaled decode. The decode limits then bound the
+//! output size rather than the file's.
+//!
 //! # Colour under transparent pixels
 //!
 //! The RGB of an `alpha = 0` pixel is invisible but still costs bits. [`WebpEncoder::with_exact`]
 //! — libwebp's `exact` — chooses whether it is preserved or cleaned before coding. The default,
 //! [`Exact::ByMode`], **cleans a lossy encode** (libwebp's default, by a port of its
 //! `WebPCleanupTransparentArea`) and **preserves a lossless one**, so lossless stays bit-exact
-//! including the invisible colour; [`Exact::Clean`] clears it to transparent black in lossless too,
-//! and [`Exact::Preserve`] keeps it in lossy. Pixels with `alpha > 0` are never touched.
+//! including the invisible colour; [`Exact::Clean`] cleans lossless too (transparent black, then a
+//! zero predictor residual, as libwebp does), and [`Exact::Preserve`] keeps it in lossy. Pixels
+//! with `alpha > 0` are never touched.
 //!
 //! # Embedded metadata
 //!
@@ -156,6 +185,9 @@ mod config;
 mod decoder;
 mod encoder;
 mod metadata;
+mod parallel;
+mod rate;
+mod rescale;
 mod transparent;
 mod vp8;
 mod vp8l;
@@ -165,7 +197,10 @@ pub use backend::{
     WebpCodestream, WebpCodestreamDecoder, WebpCodestreamEncoder, WebpEncodeRequest, WebpRasterRef,
     WebpStreamInfo,
 };
-pub use config::{Effort, Exact, LosslessPreset, NearLossless, WebpConfig, WebpMode};
+pub use config::{
+    AlphaCompression, AlphaFilter, Effort, Exact, LosslessPreset, LossyPreset, NearLossless, Psnr,
+    WebpConfig, WebpMode,
+};
 pub use decoder::WebpDecoder;
 pub use encoder::{WebpEncodeReport, WebpEncoder};
 // The shared vocabulary types this crate's signatures take and return, so a caller needs no direct
@@ -182,3 +217,4 @@ pub use metadata::{
     C2PA_NOT_VALIDATED, C2paChunkPosition, C2paStoreSummary, C2paSummary, C2paUnreadChunk,
     c2pa_span, c2pa_summary,
 };
+pub use rescale::ScaledSize;

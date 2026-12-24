@@ -2,11 +2,11 @@
 //! [`AvifDecoder`], the [`DecodeImage`] entry point that runs a file's primary item through it.
 //!
 //! Everything around the coded picture — the item model, the `grid`/`iden`/`iovl` derivations,
-//! the [`DecodeLimits`] size and work caps, YCbCr → RGB, alpha and the `clap`/`irot`/`imir`
+//! the [`DecodeLimits`] size bounds and the work caps, YCbCr → RGB, alpha and the `clap`/`irot`/`imir`
 //! transforms — is `gamut-heif`'s. What is AVIF's is the coded `av01` item: its `av1C`
 //! configuration ([`Av1Config`]), the AVIF still-image payload constraints
 //! ([`Av1Config::validate_still_payload`]), the colour its AV1 sequence header signals, and the
-//! [`Av1CodestreamDecoder`] backends that decode it.
+//! [`Av1CodestreamDecoder`] backends — then `gamut-av1`'s own decoder — that decode it.
 
 use std::fmt;
 use std::sync::{Arc, Mutex};
@@ -17,12 +17,13 @@ use gamut_heif::{AlphaChroma, Codestream, DecodeLimits, DecodeOptions, DecodedFr
 use gamut_isobmff::IsoBmffImage;
 
 use crate::av1c::Av1Config;
-use crate::backend::{Av1CodestreamDecoder, DecoderRegistry};
+use crate::backend::{Av1CodestreamDecoder, DecoderRegistry, decode_software};
 #[cfg(doc)]
 use crate::container::AvifContainer;
 
 /// AVIF's binding into the shared HEIF decode pipeline: the `av01` coded item, its `av1C`
-/// configuration and its [`Av1CodestreamDecoder`] backends.
+/// configuration, its [`Av1CodestreamDecoder`] backends and, behind them, `gamut-av1`'s
+/// [`Av1Decoder`](gamut_av1::Av1Decoder) as the built-in tail.
 ///
 /// Never instantiated — it names the codec as a type parameter of `gamut-heif`'s surfaces, which
 /// decode **any** item of a parsed file, where [`AvifDecoder`] decodes the primary one:
@@ -30,7 +31,9 @@ use crate::container::AvifContainer;
 /// ```
 /// use std::sync::{Arc, Mutex};
 ///
-/// use gamut_avif::{Av1, Av1CodestreamDecoder, Av1Config, AvifContainer, AvifEncoder, DecodeLimits};
+/// use gamut_avif::{
+///     Av1, Av1CodestreamDecoder, Av1Config, AvifContainer, AvifEncoder, DecodeLimits, DecodeOptions,
+/// };
 /// use gamut_codec_abi::Registry;
 /// use gamut_color::ChromaSubsampling;
 /// use gamut_core::{Dimensions, EncodeImage, ImageRef, Result, Rgb8};
@@ -42,7 +45,7 @@ use crate::container::AvifContainer;
 ///     fn supports(&mut self, _config: &Av1Config) -> bool {
 ///         true
 ///     }
-///     fn decode_still(&mut self, config: &Av1Config, _payload: &[u8]) -> Result<DecodedFrame> {
+///     fn decode_still(&mut self, config: &Av1Config, _payload: &[u8], _limits: DecodeLimits) -> Result<DecodedFrame> {
 ///         let size = Dimensions::new(2, 2)?;
 ///         let chroma = config.chroma_subsampling();
 ///         let (cw, ch) = chroma.chroma_dimensions(2, 2);
@@ -58,7 +61,7 @@ use crate::container::AvifContainer;
 ///
 /// let mut backends: Registry<dyn Av1CodestreamDecoder + Send> = Registry::new();
 /// backends.push(Arc::new(Mutex::new(Grey)));
-/// let frame = image.decode_item_planar::<Av1>(image.primary_item().id(), &backends, DecodeLimits::default())?;
+/// let frame = image.decode_item_planar::<Av1>(image.primary_item().id(), &backends, DecodeOptions::default())?;
 /// assert_eq!((frame.width(), frame.height(), frame.chroma()), (2, 2, ChromaSubsampling::Cs444));
 /// # Ok::<(), gamut_core::Error>(())
 /// ```
@@ -100,33 +103,67 @@ impl Codestream for Av1 {
         backend: &mut Self::Backend,
         config: &Av1Config,
         payload: &[u8],
+        limits: DecodeLimits,
     ) -> Result<DecodedFrame> {
-        backend.decode_still(config, payload)
+        backend.decode_still(config, payload, limits)
+    }
+
+    /// Decodes with `gamut-av1`'s [`Av1Decoder`](gamut_av1::Av1Decoder), under `limits`.
+    fn decode_tail(
+        config: &Av1Config,
+        payload: &[u8],
+        limits: DecodeLimits,
+    ) -> Result<DecodedFrame> {
+        decode_software(config, payload, limits)
     }
 }
 
 /// Decodes an AVIF file's primary image — to [`Rgba8`] or [`Rgba16`] through [`DecodeImage`], or
-/// to its planar samples through [`decode_planar`](Self::decode_planar) — with the AV1
-/// codestream decoded by the [`Av1CodestreamDecoder`] backends added with
+/// to its planar samples through [`decode_planar`](Self::decode_planar) — in pure Rust, or with
+/// the AV1 codestream decoded by the [`Av1CodestreamDecoder`] backends added with
 /// [`with_backend`](Self::with_backend).
 ///
-/// The container, the item derivations and the presentation are decoded in pure Rust by
-/// `gamut-heif`; only the coded AV1 picture is handed to a backend (dav1d, a platform hardware
-/// decoder, …). `gamut-av1` reconstructs no samples yet, so there is no built-in tail: a decoder
-/// with no backend — or whose every backend declines the item — refuses it with
-/// [`gamut_heif::NO_BACKEND`].
+/// The container, the item derivations and the presentation are decoded by `gamut-heif`; only the
+/// coded AV1 picture is handed to a backend (dav1d, a platform hardware decoder, …). A decoder
+/// with no backend — or whose every backend declines the item — decodes it with `gamut-av1`'s
+/// [`Av1Decoder`](gamut_av1::Av1Decoder), which refuses a coding tool it does not reconstruct
+/// ([`Av1Decoder::decode`](gamut_av1::Av1Decoder::decode) lists them) with its own
+/// [`ErrorKind::Unsupported`](gamut_core::ErrorKind::Unsupported) error naming the tool.
+///
+/// ```
+/// use gamut_avif::{AvifDecoder, AvifEncoder};
+/// use gamut_core::{DecodeImage, Dimensions, EncodeImage, ImageBuf, ImageRef, Rgb8, Rgba8};
+///
+/// let pixels = [255, 0, 0, 0, 255, 0];
+/// let image = ImageRef::<Rgb8>::new(&pixels, Dimensions::new(2, 1)?)?;
+/// let avif = AvifEncoder::lossless().encode_to_vec(image)?;
+///
+/// let decoded: ImageBuf<Rgba8> = AvifDecoder::new().decode_image(&avif)?;
+/// assert_eq!(decoded.as_samples(), [255, 0, 0, 255, 0, 255, 0, 255]);
+/// # Ok::<(), gamut_core::Error>(())
+/// ```
 ///
 /// [`Rgba8`] presents 8-bit coded frames (a deeper frame is refused with
-/// [`ErrorKind::Unsupported`](gamut_core::ErrorKind::Unsupported) rather than narrowed) and
-/// [`Rgba16`] any coded depth scaled to the full 16-bit range; both apply the item's colour, alpha, `iovl` compositing and `clap`/`irot`/`imir`.
+/// [`ErrorKind::Unsupported`](gamut_core::ErrorKind::Unsupported) unless
+/// [`with_narrow_to_8bit`](Self::with_narrow_to_8bit) opts into narrowing it) and [`Rgba16`] any
+/// coded depth scaled to the full 16-bit range; both apply the item's colour, alpha (colour
+/// declared premultiplied is un-premultiplied, as libavif does, unless
+/// [`with_unpremultiply`](Self::with_unpremultiply) turns that off), `iovl` compositing and
+/// `clap`/`irot`/`imir` (skipped under
+/// [`with_ignore_transformations`](Self::with_ignore_transformations)).
 ///
 /// # Resource limits
 ///
 /// Every surface decodes under [`DecodeLimits`] ([`with_limits`](Self::with_limits)) — libavif's
-/// default dimension and pixel caps, checked against each `grid`/`iovl` canvas, `ispe` and decoded
-/// frame before the buffer it sizes is allocated, plus per-call caps on backend decodes and
-/// derived-item evaluations — so a hostile file is refused with a typed error rather than
-/// exhausting memory or time.
+/// default dimension and pixel caps, checked against each `grid`/`iovl` canvas and `ispe` before
+/// the buffer it sizes is allocated, and against each frame a backend returns before anything is
+/// derived from it — plus per-call caps on backend decodes and derived-item evaluations
+/// ([`with_item_limits`](Self::with_item_limits)), so a hostile file is refused with a typed error
+/// rather than exhausting memory or time.
+///
+/// A backend allocates its frame itself, so it is handed the limits too, and is expected to hold
+/// the frame size its codestream states to them before it allocates
+/// ([`Av1CodestreamDecoder::decode_still`]).
 ///
 /// # Cloning shares backends
 ///
@@ -136,7 +173,7 @@ impl Codestream for Av1 {
 pub struct AvifDecoder {
     /// The codestream decoders, tried in the order they were added.
     backends: DecoderRegistry,
-    /// The limits and chroma upsampling every decode runs under.
+    /// The limits, chroma upsampling and presentation switches every decode runs under.
     options: DecodeOptions,
 }
 
@@ -158,7 +195,7 @@ impl fmt::Debug for AvifDecoder {
 }
 
 impl AvifDecoder {
-    /// A decoder with no backend, the default [`DecodeLimits`], and
+    /// A decoder with no backend but the built-in `gamut-av1` tail, the default [`DecodeLimits`], and
     /// [`ChromaUpsampling::Interpolated`] (libavif's default conversion).
     #[must_use]
     pub fn new() -> Self {
@@ -179,10 +216,24 @@ impl AvifDecoder {
         self
     }
 
-    /// Replaces the size and work caps every decode runs under.
+    /// Replaces the image-size limits every decode runs under. Of [`DecodeLimits`], the side and
+    /// pixel-count bounds and the byte budget apply — each output buffer held to the budget on
+    /// its own, its bytes counted as [`DecodeOptions`](gamut_heif::DecodeOptions) documents — and
+    /// the scan bound is not consulted. Every backend is handed these limits with the codestream.
     #[must_use]
     pub fn with_limits(mut self, limits: DecodeLimits) -> Self {
         self.options = self.options.with_limits(limits);
+        self
+    }
+
+    /// Replaces the work caps every decode runs under: at most `max_decoded_items` backend
+    /// decodes and `max_derived_items` `grid`/`iden`/`iovl` evaluations per call
+    /// ([`DecodeOptions::with_item_limits`]; defaults 131072 and 1024).
+    #[must_use]
+    pub fn with_item_limits(mut self, max_decoded_items: u32, max_derived_items: u32) -> Self {
+        self.options = self
+            .options
+            .with_item_limits(max_decoded_items, max_derived_items);
         self
     }
 
@@ -194,23 +245,51 @@ impl AvifDecoder {
         self
     }
 
+    /// Selects whether colour the file declares premultiplied (a `prem` reference to its alpha)
+    /// is divided back out by that alpha on the RGBA surfaces. The default is `true`, libavif's
+    /// (`alphaPremultiplied = false`); `false` returns the colour as coded
+    /// ([`DecodeOptions::unpremultiply`]).
+    #[must_use]
+    pub fn with_unpremultiply(mut self, unpremultiply: bool) -> Self {
+        self.options = self.options.with_unpremultiply(unpremultiply);
+        self
+    }
+
+    /// Selects whether the RGBA surfaces skip `clap`/`irot`/`imir`, presenting the image as
+    /// decoded — libheif's `ignore_transformations`. The default is `false`
+    /// ([`DecodeOptions::ignore_transformations`]).
+    #[must_use]
+    pub fn with_ignore_transformations(mut self, ignore_transformations: bool) -> Self {
+        self.options = self
+            .options
+            .with_ignore_transformations(ignore_transformations);
+        self
+    }
+
+    /// Selects whether [`Rgba8`] narrows a frame coded deeper than 8 bits (round-to-nearest, as
+    /// libavif's `depth = 8` conversion does) instead of refusing it. The default is `false`
+    /// ([`DecodeOptions::narrow_to_8bit`]).
+    #[must_use]
+    pub fn with_narrow_to_8bit(mut self, narrow_to_8bit: bool) -> Self {
+        self.options = self.options.with_narrow_to_8bit(narrow_to_8bit);
+        self
+    }
+
     /// Decodes the primary item to its planar frame — native bit depth and chroma, with `grid`
     /// and `iden` derivations resolved but no colour conversion, alpha, `clap`, `irot` or `imir`:
     /// the surface for a caller with its own colour pipeline.
     ///
     /// # Errors
     ///
-    /// Any error [`AvifContainer::parse`] would return for `data`; [`gamut_heif::NO_BACKEND`] when no backend accepts a
-    /// coded item; an accepting backend's error unchanged; and the pipeline's refusals —
-    /// derivation cycles, a limit from [`with_limits`](Self::with_limits), a malformed `av1C` or
-    /// a payload outside the AVIF still-image constraints.
+    /// Any error [`AvifContainer::parse`] would return for `data`; the error of the backend that
+    /// accepted a coded item, or of the built-in [`Av1Decoder`](gamut_av1::Av1Decoder) when none
+    /// did, unchanged; and the pipeline's refusals —
+    /// derivation cycles, a limit from [`with_limits`](Self::with_limits) or
+    /// [`with_item_limits`](Self::with_item_limits), a malformed `av1C` or a payload outside the
+    /// AVIF still-image constraints.
     pub fn decode_planar(&self, data: &[u8]) -> Result<DecodedFrame> {
         let image = Self::parse(data)?;
-        image.decode_item_planar::<Av1>(
-            image.primary_item().id(),
-            &self.backends,
-            self.options.limits,
-        )
+        image.decode_item_planar::<Av1>(image.primary_item().id(), &self.backends, self.options)
     }
 
     /// The EXIF, XMP and ICC payloads the file carries for its primary item, verbatim: the `Exif`
@@ -240,7 +319,8 @@ impl AvifDecoder {
 }
 
 impl DecodeImage<Rgba8> for AvifDecoder {
-    /// Decodes the primary item to 8-bit RGBA; a frame coded deeper than 8 bits is refused.
+    /// Decodes the primary item to 8-bit RGBA; a frame coded deeper than 8 bits is refused unless
+    /// [`AvifDecoder::with_narrow_to_8bit`] is set.
     fn decode_image(&self, data: &[u8]) -> Result<ImageBuf<Rgba8>> {
         let image = Self::parse(data)?;
         image.decode_item_rgba8::<Av1>(image.primary_item().id(), &self.backends, self.options)
@@ -259,6 +339,7 @@ impl DecodeImage<Rgba16> for AvifDecoder {
 mod tests {
     use gamut_color::ChromaSubsampling;
     use gamut_core::{Dimensions, EncodeImage, ErrorKind, ImageRef, Rgb8, Rgba8};
+    use gamut_isobmff::PropertyKind;
 
     use super::*;
     use crate::{AvifContainer, AvifEncoder};
@@ -274,7 +355,12 @@ mod tests {
             self.accept
         }
 
-        fn decode_still(&mut self, config: &Av1Config, payload: &[u8]) -> Result<DecodedFrame> {
+        fn decode_still(
+            &mut self,
+            config: &Av1Config,
+            payload: &[u8],
+            _limits: DecodeLimits,
+        ) -> Result<DecodedFrame> {
             let header = config.sequence_header(payload)?;
             let (w, h) = (header.max_frame_width, header.max_frame_height);
             let chroma = config.chroma_subsampling();
@@ -356,16 +442,54 @@ mod tests {
     }
 
     #[test]
-    fn no_accepting_backend_is_refused() {
+    fn an_item_no_backend_accepts_decodes_through_the_built_in_tail() {
+        // Lossless identity 4:4:4 codes G, B, R as given, so each plane is known exactly.
+        let pixels: Vec<u8> = (0..3 * 2 * 3).map(|i| i * 13).collect();
+        let file = AvifEncoder::lossless()
+            .encode_to_vec(ImageRef::<Rgb8>::new(&pixels, Dimensions::new(3, 2).unwrap()).unwrap())
+            .unwrap();
+        let channel = |c: usize| -> Vec<u16> {
+            let samples = pixels.iter().skip(c).step_by(3);
+            samples.map(|&s| u16::from(s)).collect()
+        };
         let declined = AvifDecoder::new().with_backend(Flat {
             level: 0,
             accept: false,
         });
         for decoder in [AvifDecoder::new(), declined] {
-            let err = decoder.decode_planar(&file()).unwrap_err();
-            assert_eq!(err.kind(), ErrorKind::Unsupported);
-            assert_eq!(err.static_message(), Some(gamut_heif::NO_BACKEND));
+            let frame = decoder.decode_planar(&file).unwrap();
+            assert_eq!((frame.width(), frame.height()), (3, 2));
+            assert_eq!(
+                (frame.bit_depth(), frame.chroma()),
+                (8, ChromaSubsampling::Cs444)
+            );
+            assert_eq!(frame.y(), channel(1));
+            assert_eq!(frame.cb(), channel(2));
+            assert_eq!(frame.cr(), channel(0));
         }
+    }
+
+    #[test]
+    fn the_built_in_tail_holds_the_codestreams_own_size_to_the_limits() {
+        // With no `ispe`, only the sequence header states the 3 × 2 size, so the refusal has to be
+        // `gamut-av1`'s: the walk's own check runs after the frame is already allocated.
+        let mut image = IsoBmffImage::parse(&file()).unwrap();
+        for item in &mut image.items {
+            item.properties
+                .retain(|p| !matches!(*p.kind, PropertyKind::ImageSpatialExtents { .. }));
+        }
+        let bytes = image.to_bytes().unwrap();
+        let limited = |width| {
+            AvifDecoder::new()
+                .with_limits(DecodeLimits::new().with_max_width(width))
+                .decode_planar(&bytes)
+        };
+        assert_eq!(limited(3).unwrap().width(), 3);
+        let err = limited(2).unwrap_err();
+        assert_eq!(
+            (err.kind(), err.origin()),
+            (ErrorKind::Unsupported, Some("gamut-av1"))
+        );
     }
 
     #[test]
@@ -375,9 +499,12 @@ mod tests {
                 level: 1,
                 accept: true,
             })
-            .with_limits(DecodeLimits::new(2, 100))
+            .with_limits(DecodeLimits::new().with_max_width(2))
             .with_chroma_upsampling(ChromaUpsampling::Nearest);
-        assert_eq!(decoder.options.limits, DecodeLimits::new(2, 100));
+        assert_eq!(
+            decoder.options.limits,
+            DecodeLimits::new().with_max_width(2)
+        );
         assert_eq!(decoder.options.chroma_upsampling, ChromaUpsampling::Nearest);
         let err = decoder.decode_planar(&file()).unwrap_err();
         assert_eq!(err.static_message(), Some(gamut_heif::DIMENSION_LIMIT));
@@ -393,6 +520,51 @@ mod tests {
         );
     }
 
+    #[test]
+    fn the_work_caps_reach_the_pipeline() {
+        let decoder = AvifDecoder::new()
+            .with_backend(Flat {
+                level: 1,
+                accept: true,
+            })
+            .with_item_limits(0, 7);
+        assert_eq!(
+            (
+                decoder.options.max_decoded_items,
+                decoder.options.max_derived_items
+            ),
+            (0, 7)
+        );
+        let err = decoder.decode_planar(&file()).unwrap_err();
+        assert_eq!(err.static_message(), Some(gamut_heif::DECODED_ITEM_LIMIT));
+    }
+
+    #[test]
+    fn the_presentation_switches_default_to_libavifs_and_reach_the_options() {
+        let options = AvifDecoder::new().options;
+        assert_eq!(
+            (
+                options.unpremultiply,
+                options.ignore_transformations,
+                options.narrow_to_8bit
+            ),
+            (true, false, false)
+        );
+        let options = AvifDecoder::new()
+            .with_unpremultiply(false)
+            .with_ignore_transformations(true)
+            .with_narrow_to_8bit(true)
+            .options;
+        assert_eq!(
+            (
+                options.unpremultiply,
+                options.ignore_transformations,
+                options.narrow_to_8bit
+            ),
+            (false, true, true)
+        );
+    }
+
     /// The pinned-seed driver of `invariants::decoding_stays_within_limits` over generated
     /// coded, `grid` and `iovl` files; the fuzz tier's `avif_parse_decode` drives the same law
     /// over arbitrary bytes.
@@ -405,15 +577,23 @@ mod tests {
         use proptest::prelude::{Strategy, prop_assert_eq, prop_oneof, proptest};
         use proptest::test_runner::{Config, RngSeed};
 
-        use crate::DecodeLimits;
         use crate::invariants::decoding_stays_within_limits;
+        use crate::{DecodeLimits, DecodeOptions};
 
         /// Monochrome 8-bit `av1C`, matching [`SEQUENCE_HEADER`].
         const AV1C: [u8; 4] = [0x81, 0x00, 0x1C, 0x00];
         /// A reduced-still-picture sequence header OBU: 8-bit monochrome, no colour description.
         const SEQUENCE_HEADER: [u8; 6] = [0x0A, 0x04, 0x18, 0x00, 0x30, 0x11];
         /// The looser run's limits: well past anything generated here.
-        const CEILING: DecodeLimits = DecodeLimits::new(1024, 1 << 20);
+        const CEILING: DecodeLimits = square(1024, 1 << 20);
+
+        /// Limits bounding each side at `side` and the pixel count at `pixels`.
+        const fn square(side: u32, pixels: u64) -> DecodeLimits {
+            DecodeLimits::new()
+                .with_max_width(side)
+                .with_max_height(side)
+                .with_max_pixels(pixels)
+        }
 
         /// The workspace property-test configuration (`docs/testing.md`): pinned seed, bounded
         /// shrinking, no failure persistence.
@@ -582,8 +762,9 @@ mod tests {
                 max_dimension in 1u32..=40,
                 max_pixels in 1u64..=1600,
             ) {
-                let limits = DecodeLimits::new(max_dimension, max_pixels);
-                prop_assert_eq!(decoding_stays_within_limits(&bytes, limits, CEILING), Ok(()));
+                let options = DecodeOptions::default().with_limits(square(max_dimension, max_pixels));
+                let ceiling = DecodeOptions::default().with_limits(CEILING);
+                prop_assert_eq!(decoding_stays_within_limits(&bytes, options, ceiling), Ok(()));
             }
         }
     }

@@ -182,6 +182,8 @@ impl<'a> Iterator for NalUnitIter<'a> {
         }
         // Any error below fuses the iterator: it is reported once, then `done` stops iteration.
         self.done = true;
+        // Cannot overflow: `pos ≤ data.len() ≤ isize::MAX`, and past the first unit a prefix of
+        // `len_size` bytes was already read from `data`, so `len_size < pos` there.
         let body_start = self.pos + self.len_size;
         let Some(prefix) = self.data.get(self.pos..body_start) else {
             return Some(Err(Error::invalid_input(
@@ -210,7 +212,8 @@ impl<'a> Iterator for NalUnitIter<'a> {
             )
             .with_byte_offset(body_start as u64)));
         };
-        // The read succeeded: clear the fuse and advance past this NAL unit.
+        // The read succeeded: clear the fuse and advance past this NAL unit (`body_start + len`
+        // was `checked_add`ed above).
         self.done = false;
         self.pos = body_start + len;
         Some(Ok(nal))

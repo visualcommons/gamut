@@ -213,7 +213,10 @@ pub fn transform_interleaved<S: ImageSample>(
     )?;
     // `RawImage` guarantees `src` is whole pixels of `src_format`.
     let pixels = src.len() / src_shape.channels;
-    if dst.len() != pixels * dst_shape.channels {
+    // Pixel counts, not `pixels × channels`: on a 32-bit target a `Gray8` source past 1 GiB
+    // into a 4-channel format overflows that product, and its wrapped value would accept a
+    // too-short `dst`.
+    if dst.len() / dst_shape.channels != pixels || !dst.len().is_multiple_of(dst_shape.channels) {
         return Err(CmmError::BufferLength {
             channels: channel_count_u8(dst_shape),
             found: dst.len(),

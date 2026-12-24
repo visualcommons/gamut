@@ -75,7 +75,8 @@ pub fn ensure_nasm() -> Option<PathBuf> {
     // A release-tarball `make` drops the binary as `nasm` at the source root.
     let nasm_bin = src_dir.join("nasm");
 
-    // Idempotency: mirror the oracles' `build.ninja`/`CMakeCache.txt` skip checks.
+    // Idempotency: skip on the finished binary, never on something `configure` alone leaves behind,
+    // so a failed build is run again.
     if nasm_bin.is_file() {
         return Some(src_dir);
     }

@@ -9,8 +9,8 @@
 //!   metadata, derivation sources — as computed lenses; [`HeifItem`] reads one item's properties,
 //!   including its [`orientation`](HeifItem::orientation) as a [`gamut_core::Orientation`].
 //! - **The derivation walk.** [`HeifImage::decode_item_planar`] resolves `iden` and `grid`
-//!   derivations down to coded items, under a cycle and depth guard and the [`DecodeLimits`]
-//!   size and work caps.
+//!   derivations down to coded items, under a cycle and depth guard, the workspace's
+//!   [`DecodeLimits`] size bounds and the [`DecodeOptions`] work caps.
 //! - **Presentation.** [`HeifImage::decode_item_rgba8`] and
 //!   [`HeifImage::decode_item_rgba16`] add `iovl` compositing, YCbCr → RGB conversion with the
 //!   chosen [`ChromaUpsampling`](gamut_color::ChromaUpsampling), alpha, and the `clap`/`irot`/
@@ -25,7 +25,8 @@
 //! signals, and how to call one of its backends — and every decode surface is generic over it.
 //! The backends themselves sit in a [`gamut_codec_abi::Registry`] of the codec's own typed
 //! backend trait, so the registry's contract (push order; `supports` the only fall-through; an
-//! accepting backend's error returned unchanged) is the one every format crate shares.
+//! accepting backend's error returned unchanged) is the one every format crate shares. A codec
+//! crate with a decoder of its own runs it last, as [`Codestream::decode_tail`].
 //!
 //! Errors the pipeline raises on a binding's behalf carry that binding's
 //! [`ORIGIN`](Codestream::ORIGIN), so a caller sees the format it decoded rather than this layer.
@@ -38,7 +39,10 @@
 //! use gamut_codec_abi::Registry;
 //! use gamut_color::ChromaSubsampling;
 //! use gamut_core::{Cicp, Dimensions, Result};
-//! use gamut_heif::{AlphaChroma, Codestream, DecodeOptions, DecodedFrame, HeifImage};
+//! use gamut_heif::{
+//!     AlphaChroma, Codestream, DecodeLimits, DecodeOptions, DecodedFrame, HeifImage,
+//!     check_dimensions, check_planar_bytes,
+//! };
 //! use gamut_isobmff::{IsoBmffImage, Item, Property, PropertyKind};
 //!
 //! /// A toy codec: `av01` items whose one-byte `tstC` configuration is the gray level they
@@ -69,10 +73,14 @@
 //!     fn supports(_: &mut Backend, _: &u8) -> bool {
 //!         true
 //!     }
-//!     fn decode(_: &mut Backend, gray: &u8, _: &[u8]) -> Result<DecodedFrame> {
+//!     fn decode(_: &mut Backend, gray: &u8, _: &[u8], limits: DecodeLimits) -> Result<DecodedFrame> {
 //!         let size = Dimensions::new(2, 2)?;
+//!         // The picture is held to the caller's limits before its planes are allocated.
+//!         let (width, height, chroma) = (size.width(), size.height(), ChromaSubsampling::Cs400);
+//!         check_dimensions(limits, width, height, Self::ORIGIN)?;
+//!         check_planar_bytes(limits, width, height, chroma, Self::ORIGIN)?;
 //!         let y = vec![u16::from(*gray); 4];
-//!         DecodedFrame::new(size, 8, ChromaSubsampling::Cs400, y, vec![], vec![])
+//!         DecodedFrame::new(size, 8, chroma, y, vec![], vec![])
 //!     }
 //! }
 //!
@@ -109,6 +117,8 @@ pub use c2pa::{
 };
 pub use codestream::{AlphaChroma, BACKEND_POISONED, Codestream, NO_BACKEND};
 pub use frame::DecodedFrame;
+// The image-size bounds are the workspace's one shape, shared with every other decoder.
+pub use gamut_core::DecodeLimits;
 // The C2PA `ContentProvenanceBox` framing is `gamut-isobmff`'s.
 pub use gamut_isobmff::{C2PA_UUID, C2paBoxPurpose, C2paUnreadReason};
 pub use image::{
@@ -116,8 +126,8 @@ pub use image::{
     PixelAspectRatio, TransformativeProperty,
 };
 pub use limits::{
-    DECODED_ITEM_LIMIT, DERIVED_ITEM_LIMIT, DIMENSION_LIMIT, DecodeLimits, DecodeOptions,
-    PIXEL_LIMIT,
+    BYTE_LIMIT, DECODED_ITEM_LIMIT, DERIVED_ITEM_LIMIT, DIMENSION_LIMIT, DecodeOptions,
+    PIXEL_LIMIT, check_dimensions, check_planar_bytes,
 };
 
 // Executable laws and the stub codec binding they decode through, for the property tests and

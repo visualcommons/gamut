@@ -3,8 +3,11 @@
 //! them behind the `extern "C"` shim in `src/shim.cpp`.
 //!
 //! expat is vendored and built static (rather than linked from the system) so the oracle is
-//! hermetic; only the system `zlib` is needed (exiv2's PNG handler inflates/deflates `iCCP` and
-//! `zTXt` through it), exactly as the other C oracles already require.
+//! hermetic. The zlib exiv2's PNG handler inflates/deflates `iCCP` and `zTXt` through is the static
+//! one the `zlib-oracle` dependency builds from `third_party/zlib`: exiv2 is configured with that
+//! build's headers and archive (`DEP_Z_INCLUDE` / `DEP_Z_ARCHIVE`, published by zlib-oracle's
+//! `links = "z"` metadata), so no system zlib development files are needed (issue #1345).
+//!
 //! Everything lands under `OUT_DIR`, so `cargo clean` fully resets the build. CI needs the
 //! submodules checked out (`git submodule update --init --recursive`) and a C++ toolchain.
 
@@ -32,8 +35,8 @@ fn main() {
     // ---- expat: static, position-independent, no tools/tests. -----------------------------------
     let expat_install = out.join("expat-install");
     let expat_build = out.join("expat-build");
-    if !expat_build.join("CMakeCache.txt").exists() {
-        run(Command::new("cmake")
+    build_env::configure(
+        Command::new("cmake")
             .arg("-S")
             .arg(&expat_src)
             .arg("-B")
@@ -51,8 +54,9 @@ fn main() {
             .arg(format!(
                 "-DCMAKE_INSTALL_PREFIX={}",
                 expat_install.display()
-            )));
-    }
+            )),
+        &expat_build,
+    );
     // `--parallel` takes an explicit count. Bare, it becomes `make -j` with no limit *and*
     // overrides CMAKE_BUILD_PARALLEL_LEVEL, so the shared dial would be silently ignored.
     run(Command::new("cmake")
@@ -62,15 +66,21 @@ fn main() {
         .arg(build_env::build_parallelism().to_string()));
 
     // ---- exiv2: static, XMP (the bundled XMPCore) + PNG + BMFF; every other feature off. -------
-    // The build and install dirs are keyed on the option set (`EXIV2_TAG`): configuring runs only
-    // when `CMakeCache.txt` is absent, so a changed option set must land in a fresh directory
-    // rather than silently reuse a cache configured with the old one. Change the tag whenever
-    // the option list below changes.
+    // The build and install dirs are keyed on the option set (`EXIV2_TAG`): reconfiguring updates
+    // every option passed below, but one *removed* from the list would keep its old value in an
+    // existing `CMakeCache.txt`. Change the tag whenever the option list below changes.
     const EXIV2_TAG: &str = "png-bmff";
     let exiv2_install = out.join(format!("exiv2-install-{EXIV2_TAG}"));
     let exiv2_build = out.join(format!("exiv2-build-{EXIV2_TAG}"));
-    if !exiv2_build.join("CMakeCache.txt").exists() {
-        run(Command::new("cmake")
+    // Passed as `FindZLIB`'s own result variables rather than as a prefix to search, so they also
+    // replace whatever zlib an existing cache had found. zlib-oracle publishes a path list; CMake
+    // separates lists with `;`.
+    let zlib_include = std::env::split_paths(&env("DEP_Z_INCLUDE"))
+        .map(|dir| dir.display().to_string())
+        .collect::<Vec<_>>()
+        .join(";");
+    build_env::configure(
+        Command::new("cmake")
             .arg("-S")
             .arg(&exiv2_src)
             .arg("-B")
@@ -94,11 +104,14 @@ fn main() {
                 "-DEXIV2_BUILD_DOC=OFF",
             ])
             .arg(format!("-DCMAKE_PREFIX_PATH={}", expat_install.display()))
+            .arg(format!("-DZLIB_INCLUDE_DIR={zlib_include}"))
+            .arg(format!("-DZLIB_LIBRARY={}", env("DEP_Z_ARCHIVE")))
             .arg(format!(
                 "-DCMAKE_INSTALL_PREFIX={}",
                 exiv2_install.display()
-            )));
-    }
+            )),
+        &exiv2_build,
+    );
     run(Command::new("cmake")
         .arg("--build")
         .arg(&exiv2_build)
@@ -125,10 +138,11 @@ fn main() {
             base.join("lib64").display()
         );
     }
-    // exiv2 references expat (XMPCore) and zlib; emit in dependency order.
+    // exiv2 references expat (XMPCore) and zlib; emit in dependency order. zlib is not linked here:
+    // `zlib-oracle` emits the static `libz.a`, and `src/lib.rs` names that crate so rustc links it
+    // after these archives.
     println!("cargo:rustc-link-lib=static=exiv2");
     println!("cargo:rustc-link-lib=static=expat");
-    println!("cargo:rustc-link-lib=dylib=z");
 
     println!("cargo:rerun-if-changed=src/shim.cpp");
     println!("cargo:rerun-if-changed=build.rs");

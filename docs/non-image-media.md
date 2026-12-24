@@ -400,7 +400,7 @@ headers located but not parsed beyond their comment block. `gamut-riff`: WAVE, B
 broadcast fixture set.*
 
 **Phase 5 — surfacing.** `gamut-media` facade; umbrella features; `gamut-cli` inspection subcommands
-matching the existing `gamut isobmff inspect` shape; `gamut-ffi` cursor exposure; `gamut-wasm`.
+matching the existing `gamut isobmff inspect` shape; `gamut-ffi` cursor exposure; the UniFFI bindings (#1301).
 *Exit: the CLI reports MediaInfo-comparable structure for every phase 2–4 container.*
 
 **Phase 6 — breadth.** MPEG-TS/PS and ASF read-only structure, if a consumer needs them (§9).

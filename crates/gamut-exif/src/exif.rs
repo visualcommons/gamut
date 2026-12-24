@@ -3,7 +3,7 @@
 use gamut_ifd::{ByteOrder, Ifd, Value};
 
 use crate::gps::GpsInfo;
-use crate::maker_note::{MakerNote, MakerNoteLayout, MakerNoteVendor};
+use crate::maker_note::{AdobeMakerNote, MakerNote, MakerNoteLayout, MakerNoteVendor};
 use crate::tag::{ExifTag, IfdKind};
 use crate::thumbnail::Thumbnail;
 use crate::value::{Rational, as_text};
@@ -16,6 +16,9 @@ pub(crate) const EXIF_IFD_POINTER: u16 = gamut_ifd::tags::EXIF_IFD;
 pub(crate) const GPS_IFD_POINTER: u16 = gamut_ifd::tags::GPS_INFO;
 /// `Interoperability` pointer (Exif sub-IFD → Interop sub-IFD).
 pub(crate) const INTEROP_IFD_POINTER: u16 = gamut_ifd::tags::INTEROPERABILITY_IFD;
+/// `DNGPrivateData` (DNG 1.7.1 Chapter 4), the 0th-IFD tag an Adobe `MakN` record, or a note a
+/// Pentax, Samsung or Ricoh body wrote itself, lives in.
+const DNG_PRIVATE_DATA: u16 = gamut_ifd::tags::DNG_PRIVATE_DATA;
 
 /// A parsed EXIF blob — the directories of the TIFF stream that follows the optional `Exif\0\0`
 /// marker.
@@ -55,6 +58,36 @@ impl PartialEq for Exif {
             && self.gps == other.gps
             && self.interop == other.interop
             && self.thumbnail == other.thumbnail
+    }
+}
+
+/// The Exif editions that read a tag differently, as a file declares one in `ExifVersion`.
+///
+/// Exif 3.0 redefined the `GPSAltitudeRef` codes, so the same byte names another surface depending
+/// on the edition (see [`AltitudeRef`](crate::AltitudeRef)). [`Exif::edition`] reads it from a file.
+///
+/// `#[repr(u8)]` with permanent discriminants, so the value crosses a C boundary unchanged.
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ExifEdition {
+    /// Every edition before Exif 3.0. Also what a file that declares no readable version is taken
+    /// for.
+    Exif2 = 0,
+    /// Exif 3.0 or later.
+    Exif3 = 1,
+}
+
+impl ExifEdition {
+    /// The edition an `ExifVersion` value declares: four ASCII digits, `"0300"` for Exif 3.0
+    /// (Exif 3.0 §4.6.6.1.1). Bytes past the fourth, such as a stray NUL, are ignored.
+    fn from_version(version: &[u8]) -> Self {
+        match version.first_chunk::<4>() {
+            Some(digits) if digits.iter().all(u8::is_ascii_digit) && digits >= b"0300" => {
+                ExifEdition::Exif3
+            }
+            _ => ExifEdition::Exif2,
+        }
     }
 }
 
@@ -308,17 +341,28 @@ impl Exif {
         self.get_tag(ExifTag::LensModel).and_then(as_text)
     }
 
+    /// The Exif edition this file declares (`ExifVersion`, Exif IFD), as far as it changes how a
+    /// tag is read. An absent or unreadable `ExifVersion` is [`ExifEdition::Exif2`].
+    #[must_use]
+    pub fn edition(&self) -> ExifEdition {
+        match self.get_tag(ExifTag::ExifVersion) {
+            Some(Value::Undefined(version)) => ExifEdition::from_version(version),
+            _ => ExifEdition::Exif2,
+        }
+    }
+
     /// The GPS position as a typed [`GpsInfo`], or `None` if there is no GPS sub-IFD or it holds no
-    /// positioning tags. The full GPS directory is always available via [`gps_ifd`](Self::gps_ifd).
+    /// positioning tags. Its altitude is read by the [`edition`](Self::edition) the file declares.
+    /// The full GPS directory is always available via [`gps_ifd`](Self::gps_ifd).
     #[must_use]
     pub fn gps(&self) -> Option<GpsInfo> {
-        GpsInfo::from_ifd(self.gps_ifd()?)
+        GpsInfo::from_ifd(self.gps_ifd()?, self.edition())
     }
 
     /// The `MakerNote` block as its opaque bytes plus the vendor detected from `Make`, or `None` if
     /// absent. Vendor tags are decoded only through a vendor view, [`MakerNote::canon`],
-    /// [`MakerNote::leica`], [`MakerNote::sony`], [`MakerNote::fujifilm`], [`MakerNote::apple`]
-    /// or [`MakerNote::nikon`]; see [`MakerNote`] for the round-trip caveat.
+    /// [`MakerNote::leica`], [`MakerNote::sony`], [`MakerNote::fujifilm`], [`MakerNote::apple`],
+    /// [`MakerNote::nikon`] or [`MakerNote::olympus`]; see [`MakerNote`] for the round-trip caveat.
     #[must_use]
     pub fn maker_note(&self) -> Option<MakerNote> {
         let bytes = match self.get_tag(ExifTag::MakerNote)? {
@@ -337,6 +381,24 @@ impl Exif {
     #[must_use]
     pub fn maker_note_layout(&self) -> Option<MakerNoteLayout> {
         self.maker_note()?.layout(self.order)
+    }
+
+    /// The MakerNote this DNG's `DNGPrivateData` (0th-IFD tag `0xC634`) carries: one Adobe DNG
+    /// Converter moved there as an `Adobe\0MakN` record, with its vendor detected from `Make`, or
+    /// one a Pentax, Pentax-built Samsung or Ricoh body wrote there itself, read against this
+    /// stream's [`byte_order`](Self::byte_order). `None` when the tag is absent, not `BYTE` or
+    /// `UNDEFINED`, or holds no such note; see [`MakerNote::from_dng_private_data`].
+    ///
+    /// [`maker_note`](Self::maker_note) still reads only tag `0x927C`. The tag's bytes stay as
+    /// they are in this model, so a rewrite carries the block verbatim.
+    #[must_use]
+    pub fn dng_maker_note(&self) -> Option<AdobeMakerNote> {
+        let private_data = crate::maker_note::octets(&self.image, DNG_PRIVATE_DATA)?;
+        MakerNote::from_dng_private_data(
+            private_data,
+            MakerNoteVendor::detect(self.make()),
+            self.order,
+        )
     }
 
     /// The directory for `kind`, if present.
@@ -366,7 +428,7 @@ impl Exif {
 }
 
 /// Extracts the first element of a `RATIONAL` value as a [`Rational`], or `None` for other types.
-fn first_rational(value: &Value) -> Option<Rational> {
+pub(crate) fn first_rational(value: &Value) -> Option<Rational> {
     match value {
         Value::Rational(rs) => rs.first().copied().map(Rational::from),
         _ => None,
@@ -376,6 +438,7 @@ fn first_rational(value: &Value) -> Option<Rational> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::gps::AltitudeRef;
 
     /// The manual `PartialEq` compares every *content* field (each must independently break
     /// equality) while ignoring the recorded maker-note source offset (provenance).
@@ -424,6 +487,51 @@ mod tests {
             .gps()
             .expect("the accessor reaches the sub-IFD it just wrote");
         assert!((gps.latitude_deg().expect("latitude") - 48.858_222).abs() < 1e-5);
+    }
+
+    #[test]
+    fn edition_discriminants_are_the_frozen_c_abi_values() {
+        assert_eq!(ExifEdition::Exif2 as u8, 0);
+        assert_eq!(ExifEdition::Exif3 as u8, 1);
+    }
+
+    #[test]
+    fn the_edition_is_the_one_exif_version_declares() {
+        for (version, edition) in [
+            (&b"0210"[..], ExifEdition::Exif2),
+            (b"0232", ExifEdition::Exif2),
+            (b"0299", ExifEdition::Exif2),
+            (b"0300", ExifEdition::Exif3),
+            (b"0310", ExifEdition::Exif3),
+            (b"0300\0", ExifEdition::Exif3),
+            // Not four digits, so no version is declared.
+            (b"", ExifEdition::Exif2),
+            (b"030", ExifEdition::Exif2),
+            (b"3.00", ExifEdition::Exif2),
+            (b"\xFF\xFF\xFF\xFF", ExifEdition::Exif2),
+        ] {
+            let mut exif = Exif::new(ByteOrder::LittleEndian);
+            exif.set_tag(ExifTag::ExifVersion, Value::Undefined(version.to_vec()));
+            assert_eq!(exif.edition(), edition, "{version:?}");
+        }
+    }
+
+    #[test]
+    fn a_missing_exif_version_is_an_edition_before_3_0() {
+        let exif = Exif::new(ByteOrder::LittleEndian);
+        assert_eq!(exif.edition(), ExifEdition::Exif2);
+    }
+
+    #[test]
+    fn the_gps_accessor_reads_altitude_by_the_declared_edition() {
+        let mut exif = Exif::new(ByteOrder::LittleEndian);
+        exif.set_tag(ExifTag::GpsAltitude, Value::Rational(vec![(35, 1)]));
+        exif.set_tag(ExifTag::GpsAltitudeRef, Value::Byte(vec![0]));
+        let reference = |exif: &Exif| exif.gps().and_then(|gps| gps.altitude).map(|a| a.reference);
+
+        assert_eq!(reference(&exif), Some(AltitudeRef::AboveSeaLevel));
+        exif.set_tag(ExifTag::ExifVersion, Value::Undefined(b"0300".to_vec()));
+        assert_eq!(reference(&exif), Some(AltitudeRef::AboveEllipsoid));
     }
 
     #[test]
@@ -515,6 +623,81 @@ mod tests {
             assert_eq!(parsed.maker_note().expect("note").bytes, note);
             assert_eq!(parsed.to_bytes().expect("re-serialise"), bytes);
         }
+    }
+
+    /// `DNGPrivateData` holding one `MakN` section: an `MM` note of `note` that stood at 996.
+    fn makn_record(note: &[u8]) -> Vec<u8> {
+        let mut record = b"Adobe\0MakN".to_vec();
+        record.extend_from_slice(&(6 + note.len() as u32).to_be_bytes());
+        record.extend_from_slice(b"MM");
+        record.extend_from_slice(&996u32.to_be_bytes());
+        record.extend_from_slice(note);
+        record
+    }
+
+    /// The accessor reads `DNGPrivateData` from the 0th IFD, as `BYTE` (the DNG type) or
+    /// `UNDEFINED`, and the rewrite carries the record byte for byte.
+    #[test]
+    fn dng_maker_note_reads_the_private_data_record_and_rewrites_it_verbatim() {
+        let note = vec![0x5A; 18];
+        let record = makn_record(&note);
+        let wrap: [fn(Vec<u8>) -> Value; 2] = [Value::Byte, Value::Undefined];
+        for wrap in wrap {
+            let mut exif = Exif::new(ByteOrder::LittleEndian);
+            exif.set_tag(ExifTag::Make, Value::Ascii("Canon".into()));
+            exif.set(IfdKind::Image, DNG_PRIVATE_DATA, wrap(record.clone()));
+            let bytes = exif.to_bytes().expect("serialise");
+            let parsed = Exif::parse(&bytes).expect("parse");
+
+            let moved = parsed.dng_maker_note().expect("a MakN record");
+            assert_eq!(moved.note.vendor, MakerNoteVendor::Canon);
+            assert_eq!(moved.note.bytes, note);
+            assert_eq!(moved.byte_order, ByteOrder::BigEndian);
+            assert_eq!(moved.original_offset, 996);
+            // The 0x927C path is untouched: this DNG has no `MakerNote` tag.
+            assert_eq!(parsed.maker_note(), None);
+            assert_eq!(
+                parsed.get(IfdKind::Image, DNG_PRIVATE_DATA),
+                Some(&wrap(record.clone()))
+            );
+            assert_eq!(parsed.to_bytes().expect("re-serialise"), bytes);
+        }
+    }
+
+    /// A note a Pentax body wrote straight into `DNGPrivateData` (issue #1306) is the whole
+    /// block, and one without a byte-order mark reads in this stream's own order.
+    #[test]
+    fn dng_maker_note_reads_an_in_camera_note_in_the_streams_order() {
+        let mut block = b"PENTAX \0  ".to_vec();
+        block.extend_from_slice(&[0; 18]);
+        for order in [ByteOrder::LittleEndian, ByteOrder::BigEndian] {
+            let mut exif = Exif::new(order);
+            exif.set_tag(ExifTag::Make, Value::Ascii("RICOH IMAGING".into()));
+            exif.set(IfdKind::Image, DNG_PRIVATE_DATA, Value::Byte(block.clone()));
+            let parsed = Exif::parse(&exif.to_bytes().expect("serialise")).expect("parse");
+
+            let note = parsed.dng_maker_note().expect("an in-camera note");
+            assert_eq!(note.note.vendor, MakerNoteVendor::Pentax);
+            assert_eq!(note.note.bytes, block);
+            assert_eq!(note.byte_order, order);
+            assert_eq!(note.layout().map(|layout| layout.byte_order), Some(order));
+        }
+    }
+
+    #[test]
+    fn dng_maker_note_is_none_without_a_record() {
+        let mut exif = Exif::new(ByteOrder::LittleEndian);
+        assert_eq!(exif.dng_maker_note(), None);
+        let ascii = Value::Ascii("Adobe".into());
+        exif.set(IfdKind::Image, DNG_PRIVATE_DATA, ascii);
+        assert_eq!(exif.dng_maker_note(), None);
+        // A record in another directory is not `DNGPrivateData`.
+        exif.set(
+            IfdKind::Exif,
+            DNG_PRIVATE_DATA,
+            Value::Byte(makn_record(&[1])),
+        );
+        assert_eq!(exif.dng_maker_note(), None);
     }
 
     #[test]

@@ -151,7 +151,7 @@ one only together with the injection that shows it can fail.
 | `dng_decode` | `gamut-dng` | `DngDecoder::{decode,verify_new_raw_image_digest}` | none — the crash oracle alone; its two assertions are structure pins |
 | `isobmff_boxes` | `gamut-isobmff` | `walk_segments`, `walk_meta_children`, `IsoBmffImage::parse`, `BoxReader` | the segments tile `0..len` exactly — contiguous, **and** covering to end of file |
 | `heic_container` | `gamut-heic` | `HeifContainer::parse` | every accessor agrees with the segment list, **and** every borrowed slice lies inside `data()` |
-| `heic_hvcc` | `gamut-heic` | `HevcConfig::parse`, `annex_b*`, `validate_still_payload`, `iter_nal_units` | the Annex-B emitters append rather than replace — on the success path **and** on the error path |
+| `heic_hvcc` | `gamut-heic` | `HevcConfig::parse`, `annex_b*`, `validate_still_payload`, `iter_nal_units`, `AbiHevcDecoder` (its SPS walk) | the Annex-B emitters append rather than replace — on the success path **and** on the error path; **and** no backend is lent planes past the adapter's limits |
 
 The decoder and metadata-parser targets (#311) complete the per-crate table's "Fuzz entry point"
 column: every entry point it lists is now driven. Each runs with the configuration a caller
@@ -162,13 +162,13 @@ defect, not a restatement of a documented default:
 | target | crate | entry points | configuration |
 |---|---|---|---|
 | `png_decode` | `gamut-png` | `PngDecoder::decode` (the rich path: every ancillary payload inflated) | a 64 MiB sample budget set by the target (the default sets none since #1226), 16 MiB metadata budget |
-| `jpeg_decode` | `gamut-jpeg` | `JpegDecoder::metadata`, `DecodeImage<Rgb8>` | explicit `with_limits`: a 64 MiB raster budget with dimensions at the format's 16-bit ceiling (the default from #1024 until #1226). `permissive` policy, so CMYK/YCCK converts |
+| `jpeg_decode` | `gamut-jpeg` | `JpegDecoder::{info,metadata}`, `DecodeImage<Rgb8>`, `JpegDecoder::decode_srgb` when the stream carries an ICC profile, `lossless::decode` | explicit `with_limits`: a 64 MiB raster budget with dimensions at the format's 16-bit ceiling (the default from #1024 until #1226). `permissive` policy, so CMYK/YCCK converts. gamut-jpeg's `cmm` feature on, for `decode_srgb`; the lossless reader takes no limits (its output is bounded by its scan's length) |
 | `webp_decode` | `gamut-webp` | `DecodeImage<Rgba8>` | a 64 MiB frame budget set by the target (#1025's `with_limits`), since the default admits a conformant 16 384 × 16 384 lossless frame that peaks above libFuzzer's 2048 MB RSS limit |
 | `riff_chunks` | `gamut-riff` | `RiffReader` (to `None`), `MetadataChunks::read`, `WebpLayout::parse`, `c2pa_summary` | — |
-| `jxl_decode` | `gamut-jxl` | `info`, `embedded_icc_profile`, `metadata_boxes`, `DecodeImage<Rgba8>`, and `decode_partial` where the full decode fails | a 64 MiB `DecodeLimits` byte budget set by the target (beneath the fixed `1 << 28`-sample jxl-rs ceiling); `decode` feature only (no libjxl build); `permissive` policy |
-| `av1_inspect` | `gamut-av1` | `Av1Decoder::inspect` | default `DecodeLimits` (headers only, nothing frame-sized allocated) |
+| `jxl_decode` | `gamut-jxl` | `info`, `embedded_icc_profile`, `metadata_boxes`, `DecodeImage<Rgba8>` through the backend dispatch, then `decode_partial` where it fails and `DecodeImage<Rgba16>` where it succeeds | a 64 MiB `DecodeLimits` byte budget set by the target (beneath the fixed `1 << 28`-sample jxl-rs ceiling); one backend that declines every stream, so each decode probes the header and checks the limits before falling through to the built-in tail; `decode` feature only (no libjxl build); `permissive` policy |
+| `av1_inspect` | `gamut-av1` | `Av1Decoder::inspect`, then `Av1Decoder::decode` and `Av1Decoder::decode16` (the tile bodies and reconstruction; `decode16` is the only door to 10- and 12-bit streams) | `inspect` at the default `DecodeLimits` (headers only, nothing frame-sized allocated); `decode` and `decode16` (two bytes per returned sample) under a 16 MiB decoded-size budget set by the target, since the default admits a 16 384 × 16 384 4:4:4 frame that peaks above libFuzzer's 2048 MB RSS limit |
 | `icc_parse` | `gamut-icc` | `IccProfile::parse` | lenient (strict only adds refusals) |
-| `exif_parse` | `gamut-exif` | `ExifReader::parse_with_report`, then `gps`, `thumbnail_bytes`, `MakerNote::canon` | `with_entry_recovery` and `with_byte_audit` on: the widest walk |
+| `exif_parse` | `gamut-exif` | `ExifReader::parse_with_report`, then `gps`, `thumbnail_bytes` and every `MakerNote` vendor view (`apple` … `sony`, #1277) | `with_entry_recovery` and `with_byte_audit` on: the widest walk |
 | `xmp_parse` | `gamut-xmp` | `XmpMeta::parse` | — |
 | `iptc_read_irb` | `gamut-iptc` | `IptcReader::read_irb`, then `read` | default conflict policy |
 | `cmm_transform` | `gamut-cmm` | `IccTransform::embedded_to_srgb`; `between` from built-in sRGB at the header's intent; `device_link` for a `link` profile; each transform run over a fixed 81-pixel grid as `f64`, `u16` and `u8` | `embedded_to_srgb` as `gamut-jpeg`'s `decode_srgb` calls it; the reverse link with black-point compensation and `PrecalculateFixed16` |
@@ -233,6 +233,7 @@ check spans several bodies that each carry the contract on their own.
 | every borrowed slice lies inside `data()` | `heic_container` | 2 — `data()` returns a copy; `boxes()` yields copies |
 | the emitters append on the success path | `heic_hvcc` | 2 — `annex_b_parameter_sets` begins `out.clear()`; `annex_b`'s own body begins `out.clear()` |
 | the emitters append on the error path | `heic_hvcc` | 1 — `annex_b_payload` clears before returning `Err` |
+| no backend is lent planes past the limits | `heic_hvcc` | 1 — `AbiHevcDecoder::decode_still` skips its `check_dimensions` |
 
 Each injection's message and the command that reproduces it are in the target's own module docs;
 this table only accounts for *coverage*, so a row with no injection is visible without reading six
@@ -463,7 +464,7 @@ of numbered text, a dynamic-Huffman block), `short-fixed.bin` (`gamut`, a fixed-
 
 Beyond those, **a seed is added whenever a listed check turns out to have no witness in the
 corpus** — that is what the injection audit above is for, and a check whose only witness has to be
-synthesised by the engine is a check the tier is asking luck for. Four exist for that reason and
+synthesised by the engine is a check the tier is asking luck for. Five exist for that reason and
 each names the check it feeds:
 
 | seed | the check it makes reachable |
@@ -472,6 +473,7 @@ each names the check it feeds:
 | `heic_container/appended-stream.heic` | `appended_stream()` returning `None` when a segment of that kind exists — silent on a file that has no appended stream, which the original seed did not. A second top-level `ftyp`, as a motion-photo phone writes. |
 | `heic_container/trailer.heic` | `trailer()` returning `None` when a trailer exists. A truncated trailing box header, retained as a trailer once `ftyp` and `meta` are seen. |
 | `heic_hvcc/truncated-payload-nal.bin` | the append contract **on the error path**. The well-formed record's payload splits cleanly, so `annex_b_payload` never returns `Err` for it. Same record, one NAL length prefix raised past the end of the payload. |
+| `heic_hvcc/sps-past-limits-2048x2048.bin` | no backend is lent planes past the limits. The earlier seeds' parameter sets are placeholders the SPS walk refuses, so none reached the adapter's limits check. A 2048 × 2048 SPS, past the target's 1024-a-side limits; `sps-420-64x48-window.bin` and `sps-inband-400-40x24.bin` beside it reach the backend, through the record's SPS and an inband one. |
 
 `corpus/tiff_decode/` carries two — `rgb8-none.tif` and `rgb8-lzw.tif` — because an uncompressed
 strip and an LZW strip enter the decoder through different code, and seeding only one leaves the
@@ -479,19 +481,26 @@ other to be rediscovered. Real-camera corpora are deliberately not vendored: the
 of megabytes and live in `justin13888/rawshift-test-fixtures` releases. What they would teach the
 engine is carried by a dictionary instead (next section).
 
-The #311 targets' seeds follow the same rule — small, well-formed, and written by this workspace —
-from one of two sources. Where a crate's own suite already tracks a fixture, the seed is a copy of
-it: `jpeg_decode/` holds `gamut-jpeg`'s `color_baseline.jpg` and `color_progressive.jpg` goldens
-(sequential and progressive scans enter the decoder through different code), `exif_parse/` holds
-`gamut-exif`'s `golden_bare_le.bin` and `golden_marker_le.bin` (a bare TIFF stream and an
-`Exif\0\0`-prefixed one), and `icc_parse/` holds `gamut-jpeg`'s vendored XYB profile. The rest were
-written by the workspace's encoders over one 5 × 3 image — an odd width, so no row is a multiple of
-a filter stride: `png_decode/` an RGB and an RGBA PNG; `webp_decode/` a lossless `VP8L` RGBA file
-and a lossy `VP8 ` RGB one; `riff_chunks/` a lossless `VP8X` file carrying the Exif golden above
-and an XMP packet as `EXIF` and `XMP ` chunks; `av1_inspect/` `encode_still_lossless_identity`'s
-4:4:4 temporal unit, the one profile the decoder accepts; `xmp_parse/` an `XmpMeta::to_bytes`
-packet with two properties; and `iptc_read_irb/` `IptcWriter::write_irb`'s block for a headline and
-a city.
+The #311 targets' seeds follow the same rule — small, well-formed, and tracked or written by this
+workspace — from one of two sources. Where a crate's own suite already tracks a fixture, the seed
+is a copy of it: `jpeg_decode/` holds `gamut-jpeg`'s `color_baseline.jpg` and
+`color_progressive.jpg` goldens (sequential and progressive scans enter the decoder through
+different code), `exif_parse/` holds `gamut-exif`'s `golden_bare_le.bin` and `golden_marker_le.bin`
+(a bare TIFF stream and an `Exif\0\0`-prefixed one), plus four bare streams that `gamut-exif`'s
+writer laid out around a vendor note from that crate's suite (#1277). `leica4_le.bin` and
+`apple_be.bin` carry its Leica M Monochrom and iPhone 12 Pro fixtures, and `fujifilm_le.bin` and
+`sony2_le.bin` carry the notes its exiv2 oracle tests build. Each starts the search inside a vendor
+view. Neither golden carries a `Make` or a `MakerNote`, so neither reaches one. `icc_parse/` holds `gamut-jpeg`'s vendored
+XYB profile, and `av1_inspect/` holds two of `gamut-av1`'s libaom-encoded decode fixtures from
+`tests/data/av1-decode/` — `q16-40x24-444.obu` (a 40 × 24 4:4:4 lossy still) and `q50-37x23.obu`
+(a 37 × 23 4:2:0 one, committed here as `q50-37x23-420.obu`) — because only a lossy still reaches
+reconstruction. The rest were written by the workspace's encoders over one 5 × 3 image — an odd
+width, so no row is a multiple of a filter stride: `png_decode/` an RGB and an RGBA PNG;
+`webp_decode/` a lossless `VP8L` RGBA file and a lossy `VP8 ` RGB one; `riff_chunks/` a lossless
+`VP8X` file carrying the Exif golden above and an XMP packet as `EXIF` and `XMP ` chunks;
+`av1_inspect/` `encode_still_lossless_identity`'s 4:4:4 temporal unit, which the decoder refuses
+before its tile bodies are read; `xmp_parse/` an `XmpMeta::to_bytes` packet with two properties;
+and `iptc_read_irb/` `IptcWriter::write_irb`'s block for a headline and a city.
 
 `jxl_decode/` has **no seed**: the only JPEG XL encoder here is libjxl through `gamut-jxl-sys`, and
 the target is built without it. It starts cold: the engine synthesised the `FF 0A` signature and a

@@ -23,8 +23,8 @@ fn main() {
 
     // ---- CMake-build a static, PIC libjpeg-turbo. ------------------------------------------
     let build = out_dir.join("libjpeg-build");
-    if !build.join("CMakeCache.txt").exists() {
-        run(Command::new("cmake")
+    build_env::configure(
+        Command::new("cmake")
             .arg("-S")
             .arg(&src)
             .arg("-B")
@@ -44,8 +44,9 @@ fn main() {
                 // objects must be PIC — otherwise R_X86_64_32 relocations fail at link time on
                 // PIE-by-default toolchains (e.g. Fedora).
                 "-DCMAKE_POSITION_INDEPENDENT_CODE=ON",
-            ]));
-    }
+            ]),
+        &build,
+    );
     // `--parallel` takes an explicit count. Bare, it becomes `make -j` with no limit *and*
     // overrides CMAKE_BUILD_PARALLEL_LEVEL, so the shared dial would be silently ignored.
     run(Command::new("cmake").arg("--build").arg(&build).args([

@@ -66,6 +66,18 @@ accepted as mutation-invisible and why.
 **This rule authorises moving a test only when it names a single module that already exists in
 `src/`. It never authorises relocating a crate's suite in bulk.**
 
+## Sharing a costly fixture between tests
+
+**A test-path memo must not assume its consumers share a process.** `cargo test` runs a binary's
+tests as threads of one process, but cargo-nextest gives each test its own, so a `static` table is
+rebuilt once per test that reads it. Where that rebuild is cheap, keep the `static`. Where it is
+material, persist the memo on disk under `env!("CARGO_TARGET_TMPDIR")`, one file per entry, computed
+on demand under that entry's file lock, in a directory named by a hash of the test binary.
+`gamut-png/tests/size_contract.rs` is the worked example.
+
+Never key a memo on anything coarser than the test binary. A memo of the code under test that
+outlives a rebuild hides mutants: the suite would read the unmutated output and pass.
+
 ## What a test asserts
 
 A preference ordering over techniques, cheapest first — **not** a partition of all tests. Reach for
@@ -249,9 +261,10 @@ no untrusted-input surface: they take caller-built values rather than file bytes
 row's parser built is **not** caller-built — every value in a profile or metadata block that parses
 is still the file writer's choice — so `gamut-cmm` and `gamut-metadata`, which consume such models,
 carry entry points (#311's audit, `docs/security-audit.md`). The binary, binding
-and stub crates (`gamut`, `gamut-cli`, `gamut-wasm`, `gamut-ffi`, `gamut-jxl-sys`, `gamut-av2`,
+and stub crates (`gamut`, `gamut-cli`, `gamut-ffi`, `gamut-jxl-sys`, `gamut-av2`,
 `gamut-vvc`) have no row: they are excluded from the coverage and mutation gates, and the stubs
-carry no function bodies.
+carry no function bodies. `gamut-uniffi` is the one binding crate with a row, because both gates
+cover it.
 
 | Crate | Authority | Primary technique | Fuzz entry point |
 | --- | --- | --- | --- |
@@ -281,17 +294,19 @@ carry no function bodies.
 | gamut-xmp | exiv2 XMPCore | differential + golden | `parse` ☑ |
 | gamut-iptc | exiv2; IPTC tech reference | differential + drift guard | `read_irb` ☑ |
 | gamut-metadata | exiv2 `copyExifToXmp`/`copyXmpToExif` for the EXIF ↔ XMP mapping; otherwise *facade* | differential + law (round-trip through the facade) | `MetadataExtractor::extract` ☑ |
+| gamut-uniffi | gamut-avif's Rust API, which each binding wraps | differential (same bytes) + the generated Python module run by `python3` | — (`AvifImage` is `AvifContainer::parse`, on gamut-avif's row) |
 
-Eight crates hold no oracle dev-dependency of their own: `gamut-core`, `gamut-ifd`,
-`gamut-tonemap`, `gamut-bitstream`, `gamut-dsp`, `gamut-codec-abi`, `gamut-isobmff` and
-`gamut-heif`. Most have something else standing in — `gamut-isobmff` has specification vectors,
+Nine crates hold no oracle dev-dependency of their own: `gamut-core`, `gamut-ifd`,
+`gamut-tonemap`, `gamut-bitstream`, `gamut-dsp`, `gamut-codec-abi`, `gamut-isobmff`,
+`gamut-heif` and `gamut-uniffi`. Most have something else standing in — `gamut-isobmff` has specification vectors,
 exact-byte assertions and libavif's reach through `gamut-avif`; `gamut-heif` has its inline
 exact-sample tests and its decode-limit law (`src/invariants.rs`), driven by a pinned-seed property
 and the `heif_decode_limits` fuzz target; `gamut-ifd` is covered through
 `gamut-tiff`'s libtiff and `gamut-exif`'s exiv2; `gamut-dsp` checks against a reference
 transform; `gamut-bitstream` checks its bit I/O against a self-inverse and its T.81 Annex K.2
 Huffman table builder against hand derivations from Annexes C and K plus exact-byte regression
-goldens (no libjpeg table-byte differential); `gamut-codec-abi` pins its ABI at compile time.
+goldens (no libjpeg table-byte differential); `gamut-codec-abi` pins its ABI at compile time;
+`gamut-uniffi` compares bytes with the Rust API it wraps.
 
 **Where a property is the primary signal rather than a supplement: `gamut-core`, `gamut-ifd` and
 `gamut-tonemap`** — real algorithmic content, no reference implementation to defer to, and no

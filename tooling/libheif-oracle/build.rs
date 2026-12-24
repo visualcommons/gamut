@@ -173,8 +173,8 @@ fn main() {
     );
 }
 
-/// cmake-configure (once), build, and `install` a project into `install_prefix`. Skips the
-/// configure step if the build dir is already configured, so rebuilds are incremental.
+/// cmake-configure (see [`build_env::configure`]), build, and `install` a project into
+/// `install_prefix`.
 fn cmake_build_install(src: &Path, build: &Path, install_prefix: &Path, extra: &[&str]) {
     cmake_build_install_env(src, build, install_prefix, extra, &[]);
 }
@@ -188,27 +188,25 @@ fn cmake_build_install_env(
     extra: &[&str],
     envs: &[(&str, &std::ffi::OsStr)],
 ) {
-    if !build.join("CMakeCache.txt").exists() {
-        let mut cmd = Command::new("cmake");
-        cmd.arg("-S")
-            .arg(src)
-            .arg("-B")
-            .arg(build)
-            .args([
-                "-DCMAKE_BUILD_TYPE=Release",
-                // Pin the libdir so archives and `.pc` files land at a deterministic path.
-                "-DCMAKE_INSTALL_LIBDIR=lib",
-            ])
-            .args(extra)
-            .arg(format!(
-                "-DCMAKE_INSTALL_PREFIX={}",
-                path_str(install_prefix)
-            ));
-        for (k, v) in envs {
-            cmd.env(k, v);
-        }
-        run(&mut cmd);
+    let mut cmd = Command::new("cmake");
+    cmd.arg("-S")
+        .arg(src)
+        .arg("-B")
+        .arg(build)
+        .args([
+            "-DCMAKE_BUILD_TYPE=Release",
+            // Pin the libdir so archives and `.pc` files land at a deterministic path.
+            "-DCMAKE_INSTALL_LIBDIR=lib",
+        ])
+        .args(extra)
+        .arg(format!(
+            "-DCMAKE_INSTALL_PREFIX={}",
+            path_str(install_prefix)
+        ));
+    for (k, v) in envs {
+        cmd.env(k, v);
     }
+    build_env::configure(&mut cmd, build);
     // `--parallel` takes an explicit count. Bare, it becomes `make -j` with no limit *and*
     // overrides CMAKE_BUILD_PARALLEL_LEVEL, so the shared dial would be silently ignored — and
     // this helper drives three C++ trees (libde265, kvazaar, libheif).

@@ -1,10 +1,10 @@
 //! The in-loop filters and post-processing applied to the reconstructed frame after all blocks are
 //! decoded, in the decoder's order (§7.4): the **deblocking loop filter** (§7.14) then **CDEF**
 //! (§7.15, deringing), then optional **superres** horizontal upscaling (§7.16) and **loop
-//! restoration** (§7.17, luma Wiener). They are pure post-processes — intra prediction during
-//! encoding reads the *pre-filter* reconstruction (§7.4 applies the loop filters only after the tile
-//! is decoded), so the encoder applies them once to its final reconstruction to match a conformant
-//! decoder's output.
+//! restoration** (§7.17; the encoder's luma Wiener and the decoder's [`restoration`] filters).
+//! They are pure post-processes — intra prediction during encoding reads the *pre-filter*
+//! reconstruction (§7.4 applies the loop filters only after the tile is decoded), so the encoder
+//! applies them once to its final reconstruction to match a conformant decoder's output.
 //!
 //! Deblock: under `TX_MODE_SELECT` a luma block (≤32×32) uses one block-size or several smaller
 //! square transforms; 4:4:4 chroma always uses the block-size transform. `filterSize` is
@@ -82,11 +82,12 @@ pub(crate) fn choose_deblock_level(mut sse: impl FnMut(u8) -> u64) -> u8 {
     best.1
 }
 
-/// The per-edge loop-filter strength thresholds (§7.14.4), all derived from `loop_filter_level` at
-/// `loop_filter_sharpness = 0`: `limit`/`blimit` gate whether filtering happens, `thresh` the
-/// high-edge-variance test.
+/// The per-edge loop-filter strength thresholds (§7.14.4), all derived from the edge's level and
+/// `loop_filter_sharpness`: `limit`/`blimit` gate whether filtering happens, `thresh` the
+/// high-edge-variance test. The encoder always codes `loop_filter_sharpness = 0`; the decoder
+/// takes whatever the frame header carries.
 #[derive(Clone, Copy)]
-struct Strength {
+pub(crate) struct Strength {
     limit: i32,
     blimit: i32,
     thresh: i32,
@@ -95,6 +96,33 @@ struct Strength {
     /// thresholds and the centring [`narrow_apply`] does, so one value travels with the edge
     /// instead of a second parameter alongside it.
     bit_depth: u32,
+}
+
+impl Strength {
+    /// The §7.14.4 thresholds for an edge of level `lvl` (`0..=MAX_LOOP_FILTER`), scaled to
+    /// `bit_depth` as §7.14.6.2 compares them: `shift` is 2 above sharpness 4, 1 above 0, else 0;
+    /// `limit` is `Clip3(1, 9 - sharpness, lvl >> shift)` at a non-zero sharpness and
+    /// `Max(1, lvl >> shift)` at zero; `blimit = 2 * (lvl + 2) + limit`; `thresh = lvl >> 4`.
+    pub(crate) fn new(lvl: i32, sharpness: u8, bit_depth: u32) -> Self {
+        let sharpness = i32::from(sharpness);
+        let shift = match sharpness {
+            0 => 0,
+            1..=4 => 1,
+            _ => 2,
+        };
+        let limit = if sharpness > 0 {
+            (lvl >> shift).clamp(1, 9 - sharpness)
+        } else {
+            (lvl >> shift).max(1)
+        };
+        let scale = bit_depth - 8;
+        Self {
+            limit: limit << scale,
+            blimit: (2 * (lvl + 2) + limit) << scale,
+            thresh: (lvl >> 4) << scale,
+            bit_depth,
+        }
+    }
 }
 
 /// Computes the deblock masks (§7.14.6.2) for one boundary sample and, if the filter applies,
@@ -251,7 +279,9 @@ fn wide_apply(buf: &mut [u16], base: usize, step: usize, is_luma: bool, log2_siz
 /// Filters one boundary sample: computes the masks, then applies the filter per the §7.14.6.1
 /// selection — narrow if `filterSize == 4` or `!flatMask`; else wide `log2Size == 3` if
 /// `filterSize == 8` or `!flatMask2`; else (a 16↔16 luma edge) wide `log2Size == 4`.
-fn filter_sample(
+///
+/// Shared by the encoder's [`deblock`] and the decoder's edge loop (`decode::loopfilter`).
+pub(crate) fn filter_sample(
     buf: &mut [u16],
     base: usize,
     step: usize,
@@ -302,21 +332,11 @@ pub(crate) fn deblock(
         // invoked at all, whatever `DeltaLF` a superblock carries.
         return;
     }
-    // The per-superblock loop-filter level is `Clip3(0, 63, loop_filter_level + DeltaLF)`; with
-    // `loop_filter_sharpness = 0` the strength thresholds derive from it directly (§7.14.4/.5).
-    // §7.14.6.2 compares against `limit << (BitDepth - 8)` and friends; the three thresholds are
-    // derived from the 8-bit level first and then scaled, so the derivation itself stays the
-    // spec's.
-    let shift = bit_depth - 8;
+    // The per-superblock loop-filter level is `Clip3(0, 63, loop_filter_level + DeltaLF)`; the
+    // encoder codes `loop_filter_sharpness = 0` (§7.14.4/.5).
     let strength_for = |cell: usize| -> Strength {
         let lvl = (base_lvl + i32::from(mi_dlf[cell])).clamp(0, 63);
-        let limit = lvl.max(1);
-        Strength {
-            limit: limit << shift,
-            blimit: (2 * (lvl + 2) + limit) << shift,
-            thresh: (lvl >> 4) << shift,
-            bit_depth,
-        }
+        Strength::new(lvl, 0, bit_depth)
     };
 
     for (plane_idx, plane) in planes.iter_mut().enumerate() {
@@ -605,15 +625,29 @@ fn sec_dir(dir: usize, off: i32) -> usize {
     ((dir as i32 + off) & 7) as usize
 }
 
+/// One plane of a CDEF pass: the row stride of its buffers, and the extent of the §5.11.52
+/// filter region in this plane's samples — `(MiCols * MI_SIZE) >> subX` by
+/// `(MiRows * MI_SIZE) >> subY`, the samples `cdef_get_at` finds available. The encoder's buffers
+/// are exactly the coded grid, so its stride is the region's width; the decoder's are padded to
+/// whole superblocks, so its stride is wider.
+#[derive(Clone, Copy)]
+pub(crate) struct CdefRegion {
+    /// Row stride of the plane's input and output buffers.
+    pub(crate) stride: usize,
+    /// Width of the filter region.
+    pub(crate) w: usize,
+    /// Height of the filter region.
+    pub(crate) h: usize,
+}
+
 /// CDEF filter process (§7.15.3) for one 8×8 (or sub-sampled) block of `plane`. Reads the
-/// (deblocked) `input` and writes the filtered samples into `output`; a sample read outside the coded
-/// grid is unavailable and skipped. `w`/`h` are the block extent in this plane.
+/// (deblocked) `input` and writes the filtered samples into `output`; a sample read outside
+/// `region` is unavailable and skipped. `w`/`h` are the block extent in this plane.
 #[allow(clippy::too_many_arguments)]
 fn cdef_filter_block(
     input: &[u16],
     output: &mut [u16],
-    coded_w: usize,
-    coded_h: usize,
+    region: CdefRegion,
     x0: usize,
     y0: usize,
     w: usize,
@@ -624,9 +658,10 @@ fn cdef_filter_block(
     dir: usize,
     coeff_shift: u32,
 ) {
+    let stride = region.stride;
     let at = |y: i32, x: i32| -> Option<i32> {
-        if y >= 0 && (y as usize) < coded_h && x >= 0 && (x as usize) < coded_w {
-            Some(i32::from(input[y as usize * coded_w + x as usize]))
+        if y >= 0 && (y as usize) < region.h && x >= 0 && (x as usize) < region.w {
+            Some(i32::from(input[y as usize * stride + x as usize]))
         } else {
             None
         }
@@ -638,7 +673,7 @@ fn cdef_filter_block(
     let sec_taps = &CDEF_SEC_TAPS[taps_idx];
     for i in 0..h {
         for j in 0..w {
-            let x = i32::from(input[(y0 + i) * coded_w + (x0 + j)]);
+            let x = i32::from(input[(y0 + i) * stride + (x0 + j)]);
             let (mut sum, mut mn, mut mx) = (0i32, x, x);
             for k in 0..2 {
                 for &sign in &[-1i32, 1] {
@@ -667,7 +702,7 @@ fn cdef_filter_block(
             }
             // `(8 + sum - (sum < 0)) >> 4` is `Round2Signed(sum, 4)` (round to nearest, ties toward 0).
             let v = x + gamut_dsp::math::round2_signed(sum, 4);
-            output[(y0 + i) * coded_w + (x0 + j)] = v.clamp(mn, mx) as u16;
+            output[(y0 + i) * stride + (x0 + j)] = v.clamp(mn, mx) as u16;
         }
     }
 }
@@ -748,74 +783,135 @@ pub(crate) fn cdef(
     if cdef_disabled(y_pri, y_sec, uv_pri, uv_sec) {
         return out;
     }
+    let region = |g: PlaneGeom| CdefRegion {
+        stride: g.coded_w,
+        w: g.coded_w,
+        h: g.coded_h,
+    };
+    let pass = CdefPass {
+        input: planes,
+        regions: [region(geom[0]), region(geom[1]), region(geom[2])],
+        ss: (geom[1].ss_x, geom[1].ss_y),
+        num_planes,
+        damping: CDEF_DAMPING,
+        bit_depth,
+    };
     // The sweep is over 8x8 **luma** blocks; each plane's own extent comes from its geometry.
     let (coded_w, coded_h) = (geom[0].coded_w, geom[0].coded_h);
     let mut analysed = blocks.0.iter();
     for y0 in (0..coded_h).step_by(8) {
         for x0 in (0..coded_w).step_by(8) {
             // §7.15.1: CDEF is not applied to an 8×8 block whose four 4×4 cells are all `skip`.
-            let Some(&Some((y_dir, var))) = analysed.next() else {
+            let Some(&Some(direction)) = analysed.next() else {
                 continue;
             };
-            // Luma: the primary strength is scaled by the block variance (§7.15.1 steps 4-5).
-            let dir = if y_pri == 0 { 0 } else { y_dir };
-            let var_str = if var >> 6 != 0 {
-                floor_log2(var >> 6).min(12)
-            } else {
-                0
-            };
-            let luma_pri = if var != 0 {
-                (y_pri * (4 + var_str) + 8) >> 4
-            } else {
-                0
-            };
-            cdef_filter_block(
-                &planes[0],
-                &mut out[0],
-                coded_w,
-                coded_h,
-                x0,
-                y0,
-                8,
-                8,
-                luma_pri,
-                y_sec,
-                CDEF_DAMPING + coeff_shift as i32,
-                dir,
-                coeff_shift,
-            );
-            // Chroma: no variance scaling, damping reduced by 1, direction remapped through
-            // `Cdef_Uv_Dir` (§7.15.2 step 11). Identity at 4:4:4 and 4:2:0; 4:2:2 is the one layout
-            // where the chroma direction genuinely differs from the luma one.
-            let uv = geom[1];
-            let cdir = if uv_pri == 0 {
-                0
-            } else {
-                CDEF_UV_DIR[uv.ss_x as usize][uv.ss_y as usize][y_dir]
-            };
-            for plane in 1..num_planes {
-                let g = geom[plane];
-                let (px, py) = g.scale_pos(x0, y0);
-                let (pw, ph) = g.scale_extent(8, 8);
-                cdef_filter_block(
-                    &planes[plane],
-                    &mut out[plane],
-                    g.coded_w,
-                    g.coded_h,
-                    px,
-                    py,
-                    pw,
-                    ph,
-                    uv_pri,
-                    uv_sec,
-                    CDEF_DAMPING + coeff_shift as i32 - 1,
-                    cdir,
-                    coeff_shift,
-                );
-            }
+            pass.filter_block(&mut out, (x0, y0), direction, strengths);
         }
     }
     out
+}
+
+/// One frame's CDEF pass (§7.15): the pre-CDEF planes and what every block's filter reads besides
+/// its strengths. Shared by the encoder's [`cdef`] and the decoder's `decode::cdef`.
+pub(crate) struct CdefPass<'a> {
+    /// `CurrFrame`: the deblocked planes every tap reads.
+    pub(crate) input: &'a [Vec<u16>; 3],
+    /// Each plane's stride and filter region.
+    pub(crate) regions: [CdefRegion; 3],
+    /// `(subsampling_x, subsampling_y)` of the chroma planes.
+    pub(crate) ss: (u32, u32),
+    /// `NumPlanes`.
+    pub(crate) num_planes: usize,
+    /// `CdefDamping` (§5.9.19), before the bit-depth shift.
+    pub(crate) damping: i32,
+    /// `BitDepth`.
+    pub(crate) bit_depth: u32,
+}
+
+impl CdefPass<'_> {
+    /// The CDEF direction process (§7.15.2) for the 8×8 luma block at `(x0, y0)`: `(yDir, var)`.
+    /// Decode-only: the encoder searches every block once up front, in [`CdefBlocks::analyse`].
+    #[cfg(feature = "decode")]
+    pub(crate) fn direction(&self, (x0, y0): (usize, usize)) -> (usize, i32) {
+        let stride = self.regions[0].stride;
+        cdef_direction(&self.input[0], stride, x0, y0, self.bit_depth - 8)
+    }
+
+    /// The filtering steps of the CDEF block process (§7.15.1 steps 1–14) for the 8×8 luma block
+    /// at `(x0, y0)`, whose direction search returned `(y_dir, var)`, at `strengths` (8-bit
+    /// domain, as signalled). Writes every plane's block into `out`; the caller has already decided
+    /// the block is filtered (`idx != -1` and not all four 4×4 cells `skip`).
+    pub(crate) fn filter_block(
+        &self,
+        out: &mut [Vec<u16>; 3],
+        (x0, y0): (usize, usize),
+        (y_dir, var): (usize, i32),
+        strengths: CdefStrengths,
+    ) {
+        // Every strength is signalled in the 8-bit domain and scaled to the frame's depth, and the
+        // damping grows by the same shift.
+        let coeff_shift = self.bit_depth - 8;
+        let scaled = |s: u8| i32::from(s) << coeff_shift;
+        let damping = self.damping + coeff_shift as i32;
+        // Luma: the primary strength is scaled by the block variance (steps 1-7).
+        let y_pri = scaled(strengths.y_pri);
+        let dir = if y_pri == 0 { 0 } else { y_dir };
+        let var_str = if var >> 6 != 0 {
+            floor_log2(var >> 6).min(12)
+        } else {
+            0
+        };
+        let luma_pri = if var != 0 {
+            (y_pri * (4 + var_str) + 8) >> 4
+        } else {
+            0
+        };
+        let luma = (x0, y0, 8, 8);
+        let (y_sec, uv_pri, uv_sec) = (
+            scaled(strengths.y_sec),
+            scaled(strengths.uv_pri),
+            scaled(strengths.uv_sec),
+        );
+        self.filter_plane(out, 0, luma, (luma_pri, y_sec, damping, dir));
+        // Chroma: no variance scaling, damping reduced by 1, direction remapped through
+        // `Cdef_Uv_Dir` (steps 9-14). Identity at 4:4:4 and 4:2:0; 4:2:2 is the one layout where
+        // the chroma direction genuinely differs from the luma one.
+        let (sx, sy) = self.ss;
+        let cdir = if uv_pri == 0 {
+            0
+        } else {
+            CDEF_UV_DIR[sx as usize][sy as usize][y_dir]
+        };
+        let chroma = (x0 >> sx, y0 >> sy, 8 >> sx, 8 >> sy);
+        for plane in 1..self.num_planes {
+            self.filter_plane(out, plane, chroma, (uv_pri, uv_sec, damping - 1, cdir));
+        }
+    }
+
+    /// One plane's §7.15.3 call: the block `(x, y, w, h)` in that plane's samples, filtered at
+    /// `(priStr, secStr, damping, dir)`.
+    fn filter_plane(
+        &self,
+        out: &mut [Vec<u16>; 3],
+        plane: usize,
+        (x, y, w, h): (usize, usize, usize, usize),
+        (pri, sec, damping, dir): (i32, i32, i32, usize),
+    ) {
+        cdef_filter_block(
+            &self.input[plane],
+            &mut out[plane],
+            self.regions[plane],
+            x,
+            y,
+            w,
+            h,
+            pri,
+            sec,
+            damping,
+            dir,
+            self.bit_depth - 8,
+        );
+    }
 }
 
 /// The default Wiener restoration half-taps (`Wiener_Taps_Mid`, §9.x) — also the per-unit reference
@@ -856,9 +952,8 @@ fn wiener_rounding(bit_depth: u32) -> (u32, u32, i32, i32) {
 /// third tap replicating the nearer boundary row. At the frame top/bottom and left/right edges the
 /// nearest in-frame sample is replicated (a single restoration unit spans the width).
 ///
-/// The rounding is §7.11.3.2's `InterRound0`/`InterRound1` at `isCompound = 0`: `3` and `11`, except
-/// at 12 bits where they become `5` and `9`. §7.17.4's `offset` then re-centres the intermediate so
-/// it can be held unsigned, and `limit` bounds it.
+/// The filter itself is [`restoration::wiener_rect`], the decoder's: this walks the stripes of
+/// one unit spanning the whole luma plane.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn loop_restore_wiener_luma(
     cdef: &mut [u16],
@@ -870,88 +965,29 @@ pub(crate) fn loop_restore_wiener_luma(
     fv: [i32; 3],
     bit_depth: u32,
 ) {
-    if width == 0 || height == 0 {
-        return;
-    }
-    let (round0, round1, offset, limit) = wiener_rounding(bit_depth);
-    let h_round = 1i32 << (round0 - 1);
-    let v_round = 1i32 << (round1 - 1);
-    // The vertical taps sum to `1 << FILTER_BITS`, so the per-sample `+ offset` the intermediate
-    // carries arrives in the vertical sum scaled by exactly that, and is removed once.
-    let v_offset = offset << FILTER_BITS;
-    // 7-tap symmetric filters. The horizontal centre excludes the implicit `1 << FILTER_BITS`
-    // (added per sample below), the vertical centre includes it (§7.17.4).
-    let fh7 = [
-        fh[0],
-        fh[1],
-        fh[2],
-        -2 * (fh[0] + fh[1] + fh[2]),
-        fh[2],
-        fh[1],
-        fh[0],
-    ];
-    let fv7 = [
-        fv[0],
-        fv[1],
-        fv[2],
-        (1 << FILTER_BITS) - 2 * (fv[0] + fv[1] + fv[2]),
-        fv[2],
-        fv[1],
-        fv[0],
-    ];
+    // `width` and `height` are a frame's, so at least 1: no zero-size guard is needed.
     let src_cdef = cdef.to_vec();
-    // Horizontal 7-tap filter of one source row → a `width`-long buffer holding
-    // `intermediate + offset`, clipped to `0..=limit`.
-    let h_row = |buf: &[u16], row: usize| -> Vec<i32> {
-        (0..width)
-            .map(|x| {
-                let base = row * coded_w;
-                let mut sum = (offset << round0) + i32::from(buf[base + x]) * (1 << FILTER_BITS);
-                for (i, &tap) in fh7.iter().enumerate() {
-                    let sx = (x as isize + i as isize - 3).clamp(0, width as isize - 1) as usize;
-                    sum += i32::from(buf[base + sx]) * tap;
-                }
-                ((sum + h_round) >> round0).clamp(0, limit)
-            })
-            .collect()
+    let mut out = restoration::Target {
+        plane: cdef,
+        stride: coded_w,
+        bit_depth,
     };
-    // The stripes start at row 0, 56, 120, … — the first is 8 rows short of the 64 — and the walk
-    // is over those starts rather than advanced by its own arithmetic: a stripe end that failed to
-    // move past its start would otherwise spin forever (#908).
-    for st in core::iter::once(0).chain((56..height).step_by(64)) {
-        let se = if st == 0 { 56 } else { st + 64 }.min(height);
-        // Horizontal-filter the band of rows the vertical 7-tap spans: `st-3 ..= se+2`, each picking
-        // its source (post-CDEF interior, deblocked boundary, or replicated edge).
-        let band: Vec<Vec<i32>> = ((st as isize - 3)..=(se as isize + 2))
-            .map(|sr| {
-                if sr >= st as isize && sr < se as isize {
-                    h_row(&src_cdef, sr as usize)
-                } else if sr >= se as isize {
-                    // Above the stripe: a deblocked boundary row, replicated past the last stripe.
-                    if se < height {
-                        h_row(deblock, sr.min(se as isize + 1) as usize)
-                    } else {
-                        h_row(&src_cdef, height - 1)
-                    }
-                } else if st > 0 {
-                    // Below the stripe: the saved deblocked boundary row.
-                    h_row(deblock, sr.max(st as isize - 2) as usize)
-                } else {
-                    h_row(&src_cdef, 0)
-                }
-            })
-            .collect();
-        for y in st..se {
-            for x in 0..width {
-                let mut sum = -v_offset;
-                for (t, &tap) in fv7.iter().enumerate() {
-                    let bi = (y as isize + t as isize - 3 - (st as isize - 3)) as usize;
-                    sum += band[bi][x] * tap;
-                }
-                cdef[y * coded_w + x] =
-                    gamut_dsp::math::clip_pixel((sum + v_round) >> round1, bit_depth);
-            }
-        }
+    for (_, stripe) in restoration::lr_stripes(height, 0) {
+        let src = restoration::StripeSource {
+            cdef: &src_cdef,
+            curr: deblock,
+            stride: coded_w,
+            end: (width - 1, height - 1),
+            stripe,
+        };
+        let y = stripe.0.max(0) as usize;
+        let rect = restoration::Rect {
+            x: 0,
+            y,
+            w: width,
+            h: (stripe.1 as usize).min(height - 1) + 1 - y,
+        };
+        restoration::wiener_rect(&src, &mut out, rect, [fv, fh]);
     }
 }
 
@@ -1103,19 +1139,20 @@ fn superres_x0(in_w: usize, out_w: usize, step: i32) -> i32 {
     x0 & 0x3fff
 }
 
-/// Upscales one plane horizontally from `src_w` to `dst_w` (§7.16.3 superres). The 8-tap polyphase
-/// filter steps the subpel source position by `step = ((src_w << 14) + dst_w/2) / dst_w`, starting at
-/// `superres_x0`; out-of-frame samples replicate the nearest column.
+/// Upscales one plane horizontally from `frame_w` to `dst_w` (§7.16 superres). The 8-tap polyphase
+/// filter steps the subpel source position by `step = ((frame_w << 14) + dst_w/2) / dst_w`,
+/// starting at `superres_x0`; a tap past the first `src_cols` columns (§7.16's `maxX + 1`, the
+/// plane's `MiCols` extent) replicates the last of them, and one before column 0 the first.
 pub(crate) fn superres_upscale_plane(
     src: &[u16],
-    src_stride: usize,
+    (src_stride, src_cols): (usize, usize),
     frame_w: usize,
     dst_w: usize,
     height: usize,
     bit_depth: u32,
 ) -> Vec<u16> {
     // The subpel geometry (step/initial offset) is keyed by `FrameWidth`, but the source samples are
-    // clamped to the coded grid (`src_stride = 4*bw`, padded past FrameWidth), matching dav1d.
+    // clamped to the coded grid (`src_cols`, padded past FrameWidth), matching dav1d.
     let step = (((frame_w << 14) + dst_w / 2) / dst_w) as i32;
     let x0 = superres_x0(frame_w, dst_w, step);
     let mut dst = vec![0u16; dst_w * height];
@@ -1127,7 +1164,7 @@ pub(crate) fn superres_upscale_plane(
             let f = &RESIZE_FILTER[((mx >> 8) & 63) as usize];
             let mut sum = 0i32;
             for (k, &tap) in f.iter().enumerate() {
-                let sx = (src_x + k as i32 - 3).clamp(0, src_stride as i32 - 1) as usize;
+                let sx = (src_x + k as i32 - 3).clamp(0, src_cols as i32 - 1) as usize;
                 sum += i32::from(tap) * i32::from(src[base + sx]);
             }
             dst[dbase + x] = gamut_dsp::math::clip_pixel(
@@ -1169,6 +1206,8 @@ pub(crate) fn superres_downscale_plane(
 pub(crate) fn superres_downscaled_width(upscaled: usize, denom: usize) -> usize {
     (upscaled * 8 + denom / 2) / denom
 }
+
+pub(crate) mod restoration;
 
 #[cfg(test)]
 mod tests {
@@ -1667,5 +1706,33 @@ mod tests {
             8,
         );
         assert_eq!(off[0], before);
+    }
+
+    #[test]
+    fn the_luma_wiener_pass_reads_no_row_below_the_frame() {
+        // A 57-row frame's first stripe ends at row 55, so the rows below it come from the
+        // deblocked frame — clamped to PlaneEndY = 56 first (§7.17.6). The coded grid's padding
+        // rows past it must never be read, whatever they hold.
+        let (w, h, stride) = (8usize, 57usize, 8usize);
+        let cdef: Vec<u16> = (0..stride * 64).map(|i| (i * 7 % 256) as u16).collect();
+        let restore = |pad: u16| {
+            let mut deblock: Vec<u16> = (0..stride * 64).map(|i| (i * 5 % 256) as u16).collect();
+            deblock[h * stride..].fill(pad);
+            let mut out = cdef.clone();
+            loop_restore_wiener_luma(
+                &mut out,
+                &deblock,
+                stride,
+                w,
+                h,
+                [3, -7, 15],
+                [-5, 8, 46],
+                8,
+            );
+            out
+        };
+        let restored = restore(0);
+        assert_ne!(restored[..h * stride], cdef[..h * stride]);
+        assert_eq!(restored, restore(255));
     }
 }

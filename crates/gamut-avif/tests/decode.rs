@@ -7,14 +7,20 @@
 
 mod common;
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use common::Decode;
 use gamut_av1::{Obu, ObuIter};
 use gamut_avif::{
-    Av1CodestreamDecoder, Av1Config, AvifContainer, AvifDecoder, ChromaUpsampling, DecodeLimits,
-    DecodeOptions, DecodedFrame, HeifImage,
+    Av1CodestreamDecoder, Av1Config, AvifContainer, AvifDecoder, AvifEncoder, ChromaUpsampling,
+    DecodeLimits, DecodeOptions, DecodedFrame, HeifImage,
 };
 use gamut_color::{ChromaSubsampling, ColorRange, bt601_ycbcr_to_rgb};
-use gamut_core::{DecodeImage, Error, ErrorKind, ImageBuf, Result, Rgba8, Rgba16};
+use gamut_core::{
+    DecodeImage, Dimensions, EncodeImage, Error, ErrorKind, ImageBuf, ImageRef, Result, Rgb8,
+    Rgba8, Rgba16,
+};
 use gamut_isobmff::{
     CleanAperture, ImageGrid, ImageOverlay, IsoBmffImage, Item, ItemReference, OverlayOffset,
     Property, PropertyKind,
@@ -84,7 +90,12 @@ impl Av1CodestreamDecoder for Mock {
         true
     }
 
-    fn decode_still(&mut self, config: &Av1Config, payload: &[u8]) -> Result<DecodedFrame> {
+    fn decode_still(
+        &mut self,
+        config: &Av1Config,
+        payload: &[u8],
+        _limits: DecodeLimits,
+    ) -> Result<DecodedFrame> {
         // Frame OBU payload = [base, width, height].
         let frame = ObuIter::new(payload)
             .filter_map(|o| o.ok())
@@ -112,7 +123,12 @@ impl Av1CodestreamDecoder for NeverCalled {
         true
     }
 
-    fn decode_still(&mut self, _c: &Av1Config, _p: &[u8]) -> Result<DecodedFrame> {
+    fn decode_still(
+        &mut self,
+        _c: &Av1Config,
+        _p: &[u8],
+        _limits: DecodeLimits,
+    ) -> Result<DecodedFrame> {
         panic!("decoder must not be invoked");
     }
 }
@@ -1932,7 +1948,8 @@ fn premultiplied_flag_is_queryable() {
     let bytes = file(1, vec![master, alpha_aux(2, 1, 77, 2, 2)]);
     let container = AvifContainer::parse(&bytes).unwrap();
     assert!(container.image().is_premultiplied(1));
-    // Decoding still succeeds and does not silently un-premultiply (alpha still the gradient).
+    // Decoding succeeds and the alpha is still the auxiliary's gradient: un-premultiplying (on by
+    // default) divides the colour, never the alpha.
     let rgba = container.rgba8(1, &mut Mock::default()).unwrap();
     assert_eq!(rgba.as_samples()[3], ey(77, 0, 0, 8) as u8);
 }
@@ -2493,6 +2510,14 @@ fn limit_refusal<T>(result: Result<T>) -> (ErrorKind, Option<&'static str>) {
     }
 }
 
+/// Limits bounding each side at `side` and the pixel count at `pixels`.
+fn limits(side: u32, pixels: u64) -> DecodeLimits {
+    DecodeLimits::new()
+        .with_max_width(side)
+        .with_max_height(side)
+        .with_max_pixels(pixels)
+}
+
 // The refusal messages are gamut-heif's; the origin stays this crate's.
 const DIMENSION_REFUSAL: (ErrorKind, Option<&str>) =
     (ErrorKind::Unsupported, Some(gamut_heif::DIMENSION_LIMIT));
@@ -2540,11 +2565,11 @@ fn an_overlay_canvas_past_the_pixel_cap_is_refused_and_one_at_it_composites() {
     let bytes = overlay_file(4, 3);
     let image = AvifContainer::parse(&bytes).unwrap().image().clone();
     assert_eq!(
-        limit_refusal(image.rgba8_with_limits(1, &mut NeverCalled, DecodeLimits::new(4, 11))),
+        limit_refusal(image.rgba8_with_limits(1, &mut NeverCalled, limits(4, 11))),
         PIXEL_REFUSAL
     );
     let rgba = image
-        .rgba16_with_limits(1, &mut Mock::default(), DecodeLimits::new(4, 12))
+        .rgba16_with_limits(1, &mut Mock::default(), limits(4, 12))
         .unwrap();
     assert_eq!((rgba.width(), rgba.height()), (4, 3));
 }
@@ -2561,11 +2586,11 @@ fn a_grid_output_past_the_limits_is_refused_before_any_tile_is_decoded() {
     );
     let image = AvifContainer::parse(&bytes).unwrap().image().clone();
     assert_eq!(
-        limit_refusal(image.planar_with_limits(1, &mut NeverCalled, DecodeLimits::new(3, 100))),
+        limit_refusal(image.planar_with_limits(1, &mut NeverCalled, limits(3, 100))),
         DIMENSION_REFUSAL
     );
     let frame = image
-        .planar_with_limits(1, &mut Mock::default(), DecodeLimits::new(4, 8))
+        .planar_with_limits(1, &mut Mock::default(), limits(4, 8))
         .unwrap();
     assert_eq!((frame.width(), frame.height()), (4, 2));
 }
@@ -2585,7 +2610,7 @@ fn a_grid_whose_tiles_overhang_past_the_limits_stops_after_its_first_tile() {
     let image = AvifContainer::parse(&bytes).unwrap().image().clone();
     let mut mock = Mock::default();
     assert_eq!(
-        limit_refusal(image.planar_with_limits(1, &mut mock, DecodeLimits::new(3, 100))),
+        limit_refusal(image.planar_with_limits(1, &mut mock, limits(3, 100))),
         DIMENSION_REFUSAL
     );
     assert_eq!(mock.calls.len(), 1);
@@ -2603,11 +2628,11 @@ fn a_coded_item_whose_ispe_is_past_the_limits_never_reaches_the_decoder() {
     let bytes = file(1, vec![coded_item(1, 1, 8, 20, 4, 4, vec![ispe])]);
     let container = AvifContainer::parse(&bytes).unwrap();
     assert_eq!(
-        limit_refusal(container.image().planar_with_limits(
-            1,
-            &mut NeverCalled,
-            DecodeLimits::new(4, 15)
-        )),
+        limit_refusal(
+            container
+                .image()
+                .planar_with_limits(1, &mut NeverCalled, limits(4, 15))
+        ),
         PIXEL_REFUSAL
     );
 }
@@ -2618,21 +2643,75 @@ fn a_decoded_frame_past_the_limits_is_refused() {
     let bytes = file(1, vec![coded_item(1, 1, 8, 20, 4, 4, vec![])]);
     let image = AvifContainer::parse(&bytes).unwrap().image().clone();
     assert_eq!(
-        limit_refusal(
-            image.primary_rgba8_with_limits(&mut Mock::default(), DecodeLimits::new(3, 100))
-        ),
+        limit_refusal(image.primary_rgba8_with_limits(&mut Mock::default(), limits(3, 100))),
         DIMENSION_REFUSAL
     );
     assert_eq!(
-        limit_refusal(
-            image.primary_rgba16_with_limits(&mut Mock::default(), DecodeLimits::new(4, 15))
-        ),
+        limit_refusal(image.primary_rgba16_with_limits(&mut Mock::default(), limits(4, 15))),
         PIXEL_REFUSAL
     );
     let rgba = image
-        .primary_rgba8_with_limits(&mut Mock::default(), DecodeLimits::new(4, 16))
+        .primary_rgba8_with_limits(&mut Mock::default(), limits(4, 16))
         .unwrap();
     assert_eq!((rgba.width(), rgba.height()), (4, 4));
+}
+
+/// A backend that holds the frame size its codestream states to the limits it is handed, as
+/// [`Av1CodestreamDecoder::decode_still`] asks, and counts the frames it goes on to allocate.
+struct LimitKeeping {
+    allocated: Arc<AtomicUsize>,
+}
+
+impl Av1CodestreamDecoder for LimitKeeping {
+    fn supports(&mut self, _config: &Av1Config) -> bool {
+        true
+    }
+
+    fn decode_still(
+        &mut self,
+        config: &Av1Config,
+        payload: &[u8],
+        limits: DecodeLimits,
+    ) -> Result<DecodedFrame> {
+        let header = config.sequence_header(payload)?;
+        let (w, h) = (header.max_frame_width, header.max_frame_height);
+        gamut_heif::check_dimensions(limits, w, h, env!("CARGO_PKG_NAME"))?;
+        self.allocated.fetch_add(1, Ordering::SeqCst);
+        build_frame(20, w, h, config.chroma_subsampling(), config.bit_depth())
+    }
+}
+
+#[test]
+fn avif_decoder_limits_refuse_a_codestream_before_the_backend_allocates_its_frame() {
+    // #1312: no `ispe`, so only the sequence header states the frame size, and only the backend
+    // can hold it to the decoder's limits before the frame exists.
+    let bytes = AvifEncoder::new()
+        .encode_to_vec(
+            ImageRef::<Rgb8>::new(&[7; 4 * 2 * 3], Dimensions::new(4, 2).unwrap()).unwrap(),
+        )
+        .unwrap();
+    let mut item = AvifContainer::parse(&bytes)
+        .unwrap()
+        .image()
+        .primary_item()
+        .as_isobmff_item()
+        .clone();
+    item.properties
+        .retain(|p| !matches!(*p.kind, PropertyKind::ImageSpatialExtents { .. }));
+    let bytes = file(1, vec![item]);
+
+    let allocated = Arc::new(AtomicUsize::new(0));
+    let decoder = AvifDecoder::new().with_backend(LimitKeeping {
+        allocated: Arc::clone(&allocated),
+    });
+    let lowered = |limits| decoder.clone().with_limits(limits).decode_planar(&bytes);
+    assert_eq!(limit_refusal(lowered(limits(3, 100))), DIMENSION_REFUSAL);
+    assert_eq!(limit_refusal(lowered(limits(4, 7))), PIXEL_REFUSAL);
+    assert_eq!(allocated.load(Ordering::SeqCst), 0);
+
+    let frame = lowered(limits(4, 8)).unwrap();
+    assert_eq!((frame.width(), frame.height()), (4, 2));
+    assert_eq!(allocated.load(Ordering::SeqCst), 1);
 }
 
 // ---- decode work caps (#762) -----------------------------------------------------------------
@@ -2644,9 +2723,9 @@ const DECODED_REFUSAL: (ErrorKind, Option<&str>) =
 const DERIVED_REFUSAL: (ErrorKind, Option<&str>) =
     (ErrorKind::Unsupported, Some(gamut_heif::DERIVED_ITEM_LIMIT));
 
-/// Limits whose size caps admit every fixture here, with the given work caps.
-fn work_caps(decoded: u32, derived: u32) -> DecodeLimits {
-    DecodeLimits::default().with_item_limits(decoded, derived)
+/// Options whose size limits admit every fixture here, with the given work caps.
+fn work_caps(decoded: u32, derived: u32) -> DecodeOptions {
+    DecodeOptions::default().with_item_limits(decoded, derived)
 }
 
 /// A decoder that only counts its calls and returns a 1x1 monochrome frame: the nested-grid
@@ -2661,7 +2740,12 @@ impl Av1CodestreamDecoder for Counting {
         true
     }
 
-    fn decode_still(&mut self, _c: &Av1Config, _p: &[u8]) -> Result<DecodedFrame> {
+    fn decode_still(
+        &mut self,
+        _c: &Av1Config,
+        _p: &[u8],
+        _limits: DecodeLimits,
+    ) -> Result<DecodedFrame> {
         self.calls += 1;
         common::decoded_frame(1, 1, 8, ChromaSubsampling::Cs400, vec![0], vec![], vec![])
     }
@@ -2709,12 +2793,12 @@ fn two_tile_grid(tiles: &[u32]) -> HeifImage {
 fn the_decode_cap_admits_exactly_its_count_of_decoder_calls() {
     let image = two_tile_grid(&[2, 3]);
     let frame = image
-        .planar_with_limits(1, &mut Mock::default(), work_caps(2, 1))
+        .planar_with_options(1, &mut Mock::default(), work_caps(2, 1))
         .unwrap();
     assert_eq!((frame.width(), frame.height()), (4, 2));
     let mut mock = Mock::default();
     assert_eq!(
-        limit_refusal(image.planar_with_limits(1, &mut mock, work_caps(1, 1))),
+        limit_refusal(image.planar_with_options(1, &mut mock, work_caps(1, 1))),
         DECODED_REFUSAL
     );
     assert_eq!(mock.calls.len(), 1);
@@ -2725,7 +2809,7 @@ fn a_repeated_tile_reference_is_charged_once_per_use() {
     // Tiles [2, 2]: one distinct coded item, two decodes.
     let image = two_tile_grid(&[2, 2]);
     assert_eq!(
-        limit_refusal(image.planar_with_limits(1, &mut Mock::default(), work_caps(1, 1))),
+        limit_refusal(image.planar_with_options(1, &mut Mock::default(), work_caps(1, 1))),
         DECODED_REFUSAL
     );
 }
@@ -2737,13 +2821,13 @@ fn an_alpha_auxiliary_draws_on_its_masters_decode_cap() {
     let image = AvifContainer::parse(&bytes).unwrap().image().clone();
     let mut mock = Mock::default();
     assert_eq!(
-        limit_refusal(image.rgba8_with_limits(1, &mut mock, work_caps(1, 0))),
+        limit_refusal(image.rgba8_with_options(1, &mut mock, work_caps(1, 0))),
         DECODED_REFUSAL
     );
     assert_eq!(mock.calls.len(), 1);
     assert!(
         image
-            .rgba8_with_limits(1, &mut Mock::default(), work_caps(2, 0))
+            .rgba8_with_options(1, &mut Mock::default(), work_caps(2, 0))
             .is_ok()
     );
 }
@@ -2752,7 +2836,7 @@ fn an_alpha_auxiliary_draws_on_its_masters_decode_cap() {
 fn a_grid_evaluation_is_charged_to_the_derived_cap_before_any_tile_is_decoded() {
     let image = two_tile_grid(&[2, 3]);
     assert_eq!(
-        limit_refusal(image.planar_with_limits(1, &mut NeverCalled, work_caps(2, 0))),
+        limit_refusal(image.planar_with_options(1, &mut NeverCalled, work_caps(2, 0))),
         DERIVED_REFUSAL
     );
 }
@@ -2764,12 +2848,12 @@ fn an_iden_evaluation_is_charged_to_the_derived_cap_before_its_source_is_decoded
     let bytes = file(1, vec![iden, source]);
     let image = AvifContainer::parse(&bytes).unwrap().image().clone();
     assert_eq!(
-        limit_refusal(image.planar_with_limits(1, &mut NeverCalled, work_caps(1, 0))),
+        limit_refusal(image.planar_with_options(1, &mut NeverCalled, work_caps(1, 0))),
         DERIVED_REFUSAL
     );
     assert!(
         image
-            .planar_with_limits(1, &mut Mock::default(), work_caps(1, 1))
+            .planar_with_options(1, &mut Mock::default(), work_caps(1, 1))
             .is_ok()
     );
 }
@@ -2779,12 +2863,111 @@ fn an_overlay_evaluation_is_charged_to_the_derived_cap_before_its_canvas_is_buil
     let bytes = overlay_file(4, 3);
     let image = AvifContainer::parse(&bytes).unwrap().image().clone();
     assert_eq!(
-        limit_refusal(image.rgba16_with_limits(1, &mut NeverCalled, work_caps(1, 0))),
+        limit_refusal(image.rgba16_with_options(1, &mut NeverCalled, work_caps(1, 0))),
         DERIVED_REFUSAL
     );
     assert!(
         image
-            .rgba16_with_limits(1, &mut Mock::default(), work_caps(1, 1))
+            .rgba16_with_options(1, &mut Mock::default(), work_caps(1, 1))
             .is_ok()
     );
+}
+
+// ---- presentation switches against libavif ----------------------------------------------------
+
+/// A 21 × 13 RGBA source with every alpha from transparent to opaque and colour independent of it.
+fn switch_source() -> (Vec<u8>, gamut_core::Dimensions) {
+    let (w, h) = (21u32, 13u32);
+    let px = (0..w * h)
+        .flat_map(|i| {
+            let (x, y) = (i % w, i / w);
+            [
+                ((x * 11 + y * 5) & 0xff) as u8,
+                ((x * x + y * 3) & 0xff) as u8,
+                ((x ^ (y * 7)) & 0xff) as u8,
+                ((i * 37) % 256) as u8,
+            ]
+        })
+        .collect();
+    (px, gamut_core::Dimensions::new(w, h).unwrap())
+}
+
+/// The file `encoder` writes for [`switch_source`].
+fn encode_switch_source(encoder: gamut_avif::AvifEncoder) -> Vec<u8> {
+    use gamut_core::{EncodeImage, ImageRef};
+    let (px, dims) = switch_source();
+    encoder
+        .encode_to_vec(ImageRef::<Rgba8>::new(&px, dims).unwrap())
+        .unwrap()
+}
+
+/// The largest per-sample difference between `ours` and libavif's default RGBA8 presentation of
+/// `avif` (`alphaPremultiplied = false`, `depth = 8`, bilinear chroma), checking the sizes agree.
+fn max_diff_from_libavif(ours: &ImageBuf<Rgba8>, avif: &[u8]) -> u8 {
+    let (w, h, oracle) = libavif_oracle::decode_rgba_default_upsampling(avif).unwrap();
+    assert_eq!((ours.width(), ours.height()), (w, h));
+    ours.as_samples()
+        .iter()
+        .zip(&oracle)
+        .map(|(a, b)| a.abs_diff(*b))
+        .max()
+        .unwrap()
+}
+
+#[test]
+fn a_prem_file_decodes_to_libavifs_unpremultiplied_rgba() {
+    // Lossless, so both readers un-premultiply the same coded colour and only the division's
+    // rounding can differ: libavif's `f32` quotient against the exact integer one.
+    let avif = encode_switch_source(
+        gamut_avif::AvifEncoder::new().with_alpha_mode(gamut_avif::AlphaMode::PremultiplyOnEncode),
+    );
+    let decoder = AvifDecoder::new().with_backend(common::Dav1dDecoder);
+    let ours: ImageBuf<Rgba8> = decoder.decode_image(&avif).unwrap();
+    assert!(max_diff_from_libavif(&ours, &avif) <= 1);
+    // Kept premultiplied, no colour exceeds its alpha, and the output is not libavif's.
+    let kept: ImageBuf<Rgba8> = decoder
+        .with_unpremultiply(false)
+        .decode_image(&avif)
+        .unwrap();
+    assert!(
+        kept.as_samples()
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .all(|px| px[..3].iter().all(|&c| c <= px[3]))
+    );
+    assert!(max_diff_from_libavif(&kept, &avif) > 1);
+}
+
+#[test]
+fn a_10_bit_file_reaches_rgba8_only_when_narrowing_and_then_matches_libavif_depth_8() {
+    let avif = encode_switch_source(
+        gamut_avif::AvifEncoder::new().with_bit_depth(gamut_color::BitDepth::Ten),
+    );
+    let decoder = AvifDecoder::new().with_backend(common::Dav1dDecoder);
+    let refused: Result<ImageBuf<Rgba8>> = decoder.decode_image(&avif);
+    assert_eq!(refused.unwrap_err().kind(), ErrorKind::Unsupported);
+    let narrowed: ImageBuf<Rgba8> = decoder
+        .with_narrow_to_8bit(true)
+        .decode_image(&avif)
+        .unwrap();
+    // libavif scales through `f32` and gamut through the 10-bit integer result: one code value.
+    assert!(max_diff_from_libavif(&narrowed, &avif) <= 1);
+}
+
+#[test]
+fn ignoring_transformations_presents_the_coded_orientation() {
+    // A 4 × 2 coded item rotated a quarter turn presents 2 × 4, and 4 × 2 when told to ignore it.
+    let item = coded_item(1, 3, 8, 33, 4, 2, vec![colr(0, true)]);
+    let mut properties = item.properties.clone();
+    properties.push(Property::new(false, PropertyKind::Rotation(1)));
+    let bytes = file(1, vec![item.with_properties(properties)]);
+    let decoder = AvifDecoder::new().with_backend(Mock::default());
+    let rotated: ImageBuf<Rgba8> = decoder.decode_image(&bytes).unwrap();
+    assert_eq!((rotated.width(), rotated.height()), (2, 4));
+    let ignoring = decoder.with_ignore_transformations(true);
+    let as_coded: ImageBuf<Rgba8> = ignoring.decode_image(&bytes).unwrap();
+    assert_eq!((as_coded.width(), as_coded.height()), (4, 2));
+    let as_coded16: ImageBuf<Rgba16> = ignoring.decode_image(&bytes).unwrap();
+    assert_eq!((as_coded16.width(), as_coded16.height()), (4, 2));
 }

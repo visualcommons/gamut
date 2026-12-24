@@ -47,10 +47,12 @@ The list is the one place edges are written; each crate's oracle is kept in the 
   Like `gamut-codec-abi`, it depends on no crate at all (`gamut-deflate` does too in its default
   build).
 - **gamut-tonemap** — tone-mapping math for HDR→SDR pipelines: the scalar `ToneCurve` trait over
-  eight operators (Linear/Clamp/Exposure/Reinhard/ReinhardExtended/ACES/Hable/Drago) and the
-  RGB-aware `ToneMapper` trait, whose `CurveToneMapper` applies a curve per channel, from luma or
-  from max-RGB between explicit peaks with ffmpeg's desaturation; between `gamut-color`'s
-  transfer functions and the SDR re-encode. ← core.
+  nine operators (Linear/Clamp/Exposure/Reinhard/ReinhardExtended/ACES/Hable/Drago and the
+  BT.2390 EETF) and the RGB-aware `ToneMapper` trait, whose `CurveToneMapper` applies a curve per
+  channel, from luma or from max-RGB between explicit peaks with ffmpeg's desaturation, and
+  `Bt2446a`, ITU-R BT.2446 Method A as a direct `ToneMapper`; between `gamut-color`'s transfer
+  functions and the SDR re-encode. ← core, color (the ST 2084 PQ pair the BT.2390 EETF
+  round-trips through, and the BT.1886 EOTF and exponent Method A linearizes with).
 - **gamut-codec-abi** — shared codestream-backend seam: `repr(C)` vtables
   (`DecoderVTable`/`EncoderVTable` + `StreamConfig`/`EncodeConfig`/`ImageDesc`) and their
   object-safe Rust twin traits, plus the one `Registry<T>` (behind its `std` feature) that
@@ -86,7 +88,7 @@ The list is the one place edges are written; each crate's oracle is kept in the 
 - **gamut-avif** — the AV1 binding over gamut-heif. ← av1, bitstream (the `leb128()` writer
   `full_stream` re-frames a sizeless OBU with), isobmff, core, color, codec-abi
   (the `Av1CodestreamEncoder`/`Av1CodestreamDecoder` seams; `gamut-av1` is the implicit
-  software encode tail), heif (the shared item model, derivation walk and RGBA presentation),
+  software tail of both), heif (the shared item model, derivation walk and RGBA presentation),
   metadata (optional, `metadata` feature).
 - **gamut-webp** — WebP codec. ← core, bitstream (the length-limited Huffman builder and canonical
   codes of the VP8L prefix coder, and the LSB-first reader VP8L reads through), codec-abi, color,
@@ -156,8 +158,10 @@ The list is the one place edges are written; each crate's oracle is kept in the 
   PNG/JPEG/WebP/JXL input with gamut's own decoders (only PPM uses the third-party `image`
   crate) and encodes only with gamut crates, and exposes `primitives` re-exports as inspection
   subcommands. ← gamut, `clap`, `image`, `thiserror`, `tracing`, `tracing-subscriber`.
-- **gamut-wasm** (cdylib) — placeholder. ← nothing.
 - **gamut-ffi** (cdylib/staticlib). ← gamut, codec-abi, color.
+- **gamut-uniffi** (cdylib) — UniFFI bindings over the umbrella, generated for Python: AVIF encode
+  and container parse. `publish = false`, so `uniffi` (MPL-2.0) reaches no published crate, and
+  `forbid(unsafe_code)` holds: only UniFFI's macros emit any. ← gamut, color, `thiserror`, `uniffi`.
 
 ## Code correctness
 
@@ -274,7 +278,7 @@ mise run fetch-av1-oracles # fetch the `update = none` aom/dav1d submodules (~44
                        # before any task that builds the AV1/AVIF oracles (test, lint, coverage,
                        # mutants), since a recursive submodule update deliberately skips them
 mise run test-dng-real # gamut-dng vs real camera DNGs (needs `mise run fetch-dng-samples`
-                       # first: a ~178 MiB CC0 corpus submodule). Extended CI, master/manual
+                       # first: a ~228 MiB CC0 corpus submodule). Extended CI, master/manual
 mise run check-cross <triple> # cross-compile check (wasm32/aarch64/musl); extended CI, master/manual
 mise run check-msrv    # compile on documented MSRV (committed + fresh MSRV-aware lock); every PR
 mise run check-commits # commit messages are Conventional Commits
@@ -295,10 +299,11 @@ tests. No system-installed codec binaries are used.
 These native builds are hermetic to exactly what they configure, **including the toolchain**:
 build scripts normalize an ambient compiler cache (`CC="sccache gcc"`,
 `CMAKE_*_COMPILER_LAUNCHER`, ccache shim dirs) into a bare compiler plus a launcher in
-CMake's one defined position, via `tooling/build-env` at each build script's `run`
-chokepoint. So a native build failure is **not** explained by the invoking shell's compiler
-settings — do not "fix" it by overriding `CC`/`CXX` per command. `GAMUT_BUILD_KEEP_ENV=1`
-opts out (and confirms a suspected env interaction is real).
+CMake's one defined position, via `tooling/build-env`: CMake configures go through
+`build_env::configure`, and the other CMake, ninja and meson commands through the script's `run`,
+which calls `build_env::sanitize`. So a native build failure is **not** explained by the
+invoking shell's compiler settings — do not "fix" it by overriding `CC`/`CXX` per command.
+`GAMUT_BUILD_KEEP_ENV=1` opts out (and confirms a suspected env interaction is real).
 
 A build-script failure that is **not** a compile error — cargo reporting that it could not run
 the build script itself — is usually a lost owner-execute bit under `target/debug/build/`, not a
@@ -334,7 +339,7 @@ repo — nothing here sets file modes — so do not work around it by editing bu
   paths, and document each format's space/time tradeoff.
 - Stub crates stay region-free for the coverage gate: a placeholder `lib.rs` holds only
   module docs + declarations (traits/types without bodies), **no placeholder `fn` bodies**
-  (a `todo!()`-bodied fn adds an uncovered region). `gamut-(cli|wasm|ffi|jxl-sys)` are excluded
+  (a `todo!()`-bodied fn adds an uncovered region). `gamut-(cli|ffi|jxl-sys)` are excluded
   from coverage via `--ignore-filename-regex`.
 - C portability: keep the public API mechanically portable to C while staying idiomatic
   Rust. Codec entry points go through the object-safe `EncodeImage`/`DecodeImage` pair over
@@ -343,7 +348,8 @@ repo — nothing here sets file modes — so do not work around it by editing bu
   discriminants, or payloads reachable through accessors; new extension hooks follow the
   `gamut_heic::HevcCodestreamDecoder` shape (object-safe, borrowed bytes in, owned plain data
   out). The C ABI contract is `crates/gamut-ffi/DESIGN.md`; `gamut-ffi`'s feature table
-  strictly mirrors `gamut`'s (`mise run check-ffi-features`, enforced in CI).
+  strictly mirrors `gamut`'s and `gamut-uniffi`'s is a subset of it (`mise run
+  check-ffi-features`, enforced in CI).
 - Exposing the codestream: a format crate that lets callers swap in a foreign or alternate
   codestream backend does so through **one** seam, `gamut-codec-abi`, never a bespoke one.
   Pattern: a **typed trait per format and direction**, named for the codestream it carries —
@@ -401,6 +407,13 @@ automated by release-plz from conventional-commit history — write conventional
 (enforced by convco via the `commit-msg` hook and CI) and don't hand-edit versions for
 routine changes. `mise run versions` lists every crate's current version; `mise run bump
 <crate> <level>` is a manual escape hatch.
+
+Merging the release pull request is the only act that publishes. `.github/workflows/release.yml`
+opens or refreshes that pull request once `master`'s head has passed CI, Coverage, Extended and
+Mutants, and publishes only on the push that merges it; `tooling/release-gate/run.sh` answers both
+questions and `mise run check-release-gate` tests it. Do not add another trigger that publishes.
+The one exception is a crate crates.io has never seen, which Trusted Publishing cannot create: its
+first version is published by hand.
 
 Release ordering follows normal and build dependency edges; release-plz deliberately ignores
 dev-only edges. A publishable crate must therefore not dev-depend on another distinct publishable

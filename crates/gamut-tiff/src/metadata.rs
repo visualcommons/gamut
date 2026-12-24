@@ -50,7 +50,7 @@
 use gamut_core::{Error, Result};
 use gamut_exif::Exif;
 use gamut_ifd::{
-    ByteOrder, Ifd, SubtreeScope, Value, read, read_header, read_ifd_at, resolve_subtree,
+    ByteOrder, Ifd, IfdReader, SubtreeScope, Value, read, read_header, resolve_subtree,
 };
 
 use crate::tags;
@@ -823,9 +823,12 @@ pub(crate) fn read_metadata(data: &[u8]) -> Result<TiffMetadata> {
         return Ok(TiffMetadata::new());
     };
     // IFD 0's subtree and no other page's, with a per-level tag list — see [`metadata_scope`].
-    // Following a pointer by hand is `read_ifd_at`'s documented purpose.
+    // Every directory is read through one reader, so the walk shares one copy budget, the input's
+    // length (gamut-ifd #1316), where a reader per directory would bound each one alone.
+    let mut reader = IfdReader::with_layout(data, order, variant);
     resolve_subtree(ifd0, metadata_scope(), |offset| {
-        read_ifd_at(data, offset, order, variant)
+        let raw = reader.read_ifd(offset)?;
+        reader.decode_ifd(&raw)
     })?;
     let exif = single_directory(ifd0, tags::EXIF_IFD, EXIF_ARRAY_REFUSAL)?;
     let gps = single_directory(ifd0, tags::GPS_INFO, GPS_ARRAY_REFUSAL)?;
@@ -867,7 +870,9 @@ pub(crate) fn read_metadata(data: &[u8]) -> Result<TiffMetadata> {
 
 #[cfg(test)]
 mod tests {
-    use gamut_ifd::{ByteOrder, TiffFile, Variant, c2pa_exclusions, c2pa_summary, write};
+    use gamut_ifd::{
+        ByteOrder, TiffFile, Variant, c2pa_exclusions, c2pa_summary, read_ifd_at, write,
+    };
 
     use super::*;
 
@@ -2035,6 +2040,57 @@ mod tests {
         assert_eq!(
             exif_carriers(&Exif::new(ByteOrder::LittleEndian)),
             ExifCarriers::default()
+        );
+    }
+
+    /// A little-endian TIFF whose IFD 0 points `ExifIFD` and `GPSInfo` at two directories of one
+    /// `UNDEFINED` entry each, both naming the same `len`-byte blob after them: `74 + len` bytes.
+    /// The walk's reader charges the two bodies (18 bytes each) and the blob twice.
+    fn exif_and_gps_sharing_a_blob(len: u32) -> Vec<u8> {
+        let entry = |tag: u16, ty: u16, count: u32, word: u32| {
+            [tag.to_le_bytes(), ty.to_le_bytes()]
+                .concat()
+                .into_iter()
+                .chain(count.to_le_bytes())
+                .chain(word.to_le_bytes())
+                .collect::<Vec<u8>>()
+        };
+        let mut data = b"II\x2a\x00\x08\x00\x00\x00".to_vec();
+        // IFD 0 at 8 (30 bytes): ExifIFD -> 38, GPSInfo -> 56.
+        data.extend(2u16.to_le_bytes());
+        data.extend(entry(tags::EXIF_IFD, 4, 1, 38));
+        data.extend(entry(tags::GPS_INFO, 4, 1, 56));
+        data.extend(0u32.to_le_bytes());
+        // The Exif directory at 38 (MakerNote) and the GPS one at 56 (GPSProcessingMethod).
+        for tag in [0x927C, 0x001B] {
+            data.extend(1u16.to_le_bytes());
+            data.extend(entry(tag, 7, len, 74));
+            data.extend(0u32.to_le_bytes());
+        }
+        data.extend((0..len).map(|b| b as u8));
+        data
+    }
+
+    /// The `ExifIFD` and `GPSInfo` directories are read through one reader, so they share one
+    /// copy budget, the input's length (gamut-ifd #1316): two directories naming one 38-byte blob
+    /// fit it exactly, and a 39-byte blob is refused, though either directory alone would fit.
+    #[test]
+    fn read_metadata_walks_its_pointers_on_one_copy_budget() {
+        let fits = exif_and_gps_sharing_a_blob(38);
+        let metadata = read_metadata(&fits).expect("the walk's copies fit the input");
+        let exif = metadata.exif.expect("an Exif model");
+        assert!(exif.get(gamut_exif::IfdKind::Exif, 0x927C).is_some());
+        assert!(exif.get(gamut_exif::IfdKind::Gps, 0x001B).is_some());
+
+        let past = exif_and_gps_sharing_a_blob(39);
+        let only_exif = read_ifd_at(&past, 38, ByteOrder::LittleEndian, Variant::Classic)
+            .expect("one directory alone fits");
+        assert_eq!(only_exif.fields().len(), 1);
+        let error = read_metadata(&past).expect_err("the walk's copies pass the input");
+        assert_eq!(error.kind(), gamut_core::ErrorKind::InvalidInput);
+        assert_eq!(
+            error.static_message(),
+            Some("TIFF: directories and values need more bytes than the input holds")
         );
     }
 }

@@ -89,9 +89,20 @@ impl JxlEncoderFrameSettingId {
     /// (fastest to decode) (`JXL_ENC_FRAME_SETTING_DECODING_SPEED`).
     pub const DECODING_SPEED: Self = Self(1);
 
+    /// Photographic film-grain noise synthesis at the given ISO-like strength, `0` (the default)
+    /// meaning none; e.g. `100` is low noise and `3200` a lot (`JXL_ENC_FRAME_SETTING_PHOTON_NOISE`).
+    ///
+    /// A **float** option: set it with [`JxlEncoderFrameSettingsSetFloatOption`];
+    /// [`JxlEncoderFrameSettingsSetOption`] refuses it. Negative values are refused.
+    pub const PHOTON_NOISE: Self = Self(5);
+
     /// Coding-tool selection: `-1` lets the encoder choose (the default), `0` enforces VarDCT, `1`
     /// enforces modular (`JXL_ENC_FRAME_SETTING_MODULAR`).
     pub const MODULAR: Self = Self(11);
+
+    /// Preserving the colour of invisible (alpha `0`) pixels: `-1` encoder default (on when
+    /// lossless, off when lossy), `0` off, `1` on (`JXL_ENC_FRAME_SETTING_KEEP_INVISIBLE`).
+    pub const KEEP_INVISIBLE: Self = Self(12);
 
     /// Progressive (responsive) encoding for modular mode: `-1` encoder default, `0` off, `1` on
     /// (`JXL_ENC_FRAME_SETTING_RESPONSIVE`).
@@ -108,6 +119,11 @@ impl JxlEncoderFrameSettingId {
     /// Lower-resolution DC passes for VarDCT: `-1` encoder default, `0` off, `1` one extra 64x64
     /// pass, `2` a 512x512 and a 64x64 pass (`JXL_ENC_FRAME_SETTING_PROGRESSIVE_DC`).
     pub const PROGRESSIVE_DC: Self = Self(19);
+
+    /// Brotli effort for JPEG recompression data and compressed (`brob`) metadata boxes: `-1`
+    /// encoder default (derived from [`Self::EFFORT`] for JPEG recompression, `4` for `brob` boxes),
+    /// or `0` (fastest) to `11` (slowest) (`JXL_ENC_FRAME_SETTING_BROTLI_EFFORT`).
+    pub const BROTLI_EFFORT: Self = Self(32);
 }
 
 unsafe extern "C" {
@@ -212,6 +228,33 @@ unsafe extern "C" {
         distance: f32,
     ) -> JxlEncoderStatus;
 
+    /// Sets the target distance for lossy compression of one extra channel, such as alpha
+    /// (`JxlEncoderSetExtraChannelDistance`). The distance is as in [`JxlEncoderSetFrameDistance`]
+    /// (`0.0` = mathematically lossless); `-1.0`, or never calling this, codes the channel at the
+    /// frame distance. A lossless frame ([`JxlEncoderSetFrameLossless`]) codes every extra channel
+    /// losslessly regardless.
+    ///
+    /// Returns an error if `index` is not below the basic info's `num_extra_channels`, or if
+    /// `distance` is neither `-1.0` nor in `0.0..=25.0`.
+    ///
+    /// # Safety
+    ///
+    /// `frame_settings` must be a valid frame-settings pointer created for a live encoder.
+    pub fn JxlEncoderSetExtraChannelDistance(
+        frame_settings: *mut JxlEncoderFrameSettings,
+        index: usize,
+        distance: f32,
+    ) -> JxlEncoderStatus;
+
+    /// Maps a JPEG-style quality factor to a distance (`JxlEncoderDistanceFromQuality`), as
+    /// `cjxl -q` does: `100.0` and above map to `0.0` (lossless), `90.0` to `1.0`, and `0.0` to
+    /// `25.0`.
+    ///
+    /// # Safety
+    ///
+    /// Always safe to call: it is a pure function of its argument and dereferences no pointers.
+    pub fn JxlEncoderDistanceFromQuality(quality: f32) -> f32;
+
     /// Sets how integer pixel buffers added for this frame are interpreted
     /// (`JxlEncoderSetFrameBitDepth`) — e.g. [`JxlBitDepthType::FROM_CODESTREAM`] reads a
     /// `UINT16` buffer as the basic info's declared N-bit code values instead of full-range
@@ -249,6 +292,20 @@ unsafe extern "C" {
         frame_settings: *mut JxlEncoderFrameSettings,
         option: JxlEncoderFrameSettingId,
         value: i64,
+    ) -> JxlEncoderStatus;
+
+    /// Sets a float-valued per-frame option, such as [`JxlEncoderFrameSettingId::PHOTON_NOISE`]
+    /// (`JxlEncoderFrameSettingsSetFloatOption`). An integer option id is refused here, as a float
+    /// one is by [`JxlEncoderFrameSettingsSetOption`].
+    ///
+    /// # Safety
+    ///
+    /// `frame_settings` must be a valid frame-settings pointer created for a live encoder. On an
+    /// invalid option id or value the settings object is left unchanged and an error is returned.
+    pub fn JxlEncoderFrameSettingsSetFloatOption(
+        frame_settings: *mut JxlEncoderFrameSettings,
+        option: JxlEncoderFrameSettingId,
+        value: f32,
     ) -> JxlEncoderStatus;
 
     /// Sets the pixel buffer for the next frame to encode; requires a prior

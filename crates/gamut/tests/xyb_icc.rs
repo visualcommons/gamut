@@ -79,11 +79,7 @@ fn identity_curves() -> Vec<CurveOrParametric> {
 /// An `enUS` mluc tag with `text`.
 fn mluc(text: &str) -> TagData {
     TagData::MultiLocalizedUnicode(Mluc {
-        records: vec![MlucRecord {
-            language: *b"en",
-            country: *b"US",
-            text: text.to_owned(),
-        }],
+        records: vec![MlucRecord::new(*b"en", *b"US", text)],
     })
 }
 

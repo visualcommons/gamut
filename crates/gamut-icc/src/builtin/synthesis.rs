@@ -253,11 +253,7 @@ pub(super) fn colorants_d50(
 /// description and copyright tags.
 pub(super) fn mluc(text: &str) -> TagData {
     TagData::MultiLocalizedUnicode(Mluc {
-        records: vec![MlucRecord {
-            language: *b"en",
-            country: *b"US",
-            text: text.to_owned(),
-        }],
+        records: vec![MlucRecord::new(*b"en", *b"US", text)],
     })
 }
 

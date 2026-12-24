@@ -43,6 +43,14 @@ check() {
         failed=$((failed + 1))
         return
     }
+    # A fixture whose anchor AGENTS.md no longer carries edits nothing, and then tests the unchanged
+    # file under its own name (#1344). Only the deliberate `unchanged` transform may leave the file
+    # as it found it.
+    if [ "$1" != unchanged ] && cmp -s "$base" "$work/AGENTS.md"; then
+        echo "FAIL  $name -- the transform changed nothing; re-anchor it on text $base carries"
+        failed=$((failed + 1))
+        return
+    fi
     out="$("$guard" "$work/AGENTS.md" 2>&1)"
     got=$?
     if [ "$got" != "$want" ]; then
@@ -51,7 +59,9 @@ check() {
         failed=$((failed + 1))
         return
     fi
-    if [ -n "$fragment" ] && ! printf '%s\n' "$out" | grep -qF -- "$fragment"; then
+    # A here-string, not a pipe: `grep -q` exits at its first match, and under `pipefail` the
+    # writer's SIGPIPE would fail a fixture whose output does carry the fragment.
+    if [ -n "$fragment" ] && ! grep -qF -- "$fragment" <<<"$out"; then
         echo "FAIL  $name -- exit $got as expected, but the output does not say '$fragment'"
         printf '%s\n' "$out" | sed 's/^/        /'
         failed=$((failed + 1))
@@ -76,7 +86,7 @@ check "a clause ends at a semicolon" 0 "" \
 # Edges.
 check "a missing edge is reported" 1 \
     "gamut-webp: cargo metadata has an edge to gamut-dsp (normal) that AGENTS.md does not list" \
-    sedx 's/← core, codec-abi, color, dsp, riff, metadata/← core, codec-abi, color, riff, metadata/'
+    sedx '/^- \*\*gamut-webp\*\*/,/^- \*\*gamut-heic\*\*/s/^  dsp, riff, metadata/  riff, metadata/'
 check "a phantom edge is reported" 1 \
     "gamut-riff: AGENTS.md lists an edge to gamut-bitstream (normal) that cargo metadata does not have" \
     sedx 's/^\(- \*\*gamut-isobmff\*\* .*\) ← core\./\1 ← core, bitstream./'
@@ -93,14 +103,14 @@ check "an external edge is held to the graph too" 1 \
     "gamut-cli: cargo metadata has an edge to clap (normal)" \
     sedx 's/← gamut, `clap`, /← gamut, /'
 check "the clause ends at the first full stop" 1 \
-    "gamut-tonemap: cargo metadata has an edge to gamut-core (normal)" \
-    sedx '/gamut-tonemap/,/gamut-codec-abi/s/re-encode\. ← core\./re-encode. ←. core./'
+    "gamut-tonemap: cargo metadata has an edge to gamut-color (normal)" \
+    sedx '/^- \*\*gamut-tonemap\*\*/,/^- \*\*gamut-codec-abi\*\*/s/ ← core, color (/ ← core. color (/'
 
 # Grammar.
 check "a bullet with two clauses is rejected" 1 "exactly one" \
-    sedx 's/^- \*\*gamut-wasm\*\* (cdylib) — placeholder, outside the v1 freeze\. ← nothing\./& ← gamut./'
+    sedx 's/^- \*\*gamut-ffi\*\* (cdylib\/staticlib)\. ← gamut, codec-abi, color\./& ← gamut./'
 check "nothing beside another item is rejected" 1 "\`nothing\` must be the only item" \
-    sedx 's/^\(- \*\*gamut-dsp\*\* .*\) ← nothing\./\1 ← nothing, core./'
+    sedx '/^- \*\*gamut-dsp\*\*/,/^- \*\*gamut-tonemap\*\*/s/ ← nothing\./ ← nothing, core./'
 check "an unrecognised item is rejected" 1 "unrecognised edge item" \
     sedx 's/^- \*\*gamut-ffi\*\* (cdylib\/staticlib)\. ← gamut, codec-abi, color\./- **gamut-ffi** (cdylib\/staticlib). ← gamut, codec-abi, Color Science./'
 check "a prefixed workspace name is rejected" 1 "without its \`gamut-\` prefix" \
@@ -109,14 +119,14 @@ check "punctuation inside a code span does not end the item" 1 "unrecognised edg
     sedx 's/← gamut, `clap`, /← gamut, `clap.rs, v4`, /'
 
 # Membership.
-check "a member without a bullet is reported" 1 "gamut-wasm is a workspace member with no bullet" \
-    sedx '/^- \*\*gamut-wasm\*\*/d'
+check "a member without a bullet is reported" 1 "gamut-ffi is a workspace member with no bullet" \
+    sedx '/^- \*\*gamut-ffi\*\*/d'
 check "a phantom bullet is reported" 1 "gamut-phantom opens a bullet but is not a workspace member" \
-    sedx 's/^- \*\*gamut-wasm\*\* (cdylib) — placeholder, outside the v1 freeze\. ← nothing\./&\n- **gamut-phantom** — gone. ← core./'
-check "a crate stated twice is reported" 1 "gamut-wasm opens more than one bullet" \
-    sedx 's/^- \*\*gamut-wasm\*\* (cdylib) — placeholder, outside the v1 freeze\. ← nothing\./&\n&/'
+    sedx 's/^- \*\*gamut-ffi\*\* (cdylib\/staticlib)\. ← gamut, codec-abi, color\./&\n- **gamut-phantom** — gone. ← core./'
+check "a crate stated twice is reported" 1 "gamut-ffi opens more than one bullet" \
+    sedx 's/^- \*\*gamut-ffi\*\* (cdylib\/staticlib)\. ← gamut, codec-abi, color\./&\n&/'
 check "a bullet without a bold head is reported" 1 "does not open with a bold crate name" \
-    sedx 's/^- \*\*gamut-wasm\*\* (cdylib) — placeholder, outside the v1 freeze\. ← nothing\./&\n- gamut-loose. ← core./'
+    sedx 's/^- \*\*gamut-ffi\*\* (cdylib\/staticlib)\. ← gamut, codec-abi, color\./&\n- gamut-loose. ← core./'
 
 echo "check-agents-edges fixtures: $passed passed, $failed failed"
 [ "$failed" -eq 0 ]

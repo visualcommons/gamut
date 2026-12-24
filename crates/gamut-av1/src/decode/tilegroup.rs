@@ -73,18 +73,22 @@ pub(crate) fn split_tiles<'a>(payload: &'a [u8], info: &TileInfo) -> Result<Vec<
             }
             let (prefix, after) = rest.split_at(info.tile_size_bytes);
             rest = after;
-            let mut size = 0usize;
+            let mut size_minus_1 = 0usize;
             for (i, byte) in prefix.iter().enumerate() {
-                size |= (*byte as usize) << (i * 8);
+                size_minus_1 |= (*byte as usize) << (i * 8);
             }
-            size + 1
+            // `tile_size_minus_1` is compared before the `+ 1`: a 4-byte field of 0xFFFF_FFFF
+            // overflows a 32-bit `usize` (wasm32) once one is added. Compared first, the sum is
+            // at most the payload's length.
+            if size_minus_1 >= rest.len() {
+                return Err(Error::invalid_input(
+                    ORIGIN,
+                    "AV1 tile group: tile size runs past the end of the payload",
+                ));
+            }
+            size_minus_1 + 1
         };
-        if size > rest.len() {
-            return Err(Error::invalid_input(
-                ORIGIN,
-                "AV1 tile group: tile size runs past the end of the payload",
-            ));
-        }
+        // Only the last tile, which takes the remainder, can be empty.
         if size == 0 {
             return Err(Error::invalid_input(ORIGIN, "AV1 tile group: empty tile"));
         }
@@ -203,6 +207,31 @@ mod tests {
         let info = two_column_grid();
         // flag byte, then a size claiming 0x100 bytes with only a few following.
         let bytes = [0u8, 0xff, 0x00, 0x00, 0x00, 1, 2, 3];
+        assert_eq!(
+            split_tiles(&bytes, &info).unwrap_err().static_message(),
+            Some("AV1 tile group: tile size runs past the end of the payload")
+        );
+    }
+
+    #[test]
+    fn a_maximal_tile_size_prefix_is_refused_without_overflowing() {
+        // `tile_size_minus_1 = 0xFFFF_FFFF`, the largest a 4-byte field codes: `+ 1` overflows a
+        // 32-bit `usize`, which panicked in a debug build on wasm32 and wrapped to an "empty
+        // tile" in a release one. Compared before the add, it is an overrun on every target.
+        let info = two_column_grid();
+        let bytes = [0u8, 0xff, 0xff, 0xff, 0xff, 1, 2, 3];
+        assert_eq!(
+            split_tiles(&bytes, &info).unwrap_err().static_message(),
+            Some("AV1 tile group: tile size runs past the end of the payload")
+        );
+    }
+
+    #[test]
+    fn a_tile_size_one_past_the_payload_is_an_overrun() {
+        // `tile_size_minus_1 = 3` over three remaining bytes: a four-byte tile, one byte past the
+        // end. The boundary of the `size_minus_1 >= rest.len()` comparison.
+        let info = two_column_grid();
+        let bytes = [0u8, 0x03, 0x00, 0x00, 0x00, 1, 2, 3];
         assert_eq!(
             split_tiles(&bytes, &info).unwrap_err().static_message(),
             Some("AV1 tile group: tile size runs past the end of the payload")
