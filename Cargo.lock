@@ -612,6 +612,7 @@ version = "0.0.0"
 dependencies = [
  "build-env",
  "cc",
+ "zlib-oracle",
 ]
 
 [[package]]
