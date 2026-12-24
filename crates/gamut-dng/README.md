@@ -120,18 +120,15 @@ mise run test-dng-real       # run the real-camera conformance tier
 
 ## API stability
 
-- Spec-coded enums, report enums and decoder-output structs are `#[non_exhaustive]`, so a new code
-  or field is additive. So is `DngMetadata`: build it with `DngMetadata::new()` and its `with_*`
-  setters. The exceptions are the output structs `HsvDelta` and `NoiseModel`, `gamut-ifd`'s report
-  structs `Conflict` and `SharedSpan`, and the closed enums `ByteOrder` and `LosslessPredictor`:
-  adding a field or variant to one of these is a major version.
-- The encoder-input data structs `Opcode`, `ProfileGainTableMap`, `RawTag` and `MaskSubArea` keep
-  literal construction, so adding a field to one, or changing a field's type, is a major version.
-  `GainValues` is exhaustive: its variants are the spec's closed `DataType` set.
-- Every type a public signature names is re-exported at the crate root, so a caller needs no direct
-  `gamut-ifd`, `gamut-exif` or `gamut-deflate` dependency. The exceptions are `gamut_core`'s `Error`
-  and `Result` and, with the `metadata` feature, `gamut_metadata`'s `Result`, its `MetadataError`
-  and `Carrier`; the other `gamut-metadata` types are re-exported behind that feature.
+- The `#[non_exhaustive]` marker docs.rs shows on a type is the promise: a new field or variant on a
+  marked type is additive, and on an unmarked type with public fields or variants it is a major
+  version.
+- `DngMetadata` is marked, so build it with `DngMetadata::new()` and its `with_*` setters. The
+  encoder-input structs `Opcode`, `ProfileGainTableMap`, `RawTag` and `MaskSubArea` are unmarked on
+  purpose, to keep literal construction, and so is `GainValues`, whose variants are the spec's
+  closed `DataType` set.
+- The `gamut-ifd`, `gamut-exif` and `gamut-deflate` types this crate's signatures name are
+  re-exported at the crate root, so a caller needs no direct dependency on those crates.
 - Decoded JPEG XL samples are full-range 16-bit, as the Adobe DNG SDK reads them; the IFD's
   `BitsPerSample` records the codestream's precision. JPEG XL encode takes 16-bit samples only.
 
