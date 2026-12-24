@@ -163,7 +163,7 @@ impl HeifImage {
         backends: &Registry<C::Backend>,
         options: DecodeOptions,
     ) -> Result<ImageBuf<Rgba8>> {
-        let (rgba, dims) = Walk::<C>::new(self, backends, options).rgba::<u8>(id)?;
+        let (rgba, dims) = Walk::<C>::new(self, backends, options).present::<u8>(id)?;
         ImageBuf::<Rgba8>::new(rgba, dims)
     }
 
@@ -190,7 +190,7 @@ impl HeifImage {
         backends: &Registry<C::Backend>,
         options: DecodeOptions,
     ) -> Result<ImageBuf<Rgba16>> {
-        let (rgba, dims) = Walk::<C>::new(self, backends, options).rgba::<u16>(id)?;
+        let (rgba, dims) = Walk::<C>::new(self, backends, options).present::<u16>(id)?;
         ImageBuf::<Rgba16>::new(rgba, dims)
     }
 }
@@ -217,8 +217,8 @@ struct Walk<'a, C: Codestream> {
     grid_tiles: BTreeMap<u32, Dimensions>,
 }
 
-/// The relations between an image's items that one RGBA presentation reads, gathered once so that
-/// no step rescans the file.
+/// The relations between an image's items that the RGBA surfaces read, gathered once per top-level
+/// call, by [`Walk::present`], so that no step rescans the file.
 struct Relations {
     /// The alpha auxiliary of each master.
     alphas: BTreeMap<u32, u32>,
@@ -230,6 +230,8 @@ struct Relations {
 
 impl Relations {
     fn new(image: &HeifImage, ignore_transformations: bool) -> Self {
+        #[cfg(test)]
+        tests::RELATIONS_GATHERED.set(tests::RELATIONS_GATHERED.get() + 1);
         // From each transformed item up through the items derived from it: every item enters
         // `pending` once per `dimg` reference to it at most, so the walk is linear in the file.
         let mut derived: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
@@ -520,24 +522,34 @@ impl<'a, C: Codestream> Walk<'a, C> {
 
     // ---- RGBA pipeline -----------------------------------------------------------------------
 
+    /// The top-level call of the RGBA surfaces: item `id` as presented, under the image's relations
+    /// gathered here for every step below.
+    fn present<T: RgbaSample>(&mut self, id: u32) -> Result<(Vec<T>, Dimensions)> {
+        let relations = Relations::new(self.image, self.options.ignore_transformations);
+        self.rgba(id, &relations)
+    }
+
     /// The shared RGBA pipeline, generic over the presentation sample width. Returns the
     /// interleaved buffer and its post-transform dimensions rather than an `ImageBuf`, so the
     /// overlay recursion can composite sub-images without allocating and revalidating one per
     /// sub-item.
-    fn rgba<T: RgbaSample>(&mut self, id: u32) -> Result<(Vec<T>, Dimensions)> {
+    fn rgba<T: RgbaSample>(
+        &mut self,
+        id: u32,
+        relations: &Relations,
+    ) -> Result<(Vec<T>, Dimensions)> {
         let item = self.renderable(id)?;
         let (rgba, w, h) = if item.kind() == ItemKind::Overlay {
             self.charge_derivation()?;
-            let canvas = self.nested(id, |walk| walk.overlay::<T>(id, item))?;
+            let canvas = self.nested(id, |walk| walk.overlay::<T>(id, item, relations))?;
             self.transform(item, canvas)?
         } else {
-            let relations = Relations::new(self.image, self.options.ignore_transformations);
             let outer = Outer {
                 colour: None,
                 alpha: false,
                 premultiplied: false,
             };
-            self.layer(id, outer, &relations)?.rgba
+            self.layer(id, outer, relations)?.rgba
         };
         Ok((rgba, Dimensions::new(w, h)?))
     }
@@ -787,7 +799,12 @@ impl<'a, C: Codestream> Walk<'a, C> {
         Ok(())
     }
 
-    fn overlay<T: RgbaSample>(&mut self, id: u32, item: HeifItem<'a>) -> Result<Rgba<T>> {
+    fn overlay<T: RgbaSample>(
+        &mut self,
+        id: u32,
+        item: HeifItem<'a>,
+        relations: &Relations,
+    ) -> Result<Rgba<T>> {
         // `overlay_for` validates the payload holds exactly one offset per `dimg` reference.
         let overlay = self.image.overlay_for(id, C::ORIGIN)?;
         let (ow, oh) = (overlay.output_width, overlay.output_height);
@@ -806,7 +823,7 @@ impl<'a, C: Codestream> Walk<'a, C> {
             *px = fill;
         }
         for (&input_id, offset) in item.derivation_target_ids().iter().zip(&overlay.offsets) {
-            let (src, dims) = self.rgba::<T>(input_id)?;
+            let (src, dims) = self.rgba::<T>(input_id, relations)?;
             composite_over(
                 &mut canvas,
                 (ow, oh),
@@ -968,6 +985,7 @@ fn assemble_plane(
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
     use std::sync::{Arc, Mutex};
 
     use gamut_codec_abi::Registry;
@@ -980,6 +998,11 @@ mod tests {
     use super::*;
     use crate::invariants::{STUB_ORIGIN, StubBackend, StubCodec};
     use crate::{BACKEND_POISONED, BYTE_LIMIT, DIMENSION_LIMIT, NO_BACKEND, PIXEL_LIMIT};
+
+    std::thread_local! {
+        /// How many times [`Relations::new`] has run on this thread.
+        pub(super) static RELATIONS_GATHERED: Cell<u32> = const { Cell::new(0) };
+    }
 
     /// The stub's `hvcC` body: `chroma` code (0 4:4:4, 3 monochrome), 8-bit, signalling
     /// `matrix` at full range.
@@ -2291,6 +2314,26 @@ mod tests {
         let refused =
             image.decode_item_rgba8::<StubCodec>(1, &StubBackend::registry(), no_derivations);
         assert_eq!(refusal(refused).1, Some(DERIVED_ITEM_LIMIT));
+    }
+
+    #[test]
+    fn the_relations_are_gathered_once_however_many_inputs_an_overlay_has() {
+        // Repeated inputs, a transformed one and a nested overlay: `Relations::new` scans the whole
+        // file, so one scan an input would let a small file cost items times inputs.
+        let image = image(vec![
+            overlay(
+                1,
+                [0; 4],
+                (2, 2),
+                &[(2, 0, 0), (2, 1, 0), (3, 0, 1), (4, 1, 1)],
+            ),
+            coded(2, &[1, 1, 7]),
+            turned(coded(3, &[1, 1, 9]), 1),
+            overlay(4, [0; 4], (1, 1), &[(2, 0, 0), (3, 0, 0)]),
+        ]);
+        let before = RELATIONS_GATHERED.get();
+        assert!(rgba8(&image, 1).is_ok());
+        assert_eq!(RELATIONS_GATHERED.get() - before, 1);
     }
 
     #[test]
