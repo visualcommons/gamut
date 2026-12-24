@@ -5,6 +5,9 @@
 issue #24). Built as small, individually green phases (each `mise run test`/`lint`/`fmt-check`/
 `coverage` ≥ 80%, plus mutation testing).
 
+**Public API: stable since 1.0 (#1355).** Further work lands without breaking it; encoder output
+bytes are not part of the promise except where a section below freezes them.
+
 **Keystone:** the bit-exact stored/fixed-Huffman + zlib-framing path (P-D2) — once that round-trips
 through the reference inflater, every later phase swaps in a smarter block coder or parse behind the
 same framing and Adler-32/FCHECK spine, with the oracle proving each step still decodes.
