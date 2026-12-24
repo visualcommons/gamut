@@ -56,11 +56,10 @@
 //!
 //! # CMake configures
 //!
-//! [`configure`] runs the configure step of every CMake-driven oracle, on every run of its build
-//! script. A configure that fails still leaves `CMakeCache.txt` behind, holding whatever it had
-//! cached, the compiler included. That file is therefore no proof of a finished configure, and a
-//! plain retry over it would keep a broken compiler after `CC`/`CXX` were corrected
-//! (issues #1349, #1353).
+//! [`configure`] runs the configure step of every CMake-driven oracle. A configure that fails still
+//! leaves `CMakeCache.txt` behind, holding whatever it had cached, the compiler included. That file
+//! is therefore no proof of a finished configure, and a plain retry over it would keep a broken
+//! compiler after `CC`/`CXX` were corrected (issues #1349, #1353).
 //!
 //! # What this deliberately does not cover
 //!
@@ -385,11 +384,11 @@ pub fn sanitize(cmd: &mut Command) -> &mut Command {
 /// Configures the CMake build tree `build` with `cmd`, a `cmake -S <source> -B <build> ...`
 /// command, sanitising it as [`sanitize`] does.
 ///
-/// Call it on every run of the build script, never behind a check for a generated file. It writes
-/// a marker into `build` once a configure succeeds and withdraws it before the next one; where the
-/// marker is missing it passes `--fresh` (CMake 3.24), so nothing a failed configure cached
-/// survives into the retry. Over a finished tree the cache and the objects stay, so rebuilds are
-/// incremental.
+/// Call it on every run of the build script, never behind a check for `CMakeCache.txt`, which a
+/// failed configure leaves too. It writes a marker into `build` once a configure succeeds and
+/// withdraws it before the next one; where the marker is missing it passes `--fresh` (CMake 3.24),
+/// so nothing a failed configure cached survives into the retry. Over a finished tree the cache and
+/// the objects stay, so rebuilds are incremental.
 ///
 /// # Panics
 ///

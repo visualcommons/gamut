@@ -29,32 +29,37 @@ fn main() {
     let path = path_with_nasm();
 
     let build_dir = out_dir.join("aom-build");
-    // cmake's presence marker is `build.ninja`; on rebuilds we skip straight to the build.
+    // Unlike the other CMake oracles, skip the configure of a finished tree: configuring libaom
+    // again recompiles most of it (270 of 330 objects when measured). CMake writes `build.ninja`
+    // only once a configure has succeeded, so a failed one is never skipped.
     if !build_dir.join("build.ninja").exists() {
-        run(Command::new("cmake")
-            .env("PATH", &path)
-            .arg("-S")
-            .arg(&src)
-            .arg("-B")
-            .arg(&build_dir)
-            .args(["-G", "Ninja"])
-            .args([
-                "-DCMAKE_BUILD_TYPE=Release",
-                "-DBUILD_SHARED_LIBS=OFF",
-                // The static archive links into a (position-independent) Rust test executable, so
-                // its objects must be PIC — otherwise R_X86_64_32 relocations fail at link time.
-                // (meson gives dav1d this by default; libaom's cmake needs it stated explicitly.)
-                "-DCMAKE_POSITION_INDEPENDENT_CODE=ON",
-                // Both directions on: the decoder validates gamut's encoder today; the
-                // encoder is the reference bitstream source for the future gamut decoder.
-                "-DCONFIG_AV1_ENCODER=1",
-                "-DCONFIG_AV1_DECODER=1",
-                // Trim everything not needed for the linkable static library.
-                "-DENABLE_TESTS=0",
-                "-DENABLE_EXAMPLES=0",
-                "-DENABLE_TOOLS=0",
-                "-DENABLE_DOCS=0",
-            ]));
+        build_env::configure(
+            Command::new("cmake")
+                .env("PATH", &path)
+                .arg("-S")
+                .arg(&src)
+                .arg("-B")
+                .arg(&build_dir)
+                .args(["-G", "Ninja"])
+                .args([
+                    "-DCMAKE_BUILD_TYPE=Release",
+                    "-DBUILD_SHARED_LIBS=OFF",
+                    // The static archive links into a (position-independent) Rust test executable, so
+                    // its objects must be PIC — otherwise R_X86_64_32 relocations fail at link time.
+                    // (meson gives dav1d this by default; libaom's cmake needs it stated explicitly.)
+                    "-DCMAKE_POSITION_INDEPENDENT_CODE=ON",
+                    // Both directions on: the decoder validates gamut's encoder today; the
+                    // encoder is the reference bitstream source for the future gamut decoder.
+                    "-DCONFIG_AV1_ENCODER=1",
+                    "-DCONFIG_AV1_DECODER=1",
+                    // Trim everything not needed for the linkable static library.
+                    "-DENABLE_TESTS=0",
+                    "-DENABLE_EXAMPLES=0",
+                    "-DENABLE_TOOLS=0",
+                    "-DENABLE_DOCS=0",
+                ]),
+            &build_dir,
+        );
     }
     // Build only the static `aom` library target (its transitive deps come along).
     // `--parallel` carries an explicit count rather than being bare: a bare `--parallel` means
