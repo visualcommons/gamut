@@ -203,8 +203,8 @@ libavif + dav1d over the libavif conformance corpus (`tests/conformance.rs`).
 Everything beyond is dispositioned in [STATUS.md](STATUS.md), row by row against the relevant
 specs: **deferred, planned** features (subsampled chroma on the RGBA paths, the HDR
 metadata properties beyond CICP tagging and `clli`/`mdcv`, gain maps, layered/progressive images,
-the decode-side `gamut-codec-abi` adapter, …) all land semver-minor on the
-current major's surface, while image sequences/tracks and AV1 inter coding are **permanently out of scope** per
+the decode-side `gamut-codec-abi` adapter, …) land additively where they can and in a new major where
+they cannot, while image sequences/tracks and AV1 inter coding are **permanently out of scope** per
 the image-first workspace charter.
 
 ## License

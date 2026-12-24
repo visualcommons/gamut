@@ -10,7 +10,7 @@ the map for extension: each module's doc comment cites the same spec sections, a
 **Public API: not frozen (#1355).** The crate is released to be used and measured; a later major may
 change any of it.
 
-**Status:** ✅ = implemented · ☐ = deferred (planned, additive) · **OOS** = permanently out of
+**Status:** ✅ = implemented · ☐ = deferred (planned) · **OOS** = permanently out of
 scope. A ✅ cell may carry a qualifier when the row is only partially covered. The **M** column names
 the group a row belongs to, not a schedule: M0 the lossless base, M1 lossy intra tools, M2 pixel
 formats, M3 alpha and auxiliary items, M4 colour and metadata, M5 container transforms and derivation,
@@ -88,7 +88,7 @@ verbatim, as every other metadata payload in this workspace is carried, so this 
 and then locate a slot shorter than a JUMBF box header. That builder applies no minimum by
 decision (**#577**): a length floor would be the only content judgement the C2PA surface makes. See the C2PA note under section L for the five recorded limits.
 
-**Deferred (planned, additive).** Every ☐ row below, in these groups:
+**Deferred (planned).** Every ☐ row below, in these groups:
 
 - **Pixel formats:** subsampled chroma on the `Rgba8`/`Rgba16` paths, which need a 4-stride
   downsampler; depth auxiliary items.
@@ -420,7 +420,7 @@ offsets, the shape every gamut container reports a C2PA region in and the one `g
 Limit (3) is stated by the field docs; the bespoke `C2paByteRange` that enforced it by type (#780)
 is gone, so a caller indexing a file with one converts the bounds to `usize` itself.
 
-**Deferred (additive) for the decode surface:** the `gamut-codec-abi` adapter around
+**Deferred for the decode surface:** the `gamut-codec-abi` adapter around
 `Av1CodestreamDecoder` — section M reserves its name and shape; the registry itself ships
 (`AvifDecoder::with_backend`, #1085); ICC application on the
 RGBA path, plus the matrix coefficients outside the modeled Kr/Kb set — YCgCo (8) and the
@@ -471,7 +471,7 @@ surface:
 pub struct AbiAv1Decoder<D: gamut_codec_abi::Decoder>;  // StreamConfig(av01) + ImageDesc
 ```
 
-It lands semver-minor. Behind every pushed backend, `gamut-av1`'s pure-Rust `Av1Decoder`
+Behind every pushed backend, `gamut-av1`'s pure-Rust `Av1Decoder`
 (section N) is the implicit tail (#1298), exactly as `gamut-av1` is on the encode side.
 
 ## N. Pure-Rust AV1 codestream decoder (issue #259)

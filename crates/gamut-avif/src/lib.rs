@@ -200,7 +200,7 @@
 //! reconstructs 8-, 10- and 12-bit 4:2:0, 4:2:2, 4:4:4 and monochrome intra stills with every
 //! in-loop filter they signal, and refuses the rest — intra block copy and film
 //! grain among it — with a typed error naming the tool (`STATUS.md` §N); a pushed backend decodes
-//! those. All of these land semver-minor — the current major's surface is designed so no deferred feature reshapes it.
+//! those. The API is not frozen: a deferred feature lands additively where it can and in a new major where it cannot.
 //!
 //! **Permanently out of scope** (workspace charter — gamut is image-first): image sequences and
 //! tracks (the `avis`/`avio` brands) and AV1 inter-frame coding. An `avis` file that also carries

@@ -60,12 +60,12 @@ pub const AV1_CODEC_ID: u32 = codec_id(*b"av01");
 ///
 /// Constructed by `gamut-avif` (never by a caller) and read through its getters, so the crate can
 /// grow the request without a breaking change. It carries the **already-derived**
-/// [`base_q_idx`](Self::base_q_idx): the `quality → base_q_idx` mapping is part of the frozen v1
-/// guarantee (see `STATUS.md`) and lives inside the encoder, so a backend never sees — and can
+/// [`base_q_idx`](Self::base_q_idx): the `quality → base_q_idx` mapping is part of what the
+/// current major guarantees (see `STATUS.md`) and lives inside the encoder, so a backend never sees — and can
 /// never reinterpret — the `0..=100` quality scale.
 ///
-/// `#[non_exhaustive]`, so the deferred pixel-format work (M2: 10/12-bit, 4:2:0/4:2:2, limited
-/// range) extends it additively.
+/// `#[non_exhaustive]`, so what the request does not express yet (`STATUS.md` section M lists it)
+/// can be added to it additively.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub struct Av1EncodeRequest {
