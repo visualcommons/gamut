@@ -235,7 +235,7 @@ references (`dinf`/`dref`, `iloc` `construction_method` 2); mirroring the finali
 | Trailing non-box bytes (Samsung SEF trailer) retained as `SegmentKind::Trailer` (post ftyp+meta) | `references/heif` §8b | ✅ | S1 |
 | Stop rules identical to `gamut_isobmff::IsoBmffImage::parse` (first ftyp wins; trailer only after ftyp+meta) | 14496-12 | ✅ | S1 |
 | Meta-level accounting: `meta`/`iprp` children not consumed by the model surfaced as `UnknownBox` (e.g. `dinf`/`dref`, `uuid`) | 14496-12 | ✅ | S1 |
-| C2PA manifest store located in a top-level `uuid` `ContentProvenanceBox`: opaque bytes + exact byte range, purposes `manifest`/`original`/`update` (`c2pa`, `c2pa_manifest_stores`) | C2PA 2.4 §A.5.1, §A.5.3, §8.4.2.3 (`references/c2pa` pending, #431) | ✅ | S7 |
+| C2PA manifest store located in a top-level `uuid` `ContentProvenanceBox`: opaque bytes + exact byte range, purposes `manifest`/`original`/`update` (`c2pa`, `c2pa_manifest_stores`) | C2PA 2.4 §A.5.1, §A.5.3, §8.4.2.3 ([`references/c2pa`](../../references/c2pa/README.md)) | ✅ | S7 |
 | Reporting shape for a located store: presence, half-open range, size and `box_purpose` per store with the bytes absent by construction, rendered with the non-validation disclaimer inline (`c2pa_summary`, `C2paSummary::report_lines`, `C2PA_NOT_VALIDATED`) | C2PA 2.4 §15.12, §A.5.3 | ✅ | S7 (#448) |
 | A C2PA box that yields no store is reported as such, with the reason, and never as absence (`C2paSummary::unread`, `C2paUnreadBox`, `C2paUnreadReason`); a `uuid` box whose extended type is not `C2PA_UUID` is never one of these | C2PA 2.4 §A.5.1.1, §A.5.1.2, §A.5.3 | ✅ | S7 (#448) |
 | Presence as a matchable answer, not a boolean: store located, C2PA framing that yielded no store, auxiliary `merkle` boxes only, or no C2PA box — decided in that order, with another extended type never an input (`C2paSummary::presence`, `C2paPresence`; replaces the two-valued `is_present`) | C2PA 2.4 §A.5.1.1, §A.5.3, §A.5.4.1.4 | ✅ | #597 |
@@ -312,7 +312,7 @@ references (`dinf`/`dref`, `iloc` `construction_method` 2); mirroring the finali
 | 10/12-bit differential vs libheif (needs a Main10 encode path in the oracle's `encode_rgba_to_heic`; the wide surface is validated against an independent reference conversion instead) | — | ☐ | later |
 | Depth-map auxiliary presentation | 23008-12 §6.5.8 | ☐ | later |
 | HEVC inter coding (motion, reference frames, sequences) | H.265 | OOS | OOS |
-| CLI / wasm / ffi decode wiring (the ffi handle holds a `HeifDecoder` and adopts backends; no C decode entry point yet) | gamut-{cli,wasm,ffi} | ☐ | later |
+| CLI / ffi decode wiring (the ffi handle holds a `HeifDecoder` and adopts backends; no C decode entry point yet) | gamut-{cli,ffi} | ☐ | later |
 
 ## E. Conformance oracle
 

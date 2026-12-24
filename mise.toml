@@ -676,6 +676,27 @@ run = "./tooling/check-citations/run.sh"
 description = "Run the § citation guard against its own fixture battery"
 run = "./tooling/check-citations/fixtures.sh"
 
+# `docs/README.md` calls every document it does not list descriptive, so one missing from it loses
+# its authority without anyone deciding that; `security-audit.md` did (issue #1356).
+[tasks.check-docs-index]
+description = "Verify every docs/*.md has a row in docs/README.md, and every row a document"
+run = "./tooling/check-docs-index/run.sh"
+
+[tasks.check-docs-index-fixtures]
+description = "Run the docs index guard against its own fixture battery"
+run = "./tooling/check-docs-index/fixtures.sh"
+
+# Source sends a reader to a STATUS.md section by quoting its heading, and nothing noticed when the
+# heading was renamed (issue #1356). What counts as a quote is written once, in the script header.
+# `CHECK_STATUS_AWK` selects the interpreter, e.g. `CHECK_STATUS_AWK='gawk --posix'`.
+[tasks.check-status-headings]
+description = "Verify every STATUS.md heading quoted in a crate's or tool's source exists"
+run = "./tooling/check-status-headings/run.sh"
+
+[tasks.check-status-headings-fixtures]
+description = "Run the quoted STATUS.md heading guard against its own fixture battery"
+run = "./tooling/check-status-headings/fixtures.sh"
+
 [tasks.check-release-deps]
 description = "Reject publishable dev-only workspace edges that release-plz cannot order"
 run = '''cargo metadata --no-deps --format-version 1 | jq -r -e '

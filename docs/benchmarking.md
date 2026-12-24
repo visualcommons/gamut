@@ -13,7 +13,7 @@ Nor for the prose a crate uses to describe its own performance, which is that cr
 
 One file per crate under `crates/<crate>/benches/`, named for the thing measured (`codec.rs`,
 `compression.rs`, `encode.rs`, `pipeline.rs`), declared with `harness = false` and
-`divan.workspace = true` in `[dev-dependencies]`. Seventeen crates ship one.
+`divan.workspace = true` in `[dev-dependencies]`.
 
 ```toml
 [dev-dependencies]
@@ -83,10 +83,17 @@ makes its libpng column a measurement rather than two encoders' self-reports.
 
 ## Where a measured number is kept
 
-In the crate's **`STATUS.md`**, which `docs/README.md` makes normative for implemented state.
-Record the invocation, the fixture size, and the caveat that one machine means the ratios are the
-result — `gamut-cmm/STATUS.md` and `gamut-png/STATUS.md` are the models. A number in a `README.md`
-is a summary of that table, never the source.
+In two places, split by whether it still holds:
+
+- **The crate's `STATUS.md`** keeps the current table and **one verdict line per decision** taken on
+  a measurement. The table carries the invocation, the fixture size, and the caveat that one machine
+  means the ratios are the result. `gamut-cmm/STATUS.md` is the model.
+- **`experiments/<issue>/RESULTS.md`** keeps everything else: the method, every superseded run, and
+  the negative results. The issue is the one the measurement was taken for. `STATUS.md` links it.
+
+A new measurement that replaces a table moves the old one to `experiments/` in the same change, so
+no measured result is lost and none is quoted as current after it stopped being so. A number in a
+`README.md` is a link to the `STATUS.md` table, never a second copy.
 
 Record negative results too. A heuristic that did not beat the one it was meant to replace is a
 finding, and re-deriving it later costs more than writing it down.
