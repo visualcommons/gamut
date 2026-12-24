@@ -263,7 +263,8 @@ is still the file writer's choice — so `gamut-cmm` and `gamut-metadata`, which
 carry entry points (#311's audit, `docs/security-audit.md`). The binary, binding
 and stub crates (`gamut`, `gamut-cli`, `gamut-ffi`, `gamut-jxl-sys`, `gamut-av2`,
 `gamut-vvc`) have no row: they are excluded from the coverage and mutation gates, and the stubs
-carry no function bodies.
+carry no function bodies. `gamut-uniffi` is the one binding crate with a row, because both gates
+cover it.
 
 | Crate | Authority | Primary technique | Fuzz entry point |
 | --- | --- | --- | --- |
@@ -295,16 +296,17 @@ carry no function bodies.
 | gamut-metadata | exiv2 `copyExifToXmp`/`copyXmpToExif` for the EXIF ↔ XMP mapping; otherwise *facade* | differential + law (round-trip through the facade) | `MetadataExtractor::extract` ☑ |
 | gamut-uniffi | gamut-avif's Rust API, which each binding wraps | differential (same bytes) + the generated Python module run by `python3` | — (`AvifImage` is `AvifContainer::parse`, on gamut-avif's row) |
 
-Eight crates hold no oracle dev-dependency of their own: `gamut-core`, `gamut-ifd`,
-`gamut-tonemap`, `gamut-bitstream`, `gamut-dsp`, `gamut-codec-abi`, `gamut-isobmff` and
-`gamut-heif`. Most have something else standing in — `gamut-isobmff` has specification vectors,
+Nine crates hold no oracle dev-dependency of their own: `gamut-core`, `gamut-ifd`,
+`gamut-tonemap`, `gamut-bitstream`, `gamut-dsp`, `gamut-codec-abi`, `gamut-isobmff`,
+`gamut-heif` and `gamut-uniffi`. Most have something else standing in — `gamut-isobmff` has specification vectors,
 exact-byte assertions and libavif's reach through `gamut-avif`; `gamut-heif` has its inline
 exact-sample tests and its decode-limit law (`src/invariants.rs`), driven by a pinned-seed property
 and the `heif_decode_limits` fuzz target; `gamut-ifd` is covered through
 `gamut-tiff`'s libtiff and `gamut-exif`'s exiv2; `gamut-dsp` checks against a reference
 transform; `gamut-bitstream` checks its bit I/O against a self-inverse and its T.81 Annex K.2
 Huffman table builder against hand derivations from Annexes C and K plus exact-byte regression
-goldens (no libjpeg table-byte differential); `gamut-codec-abi` pins its ABI at compile time.
+goldens (no libjpeg table-byte differential); `gamut-codec-abi` pins its ABI at compile time;
+`gamut-uniffi` compares bytes with the Rust API it wraps.
 
 **Where a property is the primary signal rather than a supplement: `gamut-core`, `gamut-ifd` and
 `gamut-tonemap`** — real algorithmic content, no reference implementation to defer to, and no
