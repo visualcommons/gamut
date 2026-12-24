@@ -272,9 +272,12 @@ fn a_toc_declared_section_is_not_reserved_past_the_input() {
     );
 }
 
-/// 194 bytes — a bare codestream whose image header declares 1 × 1 grayscale but which carries a
-/// frame of another size — found by the nightly `jxl_decode` run (#1339). jxl-rs refuses it with
-/// `InvalidOutputBufferSize` for a buffer gamut-jxl never supplied.
+/// 194 bytes — a bare codestream whose image header declares 1 × 1 grayscale but whose first frame
+/// is a 13564 × 216 `ReferenceOnly` one — found by the nightly `jxl_decode` run (#1339). jxl-rs
+/// 0.8.0 sizes that frame's reference store from the image, then refuses it with
+/// `InvalidOutputBufferSize`, for a buffer gamut-jxl never supplied. That is
+/// [libjxl/jxl-rs#1103](https://github.com/libjxl/jxl-rs/issues/1103), fixed after 0.8.0 by its
+/// #1104; the stream is malformed either way.
 const FRAME_SIZE_DISAGREES_WITH_HEADER: [u8; 194] = [
     0xFF, 0x0A, 0x02, 0x00, 0x00, 0x00, 0x0C, 0x4A, 0x00, 0x0C, 0x2B, 0xFF, 0x0A, 0x76, 0x4A, 0x00,
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x04, 0x00, 0x00, 0x00, 0x00,
