@@ -24,6 +24,11 @@ use std::ffi::CString;
 use std::os::raw::{c_char, c_int};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
+// Never called from Rust, but required in the dependency graph: it statically builds the zlib
+// exiv2's PNG handler calls and publishes its headers and archive to build.rs (`links = "z"`).
+// Naming it is what makes rustc link its `libz.a` after this crate's archives (issue #1345).
+use zlib_oracle as _;
+
 /// Serializes every call into exiv2, the XMP and the EXIF entry points alike, so parallel
 /// `cargo test` threads only ever reach the C++ library one at a time.
 ///

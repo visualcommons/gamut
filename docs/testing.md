@@ -66,6 +66,18 @@ accepted as mutation-invisible and why.
 **This rule authorises moving a test only when it names a single module that already exists in
 `src/`. It never authorises relocating a crate's suite in bulk.**
 
+## Sharing a costly fixture between tests
+
+**A test-path memo must not assume its consumers share a process.** `cargo test` runs a binary's
+tests as threads of one process, but cargo-nextest gives each test its own, so a `static` table is
+rebuilt once per test that reads it. Where that rebuild is cheap, keep the `static`. Where it is
+material, persist the memo on disk under `env!("CARGO_TARGET_TMPDIR")`, one file per entry, computed
+on demand under that entry's file lock, in a directory named by a hash of the test binary.
+`gamut-png/tests/size_contract.rs` is the worked example.
+
+Never key a memo on anything coarser than the test binary. A memo of the code under test that
+outlives a rebuild hides mutants: the suite would read the unmutated output and pass.
+
 ## What a test asserts
 
 A preference ordering over techniques, cheapest first — **not** a partition of all tests. Reach for

@@ -6,8 +6,8 @@
 # check, at the image-container level (PNG/WebP/TIFF/BMFF), that each side reads what the other
 # embeds.
 #
-# Hermetic: expat is vendored and built from source, so the only system library needed is zlib (as
-# the existing C oracles already require); see `build.rs`.
+# Hermetic: expat is vendored and built from source, and zlib is the static build `zlib-oracle`
+# makes from `third_party/zlib`, so no system library is needed; see `build.rs`.
 [package]
 name = "exiv2-oracle"
 version = "0.0.0"
@@ -21,6 +21,11 @@ links = "exiv2"
 
 [lib]
 doctest = false
+
+[dependencies]
+# Builds the vendored zlib exiv2's PNG handler calls, links its static archive, and publishes the
+# headers and archive to `build.rs` (`links = "z"`).
+zlib-oracle = { path = "../zlib-oracle" }
 
 [build-dependencies]
 cc = "1"

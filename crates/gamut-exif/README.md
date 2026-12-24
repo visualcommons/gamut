@@ -114,14 +114,51 @@ names as the default (`Some(2)` for `ResolutionUnit`), and `flash` decomposes th
 It is off by default: a display table is several kilobytes of static strings that a consumer which
 only writes or round-trips metadata never reads. A consumer of the `gamut-metadata` facade or the
 `gamut` umbrella turns it on through their `exif-describe` feature, which forwards it.
+The wording is Exif 3.0's: for `GPSAltitudeRef` it holds only in a file of that edition or later
+(see [GPS altitude](#gps-altitude)).
 
-Enable the optional `geocoordinates` feature (also included by `full`) to convert a complete
-[`GpsInfo`] with `TryFrom` into `geocoordinates::Wgs84` or `geocoordinates::Coordinate`. The latter
-preserves EXIF sea-level altitude as an orthometric height; the 2D `Wgs84` newtype intentionally
-drops altitude. Missing coordinates, malformed rationals or DMS components, and out-of-range
-positions return the typed [`GpsConversionError`]. A latitude carries a `LatitudeRef` (N/S) and a
-longitude a `LongitudeRef` (E/W), so a reference from the wrong axis cannot be expressed; reading
-one from a file leaves that coordinate out of the [`GpsInfo`].
+## GPS altitude
+
+Exif 3.0 redefined `GPSAltitudeRef`: codes 0 and 1, which had meant above and below sea level, now
+mean above and below the ellipsoid, and new codes 2 and 3 took over sea level. The two surfaces
+are up to about 100 m apart, so [`Exif::gps`] reads the code by the edition the file declares in
+`ExifVersion` ([`Exif::edition`]) and returns the surface as an [`AltitudeRef`]:
+
+| `GPSAltitudeRef` | `ExifVersion` `0300` or later | older, absent or unreadable `ExifVersion` |
+| --- | --- | --- |
+| 0 (or absent) / 1 | above / below the ellipsoid | above / below sea level |
+| 2 / 3 | above / below sea level | reserved: the altitude is left out |
+
+[`GpsInfo::to_ifd`] takes the edition to write for, and returns `None` for an ellipsoidal altitude
+in an edition before 3.0, which has no code for it.
+
+## Converting to `geocoordinates`
+
+Enable the optional `geocoordinates` feature (also included by `full`) to convert a file's GPS
+sub-IFD with `TryFrom<&Exif>`, through [geocoordinates](https://crates.io/crates/geocoordinates)'
+own EXIF adapter:
+
+| Target | Carries |
+| --- | --- |
+| `geocoordinates::exif::CaptureGeo` | all of the below, plus image direction, speed, track and DOP |
+| `geocoordinates::fix::Fix` | the coordinate, plus `GPSHPositioningError`, the UTC time, and how sure the datum is |
+| `geocoordinates::Coordinate` | position, height and the datum `GPSMapDatum` names |
+
+By default one invalid tag fails the conversion. To keep the position and drop the invalid tag,
+convert the file into `geocoordinates::exif::ExifGps` and choose the options yourself:
+
+```rust,ignore
+use geocoordinates::exif::{AuxiliaryTagPolicy, CaptureGeo, ExifGps, ExifOptions};
+
+let options = ExifOptions::default().with_invalid_auxiliary(AuxiliaryTagPolicy::Drop);
+let capture = CaptureGeo::from_exif_with(&ExifGps::from(&exif), options)?;
+```
+
+A [`GpsInfo`] on its own also converts, into `Coordinate` or the 2D `geocoordinates::china::Wgs84`,
+which drops altitude. It does not hold `GPSMapDatum`, so WGS-84 is assumed; convert the [`Exif`] to
+honour the datum. Every conversion fails with `geocoordinates::Error`. A latitude carries a
+`LatitudeRef` (N/S) and a longitude a `LongitudeRef` (E/W), so a reference from the wrong axis
+cannot be expressed; reading one from a file leaves that coordinate out of the [`GpsInfo`].
 
 ## Unreadable thumbnails
 

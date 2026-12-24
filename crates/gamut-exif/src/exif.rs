@@ -61,6 +61,36 @@ impl PartialEq for Exif {
     }
 }
 
+/// The Exif editions that read a tag differently, as a file declares one in `ExifVersion`.
+///
+/// Exif 3.0 redefined the `GPSAltitudeRef` codes, so the same byte names another surface depending
+/// on the edition (see [`AltitudeRef`](crate::AltitudeRef)). [`Exif::edition`] reads it from a file.
+///
+/// `#[repr(u8)]` with permanent discriminants, so the value crosses a C boundary unchanged.
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ExifEdition {
+    /// Every edition before Exif 3.0. Also what a file that declares no readable version is taken
+    /// for.
+    Exif2 = 0,
+    /// Exif 3.0 or later.
+    Exif3 = 1,
+}
+
+impl ExifEdition {
+    /// The edition an `ExifVersion` value declares: four ASCII digits, `"0300"` for Exif 3.0
+    /// (Exif 3.0 §4.6.6.1.1). Bytes past the fourth, such as a stray NUL, are ignored.
+    fn from_version(version: &[u8]) -> Self {
+        match version.first_chunk::<4>() {
+            Some(digits) if digits.iter().all(u8::is_ascii_digit) && digits >= b"0300" => {
+                ExifEdition::Exif3
+            }
+            _ => ExifEdition::Exif2,
+        }
+    }
+}
+
 impl Exif {
     /// Creates an EXIF blob with an empty 0th IFD and the given byte order.
     #[must_use]
@@ -311,11 +341,22 @@ impl Exif {
         self.get_tag(ExifTag::LensModel).and_then(as_text)
     }
 
+    /// The Exif edition this file declares (`ExifVersion`, Exif IFD), as far as it changes how a
+    /// tag is read. An absent or unreadable `ExifVersion` is [`ExifEdition::Exif2`].
+    #[must_use]
+    pub fn edition(&self) -> ExifEdition {
+        match self.get_tag(ExifTag::ExifVersion) {
+            Some(Value::Undefined(version)) => ExifEdition::from_version(version),
+            _ => ExifEdition::Exif2,
+        }
+    }
+
     /// The GPS position as a typed [`GpsInfo`], or `None` if there is no GPS sub-IFD or it holds no
-    /// positioning tags. The full GPS directory is always available via [`gps_ifd`](Self::gps_ifd).
+    /// positioning tags. Its altitude is read by the [`edition`](Self::edition) the file declares.
+    /// The full GPS directory is always available via [`gps_ifd`](Self::gps_ifd).
     #[must_use]
     pub fn gps(&self) -> Option<GpsInfo> {
-        GpsInfo::from_ifd(self.gps_ifd()?)
+        GpsInfo::from_ifd(self.gps_ifd()?, self.edition())
     }
 
     /// The `MakerNote` block as its opaque bytes plus the vendor detected from `Make`, or `None` if
@@ -387,7 +428,7 @@ impl Exif {
 }
 
 /// Extracts the first element of a `RATIONAL` value as a [`Rational`], or `None` for other types.
-fn first_rational(value: &Value) -> Option<Rational> {
+pub(crate) fn first_rational(value: &Value) -> Option<Rational> {
     match value {
         Value::Rational(rs) => rs.first().copied().map(Rational::from),
         _ => None,
@@ -397,6 +438,7 @@ fn first_rational(value: &Value) -> Option<Rational> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::gps::AltitudeRef;
 
     /// The manual `PartialEq` compares every *content* field (each must independently break
     /// equality) while ignoring the recorded maker-note source offset (provenance).
@@ -445,6 +487,51 @@ mod tests {
             .gps()
             .expect("the accessor reaches the sub-IFD it just wrote");
         assert!((gps.latitude_deg().expect("latitude") - 48.858_222).abs() < 1e-5);
+    }
+
+    #[test]
+    fn edition_discriminants_are_the_frozen_c_abi_values() {
+        assert_eq!(ExifEdition::Exif2 as u8, 0);
+        assert_eq!(ExifEdition::Exif3 as u8, 1);
+    }
+
+    #[test]
+    fn the_edition_is_the_one_exif_version_declares() {
+        for (version, edition) in [
+            (&b"0210"[..], ExifEdition::Exif2),
+            (b"0232", ExifEdition::Exif2),
+            (b"0299", ExifEdition::Exif2),
+            (b"0300", ExifEdition::Exif3),
+            (b"0310", ExifEdition::Exif3),
+            (b"0300\0", ExifEdition::Exif3),
+            // Not four digits, so no version is declared.
+            (b"", ExifEdition::Exif2),
+            (b"030", ExifEdition::Exif2),
+            (b"3.00", ExifEdition::Exif2),
+            (b"\xFF\xFF\xFF\xFF", ExifEdition::Exif2),
+        ] {
+            let mut exif = Exif::new(ByteOrder::LittleEndian);
+            exif.set_tag(ExifTag::ExifVersion, Value::Undefined(version.to_vec()));
+            assert_eq!(exif.edition(), edition, "{version:?}");
+        }
+    }
+
+    #[test]
+    fn a_missing_exif_version_is_an_edition_before_3_0() {
+        let exif = Exif::new(ByteOrder::LittleEndian);
+        assert_eq!(exif.edition(), ExifEdition::Exif2);
+    }
+
+    #[test]
+    fn the_gps_accessor_reads_altitude_by_the_declared_edition() {
+        let mut exif = Exif::new(ByteOrder::LittleEndian);
+        exif.set_tag(ExifTag::GpsAltitude, Value::Rational(vec![(35, 1)]));
+        exif.set_tag(ExifTag::GpsAltitudeRef, Value::Byte(vec![0]));
+        let reference = |exif: &Exif| exif.gps().and_then(|gps| gps.altitude).map(|a| a.reference);
+
+        assert_eq!(reference(&exif), Some(AltitudeRef::AboveSeaLevel));
+        exif.set_tag(ExifTag::ExifVersion, Value::Undefined(b"0300".to_vec()));
+        assert_eq!(reference(&exif), Some(AltitudeRef::AboveEllipsoid));
     }
 
     #[test]

@@ -7,6 +7,9 @@ use crate::tag::ExifTag;
 ///
 /// Empty for a tag the specification does not enumerate — including `Flash`, whose bit fields
 /// [`flash`] decomposes instead.
+///
+/// `GPSAltitudeRef`'s rows hold only for a file of [`ExifEdition::Exif3`](crate::ExifEdition::Exif3);
+/// see [`describe`](describe#gpsaltituderef-depends-on-the-edition).
 #[must_use]
 pub fn described_values(tag: ExifTag) -> &'static [(u32, &'static str)] {
     match tag {
@@ -196,6 +199,7 @@ pub fn described_values(tag: ExifTag) -> &'static [(u32, &'static str)] {
         ],
 
         // ---- GPS sub-IFD, CIPA DC-008 §4.6.7 ----
+        // Exif 3.0's codes. Earlier editions define only 0 and 1, as sea level: see `AltitudeRef`.
         ExifTag::GpsAltitudeRef => &[
             (
                 0,
@@ -309,6 +313,15 @@ pub fn described_values(tag: ExifTag) -> &'static [(u32, &'static str)] {
 /// `FlashpixVersion` are fixed multi-byte versions, `YCbCrSubSampling` is a pair whose meaning
 /// belongs to its two elements jointly, and `InteroperabilityIndex`'s codes are multi-character
 /// ASCII strings.
+///
+/// # `GPSAltitudeRef` depends on the edition
+///
+/// The text is Exif 3.0's, and Exif 3.0 redefined the `GPSAltitudeRef` codes. Its descriptions hold
+/// only for a file whose [`Exif::edition`](crate::Exif::edition) is
+/// [`ExifEdition::Exif3`](crate::ExifEdition::Exif3). In any other file, 0 and 1 mean above and
+/// below *sea level*, not the ellipsoid, and 2 and 3 are reserved. This function sees only the
+/// code, so for a parsed file take the surface from [`Exif::gps`](crate::Exif::gps), which reads
+/// the edition and returns an [`AltitudeRef`](crate::AltitudeRef).
 #[must_use]
 pub fn describe(tag: ExifTag, code: u32) -> Option<&'static str> {
     described_values(tag)
