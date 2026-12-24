@@ -13,15 +13,15 @@ name: Coverage
 #     job's concurrency group, so a burst of merges is verified once, at its end, rather than
 #     queueing one ~2 h run per commit. A failure turns that master commit red.
 #   * nightly and manual — the same wait, capped, so the tree is verified at least daily.
-#   * release PRs (`release-plz-*`) — straight away, no wait: the release PR is where the code
-#     that will be published is re-verified before anyone merges it.
-#
-# Every other pull request gets this workflow's job as `skipped`.
+#   * release PRs (`release-plz-*`) — straight away, no wait, so the code that will be published
+#     is re-verified. release.yml dispatches this on the PR's branch, because a pull request
+#     pushed with the default token starts no workflow itself (issue #826). It is not a required
+#     check: master passed the same suite before the release PR was opened, so the result is there
+#     to read and does not hold the merge.
 
 on:
   push:
     branches: [master]
-  pull_request:
   schedule:
     # Nightly, off the top of the hour that every scheduled workflow on GitHub crowds onto.
     - cron: "41 4 * * *"
@@ -33,7 +33,7 @@ env:
 jobs:
   quiet:
     name: Wait for master to go quiet
-    if: github.event_name != 'pull_request'
+    if: ${{ !startsWith(github.ref_name, 'release-plz-') }}
     runs-on: ubuntu-latest
     # Push runs supersede each other: a newer push cancels this wait, and its own run verifies
     # the newer head. Scheduled and manual runs get a group of their own so a push cannot cancel
@@ -67,14 +67,14 @@ jobs:
     # head it settled on. `!cancelled()` lets the release-PR case through `quiet` being skipped.
     if: >-
       !cancelled() && (
-        (github.event_name == 'pull_request' && startsWith(github.head_ref, 'release-plz-')) ||
+        startsWith(github.ref_name, 'release-plz-') ||
         needs.quiet.outputs.run == 'true'
       )
     # On master: one run at a time plus the newest pending, and a running one is never cancelled,
     # since it may be the only verification a tree gets. A release PR's newer push supersedes it.
     concurrency:
-      group: coverage-run-${{ github.event_name == 'pull_request' && github.ref || 'master' }}
-      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+      group: coverage-run-${{ startsWith(github.ref_name, 'release-plz-') && github.ref || 'master' }}
+      cancel-in-progress: ${{ startsWith(github.ref_name, 'release-plz-') }}
     runs-on: ubuntu-latest
     # About 2.5x the job's measured time: 2h11m on PR #961, the run that set this (#960). Not
     # tighter, because runner speed alone has varied by up to 2.9x: a cold run on the same day
@@ -94,7 +94,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with:
-          # The head `quiet` found master settled on; a release PR (and a dispatch) its own SHA.
+          # The head `quiet` found master settled on; a release PR its own SHA.
           ref: ${{ needs.quiet.outputs.sha || github.sha }}
           submodules: recursive
       - name: Install system build deps (pkg-config; nasm is vendored, rest via mise)

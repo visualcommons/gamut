@@ -1,19 +1,22 @@
 name: CI
 
-# The pull-request gate, and what Release waits on for master: format and metadata guards, then
-# Clippy, doctests and rustdoc over everything. Tests and coverage are NOT here; they run in
+# The pull-request gate, and one of the four workflows release.yml waits on for master: format and
+# metadata guards, then Clippy, doctests and rustdoc over everything. Tests and coverage are NOT here; they run in
 # coverage.yml after the merge, once master is quiet, and on release PRs (issue #956).
 
 on:
   push:
     branches: [master]
   pull_request:
+  # How release.yml starts these checks on the release PR: a pull request pushed with the default
+  # token does not start them itself (issue #826). Also works by hand on any branch.
+  workflow_dispatch:
 
-# Supersede in-flight runs for the same ref. Deliberately PR-only: on `push: master` a rapid
-# second merge must not cancel the first commit's run and leave that commit with no CI result.
+# Supersede in-flight runs for the same ref. Deliberately never on master, where a rapid second
+# merge must not cancel the first commit's run and leave that commit with no CI result.
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/master' }}
 
 # The vendored C/C++ oracles (libaom, dav1d, libavif, libheif, exiv2, libjpeg-turbo, the DNG SDK,
 # libjxl, …) dominate CI: they are local path crates — the `tooling/` oracles are
@@ -126,11 +129,19 @@ jobs:
         # `test --workspace` nor the lint job ever builds its tests or lints it; without this step
         # they run nowhere.
         run: mise run test-spec-clauses
+      - name: Release gate fixtures
+        # Static: a stubbed `gh` and jq, sub-second. What stands between an ordinary push and
+        # crates.io is tooling/release-gate/run.sh, and nothing else exercises its refusals.
+        run: mise run check-release-gate
       - name: Check PR commit messages
         # Only PRs have a base..head range; validate just the PR's own commits so the pre-existing
-        # non-conventional history on master doesn't fail the check.
-        if: github.event_name == 'pull_request'
-        run: convco check ${{ github.event.pull_request.base.sha }}..${{ github.event.pull_request.head.sha }}
+        # non-conventional history on master doesn't fail the check. A dispatched run (the release
+        # PR) has no pull request in its event: its range is the branch's own commits over master.
+        if: github.event_name != 'push'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || 'origin/master' }}
+          HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: convco check "$BASE..$HEAD"
 
   lint:
     name: Clippy & Doctests
