@@ -63,7 +63,7 @@ fn corpus() -> Vec<(String, Vec<u8>)> {
     inputs
 }
 
-/// Prints a size comparison (zlib streams; lower is better) reproducing the `README.md` table.
+/// Prints a size comparison (zlib streams; lower is better) reproducing the `STATUS.md` table.
 fn print_size_table() {
     println!(
         "\nzlib-stream output size, bytes (lower is better):\n\n{:<14} {:>9} {:>9} {:>9} {:>9} {:>9} {:>9}  {:>10}",

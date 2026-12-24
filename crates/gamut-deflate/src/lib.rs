@@ -9,11 +9,11 @@
 //! This is a *space-optimizing* encoder, not a general-purpose one: encode time is traded for ratio
 //! (see [`Level`]). [`Level::Best`] runs a zopfli-style optimal parse — a shortest-path LZ77 search
 //! against an iteratively refined entropy model — with per-block dynamic Huffman codes and
-//! cost-driven block splitting, and reliably produces **smaller** output than zlib at maximum effort:
-//! measured at roughly 1–7% below `zlib -9` (and below `miniz_oxide` at its top level) across text,
-//! source, and mixed inputs. That size win — not speed — is the reason to reach for this crate rather
-//! than delegate to [`miniz_oxide`](https://docs.rs/miniz_oxide) or the
-//! [`zopfli`](https://docs.rs/zopfli) crate; `README.md` carries the head-to-head numbers. Lower
+//! cost-driven block splitting, and reliably produces **smaller** output than `zlib -9`, and than
+//! `miniz_oxide` at its top level, on every input measured against them; the head-to-head sizes are in
+//! [`STATUS.md`](https://github.com/visualcommons/gamut/blob/master/crates/gamut-deflate/STATUS.md#ratio-measured-zlib-streams).
+//! That size win — not speed — is the reason to reach for this crate rather than delegate to
+//! [`miniz_oxide`](https://docs.rs/miniz_oxide) or the [`zopfli`](https://docs.rs/zopfli) crate. Lower
 //! levels trade ratio back for speed.
 //!
 //! # Encoder in-house, inflate delegated

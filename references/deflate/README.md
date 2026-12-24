@@ -47,6 +47,7 @@ every level, across an edge-case corpus and a randomized property test. The orac
   encoder-first philosophy.
 - **Space-first.** The crate exists to beat general-purpose encoders on ratio: `Level::Best` (a
   zopfli-style optimal parse) produces smaller streams than both `zlib -9` and `miniz_oxide` at max
-  effort, staying within a few percent of the `zopfli` crate. See the crate `README.md` for numbers.
+  effort, and stays close to the `zopfli` crate on real text and source. The sizes are in the crate's
+  [`STATUS.md`](../../crates/gamut-deflate/STATUS.md#ratio-measured-zlib-streams).
 - **Out of scope:** gzip framing (RFC 1952) and its CRC-32 — no gamut image format uses gzip; PNG's
   chunk CRC-32 (a different polynomial) lives in `gamut-png`.
