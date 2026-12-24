@@ -56,6 +56,9 @@ fn run_python(case: &str, script: &Path) {
     let output = Command::new("python3")
         .arg(script)
         .env("PYTHONPATH", &dir)
+        // Outside the checkout: the module must not lean on the working directory, and a `python3`
+        // that is a version-manager shim must not read the config of a copied, untrusted tree.
+        .current_dir(std::env::temp_dir())
         .output()
         .expect("python3 must be on PATH");
     assert!(

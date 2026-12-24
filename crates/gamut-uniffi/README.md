@@ -58,7 +58,7 @@ subclasses: `InvalidInput`, `Unsupported` and `Io`.
 - **Codestream backends.** A `gamut-codec-abi` vtable has no UniFFI spelling; push one through
   `gamut-ffi`.
 - **Swift and Kotlin.** UniFFI can generate both from this same crate, but nothing here tests them,
-  so neither is supported yet.
+  so neither is supported yet (issue #1347).
 - **WebAssembly and JavaScript.** Not planned here: UniFFI has no built-in JavaScript generator.
 
 ## License
