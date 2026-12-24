@@ -89,9 +89,15 @@ depends = ["ensure-nightly-rustfmt"]
 # Deliberately does not stop at the first drifting crate, so one run names every one of them.
 run = "fail=0; for m in tooling/*/Cargo.toml examples/*/Cargo.toml; do cargo +nightly fmt --manifest-path \"$m\" --check || fail=1; done; exit $fail"
 
+# The second command lints gamut-av1's documented encode-only build (`default-features = false`):
+# `--all-features` always compiles the decoder in, so an item only the decoder reads is dead code
+# that the first command cannot see. Library target only, so it builds no C oracle.
 [tasks.lint]
 description = "Lint with Clippy (warnings as errors)"
-run = "cargo clippy --workspace --all-targets --all-features -- -D warnings"
+run = [
+  "cargo clippy --workspace --all-targets --all-features -- -D warnings",
+  "cargo clippy -p gamut-av1 --no-default-features -- -D warnings",
+]
 
 [tasks.lint-fix]
 description = "Lint and auto-fix"
