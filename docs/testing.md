@@ -279,7 +279,7 @@ cover it.
 | gamut-cmm | Little-CMS | differential | `IccTransform` constructors over a parsed embedded profile ☑ |
 | gamut-deflate | zlib | differential | `inflate_zlib` (`inflate` feature) ☑ law |
 | gamut-png | libpng (both directions) | differential + conformance + size contract | `PngDecoder` ☑ |
-| gamut-jpeg | libjpeg-turbo; jpegli (XYB mode, with Little-CMS applying the profile, and the `with_distance` tables); the Adobe DNG SDK's lossless-JPEG codec (`lossless`, SOF3) | differential + exact-byte | `JpegDecoder` ☑ |
+| gamut-jpeg | libjpeg-turbo; jpegli (XYB mode, with Little-CMS applying the profile, and the `with_jpegli` tables and adaptive quantization); the Adobe DNG SDK's lossless-JPEG codec (`lossless`, SOF3) | differential + exact-byte | `JpegDecoder` ☑ |
 | gamut-tiff | libtiff | differential | `TiffDecoder` ☑ |
 | gamut-dng | Adobe DNG SDK; libtiff (container) | conformance + differential | `DngDecoder` ☑ |
 | gamut-isobmff | ISO/IEC 14496-12 + 23008-12; libavif/dav1d via gamut-avif | exact-byte + law | `IsoBmffImage::parse` ☑ |

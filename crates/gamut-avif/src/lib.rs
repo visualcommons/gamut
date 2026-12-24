@@ -30,7 +30,9 @@
 //!
 //! - [`AvifDecoder`] — the [`DecodeImage`](gamut_core::DecodeImage) entry point for the primary
 //!   image, to [`Rgba8`](gamut_core::Rgba8) or [`Rgba16`](gamut_core::Rgba16) (colour conversion,
-//!   alpha, `iovl` compositing, `clap`/`irot`/`imir`), or to its planar samples with
+//!   alpha, `iovl` compositing, `clap`/`irot`/`imir`), to [`Rgb8`](gamut_core::Rgb8) or
+//!   [`Rgb16`](gamut_core::Rgb16), which refuse real transparency unless
+//!   [`AvifDecoder::with_convert_policy`] says how to remove it, or to its planar samples with
 //!   [`AvifDecoder::decode_planar`]; [`AvifDecoder::metadata`] reads the Exif/XMP/ICC payloads.
 //! - [`AvifContainer`] — the **total, byte-accounting** representation: every input byte maps to
 //!   exactly one [`Segment`] (box / appended motion-photo stream / trailer), and unconsumed
