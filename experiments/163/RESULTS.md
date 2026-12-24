@@ -16,8 +16,9 @@ after of what the harness found.
   accounted for.
 
 The current table is in [`gamut-dng/STATUS.md`](../../crates/gamut-dng/STATUS.md). There is no
-`run.sh`, `run.json` or `raw/` here: these runs predate this record, and their raw divan output went
-with the pull request that published them.
+`run.sh`, `run.json` or `raw/` here: these runs predate this record. The raw divan output of the
+eight runs under "Results" is in the pull request that published them,
+[#558](https://github.com/visualcommons/gamut/pull/558).
 
 ## Method
 
@@ -147,8 +148,8 @@ property of the machine that produced it. Run the harness on the box you care ab
 machine at one-minute load averages of 15 to 38 (bracketed by `uptime` per run): two repetitions of
 `{stock zlib, zlib-ng} × {reference arm first, gamut arm first}`. Ratios only, medians unless
 marked; every row of the matrix is here, including the ones that do not fit a tidy story, and the
-raw divan output for all eight is published with the pull request rather than summarised into these
-cells.
+raw divan output for all eight is published in [#558](https://github.com/visualcommons/gamut/pull/558)
+rather than summarised into these cells.
 
 Whole-file decode, gamut ÷ Adobe DNG SDK, median time — uncorrected, which is what the harness now
 prints on the compressed rows:
