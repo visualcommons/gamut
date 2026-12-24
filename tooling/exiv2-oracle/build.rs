@@ -5,6 +5,11 @@
 //! expat is vendored and built static (rather than linked from the system) so the oracle is
 //! hermetic; only the system `zlib` is needed (exiv2's PNG handler inflates/deflates `iCCP` and
 //! `zTXt` through it), exactly as the other C oracles already require.
+//!
+//! Both CMake projects are configured on every run of this script. A configure that fails still
+//! leaves `CMakeCache.txt` behind, so skipping on that file would turn the real error into a
+//! missing-`Makefile` one on the next run, and keep failing after its cause was fixed.
+//!
 //! Everything lands under `OUT_DIR`, so `cargo clean` fully resets the build. CI needs the
 //! submodules checked out (`git submodule update --init --recursive`) and a C++ toolchain.
 
@@ -32,27 +37,25 @@ fn main() {
     // ---- expat: static, position-independent, no tools/tests. -----------------------------------
     let expat_install = out.join("expat-install");
     let expat_build = out.join("expat-build");
-    if !expat_build.join("CMakeCache.txt").exists() {
-        run(Command::new("cmake")
-            .arg("-S")
-            .arg(&expat_src)
-            .arg("-B")
-            .arg(&expat_build)
-            .args([
-                "-DCMAKE_BUILD_TYPE=Release",
-                "-DBUILD_SHARED_LIBS=OFF",
-                "-DCMAKE_POSITION_INDEPENDENT_CODE=ON",
-                "-DEXPAT_SHARED_LIBS=OFF",
-                "-DEXPAT_BUILD_TOOLS=OFF",
-                "-DEXPAT_BUILD_EXAMPLES=OFF",
-                "-DEXPAT_BUILD_TESTS=OFF",
-                "-DEXPAT_BUILD_DOCS=OFF",
-            ])
-            .arg(format!(
-                "-DCMAKE_INSTALL_PREFIX={}",
-                expat_install.display()
-            )));
-    }
+    run(Command::new("cmake")
+        .arg("-S")
+        .arg(&expat_src)
+        .arg("-B")
+        .arg(&expat_build)
+        .args([
+            "-DCMAKE_BUILD_TYPE=Release",
+            "-DBUILD_SHARED_LIBS=OFF",
+            "-DCMAKE_POSITION_INDEPENDENT_CODE=ON",
+            "-DEXPAT_SHARED_LIBS=OFF",
+            "-DEXPAT_BUILD_TOOLS=OFF",
+            "-DEXPAT_BUILD_EXAMPLES=OFF",
+            "-DEXPAT_BUILD_TESTS=OFF",
+            "-DEXPAT_BUILD_DOCS=OFF",
+        ])
+        .arg(format!(
+            "-DCMAKE_INSTALL_PREFIX={}",
+            expat_install.display()
+        )));
     // `--parallel` takes an explicit count. Bare, it becomes `make -j` with no limit *and*
     // overrides CMAKE_BUILD_PARALLEL_LEVEL, so the shared dial would be silently ignored.
     run(Command::new("cmake")
@@ -62,43 +65,40 @@ fn main() {
         .arg(build_env::build_parallelism().to_string()));
 
     // ---- exiv2: static, XMP (the bundled XMPCore) + PNG + BMFF; every other feature off. -------
-    // The build and install dirs are keyed on the option set (`EXIV2_TAG`): configuring runs only
-    // when `CMakeCache.txt` is absent, so a changed option set must land in a fresh directory
-    // rather than silently reuse a cache configured with the old one. Change the tag whenever
-    // the option list below changes.
+    // The build and install dirs are keyed on the option set (`EXIV2_TAG`): reconfiguring updates
+    // every option passed below, but one *removed* from the list would keep its old value in an
+    // existing `CMakeCache.txt`. Change the tag whenever the option list below changes.
     const EXIV2_TAG: &str = "png-bmff";
     let exiv2_install = out.join(format!("exiv2-install-{EXIV2_TAG}"));
     let exiv2_build = out.join(format!("exiv2-build-{EXIV2_TAG}"));
-    if !exiv2_build.join("CMakeCache.txt").exists() {
-        run(Command::new("cmake")
-            .arg("-S")
-            .arg(&exiv2_src)
-            .arg("-B")
-            .arg(&exiv2_build)
-            .args([
-                "-DCMAKE_BUILD_TYPE=Release",
-                "-DBUILD_SHARED_LIBS=OFF",
-                "-DCMAKE_POSITION_INDEPENDENT_CODE=ON",
-                "-DEXIV2_ENABLE_XMP=ON", // pulls in the bundled Adobe XMPCore
-                "-DEXIV2_ENABLE_PNG=ON", // PNG container handler (needs zlib)
-                "-DEXIV2_ENABLE_NLS=OFF",
-                "-DEXIV2_ENABLE_WEBREADY=OFF",
-                "-DEXIV2_ENABLE_BMFF=ON", // ISOBMFF (AVIF/HEIF/JXL) handler, read-only in exiv2
-                "-DEXIV2_ENABLE_BROTLI=OFF",
-                "-DEXIV2_ENABLE_INIH=OFF",
-                "-DEXIV2_ENABLE_VIDEO=OFF",
-                "-DEXIV2_ENABLE_LENSDATA=OFF",
-                "-DEXIV2_BUILD_SAMPLES=OFF",
-                "-DEXIV2_BUILD_EXIV2_COMMAND=OFF",
-                "-DEXIV2_BUILD_UNIT_TESTS=OFF",
-                "-DEXIV2_BUILD_DOC=OFF",
-            ])
-            .arg(format!("-DCMAKE_PREFIX_PATH={}", expat_install.display()))
-            .arg(format!(
-                "-DCMAKE_INSTALL_PREFIX={}",
-                exiv2_install.display()
-            )));
-    }
+    run(Command::new("cmake")
+        .arg("-S")
+        .arg(&exiv2_src)
+        .arg("-B")
+        .arg(&exiv2_build)
+        .args([
+            "-DCMAKE_BUILD_TYPE=Release",
+            "-DBUILD_SHARED_LIBS=OFF",
+            "-DCMAKE_POSITION_INDEPENDENT_CODE=ON",
+            "-DEXIV2_ENABLE_XMP=ON", // pulls in the bundled Adobe XMPCore
+            "-DEXIV2_ENABLE_PNG=ON", // PNG container handler (needs zlib)
+            "-DEXIV2_ENABLE_NLS=OFF",
+            "-DEXIV2_ENABLE_WEBREADY=OFF",
+            "-DEXIV2_ENABLE_BMFF=ON", // ISOBMFF (AVIF/HEIF/JXL) handler, read-only in exiv2
+            "-DEXIV2_ENABLE_BROTLI=OFF",
+            "-DEXIV2_ENABLE_INIH=OFF",
+            "-DEXIV2_ENABLE_VIDEO=OFF",
+            "-DEXIV2_ENABLE_LENSDATA=OFF",
+            "-DEXIV2_BUILD_SAMPLES=OFF",
+            "-DEXIV2_BUILD_EXIV2_COMMAND=OFF",
+            "-DEXIV2_BUILD_UNIT_TESTS=OFF",
+            "-DEXIV2_BUILD_DOC=OFF",
+        ])
+        .arg(format!("-DCMAKE_PREFIX_PATH={}", expat_install.display()))
+        .arg(format!(
+            "-DCMAKE_INSTALL_PREFIX={}",
+            exiv2_install.display()
+        )));
     run(Command::new("cmake")
         .arg("--build")
         .arg(&exiv2_build)
