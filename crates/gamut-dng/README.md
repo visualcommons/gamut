@@ -96,9 +96,9 @@ Implemented and conformance-checked against the Adobe DNG SDK (issue #109); see
   accepted and decoded exactly by the Adobe SDK; `Left`, predictor 1, is the SDK's own choice),
   no point transform and no restarts. Callers who want the SOF3 coder itself (with its point
   transform and restart intervals) use `gamut_jpeg::lossless` directly.
-- **Deferred** (ledger in `STATUS.md`): lossy JPEG (34892), floating-point samples (fp16 JXL
-  rejects with a typed error), the standard opcode *processing* library, 4-colour CFA encoding,
-  and writing mask/depth sub-images.
+- **Deferred** (ledger in `STATUS.md`): lossy JPEG (34892), JPEG-compressed previews,
+  floating-point samples (fp16 JXL rejects with a typed error), the standard opcode *processing*
+  library, 4-colour CFA encoding, and writing mask/depth sub-images.
 
 Correctness is pinned with the **Adobe DNG SDK** oracle — gamut-encode → `dng_validate` accepts
 the file (raw digest included), the SDK's stage-1 decode matches gamut's own decode
@@ -117,6 +117,20 @@ lives outside the workspace so a normal `cargo test` never pulls in ~228 MiB of 
 mise run fetch-dng-samples   # clone the corpus submodule (once)
 mise run test-dng-real       # run the real-camera conformance tier
 ```
+
+## API stability
+
+- Spec-coded enums, report enums and decoder-output structs are `#[non_exhaustive]`, so a new code
+  or field is additive. So is `DngMetadata`: build it with `DngMetadata::new()` and its `with_*`
+  setters.
+- The encoder-input data structs `Opcode`, `ProfileGainTableMap`, `RawTag` and `MaskSubArea` keep
+  literal construction, so adding a field to one, or changing a field's type, is a major version.
+  `GainValues` is exhaustive: its variants are the spec's closed `DataType` set.
+- Except `gamut_core`'s `Error` and `Result`, every type a public signature names is re-exported at
+  the crate root, so a caller needs no direct `gamut-ifd`, `gamut-exif` or `gamut-deflate`
+  dependency (the `gamut-metadata` types behind the `metadata` feature).
+- Decoded JPEG XL samples are full-range 16-bit, as the Adobe DNG SDK reads them; the IFD's
+  `BitsPerSample` records the codestream's precision. JPEG XL encode takes 16-bit samples only.
 
 ## License
 
