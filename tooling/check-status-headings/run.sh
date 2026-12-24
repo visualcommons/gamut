@@ -37,9 +37,7 @@ root="$(git rev-parse --show-toplevel)" || {
     exit 1
 }
 
-# #1358: gamut-jpeg files the two deferrals this comment means under "Deferred / out of scope".
-KNOWN="crates/gamut/src/capability.rs	Not implemented
-"
+KNOWN=""
 
 if [ "$#" -gt 0 ]; then
     cd "$1" || exit 1

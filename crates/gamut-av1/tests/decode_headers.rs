@@ -11,12 +11,12 @@
 //! layout, `enable_intra_edge_filter`, screen-content detection), so parsing its headers exercises
 //! syntax paths the encoder's round-trip cannot reach.
 //!
-//! The tile *body* is not decoded yet, so each case asserts that
-//! [`Av1Decoder::inspect`](gamut_av1::Av1Decoder::inspect) succeeds — every byte from the OBU
-//! header through the tile-size prefixes was parsed — and that the geometry, depth, chroma and
-//! losslessness it reports agree with what libaom's own decoder says about the same stream.
-//! When the tile body lands, these cases gain a sample comparison against
-//! `aom_oracle::decode_av1`.
+//! Each case asserts that [`Av1Decoder::inspect`](gamut_av1::Av1Decoder::inspect) succeeds — every
+//! byte from the OBU header through the tile-size prefixes was parsed — that the geometry and
+//! depth it reports agree with what libaom's own decoder says about the same stream, and that the
+//! chroma format and losslessness are those the encode asked for. `inspect` stops before the tile
+//! body; the samples `Av1Decoder::decode` reconstructs from it are compared with libaom's and
+//! dav1d's in `tests/decode_profile0.rs`.
 
 use gamut_av1::Av1Decoder;
 use gamut_color::ChromaSubsampling;
