@@ -276,7 +276,7 @@ pub(crate) fn check_limits(
 
 /// What [`JxlDecoder::decode_partial`] returns: the best-effort image and how far the decode got.
 #[cfg(feature = "decode")]
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct JxlPartialImage<P: Pixel> {
     /// The decoded image — complete, partly drawn, or blank; [`report`](Self::report) says which.
