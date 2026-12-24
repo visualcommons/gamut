@@ -1,0 +1,10 @@
+# cargo-nextest configuration for experiment #1202, passed with `--config-file`. The repository has
+# no `.config/nextest.toml`: adopting one waits for the experiment's verdict.
+[profile.experiment]
+fail-fast = false
+retries = 0
+# Reports a slow test and never terminates it: there is no `terminate-after`.
+slow-timeout = { period = "60s" }
+
+[profile.experiment.junit]
+path = "junit.xml"

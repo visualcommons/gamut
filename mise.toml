@@ -18,6 +18,7 @@ hk                            = "1.48.0"  # git hook runner (jdx); config in hk.
 jq                            = "1.8.1"
 "cargo:convco"                = "0.6.4"   # conventional-commit linter (built from source: its release assets are named convco-{ubuntu,deb,macos}.zip, which the ubi/github backend can't match, and there's no macOS-arm64 asset)
 "aqua:taiki-e/cargo-llvm-cov" = "0.8.7"   # coverage (taiki-e prebuilt binary)
+"aqua:nextest-rs/nextest/cargo-nextest" = "0.9.154" # the second arm of experiments/1202 (prebuilt binary); no gate runs it
 "cargo:cargo-edit"            = "0.13.11" # `cargo set-version` for `mise run bump` (compiled from source)
 "cargo:cargo-mutants"         = "27.1.0"
 "cargo:cargo-fuzz"            = "0.13.1"
@@ -436,7 +437,8 @@ run = "cargo bench --workspace --benches -- --test"
 # `run.json` (git SHA, rustc, lockfile hashes, corpus SHA-256s, CPU, load average) from scratch.
 # `RESULTS.md` beside them states the claim, the verdict and the table, and is read from that data.
 # Like `bench`, the measurement arms link the crate's oracle dev-dependencies, so they need the
-# submodules and a C toolchain.
+# submodules and a C toolchain. #1202 is the exception: its arms are CI jobs, so its `run.sh` takes
+# arguments and .github/workflows/experiment-1202.yml calls it.
 [tasks.experiment]
 description = "Regenerate one experiment's raw data and provenance, e.g. `mise run experiment 514`"
 usage = 'arg "<issue>" help="The issue number naming the experiments/ directory"'
