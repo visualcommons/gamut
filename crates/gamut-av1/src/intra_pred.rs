@@ -116,6 +116,11 @@ pub(crate) struct IntraMode {
 }
 
 /// The `AboveRow` / `LeftCol` arrays (§7.11.2.1), each addressable from `-2`.
+///
+/// Every process indexes them by the transform's own `w` and `h` (at most 64) and never by a coded
+/// value: `gather` writes `0..w + h`, the edge filter covers at most `w + h + 1` samples from
+/// `-1`, upsampling doubles a run of at most 16, and the directional reads end at `w + h - 1`
+/// (twice that when upsampled).
 struct Edges {
     above: [i32; EDGE_LEN],
     left: [i32; EDGE_LEN],

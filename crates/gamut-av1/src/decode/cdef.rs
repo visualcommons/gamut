@@ -32,7 +32,9 @@ pub(super) fn cdef(f: &mut FrameDecoder, params: &CdefParams) -> [Vec<u16>; 3] {
         damping: params.damping as i32,
         bit_depth: f.bit_depth,
     };
-    // `MiRows` and `MiCols` are even (§5.9.9), so every 8×8 block's four cells exist.
+    // `MiRows` and `MiCols` are even (§5.9.9), so every 8×8 block's four cells exist, and so do
+    // its samples in each plane. A tap outside the block is read only inside its plane's region
+    // (`CdefRegion`), which lies in the padded plane; `cdef_idx` is an `f(cdef_bits <= 3)`.
     for r in (0..f.mi_rows).step_by(2) {
         for c in (0..f.mi_cols).step_by(2) {
             // §7.15.1: a block whose four 4×4 cells all skip is left as copied.

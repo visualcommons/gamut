@@ -35,6 +35,7 @@ impl TileDecoder<'_, '_> {
 
     /// `read_cfl_alphas` (§5.11.45): `[CflAlphaU, CflAlphaV]`.
     pub(super) fn read_cfl_alphas(&mut self) -> [i32; 2] {
+        // One of 8 symbols, so `signs` is in `1..=8`, each sign in `0..=2` and `ctx` in `0..=5`.
         let signs = self.read(|c| c.cfl_sign.slot()) + 1;
         let (sign_u, sign_v) = (signs / 3, signs % 3);
         let mut alpha = [0; 2];

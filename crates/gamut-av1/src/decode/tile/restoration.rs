@@ -164,6 +164,8 @@ impl TileDecoder<'_, '_> {
     /// `decode_subexp_bool` (§5.11.58): a value in `0..num_syms`.
     fn subexp(&mut self, num_syms: u32, k: u32) -> u32 {
         let (mut i, mut mk) = (0, 0);
+        // `mk < num_syms` holds on entry and after every escape (the test just failed), so the
+        // subtraction cannot wrap and each value returned is under `num_syms`.
         // Terminates: `a` doubles with every escape after the first, so `mk + 3·a` soon passes
         // `num_syms`, which is at most 128 here.
         loop {
@@ -183,7 +185,37 @@ impl TileDecoder<'_, '_> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::FrameDecoder;
     use super::*;
+    use crate::decode::Av1Decoder;
+    use crate::decode::testutil::StillBuilder;
+
+    #[test]
+    fn a_coefficient_stays_in_its_range_for_every_reference_and_any_bytes() {
+        // `signed_subexp` subtracts in `u32` (`r - low`, `mx - 1 - ..`), and what it returns is
+        // the next unit's reference: one value outside `low..high` would wrap there. 64 arbitrary
+        // tiles against every reference, over the five ranges `read_lr_unit` codes.
+        let still = StillBuilder::default().temporal_unit();
+        let (seq, fh, _) = Av1Decoder::new().parse_frame(&still, 1).unwrap();
+        let mut f = FrameDecoder::new(&seq, &fh).unwrap();
+        let taps = (0..3).map(|j| (WIENER_TAPS_MIN[j], WIENER_TAPS_MAX[j] + 1, WIENER_TAPS_K[j]));
+        let weights = (0..2).map(|i| {
+            let (min, max) = (SGRPROJ_XQD_MIN[i], SGRPROJ_XQD_MAX[i]);
+            (min, max + 1, SGRPROJ_PRJ_SUBEXP_K)
+        });
+        for (low, high, k) in taps.chain(weights) {
+            for n in 0..64u32 {
+                let data: Vec<u8> = (1..=256u32)
+                    .map(|i| (i.wrapping_mul(0x9E37_79B9).rotate_left(n) >> 24) as u8)
+                    .collect();
+                let mut t = TileDecoder::new(&mut f, &data, (0, 16), (0, 16));
+                for r in low..high {
+                    let v = t.signed_subexp(low, high, k, r);
+                    assert!((low..high).contains(&v), "{v} from {r} in {low}..{high}");
+                }
+            }
+        }
+    }
 
     #[test]
     fn inverse_recenter_folds_around_the_reference() {

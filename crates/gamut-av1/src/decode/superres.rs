@@ -14,6 +14,10 @@ use crate::filter::superres_upscale_plane;
 ///
 /// A tap left of column 0 or right of the plane's `MiCols` extent (§7.16's `maxX`) replicates
 /// the edge column, so the decoded samples past `FrameWidth` up to the MI grid are read.
+///
+/// Every width is at most 2¹⁶ and `SuperresDenom` at most 16, so the 1/2¹⁴-sample positions stay
+/// under 2³¹ and `down` is at least 1; `FrameDecoder::new` has checked that the upscaled planes
+/// can be allocated.
 pub(super) fn upscale(
     f: &FrameDecoder,
     planes: &[Vec<u16>; 3],

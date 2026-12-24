@@ -50,6 +50,8 @@ impl TileDecoder<'_, '_> {
         if self.f.segmentation.enabled {
             b.segment = self.read_segment_id(b)?;
         }
+        // `segment <= LastActiveSegId <= 7`: `read_segment_id` refuses any other, and every
+        // neighbour it predicts from passed the same check.
         b.lossless = self.f.lossless[b.segment];
         Ok(())
     }
@@ -111,6 +113,8 @@ impl TileDecoder<'_, '_> {
     fn read_delta(&mut self, slot: impl FnOnce(&mut CdfContext) -> CdfSlot<'_>) -> i32 {
         let mut abs = self.read(slot) as i32;
         if abs == DELTA_Q_SMALL as i32 {
+            // `n <= 8`, so the magnitude is at most 512 and, shifted by a 2-bit resolution, at
+            // most 4096: no sum it enters can wrap.
             let n = self.literal(3) + 1;
             abs = self.literal(n) as i32 + (1 << n) + 1;
         }
