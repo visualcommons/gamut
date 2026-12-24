@@ -114,6 +114,8 @@ names as the default (`Some(2)` for `ResolutionUnit`), and `flash` decomposes th
 It is off by default: a display table is several kilobytes of static strings that a consumer which
 only writes or round-trips metadata never reads. A consumer of the `gamut-metadata` facade or the
 `gamut` umbrella turns it on through their `exif-describe` feature, which forwards it.
+The wording is Exif 3.0's: for `GPSAltitudeRef` it holds only in a file of that edition or later
+(see [GPS altitude](#gps-altitude)).
 
 ## GPS altitude
 
