@@ -157,10 +157,12 @@ mod decode {
     /// - features gamut can't present — a colour image requested as grayscale, or output that would
     ///   need a colour-management transform we don't run — →
     ///   [`ErrorKind::Unsupported`](gamut_core::ErrorKind::Unsupported);
-    /// - buffer-count/-size mismatches, which can only be a bug in this wrapper's own driver → a
+    /// - a buffer-count mismatch, which can only be a bug in this wrapper's own driver → a
     ///   `debug_assert!` plus [`ErrorKind::InvalidInput`](gamut_core::ErrorKind::InvalidInput);
     /// - everything else (malformed codestream, unsupported-but-valid feature, allocation failure) →
-    ///   the generic [`ErrorKind::InvalidInput`](gamut_core::ErrorKind::InvalidInput) fallback.
+    ///   the generic [`ErrorKind::InvalidInput`](gamut_core::ErrorKind::InvalidInput) fallback. This
+    ///   includes `InvalidOutputBufferSize`: jxl-rs runs that check over its own reference- and
+    ///   LF-frame stores as well as the caller's buffer, so a hostile stream can raise it.
     ///
     /// Truncation is *not* handled here: jxl-rs signals "needs more input" as an
     /// [`Event::NeedMoreInput`](jxl::api::Event::NeedMoreInput), never an `Err`, so the decoder
@@ -195,9 +197,9 @@ mod decode {
                     "JXL: color management (ICC/CMS) is not supported",
                 )
             }
-            // The wrapper always hands jxl-rs exactly one correctly sized output buffer; a mismatch
-            // is a bug in `crate::decoder`, not bad input.
-            JxlError::WrongBufferCount(..) | JxlError::InvalidOutputBufferSize(..) => {
+            // The wrapper always hands jxl-rs exactly one output buffer, and jxl-rs counts only the
+            // buffers it was handed; a mismatch is a bug in `crate::jxlrs`, not bad input.
+            JxlError::WrongBufferCount(..) => {
                 debug_assert!(
                     false,
                     "JXL: internal decoder buffer mismatch (bug in gamut-jxl)"
@@ -289,10 +291,10 @@ mod decode {
             }
         }
 
-        // `WrongBufferCount` / `InvalidOutputBufferSize` fire a `debug_assert!` (an internal
-        // buffer-sizing bug in this crate's own decoder driver). As with the encoder half, the debug
-        // panic is pinned with a `should_panic` test — which also kills the "delete this arm" mutant.
-        // Gated to debug builds because the assertion is compiled out under `--release`.
+        // `WrongBufferCount` fires a `debug_assert!` (an internal bug in this crate's own decoder
+        // driver). As with the encoder half, the debug panic is pinned with a `should_panic` test —
+        // which also kills the "delete this arm" mutant. Gated to debug builds because the assertion
+        // is compiled out under `--release`.
         #[cfg(debug_assertions)]
         #[test]
         #[should_panic = "internal decoder buffer mismatch"]
