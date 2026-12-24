@@ -53,6 +53,50 @@ fn metadata_probe_equals_the_full_decodes_metadata() {
     );
 }
 
+/// NaN-valued tags reach the caller with the same bits, payload included, from the metadata-only
+/// read as from the full decode. The models are compared by bits because `PartialEq` finds a NaN
+/// unequal to itself, which the `dng_decode` fuzz target once reported as a disagreement (#1338).
+#[test]
+fn metadata_probe_and_full_decode_preserve_nan_bits() {
+    // Two private tags the Exif registry does not define.
+    const FLOAT_TAG: u16 = 0xFE00;
+    const DOUBLE_TAG: u16 = 0xFE01;
+    const FLOAT_BITS: u32 = 0x7FC0_1234;
+    const DOUBLE_BITS: u64 = 0xFFF8_0000_0000_5678;
+
+    let mut exif = Exif::new(ByteOrder::LittleEndian);
+    let ifd = exif.exif_ifd_mut();
+    ifd.set(FLOAT_TAG, Value::Float(vec![f32::from_bits(FLOAT_BITS)]));
+    ifd.set(DOUBLE_TAG, Value::Double(vec![f64::from_bits(DOUBLE_BITS)]));
+    let mut dng = Vec::new();
+    DngEncoder::new()
+        .with_dng_metadata(DngMetadata::new().with_exif(exif))
+        .encode(
+            &common::sample_raw(32, 24, 16),
+            &common::sample_profile(),
+            &mut dng,
+        )
+        .expect("encode");
+
+    let decoder = DngDecoder::new();
+    let probed = decoder.metadata(&dng).expect("metadata");
+    let decoded = decoder.decode(&dng).expect("decode").metadata;
+    for (reader, metadata) in [("metadata", probed), ("decode", decoded)] {
+        let exif = metadata.exif.expect("EXIF model");
+        let ifd = exif.exif_ifd().expect("Exif sub-IFD");
+        let Some(Value::Float(floats)) = ifd.get(FLOAT_TAG) else {
+            panic!("{reader}: the FLOAT tag is missing or retyped");
+        };
+        let Some(Value::Double(doubles)) = ifd.get(DOUBLE_TAG) else {
+            panic!("{reader}: the DOUBLE tag is missing or retyped");
+        };
+        let float_bits: Vec<u32> = floats.iter().map(|x| x.to_bits()).collect();
+        let double_bits: Vec<u64> = doubles.iter().map(|x| x.to_bits()).collect();
+        assert_eq!(float_bits, [FLOAT_BITS], "{reader}");
+        assert_eq!(double_bits, [DOUBLE_BITS], "{reader}");
+    }
+}
+
 /// A DNG whose raw image is lossy JPEG (34892), which the full decode refuses as unsupported,
 /// still yields its metadata.
 #[test]
