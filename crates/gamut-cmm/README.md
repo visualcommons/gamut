@@ -121,19 +121,16 @@ let fast = IccTransform::between(
 )?;
 ```
 
-On a 256×256 buffer that is 2.8× the default path's throughput for a shaper pair and 4.6×
-for an RGB→CMYK LUT pair, against a one-off build cost of a few milliseconds;
-`PrecalculateFixed16` roughly doubles `Precalculate` again, to within ~1.1× of lcms2's default
-path on the RGB→CMYK pair, and its 8-bit matrix-shaper reaches lcms2's default path on the
-shaper pair (`cargo bench -p gamut-cmm`; numbers and the precision budgets in
-[STATUS.md](STATUS.md)).
+`Precalculate` trades a one-off build for several times the default path's throughput,
+`PrecalculateFixed16` is faster again, and its 8-bit matrix-shaper is at parity with lcms2's default
+path. [STATUS.md](STATUS.md) has the measured table and the precision budgets.
 
 ## Deferred
 
 iccMAX (`ICC.2`), `multiProcessElementsType` (`mpet`), and the `DToBx`/`BToDx` tags are out of
 scope — the still-image profiles embedded in real images are all ICC.1 v2/v4, and the lcms2
-oracle does not implement iccMAX. Integer/`f32` fast paths are unplanned (evaluation is `f64`
-at Tier-1), and per-hop intent arrays for chains stay internal until a consumer needs them.
+oracle does not implement iccMAX. SIMD evaluation is deferred until profiling asks for
+it, and per-hop intent arrays for chains stay internal until a consumer needs them.
 See [STATUS.md](STATUS.md).
 
 ## License
