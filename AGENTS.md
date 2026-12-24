@@ -409,9 +409,11 @@ routine changes. `mise run versions` lists every crate's current version; `mise 
 <crate> <level>` is a manual escape hatch.
 
 Merging the release pull request is the only act that publishes. `.github/workflows/release.yml`
-opens or refreshes that pull request once `master`'s head has passed CI, Coverage, Extended and
-Mutants, and publishes only on the push that merges it; `tooling/release-gate/run.sh` answers both
-questions and `mise run check-release-gate` tests it. Do not add another trigger that publishes.
+opens or refreshes that pull request once `master`'s head has passed CI, and publishes only on the
+push that merges it; `tooling/release-gate/run.sh` answers both questions and `mise run
+check-release-gate` tests it. Coverage, Extended and Mutants report on `master` and hold no release.
+CI holds no full test run, so whoever merges the release pull request first checks that Coverage
+passed on its head commit. Do not add another trigger that publishes.
 The one exception is a crate crates.io has never seen, which Trusted Publishing cannot create: its
 first version is published by hand.
 
