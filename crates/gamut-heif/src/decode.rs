@@ -17,6 +17,8 @@
 //! Each is generic over the [`Codestream`] binding whose coded items it decodes, and takes that
 //! binding's backend [`Registry`].
 
+use std::collections::BTreeMap;
+
 use gamut_codec_abi::Registry;
 use gamut_color::{ChromaSubsampling, ColorRange};
 use gamut_core::{Cicp, Dimensions, Error, ImageBuf, Result, Rgba8, Rgba16};
@@ -124,9 +126,13 @@ impl HeifImage {
     /// accepted. A `grid` with no alpha auxiliary of its own takes its tiles': each tile's
     /// auxiliary, held to that tile's dimensions, fills the tile's rectangle, and a tile without
     /// one is opaque, as libheif has it (libavif drops the alpha of every tile as soon as one has
-    /// none). An absent alpha is opaque. Colour the item, or the tile, declares premultiplied
-    /// ([`is_premultiplied`](Self::is_premultiplied)) is un-premultiplied after the merge, as
-    /// libavif does, unless `options.unpremultiply` is `false`.
+    /// none). An `iden` with no alpha auxiliary of its own takes its source's, as libheif has it
+    /// (libavif does not read `iden`). The two compose: an `iden` over a `grid`, or a tile that is
+    /// itself an `iden` or a `grid`, is followed down to the items that carry the alpha. An absent
+    /// alpha is opaque. Colour declared premultiplied
+    /// ([`is_premultiplied`](Self::is_premultiplied)) by the item, or by any item followed from it
+    /// down to the one carrying the alpha, is un-premultiplied after the merge, as libavif does,
+    /// unless `options.unpremultiply` is `false`.
     ///
     /// **Transforms** are applied in `ipma` order even when it violates the MIAF constraint.
     /// `clap` crops per ISO/IEC 14496-12 §12.1.4, `irot` rotates anti-clockwise, and `imir`
@@ -195,6 +201,21 @@ struct Walk<'a, C: Codestream> {
     decoded: u32,
     /// Derived-item evaluations started so far.
     derived: u32,
+    /// The dimensions the tiles of each `grid` assembled so far share, by the grid's id: what
+    /// their alpha auxiliaries are held to and placed by.
+    grid_tiles: BTreeMap<u32, Dimensions>,
+}
+
+/// Where the alpha of an item comes from, once every `iden` without its own is followed to its
+/// source.
+#[derive(Clone, Copy)]
+struct AlphaSource {
+    /// The item reached: the one carrying `alpha`, else the first that is not an `iden`.
+    id: u32,
+    /// The alpha auxiliary of `id`, if it has one.
+    alpha: Option<u32>,
+    /// Whether any item followed, `id` included, declares its colour premultiplied.
+    premultiplied: bool,
 }
 
 impl<'a, C: Codestream> Walk<'a, C> {
@@ -210,6 +231,7 @@ impl<'a, C: Codestream> Walk<'a, C> {
             stack: Vec::new(),
             decoded: 0,
             derived: 0,
+            grid_tiles: BTreeMap::new(),
         }
     }
 
@@ -301,7 +323,7 @@ impl<'a, C: Codestream> Walk<'a, C> {
                 self.charge_derivation()?;
                 self.planar(*source)
             }
-            ItemKind::Grid => Ok(self.grid(id, item)?.0),
+            ItemKind::Grid => self.grid(id, item),
             ItemKind::Overlay => Err(Self::unsupported(
                 "HEIF: overlay compositing is not available on the planar surface (use the RGBA \
                  path)",
@@ -342,8 +364,8 @@ impl<'a, C: Codestream> Walk<'a, C> {
         Ok(frame)
     }
 
-    /// The assembled `grid`, and the dimensions its tiles share.
-    fn grid(&mut self, id: u32, item: HeifItem<'a>) -> Result<(DecodedFrame, Dimensions)> {
+    /// The assembled `grid`; the dimensions its tiles share are left in `grid_tiles`.
+    fn grid(&mut self, id: u32, item: HeifItem<'a>) -> Result<DecodedFrame> {
         self.charge_derivation()?;
         // `grid_for` validates the payload and that the tile count equals rows * columns.
         let grid = self.image.grid_for(id, C::ORIGIN)?;
@@ -372,8 +394,8 @@ impl<'a, C: Codestream> Walk<'a, C> {
             tiles.push(tile);
         }
         // In range: a grid has at least one tile.
-        let tile = tiles[0].dimensions();
-        Ok((assemble_grid(&tiles, cols, output, C::ORIGIN)?, tile))
+        self.grid_tiles.insert(id, tiles[0].dimensions());
+        assemble_grid(&tiles, cols, output, C::ORIGIN)
     }
 
     /// Checks a grid's tiled canvas — `columns·tile_w × rows·tile_h`, the samples its tiles hold
@@ -423,12 +445,7 @@ impl<'a, C: Codestream> Walk<'a, C> {
             // frame it returns is within the dimensional ones, so the RGBA buffer sized from it is
             // too. Its bytes are not: four samples a pixel can outgrow a budget the planar frame
             // fits, so the buffer is charged before the conversion allocates it.
-            let (frame, tile) = if item.kind() == ItemKind::Grid {
-                let (frame, tile) = self.nested(id, |walk| walk.grid(id, item))?;
-                (frame, Some(tile))
-            } else {
-                (self.planar(id)?, None)
-            };
+            let frame = self.planar(id)?;
             self.check_rgba_bytes::<T>(frame.width(), frame.height())?;
             let colour = self.presentation_colour(item, &frame)?;
             let mut rgba = frame_to_rgba::<T>(
@@ -439,16 +456,18 @@ impl<'a, C: Codestream> Walk<'a, C> {
                 C::ORIGIN,
             )?;
             let size = (frame.width(), frame.height());
-            if let Some(alpha) = self.image.alpha_auxiliary_of(id) {
-                let alpha_frame = self.planar(alpha.id())?;
-                apply_alpha(&mut rgba, size, &alpha_frame, C::ALPHA, C::ORIGIN)?;
+            let alphas = self.image.alpha_auxiliaries();
+            let source = self.alpha_source(&alphas, id, false);
+            if let Some(alpha_id) = source.alpha {
+                let alpha = self.planar(alpha_id)?;
+                apply_alpha(&mut rgba, size, &alpha, C::ALPHA, C::ORIGIN)?;
                 // `prem` names the alpha the colour was multiplied by; with none merged there is
                 // nothing to divide by, so the declaration is moot (libavif likewise ignores it).
-                if self.options.unpremultiply && self.image.is_premultiplied(id) {
+                if self.options.unpremultiply && source.premultiplied {
                     unpremultiply(&mut rgba);
                 }
-            } else if let Some(tile) = tile {
-                self.merge_tile_alphas(&mut rgba, id, item, tile)?;
+            } else {
+                self.merge_tile_alphas(&mut rgba, size.0 as usize, &alphas, source, (0, 0), size)?;
             }
             (rgba, size.0, size.1)
         };
@@ -461,31 +480,86 @@ impl<'a, C: Codestream> Walk<'a, C> {
         Ok((rgba, Dimensions::new(w, h)?))
     }
 
-    /// Merges the alpha auxiliaries of a `grid`'s tiles into its opaque RGBA buffer, each over the
-    /// rectangle its `tile`-sized master fills. They are decoded and merged one at a time, so no
-    /// more than one is held.
+    /// Follows item `id` through every `iden` without an alpha auxiliary of its own to the item
+    /// whose alpha it presents. `alphas` is the image's (master, alpha) relation, and
+    /// `premultiplied` whether an item `id` was reached from already declared it.
+    ///
+    /// As for [`signalled_colour`](Self::signalled_colour), the planar walk has followed these same
+    /// `dimg` edges under its guard, so the hop bound is never what stops this.
+    fn alpha_source(
+        &self,
+        alphas: &BTreeMap<u32, u32>,
+        mut id: u32,
+        mut premultiplied: bool,
+    ) -> AlphaSource {
+        let mut alpha = None;
+        for _ in 0..MAX_DERIVATION_DEPTH {
+            premultiplied = premultiplied || self.image.is_premultiplied(id);
+            alpha = alphas.get(&id).copied();
+            let item = self.image.item(id);
+            match item.map(|item| (item.kind(), item.derivation_target_ids())) {
+                Some((ItemKind::Identity, [source])) if alpha.is_none() => id = *source,
+                _ => break,
+            }
+        }
+        AlphaSource {
+            id,
+            alpha,
+            premultiplied,
+        }
+    }
+
+    /// Merges the alphas of a `grid`'s tiles into an opaque RGBA buffer `canvas_w` pixels wide,
+    /// each over the rectangle its master fills; an item that is not a `grid` has none. The grid's
+    /// top-left corner lies at `at`, and only the `visible` pixels from there are its to write: a
+    /// grid that is itself a tile must not reach its neighbours through the overhang its own
+    /// output cropped. The alphas are decoded and merged one at a time, so no more than one is
+    /// held.
+    ///
+    /// The recursion follows the `dimg` edges the planar walk has already followed under its
+    /// cycle and depth guard and its work caps, so it is as deep and as long as that walk at most.
     fn merge_tile_alphas<T: RgbaSample>(
         &mut self,
         rgba: &mut [T],
-        id: u32,
-        item: HeifItem<'a>,
-        tile: Dimensions,
+        canvas_w: usize,
+        alphas: &BTreeMap<u32, u32>,
+        grid: AlphaSource,
+        at: (u64, u64),
+        visible: (u32, u32),
     ) -> Result<()> {
-        let alphas = self.image.alpha_auxiliaries();
-        let grid = self.image.grid_for(id, C::ORIGIN)?;
-        let cols = usize::from(grid.columns);
+        let Some(tile) = self.grid_tiles.get(&grid.id).copied() else {
+            return Ok(());
+        };
+        let cols = usize::from(self.image.grid_for(grid.id, C::ORIGIN)?.columns);
         let (tw, th) = (tile.width(), tile.height());
-        for (i, &tile_id) in item.derivation_target_ids().iter().enumerate() {
-            let Some(&alpha_id) = alphas.get(&tile_id) else {
+        let targets = self.renderable(grid.id)?.derivation_target_ids();
+        for (i, &tile_id) in targets.iter().enumerate() {
+            // Inside the canvas `check_grid_canvas` held to `u32` sides.
+            let (x, y) = ((i % cols) as u32 * tw, (i / cols) as u32 * th);
+            let kept = (
+                visible.0.saturating_sub(x).min(tw),
+                visible.1.saturating_sub(y).min(th),
+            );
+            // A sum of at most `MAX_DERIVATION_DEPTH` `u32`s.
+            let at = (at.0 + u64::from(x), at.1 + u64::from(y));
+            let source = self.alpha_source(alphas, tile_id, grid.premultiplied);
+            let Some(alpha_id) = source.alpha else {
+                self.merge_tile_alphas(rgba, canvas_w, alphas, source, at, kept)?;
                 continue;
             };
-            let alpha = self.planar(alpha_id)?;
+            let mut alpha = self.planar(alpha_id)?;
             check_alpha((tw, th), &alpha, C::ALPHA, C::ORIGIN)?;
-            // Inside the canvas `check_grid_canvas` held to `u32` sides.
-            let at = ((i % cols) * tw as usize, (i / cols) * th as usize);
-            let premultiplied = self.options.unpremultiply
-                && (self.image.is_premultiplied(id) || self.image.is_premultiplied(tile_id));
-            apply_tile_alpha(rgba, grid.output_width as usize, at, &alpha, premultiplied);
+            if kept.0 == 0 || kept.1 == 0 {
+                // The crop dropped the whole tile.
+                continue;
+            }
+            if kept != (tw, th) {
+                alpha = assemble_grid(&[alpha], 1, kept, C::ORIGIN)?;
+            }
+            // Something is kept, so `at` lies inside the buffer.
+            let at = (at.0 as usize, at.1 as usize);
+            let premultiplied = self.options.unpremultiply && source.premultiplied;
+            apply_tile_alpha(rgba, canvas_w, at, &alpha, premultiplied);
         }
         Ok(())
     }
@@ -1446,6 +1520,125 @@ mod tests {
             present(&[1, 2], options.with_unpremultiply(false)),
             gray_alpha(&[kept, kept])
         );
+    }
+
+    /// `item` declaring its colour premultiplied by item `alpha`.
+    fn prem(mut item: Item, alpha: u32) -> Item {
+        item.references
+            .push(ItemReference::new(*b"prem", vec![alpha]));
+        item
+    }
+
+    fn iden(id: u32, source: u32) -> Item {
+        derived(id, *b"iden", vec![], &[source])
+    }
+
+    #[test]
+    fn an_iden_without_its_own_alpha_takes_its_sources() {
+        let source = || vec![coded(3, &[1, 0]), alpha_of(4, 3, &[17, 0], hvcc(3, 1))];
+        let present = |mut items: Vec<Item>| {
+            items.extend(source());
+            rgba8(&image(items), 1).unwrap().as_samples().to_vec()
+        };
+        let inherited = gray_alpha(&[(1, 17), (0, 0)]);
+        assert_eq!(present(vec![iden(1, 3)]), inherited);
+        assert_eq!(present(vec![iden(1, 2), iden(2, 3)]), inherited);
+        // The nearest alpha wins: the `iden`'s own, else that of the `iden` below it.
+        let nearest = gray_alpha(&[(1, 33), (0, 0)]);
+        let alpha = |master| alpha_of(5, master, &[33, 0], hvcc(3, 1));
+        assert_eq!(present(vec![iden(1, 3), alpha(1)]), nearest);
+        assert_eq!(present(vec![iden(1, 2), iden(2, 3), alpha(2)]), nearest);
+    }
+
+    #[test]
+    fn the_transforms_of_an_iden_apply_to_its_sources_alpha() {
+        let items = vec![
+            with(iden(1, 2), PropertyKind::Rotation(2)),
+            coded(2, &[1, 0]),
+            alpha_of(3, 2, &[17, 0], hvcc(3, 1)),
+        ];
+        assert_eq!(
+            rgba8(&image(items), 1).unwrap().as_samples(),
+            gray_alpha(&[(0, 0), (1, 17)])
+        );
+    }
+
+    #[test]
+    fn an_inherited_alpha_is_held_to_the_images_size() {
+        let items = vec![
+            iden(1, 2),
+            coded(2, &[1, 0]),
+            alpha_of(3, 2, &[0, 0], hvcc(3, 1)),
+        ];
+        assert_eq!(
+            refusal(rgba8(&image(items), 1)).1,
+            Some("HEIF: alpha auxiliary dimensions do not match the master image")
+        );
+    }
+
+    #[test]
+    fn a_prem_on_the_way_to_the_alpha_divides_the_colour_of_an_iden() {
+        let present = |item: Item, source: Item, own: bool| {
+            let mut items = vec![item, source, alpha_of(3, 2, &[128, 0], hvcc(3, 1))];
+            if own {
+                items.push(alpha_of(4, 1, &[128, 0], hvcc(3, 1)));
+            }
+            rgba8(&image(items), 1).unwrap().as_samples().to_vec()
+        };
+        let source = || coded(2, &[64, 0]);
+        let (kept, divided) = (gray_alpha(&[(64, 128)]), gray_alpha(&[(128, 128)]));
+        assert_eq!(present(iden(1, 2), source(), false), kept);
+        assert_eq!(present(iden(1, 2), prem(source(), 3), false), divided);
+        assert_eq!(present(prem(iden(1, 2), 3), source(), false), divided);
+        // A `prem` below the alpha that wins names one that was not merged.
+        assert_eq!(present(iden(1, 2), prem(source(), 3), true), kept);
+    }
+
+    #[test]
+    fn a_grid_and_an_iden_pass_each_others_alphas_on() {
+        // An `iden` over a grid whose first tile is an `iden`, premultiplied at its source.
+        let items = vec![
+            iden(1, 2),
+            grid(2, (2, 1), (2, 1), &[3, 5]),
+            iden(3, 4),
+            prem(coded(4, &[64, 0]), 6),
+            coded(5, &[64, 0]),
+            alpha_of(6, 4, &[128, 0], hvcc(3, 1)),
+            alpha_of(7, 5, &[128, 0], hvcc(3, 1)),
+        ];
+        assert_eq!(
+            rgba8(&image(items), 1).unwrap().as_samples(),
+            gray_alpha(&[(128, 128), (64, 128)])
+        );
+    }
+
+    #[test]
+    fn a_grid_used_as_a_tile_keeps_its_tiles_alphas_inside_its_own_output() {
+        // A 2×2 grid of 3×3 tiles whose last, reached through an `iden` or directly, is a 3×2 grid
+        // of 2×2 tiles cropped to 3×3: its second column and row overhang by one, its third column
+        // is cropped away whole. The same grid is also the first tile, whose neighbours are opaque.
+        for tile in [4, 5] {
+            let items = vec![
+                grid(1, (2, 2), (6, 6), &[tile, 2, 2, tile]),
+                coded(2, &[2, 2]),
+                iden(4, 5),
+                grid(5, (3, 2), (3, 3), &[6, 6, 6, 6, 6, 6]),
+                coded(6, &[1, 1]),
+                alpha_of(7, 6, &[17, 1], hvcc(3, 1)),
+            ];
+            let rgba = rgba8(&image(items), 1).unwrap();
+            let alphas: Vec<u8> = rgba
+                .as_samples()
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|px| px[3])
+                .collect();
+            // Each 2×2 alpha is [17, 1] on both rows.
+            let first = [17, 1, 17, 255, 255, 255];
+            let last = [255, 255, 255, 17, 1, 17];
+            assert_eq!(alphas, [first, first, first, last, last, last].concat());
+        }
     }
 
     #[test]

@@ -10,6 +10,7 @@ bind onto it — `gamut-avif` with `Av1` (#1085), `gamut-heic` with `Hevc` (#108
 | Role-typed item model (`HeifImage`, `HeifItem`, `ItemKind`) | ISO/IEC 23008-12 §6, §9; MIAF §7 | ✅ |
 | Alpha / depth auxiliaries (MIAF/CICP and HEVC URNs) | ISO/IEC 23008-12 §6.5.8; MIAF §7.3.5 | ✅ |
 | Alpha of a `grid` linked to its tiles rather than to the grid: merged tile by tile on the RGBA surfaces, a tile without one opaque (libheif's reading; libavif then drops every tile's) | ISO/IEC 23008-12 §6.5.8, §6.6.2.3 | ✅ |
+| Alpha of an `iden` without its own: its source's, with the source's `prem` (libheif's reading; libavif does not read `iden`), through any nesting of `iden` and `grid` on the RGBA surfaces | ISO/IEC 23008-12 §6.5.8, §6.6.2.1 | ✅ |
 | `irot`/`imir` composed into an EXIF `Orientation` | ISO/IEC 23008-12:2022 §6.5 (`imir` §6.5.12) | ✅ |
 | Derivation walk (`iden`, `grid`), cycle/depth guard | ISO/IEC 23008-12 §6.6.2 | ✅ |
 | `iovl` compositing (RGBA surfaces only) | ISO/IEC 23008-12 §6.6.2.4 | ✅ |
