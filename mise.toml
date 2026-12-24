@@ -665,15 +665,41 @@ run = '''cargo metadata --no-deps --format-version 1 | jq -r -e '
 
 # gamut-ffi's feature table must strictly mirror gamut's (issue #242): identical feature-name
 # set, each feature forwarding the same-named gamut feature, and `all`/`default` member-for-member
-# equal. Metadata-only, near-free; CI runs it in the lint job.
+# equal. gamut-uniffi lists a format only once it has a surface there, so its table is held to a
+# subset: each feature is one of gamut's and forwards exactly it, `default` is empty, and `all` names
+# every other one. Metadata-only, near-free; CI runs it in the lint job.
 [tasks.check-ffi-features]
-description = "Verify gamut-ffi's feature table strictly mirrors gamut's"
+description = "Verify gamut-ffi's feature table strictly mirrors gamut's and gamut-uniffi's is a subset of it"
 run = '''cargo metadata --no-deps --format-version 1 | jq -e '
   (.packages[] | select(.name == "gamut").features) as $g
   | (.packages[] | select(.name == "gamut-ffi").features) as $f
+  | (.packages[] | select(.name == "gamut-uniffi").features) as $u
   | ($g | with_entries(if .key == "all" or .key == "default" then . else .value = ["gamut/\(.key)"] end)) as $want
-  | if $f == $want then "gamut-ffi features in sync with gamut"
-    else error("gamut-ffi features out of sync with gamut:\nwant \($want)\ngot  \($f)") end' '''
+  | ($u | keys - ["all", "default"]) as $bound
+  | ($want | with_entries(select(.key as $k | $bound | index($k)))
+      + {default: [], all: $bound}) as $subset
+  | if $f != $want
+    then error("gamut-ffi features out of sync with gamut:\nwant \($want)\ngot  \($f)")
+    elif ($u | .all |= sort) != $subset
+    then error("gamut-uniffi features are not a subset of gamut:\nwant \($subset)\ngot  \($u)")
+    else "gamut-ffi and gamut-uniffi features in sync with gamut" end' '''
+
+# The Python module is generated from the built library, so it is never committed: it cannot drift
+# from a source it is not kept beside. The generator is gamut-uniffi's own example, which pins it to
+# the `uniffi` the library links. gamut-uniffi's `python_smoke` test runs what this produces.
+[tasks.gen-python-bindings]
+description = "Build gamut-uniffi and generate its Python module into target/python/ (import it with PYTHONPATH=target/python)"
+run = """
+set -e
+target="$(cargo metadata --no-deps --format-version 1 | jq -r .target_directory)"
+cargo build -p gamut-uniffi --all-features --release
+for name in libgamut_uniffi.so libgamut_uniffi.dylib gamut_uniffi.dll; do
+  test ! -f "$target/release/$name" || library="$target/release/$name"
+done
+mkdir -p "$target/python"
+cp "$library" "$target/python/"
+cargo run -p gamut-uniffi --example uniffi-bindgen -- generate "$library" --language python --out-dir "$target/python"
+"""
 
 # The committed C header (crates/gamut-ffi/include/gamut.h) is generated from the Rust source
 # of truth by cbindgen — plain parse on the pinned stable toolchain, never handwritten, never

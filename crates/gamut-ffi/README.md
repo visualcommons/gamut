@@ -3,6 +3,7 @@
 `gamut-ffi` provides C-compatible FFI bindings for the gamut image codecs, so `gamut` can be called
 from C, C++, Python, Go, and any other language with a C FFI. It has its own C API (specified in
 [DESIGN.md](DESIGN.md)); it is not a drop-in replacement for any existing C image library's API.
+For Python, [`gamut-uniffi`](../gamut-uniffi) generates a ready-made module.
 
 ## Goals
 
