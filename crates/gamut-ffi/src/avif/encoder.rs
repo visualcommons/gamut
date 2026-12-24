@@ -1148,7 +1148,7 @@ mod tests {
     fn setter_after_push_backend_keeps_the_backend() {
         use std::sync::atomic::{AtomicUsize, Ordering};
 
-        use gamut_codec_abi::{ABI_VERSION, EncodeConfig, ImageDesc, Status, WriteFn};
+        use gamut_codec_abi::{EncodeConfig, ImageDesc, Status, WriteFn};
 
         unsafe extern "C" fn accept(_: *mut c_void, _: *const EncodeConfig) -> Status {
             Status::OK
@@ -1164,12 +1164,7 @@ mod tests {
             unsafe { &*ctx.cast_const().cast::<AtomicUsize>() }.fetch_add(1, Ordering::SeqCst);
             Status(-2)
         }
-        let vtable = EncoderVTable {
-            abi_version: ABI_VERSION,
-            supports: Some(accept),
-            encode: Some(count_and_fail),
-            destroy: None,
-        };
+        let vtable = EncoderVTable::new(Some(accept), Some(count_and_fail), None);
         let encodes = AtomicUsize::new(0);
         let ctx = ptr::from_ref(&encodes).cast_mut().cast();
 

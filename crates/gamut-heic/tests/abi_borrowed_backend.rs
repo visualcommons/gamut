@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use common::{clean_file, hvcc, hvcc_bytes, sps_nal};
 use gamut_codec_abi::bridge::ForeignDecoder;
-use gamut_codec_abi::{ABI_VERSION, Decoder, DecoderVTable, ImageDesc, Status, StreamConfig};
+use gamut_codec_abi::{Decoder, DecoderVTable, ImageDesc, Status, StreamConfig};
 use gamut_core::{Cicp, DecodeImage, DecodeLimits, ImageBuf, Rgba8};
 use gamut_heic::{AbiHevcDecoder, HEVC_CODEC_ID, HeifDecoder, HevcCodestreamDecoder, HevcConfig};
 use gamut_isobmff::{ColourInformation, Item, Property, PropertyKind};
@@ -57,12 +57,8 @@ unsafe extern "C" fn destroy_shim(ctx: *mut core::ffi::c_void) {
     unsafe { &*ctx.cast_const().cast::<AtomicUsize>() }.fetch_add(1, Ordering::SeqCst);
 }
 
-const VTABLE: DecoderVTable = DecoderVTable {
-    abi_version: ABI_VERSION,
-    supports: Some(supports_shim),
-    decode: Some(decode_shim),
-    destroy: Some(destroy_shim),
-};
+const VTABLE: DecoderVTable =
+    DecoderVTable::new(Some(supports_shim), Some(decode_shim), Some(destroy_shim));
 
 #[test]
 fn one_borrowing_adapter_sees_each_pictures_own_dimensions() {

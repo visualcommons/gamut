@@ -40,6 +40,10 @@
 //! knows. Appending a field therefore never bumps [`ABI_VERSION`]; reordering, retyping or
 //! removing one does.
 //!
+//! The descriptors and both vtables are `#[non_exhaustive]`, so the same append is not a break for
+//! Rust either: build one with its `new` and set the remaining public fields on the value. The
+//! attribute changes nothing about the C layout.
+//!
 //! The [`bridge`] shims enforce the rule where a foreign producer's bytes enter Rust: they read
 //! `struct_size` first, refuse a descriptor below `MIN_SIZE`, and copy only the covered prefix
 //! into a full-size value whose uncovered tail holds the defaults (so a Rust twin never reads past
@@ -169,6 +173,7 @@ impl Status {
 /// [prefix rule](crate#descriptor-growth-the-struct_size-prefix-rule)).
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
+#[non_exhaustive]
 pub struct StreamConfig {
     /// `size_of::<StreamConfig>()` as the producer was built; the prefix of this descriptor a
     /// reader may trust. See [`StreamConfig::covers`].
@@ -240,6 +245,7 @@ impl StreamConfig {
 /// [prefix rule](crate#descriptor-growth-the-struct_size-prefix-rule)).
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
+#[non_exhaustive]
 pub struct EncodeConfig {
     /// `size_of::<EncodeConfig>()` as the producer was built; the prefix of this descriptor a
     /// reader may trust. See [`EncodeConfig::covers`].
@@ -320,6 +326,7 @@ impl EncodeConfig {
 /// [prefix rule](crate#descriptor-growth-the-struct_size-prefix-rule)).
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
+#[non_exhaustive]
 pub struct ImageDesc {
     /// `size_of::<ImageDesc>()` as the producer was built; the prefix of this descriptor a reader
     /// may trust. See [`ImageDesc::covers`].
@@ -479,6 +486,7 @@ pub type WriteFn = unsafe extern "C" fn(ctx: *mut c_void, data: *const u8, len: 
 /// "no teardown". The first argument of every call is the backend's own `ctx`.
 #[repr(C)]
 #[derive(Clone, Copy)]
+#[non_exhaustive]
 pub struct DecoderVTable {
     /// Must equal [`ABI_VERSION`]; a host rejects any other value.
     pub abi_version: u32,
@@ -503,6 +511,35 @@ pub struct DecoderVTable {
     pub destroy: Option<unsafe extern "C" fn(ctx: *mut c_void)>,
 }
 
+impl DecoderVTable {
+    /// Builds a vtable of this revision, filling in [`abi_version`](Self::abi_version) with
+    /// [`ABI_VERSION`]. A callback the backend does not provide is `None`, which every host reads
+    /// as [`DecoderVTable`] documents.
+    #[must_use]
+    pub const fn new(
+        supports: Option<
+            unsafe extern "C" fn(ctx: *mut c_void, cfg: *const StreamConfig) -> Status,
+        >,
+        decode: Option<
+            unsafe extern "C" fn(
+                ctx: *mut c_void,
+                cfg: *const StreamConfig,
+                codestream: *const u8,
+                codestream_len: usize,
+                out: *mut ImageDesc,
+            ) -> Status,
+        >,
+        destroy: Option<unsafe extern "C" fn(ctx: *mut c_void)>,
+    ) -> Self {
+        Self {
+            abi_version: ABI_VERSION,
+            supports,
+            decode,
+            destroy,
+        }
+    }
+}
+
 /// The `repr(C)` encoder backend: an [`abi_version`](Self::abi_version) tag plus function pointers
 /// over an opaque `ctx`. The C twin of [`Encoder`].
 ///
@@ -511,6 +548,7 @@ pub struct DecoderVTable {
 /// same rules as [`DecoderVTable`].
 #[repr(C)]
 #[derive(Clone, Copy)]
+#[non_exhaustive]
 pub struct EncoderVTable {
     /// Must equal [`ABI_VERSION`]; a host rejects any other value.
     pub abi_version: u32,
@@ -529,6 +567,35 @@ pub struct EncoderVTable {
     >,
     /// Releases the backend context. Called exactly once, when the host drops the backend.
     pub destroy: Option<unsafe extern "C" fn(ctx: *mut c_void)>,
+}
+
+impl EncoderVTable {
+    /// Builds a vtable of this revision, filling in [`abi_version`](Self::abi_version) with
+    /// [`ABI_VERSION`]. A callback the backend does not provide is `None`, which every host reads
+    /// as [`EncoderVTable`] documents.
+    #[must_use]
+    pub const fn new(
+        supports: Option<
+            unsafe extern "C" fn(ctx: *mut c_void, cfg: *const EncodeConfig) -> Status,
+        >,
+        encode: Option<
+            unsafe extern "C" fn(
+                ctx: *mut c_void,
+                cfg: *const EncodeConfig,
+                image: *const ImageDesc,
+                write: WriteFn,
+                write_ctx: *mut c_void,
+            ) -> Status,
+        >,
+        destroy: Option<unsafe extern "C" fn(ctx: *mut c_void)>,
+    ) -> Self {
+        Self {
+            abi_version: ABI_VERSION,
+            supports,
+            encode,
+            destroy,
+        }
+    }
 }
 
 // Compile-time ABI pins. These are the layout facts the C side of the seam is built on; an edit
