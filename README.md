@@ -142,43 +142,44 @@ additionally re-exports the shared building blocks (`gamut::color` / `gamut::dsp
 Rows describe each crate as it stands in this tree, not what crates.io currently serves, and state
 no version (`mise run versions` lists them). **Stable** means 1.0 or later: under
 [SemVer](#versioning) the public surface changes incompatibly only in a new major release, while a
-0.x crate may break on any minor.
+0.x crate may break on any minor. Each crate's own documents say what
+it supports and what it defers.
 
 | Crate             | Purpose                                                                | Status                                 |
 | ----------------- | ---------------------------------------------------------------------- | -------------------------------------- |
-| `gamut`           | Umbrella crate re-exporting the library crates behind Cargo features; the feature-to-crate map is in [its README](crates/gamut/README.md#features) | implemented |
-| `gamut-core`      | Core traits (`EncodeImage`/`DecodeImage`), image buffers, dimensions, errors, `convert` | stable at its current major; pixel conversion added by #268 |
-| `gamut-color`     | Coded-plane bit depths and chroma subsampling, CICP code points and planar buffers, the `ycbcr` matrixing layer (H.273, plus the libwebp-exact BT.601 one VP8 needs), and the `f64` colour science (transfer, Lab/OKLab, XYB, `matrix`/`linalg`, gamut map, CCT, profile) | stable (1.0 under #179); the colour science is Tier-1 `f64`, not bit-reproducible |
-| `gamut-dsp`       | Shared DSP kernels: AV1 DCT/ADST/identity/WHT, the JPEG 8×8 forward/inverse DCT, the reference decoders' chroma upsampling, quantization rounding and pixel clamps | stable (1.0 under #192)             |
-| `gamut-bitstream` | Bit readers/writers, LEB128, the AV1 §8.2 symbol (arithmetic) coder, MSB-first sample packing, the T.81 Annex K.2 Huffman table builder and Annex C canonical codes, a length-limited Huffman code-length builder and RFC 1951 canonical codes | pre-1.0, and stays 0.x by design: its low-level primitives are expected to churn as codecs need them, so no 1.0 is planned; the ANS and JPEG XL prefix coders are not implemented |
-| `gamut-tonemap`   | Tone-mapping curves for HDR→SDR: the `ToneCurve` trait over the Linear, Clamp, Exposure, Reinhard, ReinhardExtended, ACES, Hable and Drago operators and the BT.2390 EETF (`Bt2390`), and the RGB-aware `ToneMapper` (`CurveToneMapper`: per-channel, luminance or max-RGB application between explicit peaks, with ffmpeg-style desaturation; BT.2446 Method A, `Bt2446a`) | stable (#188) |
-| `gamut-codec-abi` | Shared codestream-backend seam: `repr(C)` vtables, their object-safe Rust twins, and the one `Registry` (behind its `std` feature) every host crate that offers a seam keeps its backends in, implementing the fallback contract | stable (1.0 under #1355) |
-| `gamut-isobmff`   | ISOBMFF container utilities (AVIF, HEIC)                               | stable; structure only, codestream carried opaquely |
-| `gamut-riff`      | RIFF container utilities (WebP)                                        | stable (#186)                      |
-| `gamut-av1`       | AV1 still-image (intra-frame) encoder + decoder — the codec layer beneath AVIF | encoder: lossless and lossy intra keyframes; decoder (default Cargo feature `decode`): 8/10/12-bit 4:2:0/4:2:2/4:4:4/monochrome intra frames, samples reconstructed with deblocking, CDEF, superres and loop restoration, quantizer matrices included; intra block copy and film grain refused (#259) |
-| `gamut-av2`       | AV2 still-image (intra-frame) encoder/decoder — AV1's successor        | placeholder                            |
-| `gamut-avif`      | AVIF encoder + decoder — AV1 still frames in ISOBMFF                   | API not frozen (#1355): a later major may change it; encoder (8/10/12-bit) + `AvifDecoder` over `gamut-heif`; AV1 codestream decode by `gamut-av1` or a pushed `Av1CodestreamDecoder` |
-| `gamut-jxl`       | JPEG XL encoder (libjxl wrap) + decoder (pure-Rust jxl-rs)             | stable (1.0 under #1355); encoder + decoder (#243) |
-| `gamut-jxl-sys`   | Static libjxl 0.12.0 FFI declarations — native core of `gamut-jxl` encode | encoder backend (#243)                 |
-| `gamut-jpeg`      | JPEG-1 (ISO/IEC 10918-1) encoder + decoder — baseline & progressive; the jpegli-style XYB colour mode encodes natively and decodes to sRGB through `gamut-cmm` behind the `cmm` feature | stable (1.0 under #1355); encoder + decoder (#28) |
-| `gamut-webp`      | WebP (intra-frame VP8/VP8L) encoder/decoder, with a public `backend` seam for an alternate VP8/VP8L codestream implementation | stable (1.0 under #1355); VP8 + VP8L, alpha, metadata, effort and near-lossless |
-| `gamut-heic`      | HEIC still-image **decoder** — the HEVC binding over `gamut-heif`, HEVC via a pluggable backend | decode-only container (S1–S7); no encoder, by charter |
-| `gamut-heif`      | Shared HEIF/MIAF still-image layer: item model, derivation walk, decode limits, planar-to-RGBA presentation and the C2PA summary, generic over a per-codec `Codestream` binding | new (#1078); `gamut-avif` (#1085) and `gamut-heic` (#1086) bind onto it |
-| `gamut-vvc`       | VVC (H.266) still-image (intra) encoder/decoder                        | placeholder                            |
-| `gamut-ifd`       | TIFF/IFD container core (byte order, field types, IFD I/O) — EXIF+TIFF | stable (byte completeness #263); BigTIFF behind Cargo feature `bigtiff` |
-| `gamut-exif`      | EXIF (Exif 3.0) metadata parser/serializer — built on `gamut-ifd`        | stable (1.0 was #194); MakerNote preserved verbatim, with per-vendor decoding listed in its README |
-| `gamut-icc`       | ICC color profile (ICC.1:2022) parser/serializer                      | stable (1.0 was #180)               |
-| `gamut-cmm`       | ICC colour management module (transform engine) over `gamut-icc` profiles | P1–P8 complete per its STATUS.md — P1–P7 are epic #323, while P8 (pipeline optimization) is #372, which #323 lists out of scope |
-| `gamut-xmp`       | XMP (RDF/XML) metadata parser/serializer                              | stable (1.0 was #189); canonical serializer, UTF-8 packets only |
-| `gamut-iptc`      | IPTC photo metadata (IIM + Core/Extension over XMP)                    | stable (1.0 was #182); full IIM 4.2 tag table (#422) and typed models for every IPTC Extension structure (#422, #538) |
-| `gamut-metadata`  | Unified metadata facade over EXIF/XMP/ICC/IPTC (extract + embed)       | stable; orchestration only. A C2PA manifest store is extracted verbatim but never re-embedded: embedding drops it, or refuses, because its hard binding cannot survive the rewrite |
-| `gamut-tiff`      | TIFF 6.0 encoder/decoder — on the shared `gamut-ifd` container core     | stable (1.0 was #107); YCbCr/Lab and JPEG-in-TIFF deferred |
-| `gamut-dng`       | DNG 1.7.1 raw encoder + decoder — a TIFF/EP profile over `gamut-ifd`   | encoder + decoder (1.0 was #109), Adobe DNG SDK-gated |
-| `gamut-deflate`   | DEFLATE/zlib encoder (zopfli-class) — the compression under gamut's own writers | stable (1.0 under #1355); encoder (#195), no in-house decoder by design — optional `inflate` feature bounds `miniz_oxide` for workspace decoders |
-| `gamut-png`       | PNG (W3C 3rd edition) encoder + decoder, over the still-image subset   | stable (1.0 under #1355); encoder (#24) + decoder (#249); APNG out of scope, so an animated PNG decodes as its default image |
-| `gamut-cli`       | `gamut` CLI sandbox: `convert` (decode PNG/JPEG/PPM/WebP/JXL, re-encode AVIF/WebP/TIFF/PNG/JXL/JPEG), `inspect` (TIFF/DNG/PNG byte accounting, plus a C2PA manifest-store report for those and HEIC/AVIF/WebP), `icc`, `isobmff`, `av1`, and the `color`, `dsp` and `bitstream` primitive inspectors | ready for use |
-| `gamut-ffi`       | C-compatible FFI bindings                                              | provider boundary shipped (#280); consumer boundary shipped for AVIF encode and container parse (#666), the other formats pending (#242) |
-| `gamut-uniffi`    | UniFFI bindings, generated for Python                                  | AVIF encode and container parse (#1301); built from a checkout, not published. Swift and Kotlin pending (#1347) |
+| `gamut`           | Umbrella crate re-exporting the library crates behind Cargo features ([feature map](crates/gamut/README.md#features)) | 0.x |
+| `gamut-core`      | Encoder and decoder traits, image buffers, pixel conversion and errors | stable                                 |
+| `gamut-color`     | Coded-plane formats, CICP code points and colour science               | stable                                 |
+| `gamut-dsp`       | Shared transform, upsampling and rounding kernels                      | stable                                 |
+| `gamut-bitstream` | Bit readers and writers, and entropy coders                            | 0.x by design; no 1.0 is planned       |
+| `gamut-tonemap`   | Tone mapping for HDR→SDR                                               | stable                                 |
+| `gamut-codec-abi` | The seam through which a foreign or alternate codestream backend plugs into a format crate | stable             |
+| `gamut-isobmff`   | ISOBMFF container utilities (AVIF, HEIC)                               | stable                                 |
+| `gamut-riff`      | RIFF container utilities (WebP)                                        | stable                                 |
+| `gamut-av1`       | AV1 still-image encoder and decoder, the codec layer beneath AVIF      | 0.x; decodes most intra tools (#259)   |
+| `gamut-av2`       | AV2 still-image codec                                                  | placeholder                            |
+| `gamut-avif`      | AVIF encoder and decoder                                               | released, but its API is not frozen (#1355) |
+| `gamut-jxl`       | JPEG XL encoder and decoder, wrapping libjxl and jxl-rs                | stable                                 |
+| `gamut-jxl-sys`   | Static libjxl build and FFI declarations for `gamut-jxl`               | 0.x                                    |
+| `gamut-jpeg`      | JPEG-1 (ISO/IEC 10918-1) encoder and decoder                           | stable                                 |
+| `gamut-webp`      | WebP encoder and decoder                                               | stable                                 |
+| `gamut-heic`      | HEIC decoder; HEVC decoding comes from a pluggable backend             | 0.x; no encoder, by charter            |
+| `gamut-heif`      | HEIF/MIAF still-image layer shared by `gamut-avif` and `gamut-heic`    | 0.x                                    |
+| `gamut-vvc`       | VVC (H.266) still-image codec                                          | placeholder                            |
+| `gamut-ifd`       | TIFF/IFD container core, shared by TIFF, DNG and EXIF                  | stable                                 |
+| `gamut-exif`      | EXIF parser and serializer, built on `gamut-ifd`                       | stable                                 |
+| `gamut-icc`       | ICC colour profile parser and serializer                               | stable                                 |
+| `gamut-cmm`       | ICC colour management: transforms built from `gamut-icc` profiles      | 0.x                                    |
+| `gamut-xmp`       | XMP parser and serializer                                              | stable                                 |
+| `gamut-iptc`      | IPTC photo metadata parser and serializer                              | stable                                 |
+| `gamut-metadata`  | One facade over EXIF, XMP, ICC and IPTC                                | stable                                 |
+| `gamut-tiff`      | TIFF 6.0 encoder and decoder                                           | stable                                 |
+| `gamut-dng`       | DNG 1.7.1 raw encoder and decoder                                      | stable                                 |
+| `gamut-deflate`   | DEFLATE/zlib encoder, the compression under gamut's own writers        | stable; no in-house decoder, by design |
+| `gamut-png`       | PNG encoder and decoder                                                | stable                                 |
+| `gamut-cli`       | The `gamut` command: convert, inspect, and try the primitives          | 0.x                                    |
+| `gamut-ffi`       | C API                                                                  | 0.x; codecs beyond AVIF encode pending (#242) |
+| `gamut-uniffi`    | UniFFI bindings, generated for Python                                  | not published; Swift and Kotlin pending (#1347) |
 
 ## Prerequisites
 
