@@ -100,9 +100,9 @@ jointly) and `InteroperabilityIndex` §4.6.8.1.1 (multi-character ASCII codes). 
 table of its own is **included**, the deliberate exception: `FocalPlaneResolutionUnit` §4.6.6.7.28,
 whose section defines it as "the same as the ResolutionUnit" (§4.6.5.1.11) rather than restating
 the values, so it shares that arm. A test names the resulting set exactly, so a table added for a
-tag the spec leaves open, or an arm that loses its rows, fails. Only a crate depending on
-`gamut-exif` directly can enable the feature: neither
-`gamut-metadata` nor the `gamut` umbrella forwards it yet (issue #543).
+tag the spec leaves open, or an arm that loses its rows, fails. A consumer of
+the `gamut-metadata` facade or the `gamut` umbrella turns the feature on through their
+`exif-describe` feature, which forwards it.
 
 ### Where CIPA DC-008 disagrees with itself
 
