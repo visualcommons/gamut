@@ -6,10 +6,12 @@ builds on).
 ## Authoritative editions (vendored)
 
 - `exif-3.0-dc-008-translation-2023.pdf` — **Exif 3.0 — CIPA DC-008-Translation-2023-E / JEITA
-  CP-3461** — the current standard and the edition `gamut-exif` targets. This is the freely-published
-  English translation of CIPA DC-008-2023; the later DC-008-2024 is an editorial-corrected reprint of
-  the same Exif 3.0. Source: Camera & Imaging Products Association,
-  <https://www.cipa.jp/std/std-sec_e.html> (English translation also mirrored at the Internet
+  CP-3461** — the edition `gamut-exif` targets, and the newest vendored here, but **no longer the
+  current standard**: CIPA published **Exif 3.1 (CIPA DC-008-Translation-2026)** on 2026-01-30 as
+  the revision of DC-008-2024. Neither of those two texts is vendored or has been read for this
+  crate; CIPA offers them only behind a disclaimer form. This file is the freely-published English
+  translation of CIPA DC-008-2023. Source: Camera & Imaging Products Association,
+  <https://www.cipa.jp/e/std/std-sec.html> (English translation also mirrored at the Internet
   Archive).
 - `exif-2.32-dc-008-2019.pdf` — **Exif 2.32 — CIPA DC-008-Translation-2019-E** — the long-deployed
   prior edition; retained as the reference for legacy tag compatibility (most cameras in the wild emit
@@ -35,6 +37,21 @@ stream (byte-order header + IFD chain). The JPEG `APP1` carriage of that blob (D
 implemented by `gamut-jpeg` — see [`../jpeg`](../jpeg/README.md#appn-metadata-embedding-exif--xmp--icc). The 0th/1st IFDs plus the Exif, GPS, and Interoperability
 sub-IFDs are all parsed through the shared [`gamut-ifd`](../../crates/gamut-ifd) primitive, whose
 structural reference is **TIFF 6.0** (see [`../tiff`](../tiff)).
+
+## `GPSAltitudeRef` changed meaning in Exif 3.0
+
+Codes 0 and 1 name another surface from Exif 3.0 on, so a reader needs the file's `ExifVersion` to
+interpret them (issue #1046):
+
+| Code | Exif 3.0 §4.6.7.1.6 (pp. 92–93) | Exif 2.32 §4.6.6 (pp. 78–79) |
+| --- | --- | --- |
+| 0 (the default) | at or above the ellipsoidal surface | above sea level |
+| 1 | below the ellipsoidal surface | below sea level |
+| 2 | at or above sea level | reserved |
+| 3 | below sea level | reserved |
+
+DC-010-2026 §8.3 Table 17 lists the same four values for `exifEX:GPSAltitudeRef`, and notes that
+the tag's definition "is changed in Exif 3.0".
 
 ## Not vendored (cross-checked via oracle)
 
