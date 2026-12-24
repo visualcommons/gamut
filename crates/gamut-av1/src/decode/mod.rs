@@ -249,9 +249,9 @@ impl Av1Decoder {
     /// this budget. A thin frame makes it dominate: a 1 × 32768 8-bit 4:2:0 still, which the
     /// default limits admit, returns 65536 bytes and so passes a 65536-byte budget, yet pads to
     /// 128 × 32768 with 128 × 128 superblocks, about 12 MiB per copy of the frame (64 × 32768 and
-    /// about 6 MiB with 64 × 64 ones). The in-loop filters hold two such copies, and loop
-    /// restoration a third at the upscaled size. Counting the padding against the budget would
-    /// instead refuse a frame every byte of whose output fits it (a 16 × 16 still pads to
+    /// about 6 MiB with 64 × 64 ones). The in-loop filters hold two such copies, and superres or
+    /// loop restoration a third at the upscaled size. Counting the padding against the budget
+    /// would instead refuse a frame every byte of whose output fits it (a 16 × 16 still pads to
     /// 64 × 64).
     #[must_use]
     pub const fn with_limits(mut self, limits: DecodeLimits) -> Self {
@@ -1496,6 +1496,32 @@ mod tests {
         assert!(planes_fit(fits, fits));
         assert!(!planes_fit(fits, too_big));
         assert!(!planes_fit(too_big, fits));
+    }
+
+    #[test]
+    fn a_frame_decoder_refuses_a_padded_or_an_upscaled_plane_that_does_not_fit() {
+        // `new` must hand `planes_fit` the padded grid and the *upscaled* size. No parsed header
+        // reaches 2^31 samples a side, so each case edits one into a 16 × 16 still's header and
+        // leaves every other extent small: a check of the coded width would accept the second.
+        let still = testutil::StillBuilder::default().temporal_unit();
+        let (seq, fh, _) = Av1Decoder::new().parse_frame(&still, 1).unwrap();
+        let refusal = |edit: fn(&mut FrameHeader)| {
+            let mut fh = fh.clone();
+            edit(&mut fh);
+            let err = tile::FrameDecoder::new(&seq, &fh).err()?;
+            err.static_message()
+        };
+        let message =
+            "AV1 decode: the padded or upscaled frame does not fit this target's address space";
+        assert_eq!(refusal(|_| ()), None);
+        assert_eq!(
+            refusal(|fh| (fh.mi_cols, fh.mi_rows) = (1 << 29, 1 << 29)),
+            Some(message)
+        );
+        assert_eq!(
+            refusal(|fh| (fh.upscaled_width, fh.frame_height) = (1 << 31, 1 << 31)),
+            Some(message)
+        );
     }
 
     #[test]
