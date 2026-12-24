@@ -6,7 +6,8 @@
 # code, the `run=` line and a fragment of the stated reason. `gh` is a stub that serves those
 # answers from files, so nothing here touches the network. The last fixtures hold the names the
 # gate matches on (workflow files, job names, the branch prefix) to the files that define them,
-# because a renamed job would otherwise keep the gate shut with nothing saying why.
+# because a renamed job would otherwise keep the gate shut with nothing saying why, and hold
+# release.yml to obeying the gate's answers and to starting the release pull request's checks.
 #
 # Usage: tooling/release-gate/fixtures.sh
 set -uo pipefail
@@ -155,6 +156,15 @@ holds "mutants.yml names the job the gate reads" $w/mutants.yml "    name: Incre
 holds "release.yml wakes on all four workflows" $w/release.yml "    workflows: [CI, Coverage, Extended, Mutants]"
 for workflow in CI Coverage Extended Mutants; do
     holds "$workflow keeps its name" "$w/$(tr '[:upper:]' '[:lower:]' <<< "$workflow").yml" "name: $workflow"
+done
+holds "the publish job obeys the gate" $w/release.yml "    if: needs.release-merged.outputs.run == 'true'"
+holds "the release PR job obeys the gate" $w/release.yml "    if: needs.master-green.outputs.run == 'true'"
+# Losing either half of a dispatch leaves the release PR without those checks: the line that starts
+# the workflow, and the trigger that lets it be started. That GitHub then runs them, and counts them
+# towards the required checks, only a live release PR can show.
+for workflow in ci coverage; do
+    holds "release.yml starts $workflow.yml on the release PR" $w/release.yml "          gh workflow run $workflow.yml --ref \"\${HEAD_BRANCH}\""
+    holds "$workflow.yml can be started by name" "$w/$workflow.yml" "  workflow_dispatch:"
 done
 holds "release-plz publishes release PR merges only" release-plz.toml "release_always = false"
 holds "release-plz keeps the branch prefix the gate matches" release-plz.toml 'pr_branch_prefix = "release-plz-"'
