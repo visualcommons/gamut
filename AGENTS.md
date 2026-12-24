@@ -323,9 +323,8 @@ repo — nothing here sets file modes — so do not work around it by editing bu
   shared `Decoder`/`Encoder` twins and their `repr(C)` vtables, so a C/`-sys` backend and a
   pure-Rust one enter by the same door. The host holds its backends in a
   `gamut_codec_abi::Registry` (that crate's `std` feature), never a registry of its own, and its
-  builder adds one with `with_backend(self, backend) -> Self` (gamut-png's accumulating
-  `push_backend(&mut self, backend) -> &mut Self`); the C entry point is
-  `gamut_<format>_<direction>_push_backend`. The registry tries backends in **push order**; a
+  builder adds one with `with_backend(self, backend) -> Self`, which accumulates; the C entry point
+  is `gamut_<format>_<direction>_push_backend`. The registry tries backends in **push order**; a
   crate's own software implementation, when it ships one, is the implicit tail tried last
   (`Registry::run_or`). `supports()` returning `false` (C `Status::UNSUPPORTED`) is the **only**
   fall-through signal — a backend that accepts a job and *then* fails returns a terminal non-OK

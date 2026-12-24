@@ -15,6 +15,8 @@
 //!
 //! One submodule per stage: `builder` holds [`JpegEncoder`]'s constructor, setters and the
 //! configuration they resolve to (quantization tables, RD context, the pre-encode checks);
+//! `jpegli_config` the [`JpegliConfig`] one of them takes and `jpegli` the coefficient pipeline it
+//! can select;
 //! `block` the sample planes and the per-block transform (level shift, FDCT, quantization,
 //! chroma downsampling); `entropy` the §F.1.2 baseline entropy coder and its Huffman tables; and
 //! `encode` the frame writers, the backend hand-off and the [`EncodeImage`] impls that drive the
@@ -25,12 +27,13 @@ mod builder;
 mod encode;
 mod entropy;
 mod jpegli;
+mod jpegli_config;
 #[cfg(test)]
 mod tests;
 
 use std::fmt;
 
-use gamut_color::{ChromaSubsampling, TransferCharacteristics};
+use gamut_color::ChromaSubsampling;
 // Named only by the docs: the impls live in `encode`.
 #[cfg(doc)]
 use gamut_core::{EncodeImage, Gray8, Rgb8};
@@ -40,6 +43,7 @@ pub(crate) use self::block::{Plane, quantize_block_rd};
 #[cfg(doc)]
 use self::entropy::{BaselineCoder, encode_scan};
 pub(crate) use self::entropy::{additional_bits, magnitude_category};
+pub use self::jpegli_config::JpegliConfig;
 use crate::backend::EncoderRegistry;
 use crate::marker::DensityUnit;
 use crate::quant::QuantTables;
@@ -190,7 +194,7 @@ pub enum Process {
 /// quality→scale mapping is frozen. The byte stream is likewise stable for a given configuration;
 /// [`Process::Optimized`] changes the Huffman tables and hence the entropy bytes, but it
 /// is opt-in and leaves the coefficients — and the decoded image — untouched. Caller-supplied
-/// tables ([`Self::with_quant_tables`]) and jpegli's distance control ([`Self::with_distance`])
+/// tables ([`Self::with_quant_tables`]) and jpegli's distance control ([`Self::with_jpegli`])
 /// bypass the frozen mapping without changing it.
 ///
 /// # Example
@@ -209,14 +213,8 @@ pub enum Process {
 #[derive(Clone)]
 pub struct JpegEncoder {
     quality: u8,
-    /// The jpegli butteraugli distance ([`Self::with_distance`]); `None` selects [`Self::quality`].
-    distance: Option<f32>,
-    /// jpegli's standard-table mode for a distance ([`Self::with_standard_tables`]).
-    standard_tables: bool,
-    /// The input's transfer function, for a distance ([`Self::with_input_transfer`]).
-    input_transfer: TransferCharacteristics,
-    /// jpegli's adaptive quantization for a distance ([`Self::with_adaptive_quantization`]).
-    adaptive_quantization: bool,
+    /// jpegli's quality control ([`Self::with_jpegli`]); `None` selects [`Self::quality`].
+    jpegli: Option<JpegliConfig>,
     subsampling: ChromaSubsampling,
     restart_interval: u16,
     density_unit: DensityUnit,
@@ -239,10 +237,7 @@ impl fmt::Debug for JpegEncoder {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("JpegEncoder")
             .field("quality", &self.quality)
-            .field("distance", &self.distance)
-            .field("standard_tables", &self.standard_tables)
-            .field("input_transfer", &self.input_transfer)
-            .field("adaptive_quantization", &self.adaptive_quantization)
+            .field("jpegli", &self.jpegli)
             .field("subsampling", &self.subsampling)
             .field("restart_interval", &self.restart_interval)
             .field("density_unit", &self.density_unit)

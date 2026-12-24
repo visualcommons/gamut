@@ -5,6 +5,9 @@ Tracking GitHub issues #24 (encoder) and #249 (decoder): a research-grade, space
 migration off `zune-png`. Delivered as small, individually green phases (each
 `mise run test`/`lint`/`fmt-check`/`coverage` ≥80%).
 
+**Public API: stable since 1.0 (#1355).** Further work lands without breaking it; encoder output
+bytes are not part of the promise except where a section below freezes them.
+
 **Keystone:** the signature → IHDR → IDAT → IEND pipeline with filter-None 8-bit RGB (P2) — once
 libpng decodes that pixel-exact, each later phase swaps in another colour type, a filter, or a
 space optimisation behind the same chunk spine and CRC.
@@ -449,7 +452,7 @@ byte) plus removing a sixth redundant filter pass per scanline.
 | 5 | Cleaning invisible data | **done** — `with_transparent_cleanup`, opt-in, on every alpha-carrying layout at 8 and 16 bits. It is the crate's **one lossy knob**: it rewrites stored samples no decoder renders, where every other reduction here is byte-exact, which is why it is off by default and separate from `with_auto_reduce`. Worth **40.1%** on the sprite row, and it is what makes a colour key reachable at all on a source whose invisible pixels carry different unseen colours. It is a *transform*, not a reduction, so it is **raced** rather than assumed: on `palette64_rgba8` cleaning measured −2.3% at 32×32, **+10.7% at 128×128** and −5.2% at 256×256, because zeroing invisible pixels that carry structure destroys bytes DEFLATE was compressing. `cleaned_or_plain` encodes both and keeps the smaller, so the knob can never cost bytes. A tie keeps the **plain** encoding: cleaning buys its rewritten samples with a size win, and where there is no win there is nothing to buy them with. |
 | 6 | Metadata hygiene | **preserve, never strip** — the encoder emits exactly what the caller set, and `gamut convert` carries a PNG input's metadata into a PNG output unless `--strip-metadata` asks otherwise (see [Metadata preservation](#metadata-preservation-issue-483)). Preserving costs bytes, and that is the trade this axis takes: a smaller file that silently lost a colour profile is not a better one. The one exception is shape, not policy: `bKGD` and `sBIT` are resolved against the header actually written (see [Chunks that follow the race](#the-cost-model-and-why-it-is-a-race)). [#483] |
 | 7 | Interlacing | **correctly none.** Adam7 costs 5–20%; out of scope by declaration. |
-| 8 | Effort / speed / determinism | **done** — output is byte-reproducible (no time, no randomness, and the one `HashMap` is never iterated). The five size/time knobs now compose into a four-rung `Effort` dial (see [The effort ladder](#the-effort-ladder-issue-484)), and `gamut-deflate`'s `with_optimal_parse_limit` is reachable from `PngEncoder` at last, so PNG callers are no longer stuck at 1 MiB spans. `BruteForce`'s eight candidates (seven before [#480] added `MinTrialDeflate`) now run concurrently on `std::thread::scope` threads, with no new dependency, and serially where the platform cannot create threads (`wasm32`). They are joined in candidate order, so a tie still goes to the earlier strategy and the output stays byte-reproducible (see [The brute-force trials run concurrently](#the-brute-force-trials-run-concurrently-issue-624)). Parallelism was the axis's last named gap. It is paid for in memory, 2.7–5.0x the serial peak with all eight candidates, growing with image size times the candidate count and with no cap, which is a stated cost rather than an open item; a caller-facing concurrency cap is not planned. [#484], [#624] |
+| 8 | Effort / speed / determinism | **done** — output is byte-reproducible (no time, no randomness, and the one `HashMap` is never iterated). The five size/time knobs now compose into a four-rung `Effort` dial (see [The effort ladder](#the-effort-ladder-issue-484)), and `gamut-deflate`'s `with_optimal_parse_limit` is reachable from `PngEncoder` at last, so PNG callers are no longer stuck at 1 MiB spans. `BruteForce`'s eight candidates (seven before [#480] added `MinTrialDeflate`) run on the calling thread by default and up to `with_threads` at a time on `std::thread::scope` threads, with no new dependency, and serially where the platform cannot create threads (`wasm32`). They are joined in candidate order, so a tie still goes to the earlier strategy and the output stays byte-reproducible (see [The brute-force trials run concurrently](#the-brute-force-trials-run-concurrently-issue-624)). Parallelism was the axis's last named gap. It is paid for in memory, 2.7–5.0x the serial peak with all eight candidates, growing with image size times the threads, which is why `with_threads` caps it and defaults to one. [#484], [#624] |
 | 9 | Correctness / robustness | **covered** — 16-bit, odd dimensions, 1×1, CRC policy, malformed input. |
 
 ### The cost model, and why it is a race
@@ -665,18 +668,20 @@ to cost almost nothing extra in size.
 ### The brute-force trials run concurrently (issue #624)
 
 `BruteForce`'s eight candidates share nothing but the borrowed input, so `run_trials` in
-`src/encoder.rs` runs seven of them on `std::thread::scope` threads and the first on the caller. No
-dependency is added. **The output does not change.** The results are joined in candidate order,
+`src/encoder.rs` shares them among `PngEncoder::with_threads` threads, the caller included. The
+default is one thread, as in gamut-webp and gamut-avif, so an encoder spawns nothing unless asked
+and a benchmark controls what it measures. The threads are `std::thread::scope`'s; no dependency is
+added. **The output does not change.** The results are joined in candidate order,
 never in completion order, and reduced by the same `min_by_key`, so a tie still goes to the earlier
 strategy (`brute_force_keeps_the_first_strategy_on_a_tie`) and the bytes are still a function of
-the input (`encoded_size_is_deterministic`). Where the platform cannot create a thread, that
-candidate runs on the caller. That is how `wasm32`, whose `std` refuses thread creation, runs all
+the input (`encoded_size_is_deterministic`). Where the platform cannot create a thread, the
+caller takes the candidates that thread would have. That is how `wasm32`, whose `std` refuses thread creation, runs all
 eight serially.
 
 `cargo bench -p gamut-png --bench encode -- brute_force_trials` measures it on `photo_rgb8` at
 256x256 and `Level::Best`, the level `Effort::Smallest` uses. `serial` is the pre-#624 work: the
 candidates encoded one after another through the public API, keeping the smallest.
-`brute_force` is the encoder's own race. Medians are over five one-shot samples, on a 16-thread
+`brute_force` is the encoder's own race with a thread per candidate. Medians are over five one-shot samples, on a 16-thread
 x86-64 host that other jobs were also using. These timings, unlike the memory table below, were
 measured when the search had seven candidates, before [#480] added `MinTrialDeflate` as the eighth
 (the bench's `serial` arm now lists all eight). An eight-candidate run at `9e1553be` was taken
@@ -698,8 +703,8 @@ before this change and are left as they were taken.
 **What it costs is memory.** Serially, one candidate's filtered image and optimal-parse buffers
 (up to 22 bytes per byte of span since #959 — 12 for the shortest-path table, up to 10 for its
 match cache — see [below](#the-optimal-parse-span-measured-where-it-is-live)) were
-alive at a time. Concurrently, all of them are, and nothing caps how many: `available_parallelism` is
-not consulted, because the output must not depend on the machine. Peak resident set for one
+alive at a time. Concurrently, as many are as `with_threads` allows, which is what bounds the peak. The
+table's concurrent column has all eight candidates at once, a thread each. Peak resident set for one
 `BruteForce` encode per process (`/usr/bin/time -v`, release build, `photo_rgb` at the given side,
 `Level::Best`, the `Effort::Smallest` 8 MiB span, refinement budget 1, auto-reduce off). `serial`
 encodes all eight candidates one after another through the public API, as the bench's `serial`
@@ -726,9 +731,8 @@ eight, and why was not investigated. This is the trade the maintainer's decision
 5.4x faster (the seven-candidate timing above). It is **not** bounded by the span: the span
 bounds only each candidate's parse buffers, while each candidate also holds a whole-image
 filtered copy (`filter::filter_image` in `compress_scanlines`), so peak memory grows with image size
-times the number of concurrent candidates, as the table shows. A caller that must stay near the
-serial figure can pick one strategy instead of `BruteForce`; there is no knob that keeps the search
-and runs it serially, and none is planned.
+times the number of concurrent candidates, as the table shows. The
+serial figure is what the default single thread costs.
 
 ### The optimal-parse span, measured where it is live
 

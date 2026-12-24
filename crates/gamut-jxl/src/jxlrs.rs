@@ -125,8 +125,11 @@ fn output_layout(format: PixelFormat) -> Result<(JxlDataFormat, bool, usize, boo
 
 /// Basic properties of a JPEG XL stream, read from its headers by [`JxlDecoder::info`](crate::JxlDecoder::info) without
 /// decoding pixels.
+///
+/// Not `Eq`: the image header also holds floats, such as the intensity target, and a later one
+/// joins as a field.
 #[non_exhaustive]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct JxlInfo {
     /// The image dimensions (display orientation).
     pub dimensions: Dimensions,

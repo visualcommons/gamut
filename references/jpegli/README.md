@@ -3,10 +3,10 @@
 jpegli is the libjpeg-API JPEG encoder/decoder of the libjxl project. It has no specification of
 its own; its source is the reference for every jpegli behaviour `gamut-jpeg` reproduces.
 
-`gamut-jpeg`'s opt-in distance control (`JpegEncoder::with_distance`, issue #1243) transcribes
-jpegli's quantization-table construction from these files. The tables are a free encoder choice
-under T.81 (Annex K's tables are only examples). This directory records where the constants come
-from.
+`gamut-jpeg`'s opt-in distance control (`JpegliConfig`, taken by
+`JpegEncoder::with_jpegli`, issues #1243 and #1355) transcribes jpegli's quantization-table
+construction from these files. The tables are a free encoder choice under T.81 (Annex K's tables
+are only examples). This directory records where the constants come from.
 
 ## Source and pin
 
@@ -62,7 +62,7 @@ under `jpegli_set_xyb_mode`) puts X on 0, Y on 1 and B on 2. A grayscale frame i
 `SetQuantMatrices` takes its third branch: the Annex K luminance table (`kBaseQuantMatrixStd`)
 scaled by `0.01 · DistanceToLinearQuality(distance)`.
 
-The two setters behind `JpegEncoder::with_standard_tables` and `JpegEncoder::with_input_transfer`
+The two setters behind `JpegliConfig::with_standard_tables` and `JpegliConfig::with_input_transfer`
 (issue #1252), verbatim. Both must run before `jpegli_set_defaults`, as `EncodeJpeg` calls them
 (`jpegli_use_standard_quant_tables` only outside XYB mode, for `--std_quant`):
 
@@ -103,7 +103,7 @@ sweep of distances.
 
 ## Adaptive quantization (issue #1307)
 
-`JpegEncoder::with_adaptive_quantization` reproduces the coefficients jpegli codes with
+`JpegliConfig::with_adaptive_quantization` reproduces the coefficients jpegli codes with
 `use_adaptive_quantization` (on by default in `cjpegli`). The parts of `encode.cc` that pipeline
 relies on, beyond the files vendored above:
 

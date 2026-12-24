@@ -1,5 +1,5 @@
 //! jpegli's coefficient pipeline (issue #1307), the stage
-//! [`JpegEncoder::with_adaptive_quantization`](super::JpegEncoder::with_adaptive_quantization)
+//! [`JpegliConfig::with_adaptive_quantization`](super::JpegliConfig::with_adaptive_quantization)
 //! substitutes for gamut's integer one: `float` colour conversion, padding and box downsampling,
 //! jpegli's `float` DCT, and quantization against a per-coefficient zero-bias threshold scaled per
 //! block by the adaptive-quantization field jpegli computes from the luma plane.

@@ -38,13 +38,13 @@ impl JpegEncoder {
         samples: &[u8],
         out: &mut Vec<u8>,
     ) -> Result<Option<usize>> {
-        // Caller-supplied quantization tables, a jpegli distance, RD optimization, the XYB colour
+        // Caller-supplied quantization tables, a jpegli configuration, RD optimization, the XYB colour
         // mode, and a non-default progressive scan script cannot ride a `JpegEncodeRequest`, so
         // any of them pins the encode to the built-in path rather than let a backend silently
         // encode with a different configuration (the same host-side veto gamut-jxl applies to its
         // container features).
         if self.quant_tables.is_some()
-            || self.distance.is_some()
+            || self.jpegli.is_some()
             || self.rd != RdOptimization::None
             || self.color_mode != JpegColorMode::Ycbcr
             || matches!(self.process, Process::Progressive(script) if script != ProgressiveScript::Libjpeg)
@@ -175,7 +175,7 @@ impl JpegEncoder {
     /// stored B−Y with the chrominance table (destination 1) — Annex K tables are YCbCr-tuned, so
     /// that pairing is an honest placeholder (see STATUS.md) — and a caller X table
     /// ([`QuantTables::with_xyb_x`]) moves X alone to destination 2. A jpegli distance
-    /// ([`JpegEncoder::with_distance`]) gives X, Y and B jpegli's XYB tables at destinations 0, 1
+    /// ([`JpegEncoder::with_jpegli`]) gives X, Y and B jpegli's XYB tables at destinations 0, 1
     /// and 2. The caller writes EOI.
     fn encode_xyb(
         &self,
@@ -353,7 +353,7 @@ impl EncodeImage<Gray8> for JpegEncoder {
         let start = out.len();
 
         let dims = (usize::from(width), usize::from(height));
-        let plane = if self.jpegli_adaptive() {
+        let plane = if self.jpegli_adaptive().is_some() {
             let spec = jpegli::ComponentSpec {
                 sampling: (1, 1),
                 tq: usize::from(fq.tq(0)),
@@ -444,7 +444,7 @@ impl EncodeImage<Rgb8> for JpegEncoder {
         }
 
         let rgb = image.as_samples();
-        let [luma_plane, cb_plane, cr_plane] = if self.jpegli_adaptive() {
+        let [luma_plane, cb_plane, cr_plane] = if let Some(config) = self.jpegli_adaptive() {
             let spec = |c: usize, sampling| jpegli::ComponentSpec {
                 sampling,
                 tq: usize::from(fq.tq(c)),
@@ -455,7 +455,7 @@ impl EncodeImage<Rgb8> for JpegEncoder {
                 spec(1, (1, 1)),
                 spec(2, (1, 1)),
             ];
-            jpegli::ycbcr_coefficients(rgb, (w, h), specs, fq.tables(), self.input_transfer)
+            jpegli::ycbcr_coefficients(rgb, (w, h), specs, fq.tables(), config.input_transfer())
                 .map(Plane::from_coefficients)
         } else {
             // RGB → full-resolution Y/Cb/Cr planes (T.871 §7 full-range BT.601, fixed-point).

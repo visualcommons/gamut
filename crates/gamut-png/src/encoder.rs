@@ -19,6 +19,9 @@
 //!    candidate happened to be encoded first. `tests/size_contract.rs`'s
 //!    `encoded_size_is_deterministic` is what pins that.
 
+use std::num::NonZeroUsize;
+use std::sync::{Mutex, PoisonError};
+
 use gamut_core::{
     Bilevel, Dimensions, EncodeImage, Error, Gray8, Gray16, GrayAlpha8, GrayAlpha16, ImageRef,
     Indexed8, Palette, Pixel, Result, Rgb8, Rgb16, Rgba8, Rgba16,
@@ -72,62 +75,65 @@ pub const BRUTE_FORCE_STRATEGIES: [FilterStrategy; 8] = [
     FilterStrategy::MinTrialDeflate,
 ];
 
-/// Runs `trial` once per [`BRUTE_FORCE_STRATEGIES`] candidate, concurrently, and returns the
-/// results **in candidate order** (issue #624).
+/// Runs `trial` once per [`BRUTE_FORCE_STRATEGIES`] candidate on at most `threads` threads, the
+/// calling one included, and returns the results **in candidate order** (issue #624).
 ///
-/// The eight trials share nothing but borrowed input, so each of the last seven runs on a scoped
-/// thread while the calling thread takes the first. Results are joined in the order the
-/// candidates are listed, never in completion order, so the caller's `min_by_key` sees exactly
-/// the sequence a serial loop would produce and a tie still resolves to the earlier strategy:
-/// output stays byte-reproducible however the threads are scheduled. Every trial is joined before
-/// any result is examined (issue #941). Where an error is returned, it is the first one in
-/// candidate order — the same error the serial loop stopped at — though the later trials have run
-/// by then rather than being skipped.
+/// The trials share nothing but borrowed input, so each thread takes the next unclaimed candidate
+/// until none is left. Results are put back in candidate order, never completion order, so the
+/// caller's `min_by_key` sees the same sequence at every thread count and a tie still resolves to
+/// the earlier strategy: the output does not depend on `threads`. Every trial runs whatever the
+/// count, and where an error is returned it is the first one in candidate order.
 ///
-/// A thread the platform cannot create is not an error: that candidate runs on the calling
-/// thread instead, at its turn in candidate order, even after an earlier candidate has failed.
-/// This is also how `wasm32` runs serially without a `cfg` — its `std` reports thread creation as
-/// unsupported, so every trial falls back in order.
+/// A thread the platform cannot create is not an error: the calling thread works through the
+/// candidates it would have taken. This is also how `wasm32`, whose `std` reports thread creation
+/// as unsupported, runs serially without a `cfg`.
 ///
-/// A panic in a trial is re-raised on the caller with its own payload, and where several trials
-/// panic it is the first in candidate order. A panic outranks an error from an earlier candidate:
-/// the serial loop would have stopped at that error and never run the panicking trial, but here
-/// the trial has already run, and resuming its payload is what keeps it from being replaced by
-/// `std::thread::scope`'s generic "a scoped thread panicked".
+/// A panic in a trial reaches the caller with its own payload, never as `std::thread::scope`'s
+/// generic "a scoped thread panicked" (issue #941), and outranks any trial's error.
 ///
-/// **The speed is paid for in memory.** Run one after another, the trials held one candidate's
-/// filtered image and optimal-parse buffers at a time; run together, all of them are alive at
-/// once, and nothing here caps how many. Each trial's filtered copy is the whole image, so peak
-/// memory grows with image size times the number of concurrent candidates; the optimal-parse span
-/// bounds only the parse buffers. Measured on a square RGB photograph at [`Level::Best`] with the
-/// [`Effort::Smallest`] span, a `BruteForce` encode's peak resident set with all eight candidates
-/// was **2.7x to 5.0x** what the serial loop's was — typical rather than a bound, since the
-/// concurrent peak depends on scheduling; `STATUS.md` carries the table. That is the trade the
-/// maintainer's decision on #624 accepted; a caller encoding near its memory limit should budget
-/// for it.
+/// **The speed is paid for in memory**: each concurrent trial holds a filtered copy of the whole
+/// image and its own optimal-parse buffers, so peak memory grows with image size times `threads`.
+/// `STATUS.md` carries the measured table.
 ///
 /// No dependency is added for this (a maintainer decision on #624): `std::thread::scope` borrows
 /// the image without copying it, and one encode's eight trials are too few and too coarse for a
 /// work-stealing pool to schedule any better.
-fn run_trials(trial: &(impl Fn(FilterStrategy) -> Result<Vec<u8>> + Sync)) -> Result<Vec<Vec<u8>>> {
-    let [first, rest @ ..] = BRUTE_FORCE_STRATEGIES;
-    std::thread::scope(|scope| {
-        let spawned = rest.map(|strategy| {
-            let handle = std::thread::Builder::new().spawn_scoped(scope, move || trial(strategy));
-            (strategy, handle)
-        });
-        let first = trial(first);
-        // `[_; N]::map` is eager, so every handle is joined here, before the `Result`s are
-        // reduced: a lazy chain into `collect` would stop at the first `Err` and leave a later
-        // panicked thread unjoined for the scope to report without its payload (issue #941).
-        let joined = spawned.map(|(strategy, handle)| match handle {
-            Ok(handle) => handle
-                .join()
-                .unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
-            Err(_) => trial(strategy),
-        });
-        core::iter::once(first).chain(joined).collect()
-    })
+fn run_trials(
+    threads: NonZeroUsize,
+    trial: &(impl Fn(FilterStrategy) -> Result<Vec<u8>> + Sync),
+) -> Result<Vec<Vec<u8>>> {
+    // One queue under one lock: a claimed candidate is taken by exactly one thread.
+    let queue = Mutex::new(BRUTE_FORCE_STRATEGIES.into_iter().enumerate());
+    let work = || {
+        let mut done = Vec::new();
+        loop {
+            // Taken in its own statement, so the lock is released before the trial runs.
+            let next = queue.lock().unwrap_or_else(PoisonError::into_inner).next();
+            let Some((index, strategy)) = next else {
+                return done;
+            };
+            done.push((index, trial(strategy)));
+        }
+    };
+    let mut results = std::thread::scope(|scope| {
+        let helpers: Vec<_> = BRUTE_FORCE_STRATEGIES
+            .iter()
+            .take(threads.get())
+            .skip(1)
+            .filter_map(|_| std::thread::Builder::new().spawn_scoped(scope, work).ok())
+            .collect();
+        let mut results = work();
+        for helper in helpers {
+            results.extend(
+                helper
+                    .join()
+                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
+            );
+        }
+        results
+    });
+    results.sort_by_key(|&(index, _)| index);
+    results.into_iter().map(|(_, result)| result).collect()
 }
 
 /// What [`PngEncoder::encode_with_report`] found in the bytes it wrote.
@@ -161,6 +167,7 @@ pub struct PngEncoder {
     auto_reduce: bool,
     clean_transparent: bool,
     palette_order: PaletteOrder,
+    threads: NonZeroUsize,
     backends: Deflaters,
     /// What the last metadata carry could not take *as a whole payload*, in the order it was
     /// found. Reset by each [`Self::with_png_metadata`] call, so it
@@ -189,12 +196,13 @@ impl PngEncoder {
             auto_reduce: false,
             clean_transparent: false,
             palette_order: PaletteOrder::AsSupplied,
+            threads: NonZeroUsize::MIN,
             backends: Deflaters::new(),
             carry_notices: Vec::new(),
         }
     }
 
-    /// Appends a pluggable [`ZlibDeflater`] backend for the IDAT zlib stream (issue #278).
+    /// Adds a pluggable [`ZlibDeflater`] backend for the IDAT zlib stream (issue #278).
     ///
     /// Backends are tried in **push order**; the built-in [`gamut_deflate`] encoder is the implicit
     /// tail, so pushing nothing keeps today's behaviour byte for byte. A backend that returns
@@ -218,17 +226,17 @@ impl PngEncoder {
     ///
     /// # Concurrent calls under [`FilterStrategy::BruteForce`]
     ///
-    /// The brute-force search runs its eight candidate streams on scoped threads (issue #624),
-    /// so a backend is offered them from several threads, one at a time through its mutex, in no
-    /// fixed order *across* candidates. Push order still decides who sees each stream first. If
+    /// With more than one [thread](Self::with_threads), the brute-force search offers a backend its
+    /// eight candidate streams from several threads, one at a time through its mutex, in no fixed
+    /// order *across* candidates. Push order still decides who sees each stream first. If
     /// one candidate fails, the encode returns the first failure in candidate order, but the other
     /// candidates have already been offered to the backend by then.
     ///
-    /// Takes `&mut self` and returns `&mut Self` — unlike the `with_*` builder setters — because a
-    /// registry accumulates rather than replaces.
-    pub fn push_backend(&mut self, backend: impl ZlibDeflater + Send + 'static) -> &mut Self {
-        self.backends
-            .push(std::sync::Arc::new(std::sync::Mutex::new(backend)));
+    /// Unlike the other `with_*` setters, calling this again **adds** a backend behind the earlier
+    /// ones instead of replacing them.
+    #[must_use]
+    pub fn with_backend(mut self, backend: impl ZlibDeflater + Send + 'static) -> Self {
+        self.backends.push(std::sync::Arc::new(Mutex::new(backend)));
         self
     }
 
@@ -238,7 +246,7 @@ impl PngEncoder {
     /// A plain setter, not a mode: it assigns the same fields the individual `with_*` knobs do, so
     /// a later call overrides the rung and an earlier one is overridden by it. `with_effort` last
     /// is "this rung"; a knob after it is "this rung, except". It leaves everything the rung does
-    /// not name — ancillary chunks, metadata, pushed backends and
+    /// not name — ancillary chunks, metadata, pushed backends, the thread cap and
     /// [`with_transparent_cleanup`](Self::with_transparent_cleanup) — exactly as it found them.
     ///
     /// ```
@@ -263,6 +271,27 @@ impl PngEncoder {
         self.filter = filter;
         self.optimal_parse_limit = optimal_parse_limit;
         self.auto_reduce = auto_reduce;
+        self
+    }
+
+    /// Caps the threads an encode may use at `threads`, the calling one included, so
+    /// [`std::thread::available_parallelism`] passes straight in for every core the machine
+    /// reports. The default is one: an encoder without this call spawns no thread.
+    ///
+    /// **The output does not depend on it.** Every thread count codes exactly the bytes one thread
+    /// does, so this is purely a time-for-memory control. What runs in parallel is the
+    /// [`FilterStrategy::BruteForce`] search, and so [`Effort::Smallest`]: its eight candidates are
+    /// compressed up to `threads` at a time, and a count above eight adds nothing. Every other
+    /// filter strategy codes one stream on the calling thread, whatever the count.
+    ///
+    /// Each concurrent candidate holds its own filtered copy of the image and its own parse
+    /// buffers, so peak memory grows with the count. A thread the platform refuses to spawn has
+    /// its work done on the calling thread instead: running out of threads costs time, never the
+    /// encode. Calling this twice keeps the last value, and [`with_effort`](Self::with_effort)
+    /// leaves it alone.
+    #[must_use]
+    pub fn with_threads(mut self, threads: NonZeroUsize) -> Self {
+        self.threads = threads;
         self
     }
 
@@ -1173,10 +1202,10 @@ impl PngEncoder {
         };
         if matches!(self.filter, FilterStrategy::BruteForce) {
             // `min_by_key` keeps the *first* minimum, so a tie resolves to the earlier (more
-            // preferred) strategy — the behaviour the golden outputs are pinned to. The trials run
-            // concurrently, but `run_trials` hands them back in candidate order, so which thread
+            // preferred) strategy — the behaviour the golden outputs are pinned to. The trials may
+            // run concurrently, but `run_trials` hands them back in candidate order, so which thread
             // finished first never reaches the reduction.
-            let candidates = run_trials(&compress)?;
+            let candidates = run_trials(self.threads, &compress)?;
             Ok(candidates
                 .into_iter()
                 .min_by_key(Vec::len)
@@ -1627,6 +1656,11 @@ impl EncodeImage<GrayAlpha16> for PngEncoder {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashSet;
+    use std::sync::Condvar;
+    use std::thread::ThreadId;
+    use std::time::Duration;
+
     use gamut_core::Dimensions;
 
     use super::*;
@@ -2082,11 +2116,18 @@ mod tests {
         assert_ne!(brute, paeth);
     }
 
-    /// `run_trials` re-raises a later trial's own panic payload even when an earlier candidate
-    /// returned `Err` (issue #941). Joining lazily stopped at that `Err` and left the panicked
-    /// thread unjoined, so `std::thread::scope` replaced the payload with its generic one.
+    /// The thread counts [`run_trials`] treats differently: serial, fewer than the candidates, and
+    /// more than the candidates.
+    const THREAD_COUNTS: [usize; 3] = [1, 3, 64];
+
+    fn threads(count: usize) -> NonZeroUsize {
+        NonZeroUsize::new(count).unwrap()
+    }
+
+    /// A trial's own panic payload reaches the caller even when an earlier candidate returned
+    /// `Err` (issue #941), whichever thread ran it.
     #[test]
-    fn run_trials_resumes_a_later_panic_past_an_earlier_err() {
+    fn run_trials_resumes_a_panic_past_an_earlier_err() {
         let trial = |strategy: FilterStrategy| -> Result<Vec<u8>> {
             match strategy {
                 FilterStrategy::Fixed(FilterType::Sub) => Err(crate::backend::poisoned()),
@@ -2094,13 +2135,64 @@ mod tests {
                 _ => Ok(Vec::new()),
             }
         };
-        let payload = std::panic::catch_unwind(|| run_trials(&trial))
-            .expect_err("the later trial's panic must reach the caller");
+        for count in THREAD_COUNTS {
+            let payload = std::panic::catch_unwind(|| run_trials(threads(count), &trial))
+                .expect_err("the trial's panic must reach the caller");
+            assert_eq!(
+                payload.downcast_ref::<&str>(),
+                Some(&"the backend's own payload"),
+                "at {count} threads the scope's generic payload replaced the trial's"
+            );
+        }
+    }
+
+    #[test]
+    fn run_trials_returns_every_candidate_in_order_at_every_thread_count() {
+        let trial = |strategy: FilterStrategy| Ok(format!("{strategy:?}").into_bytes());
+        let expected: Vec<Vec<u8>> = BRUTE_FORCE_STRATEGIES
+            .iter()
+            .map(|strategy| format!("{strategy:?}").into_bytes())
+            .collect();
+        for count in THREAD_COUNTS {
+            let got = run_trials(threads(count), &trial).unwrap();
+            assert_eq!(got, expected, "at {count} threads");
+        }
+    }
+
+    /// The threads a brute-force search under `encoder` runs its trials on. The first trial waits
+    /// (bounded, so a search that never spawns fails instead of hanging) for another thread to
+    /// show up, which is what makes "a second thread ran" more than a matter of scheduling.
+    fn trial_threads(encoder: &PngEncoder, wait: Duration) -> HashSet<ThreadId> {
+        let (seen, arrived) = (Mutex::new(HashSet::new()), Condvar::new());
+        run_trials(encoder.threads, &|strategy| {
+            let mut ids = seen.lock().unwrap();
+            ids.insert(std::thread::current().id());
+            arrived.notify_all();
+            if strategy == FilterStrategy::None {
+                drop(arrived.wait_timeout_while(ids, wait, |ids| ids.len() < 2));
+            }
+            Ok(Vec::new())
+        })
+        .unwrap();
+        seen.into_inner().unwrap()
+    }
+
+    #[test]
+    fn an_encoder_spawns_no_thread_unless_asked() {
+        let encoder = PngEncoder::new().with_effort(Effort::Smallest);
         assert_eq!(
-            payload.downcast_ref::<&str>(),
-            Some(&"the backend's own payload"),
-            "the scope's generic payload replaced the trial's"
+            trial_threads(&encoder, Duration::ZERO),
+            HashSet::from([std::thread::current().id()])
         );
+    }
+
+    #[test]
+    fn with_threads_shares_the_trials_among_that_many_threads() {
+        // The rung is set last: it must leave the cap alone.
+        let encoder = PngEncoder::new()
+            .with_threads(threads(2))
+            .with_effort(Effort::Smallest);
+        assert_eq!(trial_threads(&encoder, Duration::from_secs(20)).len(), 2);
     }
 
     /// One long greyscale row whose bytes are neither flat nor periodic, so the span the optimal

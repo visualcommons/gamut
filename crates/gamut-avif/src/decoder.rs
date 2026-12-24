@@ -12,7 +12,8 @@ use std::fmt;
 use std::sync::{Arc, Mutex};
 
 use gamut_color::ChromaUpsampling;
-use gamut_core::{Cicp, DecodeImage, ImageBuf, RawMetadata, Result, Rgba8, Rgba16};
+use gamut_core::convert::{AlphaPolicy, ConvertPolicy, DepthPolicy, convert};
+use gamut_core::{Cicp, DecodeImage, ImageBuf, RawMetadata, Result, Rgb8, Rgb16, Rgba8, Rgba16};
 use gamut_heif::{AlphaChroma, Codestream, DecodeLimits, DecodeOptions, DecodedFrame, HeifImage};
 use gamut_isobmff::IsoBmffImage;
 
@@ -118,8 +119,8 @@ impl Codestream for Av1 {
     }
 }
 
-/// Decodes an AVIF file's primary image — to [`Rgba8`] or [`Rgba16`] through [`DecodeImage`], or
-/// to its planar samples through [`decode_planar`](Self::decode_planar) — in pure Rust, or with
+/// Decodes an AVIF file's primary image — to [`Rgb8`], [`Rgb16`], [`Rgba8`] or [`Rgba16`]
+/// through [`DecodeImage`], or to its planar samples through [`decode_planar`](Self::decode_planar) — in pure Rust, or with
 /// the AV1 codestream decoded by the [`Av1CodestreamDecoder`] backends added with
 /// [`with_backend`](Self::with_backend).
 ///
@@ -152,6 +153,12 @@ impl Codestream for Av1 {
 /// `clap`/`irot`/`imir` (skipped under
 /// [`with_ignore_transformations`](Self::with_ignore_transformations)).
 ///
+/// [`Rgb8`] and [`Rgb16`] are the same presentation without its alpha channel. An image that is
+/// opaque throughout loses nothing by that; one with real transparency is refused with
+/// [`ErrorKind::Unsupported`](gamut_core::ErrorKind::Unsupported) unless
+/// [`with_convert_policy`](Self::with_convert_policy) says whether to drop the alpha or composite
+/// over a background.
+///
 /// # Resource limits
 ///
 /// Every surface decodes under [`DecodeLimits`] ([`with_limits`](Self::with_limits)) — libavif's
@@ -175,6 +182,8 @@ pub struct AvifDecoder {
     backends: DecoderRegistry,
     /// The limits, chroma upsampling and presentation switches every decode runs under.
     options: DecodeOptions,
+    /// Which lossy conversions a typed decode may perform.
+    policy: ConvertPolicy,
 }
 
 impl Default for AvifDecoder {
@@ -185,11 +194,13 @@ impl Default for AvifDecoder {
 }
 
 impl fmt::Debug for AvifDecoder {
-    /// Renders the number of backends (a backend need not be `Debug`) and the options.
+    /// Renders the number of backends (a backend need not be `Debug`), the options and the
+    /// policy.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("AvifDecoder")
             .field("backends", &self.backends.len())
             .field("options", &self.options)
+            .field("policy", &self.policy)
             .finish()
     }
 }
@@ -202,6 +213,7 @@ impl AvifDecoder {
         Self {
             backends: DecoderRegistry::new(),
             options: DecodeOptions::default(),
+            policy: ConvertPolicy::lossless(),
         }
     }
 
@@ -275,6 +287,18 @@ impl AvifDecoder {
         self
     }
 
+    /// Selects which lossy conversions a typed decode may perform.
+    ///
+    /// Defaults to [`ConvertPolicy::lossless`], under which an image that genuinely carries
+    /// transparency cannot be decoded as [`Rgb8`] or [`Rgb16`]; its alpha policy says how to lose
+    /// the channel instead. A policy that permits [`DepthPolicy::Rescale`] also lets the 8-bit
+    /// layouts narrow a deeper frame, as [`with_narrow_to_8bit`](Self::with_narrow_to_8bit) does.
+    #[must_use]
+    pub fn with_convert_policy(mut self, policy: ConvertPolicy) -> Self {
+        self.policy = policy;
+        self
+    }
+
     /// Decodes the primary item to its planar frame — native bit depth and chroma, with `grid`
     /// and `iden` derivations resolved but no colour conversion, alpha, `clap`, `irot` or `imir`:
     /// the surface for a caller with its own colour pipeline.
@@ -311,6 +335,16 @@ impl AvifDecoder {
         Self::parse(data)?.primary_metadata::<Av1>()
     }
 
+    /// The policy an RGB decode converts under: the caller's, except that a wholly `opaque` alpha
+    /// channel carries nothing to lose and is dropped under every policy.
+    fn rgb_policy(&self, opaque: bool) -> ConvertPolicy {
+        if opaque {
+            self.policy.with_alpha(AlphaPolicy::Drop)
+        } else {
+            self.policy
+        }
+    }
+
     /// The semantic view of `data` — the parse [`AvifContainer::parse`] starts with, without its
     /// byte-accounting walk, which no decode reads.
     fn parse(data: &[u8]) -> Result<HeifImage> {
@@ -323,7 +357,31 @@ impl DecodeImage<Rgba8> for AvifDecoder {
     /// [`AvifDecoder::with_narrow_to_8bit`] is set.
     fn decode_image(&self, data: &[u8]) -> Result<ImageBuf<Rgba8>> {
         let image = Self::parse(data)?;
-        image.decode_item_rgba8::<Av1>(image.primary_item().id(), &self.backends, self.options)
+        let narrow = self.options.narrow_to_8bit || self.policy.depth() == DepthPolicy::Rescale;
+        let options = self.options.with_narrow_to_8bit(narrow);
+        image.decode_item_rgba8::<Av1>(image.primary_item().id(), &self.backends, options)
+    }
+}
+
+impl DecodeImage<Rgb8> for AvifDecoder {
+    /// Decodes the primary item to 8-bit RGB: the [`Rgba8`] decode with its alpha channel removed
+    /// as [`AvifDecoder::with_convert_policy`] allows.
+    fn decode_image(&self, data: &[u8]) -> Result<ImageBuf<Rgb8>> {
+        let rgba: ImageBuf<Rgba8> = self.decode_image(data)?;
+        let (pixels, _) = rgba.as_samples().as_chunks::<4>();
+        let opaque = pixels.iter().all(|pixel| pixel[3] == u8::MAX);
+        convert(rgba.as_ref(), self.rgb_policy(opaque))
+    }
+}
+
+impl DecodeImage<Rgb16> for AvifDecoder {
+    /// Decodes the primary item to 16-bit RGB: the [`Rgba16`] decode with its alpha channel
+    /// removed as [`AvifDecoder::with_convert_policy`] allows.
+    fn decode_image(&self, data: &[u8]) -> Result<ImageBuf<Rgb16>> {
+        let rgba: ImageBuf<Rgba16> = self.decode_image(data)?;
+        let (pixels, _) = rgba.as_samples().as_chunks::<4>();
+        let opaque = pixels.iter().all(|pixel| pixel[3] == u16::MAX);
+        convert(rgba.as_ref(), self.rgb_policy(opaque))
     }
 }
 
@@ -338,7 +396,7 @@ impl DecodeImage<Rgba16> for AvifDecoder {
 #[cfg(test)]
 mod tests {
     use gamut_color::ChromaSubsampling;
-    use gamut_core::{Dimensions, EncodeImage, ErrorKind, ImageRef, Rgb8, Rgba8};
+    use gamut_core::{Dimensions, EncodeImage, ErrorKind, ImageRef};
     use gamut_isobmff::PropertyKind;
 
     use super::*;
@@ -439,6 +497,66 @@ mod tests {
         let rgba16: ImageBuf<Rgba16> = decoder.decode_image(&file()).unwrap();
         assert_eq!(rgba16.as_samples()[3], u16::MAX);
         assert_eq!(rgba16.as_samples()[0], 9 * 257);
+    }
+
+    /// A lossless 2×1 file whose first pixel is opaque and whose second has `alpha`.
+    fn rgba_file(alpha: u8) -> Vec<u8> {
+        let pixels = [10, 20, 30, 255, 40, 50, 60, alpha];
+        let image = ImageRef::<Rgba8>::new(&pixels, Dimensions::new(2, 1).unwrap()).unwrap();
+        AvifEncoder::lossless().encode_to_vec(image).unwrap()
+    }
+
+    #[test]
+    fn rgb_decodes_an_opaque_image_without_a_policy() {
+        let file = rgba_file(255);
+        let rgb: ImageBuf<Rgb8> = AvifDecoder::new().decode_image(&file).unwrap();
+        assert_eq!(rgb.as_samples(), [10, 20, 30, 40, 50, 60]);
+        let rgb16: ImageBuf<Rgb16> = AvifDecoder::new().decode_image(&file).unwrap();
+        assert_eq!(
+            rgb16.as_samples(),
+            [10, 20, 30, 40, 50, 60].map(|s: u16| s * 257)
+        );
+    }
+
+    #[test]
+    fn the_convert_policy_decides_what_rgb_does_with_real_alpha() {
+        let file = rgba_file(0);
+        let refused = AvifDecoder::new();
+        let kind = DecodeImage::<Rgb8>::decode_image(&refused, &file).map_err(|e| e.kind());
+        assert_eq!(kind.unwrap_err(), ErrorKind::Unsupported);
+        let kind = DecodeImage::<Rgb16>::decode_image(&refused, &file).map_err(|e| e.kind());
+        assert_eq!(kind.unwrap_err(), ErrorKind::Unsupported);
+
+        // Composited over white, the transparent pixel is the background.
+        let over_white = AvifDecoder::new().with_convert_policy(
+            ConvertPolicy::lossless()
+                .with_alpha(AlphaPolicy::CompositeOver)
+                .with_background([u16::MAX; 3]),
+        );
+        let rgb: ImageBuf<Rgb8> = over_white.decode_image(&file).unwrap();
+        assert_eq!(rgb.as_samples(), [10, 20, 30, 255, 255, 255]);
+        let rgb16: ImageBuf<Rgb16> = over_white.decode_image(&file).unwrap();
+        assert_eq!(rgb16.as_samples()[3..], [u16::MAX; 3]);
+    }
+
+    #[test]
+    fn a_policy_that_rescales_lets_the_8_bit_layouts_narrow() {
+        let pixels = [0u16, 32_768, 65_535];
+        let image = ImageRef::<Rgb16>::new(&pixels, Dimensions::new(1, 1).unwrap()).unwrap();
+        let file = AvifEncoder::lossless().encode_to_vec(image).unwrap();
+        let decode =
+            |decoder: AvifDecoder| -> Result<ImageBuf<Rgb8>> { decoder.decode_image(&file) };
+        assert_eq!(
+            decode(AvifDecoder::new()).unwrap_err().kind(),
+            ErrorKind::Unsupported
+        );
+        let by_policy = decode(
+            AvifDecoder::new()
+                .with_convert_policy(ConvertPolicy::lossless().with_depth(DepthPolicy::Rescale)),
+        )
+        .unwrap();
+        let by_option = decode(AvifDecoder::new().with_narrow_to_8bit(true)).unwrap();
+        assert_eq!(by_policy.as_samples(), by_option.as_samples());
     }
 
     #[test]

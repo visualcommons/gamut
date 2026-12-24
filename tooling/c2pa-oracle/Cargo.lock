@@ -983,7 +983,7 @@ dependencies = [
 
 [[package]]
 name = "gamut-codec-abi"
-version = "0.1.2"
+version = "1.0.0"
 
 [[package]]
 name = "gamut-color"
@@ -1002,7 +1002,7 @@ dependencies = [
 
 [[package]]
 name = "gamut-deflate"
-version = "0.1.1"
+version = "1.0.0"
 dependencies = [
  "gamut-core",
  "miniz_oxide 0.8.9",
@@ -1094,7 +1094,7 @@ dependencies = [
 
 [[package]]
 name = "gamut-jpeg"
-version = "0.1.1"
+version = "1.0.0"
 dependencies = [
  "gamut-bitstream",
  "gamut-codec-abi",
@@ -1105,7 +1105,7 @@ dependencies = [
 
 [[package]]
 name = "gamut-jxl"
-version = "0.5.0"
+version = "1.0.0"
 dependencies = [
  "gamut-codec-abi",
  "gamut-color",
@@ -1127,7 +1127,7 @@ dependencies = [
 
 [[package]]
 name = "gamut-png"
-version = "0.2.0"
+version = "1.0.0"
 dependencies = [
  "crc32fast",
  "gamut-codec-abi",
@@ -1155,7 +1155,7 @@ dependencies = [
 
 [[package]]
 name = "gamut-webp"
-version = "0.4.0"
+version = "1.0.0"
 dependencies = [
  "gamut-bitstream",
  "gamut-codec-abi",

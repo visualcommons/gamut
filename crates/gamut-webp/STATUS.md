@@ -7,6 +7,9 @@ Guide*). Rows are **technical components**, not user features. This is the map f
 module's doc comment cites the same spec section, and a row flips ☐→✅ (with the module
 cross-reference) when it ships.
 
+**Public API: stable since 1.0 (#1355).** Further work lands without breaking it; encoder output
+bytes are not part of the promise except where a section below freezes them.
+
 gamut is **image-first**: only the intra-frame / key-frame still-image subset of VP8 is in scope —
 no inter-frame prediction, motion, or sequence coding. Unlike most of the workspace (encoder-first),
 gamut-webp ships a **native decoder** too: the Rust ecosystem's WebP decoders all wrap libwebp,

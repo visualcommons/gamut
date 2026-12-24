@@ -19,6 +19,9 @@ use core::fmt;
 use std::sync::{Arc, Mutex};
 
 /// Why a [`Registry`] run produced no result.
+///
+/// Exhaustive on purpose: these are the only outcomes the fallback contract allows, and a host
+/// must decide each of them, so a new one would be a change to the contract itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RegistryError<E> {
     /// No backend accepted the job and there was no tail to run instead.

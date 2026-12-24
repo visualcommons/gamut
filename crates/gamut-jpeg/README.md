@@ -77,6 +77,47 @@ let image: ImageBuf<Rgb8> = decoder.decode_image(jpeg)?;
 # }
 ```
 
+### Every quality, effort and thread knob
+
+Quality is either the IJG scale (`with_quality`, 1 to 100) or jpegli's butteraugli distance
+(`with_jpegli`); whichever is set last governs. Effort is two independent choices that cost encode
+time: the coding `Process` (lossless in the coefficients) and `RdOptimization` (or, under jpegli,
+its adaptive quantization). The crate runs on the calling thread and has no thread knob:
+
+```rust
+use gamut_core::{DecodeImage, Dimensions, EncodeImage, ImageBuf, ImageRef, Rgb8};
+use gamut_jpeg::{
+    ChromaSubsampling, JpegDecoder, JpegEncoder, JpegliConfig, Process, ProgressiveScript,
+    RdOptimization, jpegli_quality_to_distance,
+};
+
+let (w, h) = (16, 16);
+let rgb: Vec<u8> = (0..w * h * 3).map(|i| (i / 6) as u8).collect();
+let image = ImageRef::<Rgb8>::new(&rgb, Dimensions::new(w, h)?)?;
+
+// libjpeg's quality scale, with the slowest and smallest coding this crate has.
+let ijg = JpegEncoder::new()
+    .with_quality(85)
+    .with_subsampling(ChromaSubsampling::Cs420)
+    .with_process(Process::Progressive(ProgressiveScript::Mozjpeg))
+    .with_rd_optimization(RdOptimization::TrellisAdaptive);
+
+// jpegli's: `cjpegli -q 85`'s distance, tables and adaptive quantization.
+let jpegli = JpegEncoder::new()
+    .with_jpegli(
+        JpegliConfig::new(jpegli_quality_to_distance(85))?.with_adaptive_quantization(true),
+    )
+    .with_subsampling(ChromaSubsampling::Cs444)
+    .with_process(Process::Optimized);
+
+for encoder in [ijg, jpegli] {
+    let jpeg = encoder.encode_to_vec(image)?;
+    let decoded: ImageBuf<Rgb8> = JpegDecoder::new().decode_image(&jpeg)?;
+    assert_eq!(decoded.dimensions(), image.dimensions());
+}
+# Ok::<(), gamut_core::Error>(())
+```
+
 Read and write embedded APP-segment metadata — APP1 EXIF, APP1 XMP, and multi-segment APP2 ICC
 (the payloads are raw bytes, read back as the workspace's shared `RawMetadata`):
 

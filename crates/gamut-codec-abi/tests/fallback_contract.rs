@@ -15,8 +15,7 @@ use core::ptr;
 use common::{BACKEND_FAILURE, TEST_CODEC, counted_decoder, one_plane};
 use gamut_codec_abi::bridge::{ForeignDecoder, ForeignEncoder, Lowered, lower_decoder};
 use gamut_codec_abi::{
-    ABI_VERSION, Decoder, DecoderVTable, EncodeConfig, Encoder, EncoderVTable, ImageDesc, Status,
-    StreamConfig,
+    Decoder, DecoderVTable, EncodeConfig, Encoder, EncoderVTable, ImageDesc, Status, StreamConfig,
 };
 
 #[test]
@@ -48,12 +47,7 @@ fn only_unsupported_reads_as_fall_through() {
 
 #[test]
 fn a_decoder_vtable_with_no_supports_callback_accepts_nothing() {
-    let empty = DecoderVTable {
-        abi_version: ABI_VERSION,
-        supports: None,
-        decode: None,
-        destroy: None,
-    };
+    let empty = DecoderVTable::new(None, None, None);
     // SAFETY: `empty` is a valid vtable with no callbacks, so the null ctx is never dereferenced.
     let mut foreign = unsafe { ForeignDecoder::new(&empty, ptr::null_mut()) }.expect("ABI matches");
 
@@ -62,12 +56,7 @@ fn a_decoder_vtable_with_no_supports_callback_accepts_nothing() {
 
 #[test]
 fn an_absent_decode_callback_falls_through_rather_than_failing() {
-    let empty = DecoderVTable {
-        abi_version: ABI_VERSION,
-        supports: None,
-        decode: None,
-        destroy: None,
-    };
+    let empty = DecoderVTable::new(None, None, None);
     // SAFETY: as above.
     let mut foreign = unsafe { ForeignDecoder::new(&empty, ptr::null_mut()) }.expect("ABI matches");
 
@@ -83,12 +72,7 @@ fn an_absent_decode_callback_falls_through_rather_than_failing() {
 
 #[test]
 fn an_absent_destroy_callback_makes_drop_a_no_op() {
-    let empty = DecoderVTable {
-        abi_version: ABI_VERSION,
-        supports: None,
-        decode: None,
-        destroy: None,
-    };
+    let empty = DecoderVTable::new(None, None, None);
     // SAFETY: as above.
     let foreign = unsafe { ForeignDecoder::new(&empty, ptr::null_mut()) }.expect("ABI matches");
 
@@ -99,12 +83,7 @@ fn an_absent_destroy_callback_makes_drop_a_no_op() {
 
 #[test]
 fn an_encoder_vtable_with_no_supports_callback_accepts_nothing() {
-    let empty = EncoderVTable {
-        abi_version: ABI_VERSION,
-        supports: None,
-        encode: None,
-        destroy: None,
-    };
+    let empty = EncoderVTable::new(None, None, None);
     // SAFETY: `empty` is a valid vtable with no callbacks, so the null ctx is never dereferenced.
     let mut foreign = unsafe { ForeignEncoder::new(&empty, ptr::null_mut()) }.expect("ABI matches");
 
@@ -113,12 +92,7 @@ fn an_encoder_vtable_with_no_supports_callback_accepts_nothing() {
 
 #[test]
 fn an_absent_encode_callback_falls_through_without_invoking_the_sink() {
-    let empty = EncoderVTable {
-        abi_version: ABI_VERSION,
-        supports: None,
-        encode: None,
-        destroy: None,
-    };
+    let empty = EncoderVTable::new(None, None, None);
     // SAFETY: as above.
     let mut foreign = unsafe { ForeignEncoder::new(&empty, ptr::null_mut()) }.expect("ABI matches");
 

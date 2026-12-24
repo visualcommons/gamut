@@ -483,7 +483,7 @@ const JPEGLI_EXPONENT: [f32; 64] = [
 /// to 99, and the quadratic `53/3000·q² − 23/20·q + 25` below 30 (so quality 0 is distance 25).
 ///
 /// `cjpegli -q` encodes at the distance this returns; hand it to
-/// [`JpegEncoder::with_distance`](crate::JpegEncoder::with_distance) to do the same. Defined for
+/// [`JpegliConfig::new`](crate::JpegliConfig::new) to do the same. Defined for
 /// every `u8`, as jpegli's is for every `int`.
 #[must_use]
 pub fn jpegli_quality_to_distance(quality: u8) -> f32 {

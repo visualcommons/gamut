@@ -100,8 +100,9 @@ assert_eq!(&avif[4..8], b"ftyp");
 ```
 
 Decoding: gamut-avif is the AV1 binding over [`gamut-heif`](../gamut-heif), the HEIF/MIAF layer it
-shares with `gamut-heic`. `AvifDecoder::new()` implements `DecodeImage` for `Rgba8` and `Rgba16`
-and offers `decode_planar`, decoding each coded item with `gamut-av1` — or, after
+shares with `gamut-heic`. `AvifDecoder::new()` implements `DecodeImage` for `Rgb8`, `Rgb16`,
+`Rgba8` and `Rgba16` (the RGB pair refuses real transparency unless `with_convert_policy` says how
+to lose it) and offers `decode_planar`, decoding each coded item with `gamut-av1` — or, after
 `with_backend(..)`, handing its `Av1Config` + OBU payload to your `Av1CodestreamDecoder` — and
 reassembling the result with colour conversion, alpha merge, and
 the `clap`/`irot`/`imir` transforms. `AvifContainer::parse` gives the byte-accounting view and the
@@ -109,7 +110,42 @@ role-typed `HeifImage` (primary item, alpha/depth auxiliaries, thumbnails, Exif/
 grid/overlay), with the typed `av1C` and sequence header on the container. See the crate docs for
 a worked example.
 
+### Every quality, effort and thread knob
+
+Quality is 0 to 100 for the colour and, separately, for the alpha; `Effort` (levels 0 to 3, or
+`Effort::from_level`) is the size/time dial. A still is coded one thread per tile, so a thread cap
+only helps with tiles: they cost some size, and the bytes depend on the tiling but never on the
+threads. The default is one thread:
+
+```rust
+use std::num::NonZeroUsize;
+
+use gamut_avif::{AvifDecoder, AvifEncoder, Effort};
+use gamut_color::ChromaSubsampling;
+use gamut_core::{DecodeImage, Dimensions, EncodeImage, ImageBuf, ImageRef, Rgb8};
+
+let (w, h) = (64, 64);
+let rgb: Vec<u8> = (0..w * h * 3).map(|i| (i / 48) as u8).collect();
+let image = ImageRef::<Rgb8>::new(&rgb, Dimensions::new(w, h)?)?;
+
+let avif = AvifEncoder::lossy(80)
+    .with_alpha_quality(Some(90)) // no effect on this image, which has no alpha
+    .with_chroma(ChromaSubsampling::Cs444)
+    .with_effort(Effort::Fast)
+    .with_auto_tiling(true)
+    .with_threads(NonZeroUsize::new(4).unwrap())
+    .encode_to_vec(image)?;
+
+let decoded: ImageBuf<Rgb8> = AvifDecoder::new().decode_image(&avif)?;
+assert_eq!(decoded.dimensions(), image.dimensions());
+# Ok::<(), gamut_core::Error>(())
+```
+
 ## Status
+
+**The API is not frozen.** This crate is released so that it can be used and measured, and a later
+major may still change any of it. What an `Effort` preset searches, and so its bytes and its time,
+may change in any release.
 
 **Current major's surface.** The encoder produces **lossless** (the default) and **lossy**
 (`AvifEncoder::lossy(quality)`) still images: 8-bit RGB mapped to AV1 planes and wrapped as a
@@ -157,7 +193,8 @@ Output is verified against real decoders (`libavif`, `dav1d`, `libaom`), linked 
 **Decode surface.** The container read + codestream decode over `gamut-heif`: byte-accounting
 parse, the full item/property/derivation model, the typed `av1C` layer with the AVIF still-image
 payload validation, planar decode with grid/identity reassembly, and the RGBA presentation paths —
-8-bit and high-bit-depth (`AvifDecoder`'s `DecodeImage<Rgba8>` / `DecodeImage<Rgba16>`, 10/12-bit
+8-bit and high-bit-depth (`AvifDecoder`'s `DecodeImage<Rgba8>` / `DecodeImage<Rgba16>`, and the
+`Rgb8` / `Rgb16` pair derived from them, 10/12-bit
 normalized to full-range 16-bit), with identity / BT.601 / BT.709 / BT.2020-NCL / monochrome
 colour, libavif's bilinear chroma upsampling by default (nearest-neighbour through
 `with_chroma_upsampling`), alpha merge, overlay compositing, `clap`/`irot`/`imir`. Validated differentially against

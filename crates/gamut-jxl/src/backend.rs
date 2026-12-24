@@ -52,7 +52,12 @@ use crate::config::{AlphaDistance, ColorSpec, Distance, Effort, FrameSettings, M
 ///
 /// Multi-byte samples are in **native** byte order — the in-memory representation of the caller's
 /// `&[u16]`, unmodified.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+///
+/// Non-exhaustive, since JPEG XL also codes floating-point samples: a backend declines a storage
+/// width it does not know. For the same reason it, and every type that carries samples, compares
+/// with [`PartialEq`] alone, not `Eq`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub enum JxlSamples<'a> {
     /// 8-bit samples, one byte each.
     U8(&'a [u8]),
@@ -90,7 +95,8 @@ impl JxlSamples<'_> {
 /// Owned interleaved samples returned by a decode backend, tagged with their storage width.
 ///
 /// The owned counterpart of [`JxlSamples`]; multi-byte samples are in native byte order.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub enum JxlOwnedSamples {
     /// 8-bit samples, one byte each.
     U8(Vec<u8>),
@@ -172,7 +178,7 @@ fn sample_count(dimensions: Dimensions, channels: u32) -> Option<usize> {
 /// Constructed by the host from a validated [`gamut_core::ImageRef`], so the fields are mutually
 /// consistent; [`JxlImageRef::new`] enforces the same consistency for a caller building one directly
 /// (in a backend's own tests, say).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct JxlImageRef<'a> {
     /// The pixel layout of `samples`.
     format: PixelFormat,
@@ -269,7 +275,7 @@ impl<'a> JxlImageRef<'a> {
 /// A backend must return **exactly** the layout the host asked for
 /// ([`JxlStreamInfo::format`]) — the host does not reshape a backend's output, so any
 /// grayscale→RGB expansion or alpha reconciliation is the backend's own business.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct JxlDecoded {
     /// The pixel layout of `samples`.
     format: PixelFormat,
@@ -516,8 +522,9 @@ impl JxlFraming {
 /// [`dimensions`](Self::dimensions).
 ///
 /// Infos are produced by the host and handed to a backend by reference; there is no public
-/// constructor.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// constructor. Not `Eq`: a later decode setting may be a float, as JPEG XL's target display
+/// intensity is.
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct JxlStreamInfo {
     /// The pixel layout the decoded raster must be returned in.
     format: PixelFormat,

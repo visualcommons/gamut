@@ -16,7 +16,7 @@ use gamut_core::{
 use gamut_jpeg::{
     AbiJpegDecoder, AbiJpegEncoder, ChromaSubsampling, DecodeLimits, DecodedJpeg, JPEG_CODEC_ID,
     JpegCodestreamDecoder, JpegCodestreamEncoder, JpegDecoder, JpegEncodeRequest, JpegEncoder,
-    JpegProcess, JpegStreamInfo, Process, ProgressiveScript, RasterRef,
+    JpegProcess, JpegStreamInfo, JpegliConfig, Process, ProgressiveScript, RasterRef,
 };
 
 // ---------------------------------------------------------------------------------------------
@@ -1538,10 +1538,10 @@ fn custom_quant_tables_pin_the_encode_to_the_built_in_path() {
 #[test]
 fn distance_pins_the_encode_to_the_built_in_path() {
     // A `JpegEncodeRequest` carries only the IJG quality, so an encoder configured with
-    // `with_distance` must skip the registry: an always-accepting backend would otherwise encode
+    // `with_jpegli` must skip the registry: an always-accepting backend would otherwise encode
     // the distance-configured image at the quality default.
     let log: Log = Arc::default();
-    let mut enc = JpegEncoder::new().with_distance(2.0);
+    let mut enc = JpegEncoder::new().with_jpegli(JpegliConfig::new(2.0).unwrap());
     enc = enc.with_backend(ScriptedEncoder {
         name: "eager",
         act: Act::Accept,
@@ -1557,7 +1557,7 @@ fn distance_pins_the_encode_to_the_built_in_path() {
     );
     let img = ImageRef::<Gray8>::new(&pixels, dims()).unwrap();
     let built_in = JpegEncoder::new()
-        .with_distance(2.0)
+        .with_jpegli(JpegliConfig::new(2.0).unwrap())
         .encode_to_vec(img)
         .unwrap();
     assert_eq!(with_registry, built_in);

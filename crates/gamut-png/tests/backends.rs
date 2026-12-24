@@ -403,7 +403,7 @@ fn a_backend_returning_more_than_max_out_is_rejected_by_the_host() {
     let expected = H as usize * (1 + W as usize * 3);
     let log = log();
     let mut decoder = PngDecoder::new();
-    decoder.push_backend(ScriptedInflater::new(
+    decoder = decoder.with_backend(ScriptedInflater::new(
         "greedy",
         true,
         Act::Produce(expected + 1),
@@ -427,7 +427,7 @@ fn max_out_is_the_exact_expected_size_and_a_backend_at_the_cap_is_accepted() {
     let backend = ScriptedInflater::new("exact", true, Act::Produce(expected), &log);
     let seen = Arc::clone(&backend.seen_max_out);
     let mut decoder = PngDecoder::new();
-    decoder.push_backend(backend);
+    decoder = decoder.with_backend(backend);
     // All-zero filtered bytes are a valid image (filter type 0, black pixels).
     let decoded: ImageBuf<Rgb8> =
         DecodeImage::<Rgb8>::decode_image(&decoder, &png).expect("cap-respecting backend is used");
@@ -440,7 +440,7 @@ fn a_short_backend_result_is_still_length_checked_by_the_decoder() {
     let (png, _) = sample_png();
     let log = log();
     let mut decoder = PngDecoder::new();
-    decoder.push_backend(ScriptedInflater::new("short", true, Act::Produce(5), &log));
+    decoder = decoder.with_backend(ScriptedInflater::new("short", true, Act::Produce(5), &log));
     let err = DecodeImage::<Rgb8>::decode_image(&decoder, &png)
         .expect_err("a short stream is not a valid image");
     assert_eq!(
@@ -458,10 +458,10 @@ fn inflaters_are_tried_in_push_order_and_declines_skip() {
     let (png, rgb8) = sample_png();
     let log = log();
     let mut decoder = PngDecoder::new();
-    decoder
-        .push_backend(ScriptedInflater::new("first", false, Act::Work, &log))
-        .push_backend(ScriptedInflater::new("second", true, Act::Work, &log))
-        .push_backend(ScriptedInflater::new("third", true, Act::Work, &log));
+    decoder = decoder
+        .with_backend(ScriptedInflater::new("first", false, Act::Work, &log))
+        .with_backend(ScriptedInflater::new("second", true, Act::Work, &log))
+        .with_backend(ScriptedInflater::new("third", true, Act::Work, &log));
     let decoded: ImageBuf<Rgb8> =
         DecodeImage::<Rgb8>::decode_image(&decoder, &png).expect("decode");
     assert_eq!(decoded.as_samples(), rgb8);
@@ -481,9 +481,9 @@ fn all_inflaters_declining_falls_through_to_the_builtin_tail() {
     let (png, rgb8) = sample_png();
     let log = log();
     let mut decoder = PngDecoder::new();
-    decoder
-        .push_backend(ScriptedInflater::new("early", false, Act::Work, &log))
-        .push_backend(ScriptedInflater::new("later", false, Act::Work, &log));
+    decoder = decoder
+        .with_backend(ScriptedInflater::new("early", false, Act::Work, &log))
+        .with_backend(ScriptedInflater::new("later", false, Act::Work, &log));
     let decoded: ImageBuf<Rgb8> =
         DecodeImage::<Rgb8>::decode_image(&decoder, &png).expect("decode");
     assert_eq!(
@@ -499,9 +499,9 @@ fn an_unsupported_error_after_accepting_is_terminal_for_an_inflater() {
     let (png, _) = sample_png();
     let log = log();
     let mut decoder = PngDecoder::new();
-    decoder
-        .push_backend(ScriptedInflater::new("late", true, Act::DeclineLate, &log))
-        .push_backend(ScriptedInflater::new("never", true, Act::Work, &log));
+    decoder = decoder
+        .with_backend(ScriptedInflater::new("late", true, Act::DeclineLate, &log))
+        .with_backend(ScriptedInflater::new("never", true, Act::Work, &log));
     let err = DecodeImage::<Rgb8>::decode_image(&decoder, &png)
         .expect_err("only supports() falls through");
     assert_eq!(err.static_message(), Some("test: late decline"));
@@ -513,9 +513,9 @@ fn an_accepted_then_failed_inflater_propagates_and_the_tail_is_not_used() {
     let (png, _) = sample_png();
     let log = log();
     let mut decoder = PngDecoder::new();
-    decoder
-        .push_backend(ScriptedInflater::new("boom", true, Act::Fail, &log))
-        .push_backend(ScriptedInflater::new("never", true, Act::Work, &log));
+    decoder = decoder
+        .with_backend(ScriptedInflater::new("boom", true, Act::Fail, &log))
+        .with_backend(ScriptedInflater::new("never", true, Act::Work, &log));
     let err =
         DecodeImage::<Rgb8>::decode_image(&decoder, &png).expect_err("the failure must propagate");
     assert_eq!(err.static_message().unwrap(), "test: backend exploded");
@@ -535,10 +535,10 @@ fn deflaters_are_tried_in_push_order_and_declines_skip() {
     let rgb8 = rgb8_samples();
     let log = log();
     let mut encoder = PngEncoder::new();
-    encoder
-        .push_backend(ScriptedDeflater::new("first", false, Act::Work, &log))
-        .push_backend(ScriptedDeflater::new("second", true, Act::Work, &log))
-        .push_backend(ScriptedDeflater::new("third", true, Act::Work, &log));
+    encoder = encoder
+        .with_backend(ScriptedDeflater::new("first", false, Act::Work, &log))
+        .with_backend(ScriptedDeflater::new("second", true, Act::Work, &log))
+        .with_backend(ScriptedDeflater::new("third", true, Act::Work, &log));
     let mut png = Vec::new();
     encoder
         .encode_image(
@@ -559,9 +559,9 @@ fn all_deflaters_declining_falls_through_to_gamut_deflate() {
     let rgb8 = rgb8_samples();
     let log = log();
     let mut encoder = PngEncoder::new();
-    encoder
-        .push_backend(ScriptedDeflater::new("early", false, Act::Work, &log))
-        .push_backend(ScriptedDeflater::new("later", false, Act::Work, &log));
+    encoder = encoder
+        .with_backend(ScriptedDeflater::new("early", false, Act::Work, &log))
+        .with_backend(ScriptedDeflater::new("later", false, Act::Work, &log));
     let mut png = Vec::new();
     encoder
         .encode_image(
@@ -582,9 +582,9 @@ fn an_unsupported_error_after_accepting_is_terminal_for_a_deflater() {
     let rgb8 = rgb8_samples();
     let log = log();
     let mut encoder = PngEncoder::new();
-    encoder
-        .push_backend(ScriptedDeflater::new("late", true, Act::DeclineLate, &log))
-        .push_backend(ScriptedDeflater::new("never", true, Act::Work, &log));
+    encoder = encoder
+        .with_backend(ScriptedDeflater::new("late", true, Act::DeclineLate, &log))
+        .with_backend(ScriptedDeflater::new("never", true, Act::Work, &log));
     let err = encoder
         .encode_to_vec(ImageRef::<Rgb8>::new(&rgb8, dims()).expect("rgb8"))
         .expect_err("only supports() falls through");
@@ -597,9 +597,9 @@ fn an_accepted_then_failed_deflater_propagates_and_the_tail_is_not_used() {
     let rgb8 = rgb8_samples();
     let log = log();
     let mut encoder = PngEncoder::new();
-    encoder
-        .push_backend(ScriptedDeflater::new("boom", true, Act::Fail, &log))
-        .push_backend(ScriptedDeflater::new("never", true, Act::Work, &log));
+    encoder = encoder
+        .with_backend(ScriptedDeflater::new("boom", true, Act::Fail, &log))
+        .with_backend(ScriptedDeflater::new("never", true, Act::Work, &log));
     let mut png = Vec::new();
     let err = encoder
         .encode_image(
@@ -619,7 +619,7 @@ fn a_pushed_deflater_bypasses_with_level_but_the_tail_still_honours_it() {
     // The backend always compresses at Level::Fast, whatever the encoder is configured with.
     let mut accepted = Vec::new();
     let mut encoder = PngEncoder::new().with_level(Level::Best);
-    encoder.push_backend(ScriptedDeflater::new("fast", true, Act::Work, &log()));
+    encoder = encoder.with_backend(ScriptedDeflater::new("fast", true, Act::Work, &log()));
     encoder.encode_image(image, &mut accepted).expect("encode");
     assert_eq!(
         hex(&accepted),
@@ -633,7 +633,7 @@ fn a_pushed_deflater_bypasses_with_level_but_the_tail_still_honours_it() {
     let mut encoder = PngEncoder::new()
         .with_level(Level::Best)
         .with_filter(FilterStrategy::BruteForce);
-    encoder.push_backend(ScriptedDeflater::new("nope", false, Act::Work, &log()));
+    encoder = encoder.with_backend(ScriptedDeflater::new("nope", false, Act::Work, &log()));
     encoder.encode_image(image, &mut declined).expect("encode");
     assert_eq!(
         hex(&declined),
@@ -651,7 +651,7 @@ fn a_pushed_deflater_and_inflater_pair_round_trips() {
     let rgb8 = rgb8_samples();
     let log = log();
     let mut encoder = PngEncoder::new();
-    encoder.push_backend(ScriptedDeflater::new("enc", true, Act::Work, &log));
+    encoder = encoder.with_backend(ScriptedDeflater::new("enc", true, Act::Work, &log));
     let mut png = Vec::new();
     encoder
         .encode_image(
@@ -661,7 +661,7 @@ fn a_pushed_deflater_and_inflater_pair_round_trips() {
         .expect("encode");
 
     let mut decoder = PngDecoder::new();
-    decoder.push_backend(ScriptedInflater::new("dec", true, Act::Work, &log));
+    decoder = decoder.with_backend(ScriptedInflater::new("dec", true, Act::Work, &log));
     let decoded: ImageBuf<Rgb8> =
         DecodeImage::<Rgb8>::decode_image(&decoder, &png).expect("decode");
     assert_eq!(decoded.as_samples(), rgb8);
@@ -679,7 +679,7 @@ fn a_pushed_deflater_and_inflater_pair_round_trips() {
 fn cloning_shares_the_pushed_backends() {
     let log = log();
     let mut encoder = PngEncoder::new();
-    encoder.push_backend(ScriptedDeflater::new("shared", true, Act::Work, &log));
+    encoder = encoder.with_backend(ScriptedDeflater::new("shared", true, Act::Work, &log));
     let clone = encoder.clone();
     let rgb8 = rgb8_samples();
     let mut png = Vec::new();
@@ -692,7 +692,7 @@ fn cloning_shares_the_pushed_backends() {
     assert_eq!(entries(&log), vec!["shared:supports", "shared:deflate"]);
 
     let mut decoder = PngDecoder::new();
-    decoder.push_backend(ScriptedInflater::new("shared-dec", true, Act::Work, &log));
+    decoder = decoder.with_backend(ScriptedInflater::new("shared-dec", true, Act::Work, &log));
     let clone = decoder.clone();
     let decoded: ImageBuf<Rgb8> = DecodeImage::<Rgb8>::decode_image(&clone, &png).expect("decode");
     assert_eq!(decoded.as_samples(), rgb8);
@@ -715,15 +715,15 @@ fn a_push_after_cloning_reaches_only_the_codec_it_was_pushed_to() {
     let image = ImageRef::<Rgb8>::new(&rgb8, dims()).expect("rgb8");
     let log = log();
     let mut encoder = PngEncoder::new();
-    encoder.push_backend(ScriptedDeflater::new("shared", false, Act::Work, &log));
+    encoder = encoder.with_backend(ScriptedDeflater::new("shared", false, Act::Work, &log));
     let mut clone = encoder.clone();
-    encoder.push_backend(ScriptedDeflater::new(
+    encoder = encoder.with_backend(ScriptedDeflater::new(
         "original-only",
         false,
         Act::Work,
         &log,
     ));
-    clone.push_backend(ScriptedDeflater::new("clone-only", false, Act::Work, &log));
+    clone = clone.with_backend(ScriptedDeflater::new("clone-only", false, Act::Work, &log));
     encoder
         .encode_image(image, &mut Vec::new())
         .expect("encode");
@@ -741,15 +741,15 @@ fn a_push_after_cloning_reaches_only_the_codec_it_was_pushed_to() {
     let (png, _) = sample_png();
     let log = self::log();
     let mut decoder = PngDecoder::new();
-    decoder.push_backend(ScriptedInflater::new("shared", false, Act::Work, &log));
+    decoder = decoder.with_backend(ScriptedInflater::new("shared", false, Act::Work, &log));
     let mut clone = decoder.clone();
-    decoder.push_backend(ScriptedInflater::new(
+    decoder = decoder.with_backend(ScriptedInflater::new(
         "original-only",
         false,
         Act::Work,
         &log,
     ));
-    clone.push_backend(ScriptedInflater::new("clone-only", false, Act::Work, &log));
+    clone = clone.with_backend(ScriptedInflater::new("clone-only", false, Act::Work, &log));
     let _: ImageBuf<Rgb8> = DecodeImage::<Rgb8>::decode_image(&decoder, &png).expect("decode");
     let _: ImageBuf<Rgb8> = DecodeImage::<Rgb8>::decode_image(&clone, &png).expect("decode");
     assert_eq!(
@@ -767,12 +767,12 @@ fn a_push_after_cloning_reaches_only_the_codec_it_was_pushed_to() {
 fn debug_and_default_still_work_with_a_registry() {
     let mut encoder = PngEncoder::default();
     assert!(format!("{encoder:?}").contains("Registry { backends: 0 }"));
-    encoder.push_backend(ScriptedDeflater::new("d", true, Act::Work, &log()));
+    encoder = encoder.with_backend(ScriptedDeflater::new("d", true, Act::Work, &log()));
     assert!(format!("{encoder:?}").contains("Registry { backends: 1 }"));
 
     let mut decoder = PngDecoder::default();
     assert!(format!("{decoder:?}").contains("Registry { backends: 0 }"));
-    decoder.push_backend(ScriptedInflater::new("i", true, Act::Work, &log()));
+    decoder = decoder.with_backend(ScriptedInflater::new("i", true, Act::Work, &log()));
     assert!(format!("{decoder:?}").contains("Registry { backends: 1 }"));
 }
 
@@ -792,7 +792,7 @@ fn idat_info_describes_the_stream_the_backend_is_offered() {
     let (png, _) = sample_png();
     let slot = Arc::new(Mutex::new(None));
     let mut decoder = PngDecoder::new();
-    decoder.push_backend(Capture(Arc::clone(&slot)));
+    decoder = decoder.with_backend(Capture(Arc::clone(&slot)));
     let _: ImageBuf<Rgb8> = DecodeImage::<Rgb8>::decode_image(&decoder, &png).expect("decode");
     let info = slot.lock().expect("slot").expect("captured");
     assert_eq!(info.width(), W);
@@ -890,7 +890,7 @@ fn abi_adapters_round_trip_a_png() {
     let rgb8 = rgb8_samples();
     let seen_quality = Arc::new(Mutex::new(Vec::new()));
     let mut encoder = PngEncoder::new();
-    encoder.push_backend(AbiZlibDeflater::new(AbiEnc {
+    encoder = encoder.with_backend(AbiZlibDeflater::new(AbiEnc {
         status: None,
         seen_quality: Arc::clone(&seen_quality),
     }));
@@ -905,7 +905,7 @@ fn abi_adapters_round_trip_a_png() {
 
     let seen = Arc::new(Mutex::new(Vec::new()));
     let mut decoder = PngDecoder::new();
-    decoder.push_backend(AbiZlibInflater::new(AbiDec {
+    decoder = decoder.with_backend(AbiZlibInflater::new(AbiDec {
         status: None,
         seen: Arc::clone(&seen),
     }));
@@ -932,7 +932,7 @@ fn abi_adapters_round_trip_a_png() {
 fn abi_late_unsupported_is_terminal_not_a_fall_through() {
     let (png, rgb8) = sample_png();
     let mut decoder = PngDecoder::new();
-    decoder.push_backend(AbiZlibInflater::new(AbiDec {
+    decoder = decoder.with_backend(AbiZlibInflater::new(AbiDec {
         status: Some(Status::UNSUPPORTED),
         seen: Arc::new(Mutex::new(Vec::new())),
     }));
@@ -945,7 +945,7 @@ fn abi_late_unsupported_is_terminal_not_a_fall_through() {
     );
 
     let mut encoder = PngEncoder::new();
-    encoder.push_backend(AbiZlibDeflater::new(AbiEnc {
+    encoder = encoder.with_backend(AbiZlibDeflater::new(AbiEnc {
         status: Some(Status::UNSUPPORTED),
         seen_quality: Arc::new(Mutex::new(Vec::new())),
     }));
@@ -978,7 +978,7 @@ fn abi_adapters_hand_back_the_backend_they_wrap() {
 fn abi_other_statuses_propagate_as_typed_errors() {
     let (png, rgb8) = sample_png();
     let mut decoder = PngDecoder::new();
-    decoder.push_backend(AbiZlibInflater::new(AbiDec {
+    decoder = decoder.with_backend(AbiZlibInflater::new(AbiDec {
         status: Some(Status(-42)),
         seen: Arc::new(Mutex::new(Vec::new())),
     }));
@@ -990,7 +990,7 @@ fn abi_other_statuses_propagate_as_typed_errors() {
     );
 
     let mut encoder = PngEncoder::new();
-    encoder.push_backend(AbiZlibDeflater::new(AbiEnc {
+    encoder = encoder.with_backend(AbiZlibDeflater::new(AbiEnc {
         status: Some(Status(7)),
         seen_quality: Arc::new(Mutex::new(Vec::new())),
     }));
@@ -1021,7 +1021,7 @@ fn abi_supports_false_skips_the_backend_entirely() {
         }
     }
     let mut decoder = PngDecoder::new();
-    decoder.push_backend(AbiZlibInflater::new(WrongCodec));
+    decoder = decoder.with_backend(AbiZlibInflater::new(WrongCodec));
     let decoded: ImageBuf<Rgb8> =
         DecodeImage::<Rgb8>::decode_image(&decoder, &png).expect("decode");
     assert_eq!(decoded.as_samples(), rgb8);
@@ -1031,7 +1031,7 @@ fn abi_supports_false_skips_the_backend_entirely() {
 fn abi_deflater_quality_is_configurable() {
     let seen_quality = Arc::new(Mutex::new(Vec::new()));
     let mut encoder = PngEncoder::new();
-    encoder.push_backend(
+    encoder = encoder.with_backend(
         AbiZlibDeflater::new(AbiEnc {
             status: None,
             seen_quality: Arc::clone(&seen_quality),
@@ -1128,7 +1128,7 @@ fn an_image_no_buffer_can_hold_is_refused_before_a_backend_allocates() {
             .with_max_height(u32::MAX)
             .with_max_pixels(u64::MAX),
     );
-    decoder.push_backend(AbiZlibInflater::new(AbiDec {
+    decoder = decoder.with_backend(AbiZlibInflater::new(AbiDec {
         status: None,
         seen: Arc::clone(&seen),
     }));

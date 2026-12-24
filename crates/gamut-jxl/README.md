@@ -98,6 +98,29 @@ let encoder = JxlEncoder::lossy(Distance::new(1.0).expect("valid distance"))
 let stream = encoder.encode_to_vec(image).expect("encode");
 ```
 
+Every quality and effort knob, decoded back to RGB. Quality is the Butteraugli `Distance` (or a
+`cjxl -q` quality through `Distance::from_quality`), with `AlphaDistance` beside it for images that
+carry alpha; `Effort` is libjxl's 1 to 10. libjxl runs on the calling thread here and there is no
+thread knob:
+
+```rust
+use gamut_core::{DecodeImage, Dimensions, EncodeImage, ImageBuf, ImageRef, Rgb8};
+use gamut_jxl::{AlphaDistance, DecodingSpeed, Distance, Effort, FrameSettings, JxlDecoder, JxlEncoder};
+
+let dims = Dimensions::new(64, 64).expect("non-zero dimensions");
+let pixels = vec![128u8; (64 * 64 * 3) as usize];
+let image = ImageRef::<Rgb8>::new(&pixels, dims).expect("buffer length matches dimensions");
+
+let effort = Effort::from_level(4).expect("1..=10");
+let encoder = JxlEncoder::lossy(Distance::from_quality(85.0).expect("lossy quality"))
+    .with_alpha_distance(AlphaDistance::LOSSLESS)
+    .with_effort(effort)
+    .with_frame_settings(FrameSettings::default().with_decoding_speed(DecodingSpeed::Tier0));
+let stream = encoder.encode_to_vec(image).expect("encode");
+let decoded: ImageBuf<Rgb8> = JxlDecoder::new().decode_image(&stream).expect("decode");
+assert_eq!(decoded.dimensions(), dims);
+```
+
 Request a progressive stream, or trade density for decode speed, through libjxl's own frame
 settings — each one stays unsent (libjxl's default) unless set:
 

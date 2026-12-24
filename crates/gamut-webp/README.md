@@ -97,6 +97,56 @@ a typed `ImageRef` and returning a typed `ImageBuf`, for RGB and RGBA:
   will not report a range that is not over the configured bytes. gamut carries the store; building,
   hashing, signing and validating it belong to a C2PA implementation.
 
+### Every quality, effort and thread knob
+
+`WebpConfig::quality` is libwebp's 0 to 100 and means a different thing in each mode. Lossy, it is
+the fidelity, with the alpha plane's own `with_alpha_quality`. Lossless, it is the search budget: a
+higher one takes longer, never codes a larger file, and leaves the pixels exact.
+`WebpEncoder::lossless()` searches at 75; set another through `WebpEncoder::from_config`, or take a
+`cwebp -z` level's effort and quality together with `WebpConfig::with_lossless_preset`. Lossless also
+has an optional near-lossless strength, which does change pixels.
+
+A lossy encode can aim at a result instead of a quality: `with_target_size` (bytes) or
+`with_target_psnr` searches the quality over at most `with_passes` encodes, three by default, so each
+pass costs a whole encode.
+
+`Effort` (levels 0 to 6, or `Effort::from_level`) is libwebp's `method` for both modes.
+`with_threads` caps the threads a lossless search and a transparent image's alpha plane may use; the
+default is one, and the output bytes do not depend on the count:
+
+```rust
+use std::num::NonZeroUsize;
+
+use gamut_core::{DecodeImage, Dimensions, EncodeImage, ImageBuf, ImageRef, Rgb8};
+use gamut_webp::{Effort, NearLossless, Psnr, WebpConfig, WebpDecoder, WebpEncoder};
+
+let (w, h) = (32, 32);
+let rgb: Vec<u8> = (0..w * h * 3).map(|i| (i / 12) as u8).collect();
+let image = ImageRef::<Rgb8>::new(&rgb, Dimensions::new(w, h)?)?;
+let threads = NonZeroUsize::new(4).unwrap();
+
+let mut config = WebpConfig::default(); // lossless
+config.quality = 100; // the widest search, not a fidelity
+let lossless = WebpEncoder::from_config(config)
+    .with_effort(Effort::Slowest)
+    .with_threads(threads);
+let decoded: ImageBuf<Rgb8> = WebpDecoder::new().decode_image(&lossless.encode_to_vec(image)?)?;
+assert_eq!(decoded.as_samples(), rgb);
+
+let near_lossless = lossless.with_near_lossless(Some(NearLossless::new(60)?));
+let lossy = WebpEncoder::lossy(80)
+    .with_alpha_quality(90) // no effect on this image, which has no alpha
+    .with_effort(Effort::Default)
+    .with_threads(threads);
+let to_size = lossy.clone().with_target_size(Some(1_000)).with_passes(6);
+let to_psnr = lossy.clone().with_target_psnr(Psnr::from_db(40.0)).with_passes(6);
+for encoder in [near_lossless, lossy, to_size, to_psnr] {
+    let decoded: ImageBuf<Rgb8> = WebpDecoder::new().decode_image(&encoder.encode_to_vec(image)?)?;
+    assert_eq!(decoded.dimensions(), image.dimensions());
+}
+# Ok::<(), gamut_core::Error>(())
+```
+
 ### Pluggable codestream backends
 
 The container and the coded picture are separable. `WebpDecoder::with_backend` /

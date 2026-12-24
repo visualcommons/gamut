@@ -7,6 +7,9 @@ Process Specification; AVIF v1.2.0; AV1-ISOBMFF v1.3.0; ISO/IEC 14496-12 ISOBMFF
 the map for extension: each module's doc comment cites the same spec sections, and a row flips
 ☐→✅ (with the module cross-reference) when it ships.
 
+**Public API: not frozen (#1355).** The crate is released to be used and measured; a later major may
+change any of it.
+
 **Status:** ✅ = implemented · ☐ = deferred (planned, additive) · **OOS** = permanently out of
 scope. A ✅ cell may carry a qualifier when the row is only partially covered. The **M** column is
 historical sequencing provenance (the milestone that motivated a row — M0 is complete, most of M1
@@ -400,6 +403,7 @@ pipeline (`decode.rs`), **S4** the libavif/dav1d differential oracle (`tests/con
 | RGBA path chroma upsampling (4:2:0/4:2:2): default `ChromaUpsampling::Interpolated` is libavif's built-in bilinear filter (`gamut_dsp::upsample::libavif`, kept in sixteenths through `YcbcrMatrix::to_rgb_sixteenths`); `Nearest` replication through `AvifDecoder::with_chroma_upsampling` and `DecodeOptions`. Oracle: max abs diff ≤ 1 against libavif's default conversion (libyuv off), nearest held to the existing bound. libyuv's fixed-point conversion and `chroma_sample_position` are not modelled (libavif's built-in path ignores the latter too) | libavif `reformat.c`; issue #1016 | ✅ | #1016 |
 | RGBA presentation switches (`AvifDecoder::with_unpremultiply` / `with_ignore_transformations` / `with_narrow_to_8bit`, or `DecodeOptions`): a `prem` item is un-premultiplied by default, as libavif's `alphaPremultiplied = false`; transforms can be skipped; a 10/12-bit frame reaches `Rgba8` only when narrowing is opted into. Oracle (`tests/decode.rs`): a lossless `prem` file and a 10-bit file each within 1 code value of libavif's default RGBA8 decode | libavif `alpha.c`, `reformat.c`; issue #1232 | ✅ (`ignore_transformations` pinned by golden, not yet against libheif's flag: #1293) | #1232 |
 | Typed AV1 sequence header per item (`AvifContainer::av1_sequence_header`, payload then `configOBUs`, via `gamut-av1`'s parser) | AV1 §5.5; AVIF §2.1 | ✅ | #651 |
+| Alpha-less surface `DecodeImage<Rgb8>` / `DecodeImage<Rgb16>` (the RGBA decode, its alpha removed as `with_convert_policy` allows) | — | ✅ | S6 |
 | High-bit-depth surface `DecodeImage<Rgba16>` / `decode_item_rgba16` (8..=16-bit in, samples normalized to the full 16-bit range) | H.273 | ✅ | S6 |
 | Alpha merge (luma-plane, non-mono accepted, bit-depth rescale; the alpha auxiliary is found by the MIAF/CICP URN or the HEVC `auxid` one, `gamut-heif`'s lens, #1085) | AVIF §4.1 | ✅ | S3 |
 | `clap`/`irot`/`imir` application in `ipma` order (2022 `imir` axis semantics) | 23008-12:2022 §6.5.12; 14496-12 §12.1.4 | ✅ | S3 |

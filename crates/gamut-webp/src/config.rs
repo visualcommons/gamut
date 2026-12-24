@@ -40,6 +40,7 @@ pub use lossy_preset::LossyPreset;
 /// trip, and what a numeric CLI or FFI knob carries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 #[repr(u8)]
+#[non_exhaustive]
 pub enum Effort {
     /// Level 0 — the fastest, least dense setting.
     Fastest = 0,
@@ -366,6 +367,7 @@ pub enum WebpMode {
 /// its `u8`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 #[repr(u8)]
+#[non_exhaustive]
 pub enum Exact {
     /// Clean for [`WebpMode::Lossy`], preserve for [`WebpMode::Lossless`] (the default).
     #[default]
@@ -419,6 +421,7 @@ impl Exact {
 /// [`ByEffort`](Self::ByEffort).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 #[repr(u8)]
+#[non_exhaustive]
 pub enum AlphaFilter {
     /// The pre-filters the [`Effort`] ladder picks (the default): the unfiltered `VP8L` candidate
     /// below [`Effort::Slower`], every filter at `Slower` and `Slowest`.
@@ -442,6 +445,7 @@ pub enum AlphaFilter {
 /// its `u8`; they are **not** libwebp's `alpha_compression` numbers (where `0` is raw).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 #[repr(u8)]
+#[non_exhaustive]
 pub enum AlphaCompression {
     /// Code the plane as a headerless `VP8L` image (`C = 1`) — or store it raw where that is no
     /// larger, which only a tiny or incompressible plane reaches (the default; libwebp's

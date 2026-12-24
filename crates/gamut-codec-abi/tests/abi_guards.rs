@@ -43,6 +43,20 @@ const fn sized(mut desc: ImageDesc, size: usize) -> ImageDesc {
     desc
 }
 
+/// A callback-less decoder vtable built against ABI revision `abi_version`.
+const fn decoder_vtable_of(abi_version: u32) -> DecoderVTable {
+    let mut vtable = DecoderVTable::new(None, None, None);
+    vtable.abi_version = abi_version;
+    vtable
+}
+
+/// A callback-less encoder vtable built against ABI revision `abi_version`.
+const fn encoder_vtable_of(abi_version: u32) -> EncoderVTable {
+    let mut vtable = EncoderVTable::new(None, None, None);
+    vtable.abi_version = abi_version;
+    vtable
+}
+
 /// `desc`'s colour group, in [`ImageDesc::UNSIGNALLED`]'s shape.
 fn cicp(desc: &ImageDesc) -> (u16, u16, u16, bool) {
     (
@@ -352,24 +366,14 @@ fn a_lowered_encoder_reads_an_older_image_for_its_prefix_and_refuses_a_short_one
 
 #[test]
 fn foreign_decoder_rejects_a_vtable_whose_abi_version_is_not_current() {
-    let bumped = DecoderVTable {
-        abi_version: ABI_VERSION + 1,
-        supports: None,
-        decode: None,
-        destroy: None,
-    };
+    let bumped = decoder_vtable_of(ABI_VERSION + 1);
     // SAFETY: `bumped` is a valid vtable; the null ctx is never used because construction fails.
     assert!(unsafe { ForeignDecoder::new(&bumped, ptr::null_mut()) }.is_none());
 
     // Zero is what an uninitialised or zeroed C struct carries, so it must not pass either; and
     // the previous revision, which held descriptors to `struct_size` equality, must be rebuilt.
     for stale in [0, ABI_VERSION - 1] {
-        let vtable = DecoderVTable {
-            abi_version: stale,
-            supports: None,
-            decode: None,
-            destroy: None,
-        };
+        let vtable = decoder_vtable_of(stale);
         // SAFETY: as above.
         assert!(unsafe { ForeignDecoder::new(&vtable, ptr::null_mut()) }.is_none());
     }
@@ -377,22 +381,12 @@ fn foreign_decoder_rejects_a_vtable_whose_abi_version_is_not_current() {
 
 #[test]
 fn foreign_encoder_rejects_a_vtable_whose_abi_version_is_not_current() {
-    let bumped = EncoderVTable {
-        abi_version: ABI_VERSION + 1,
-        supports: None,
-        encode: None,
-        destroy: None,
-    };
+    let bumped = encoder_vtable_of(ABI_VERSION + 1);
     // SAFETY: `bumped` is a valid vtable; the null ctx is never used because construction fails.
     assert!(unsafe { ForeignEncoder::new(&bumped, ptr::null_mut()) }.is_none());
 
     for stale in [0, ABI_VERSION - 1] {
-        let vtable = EncoderVTable {
-            abi_version: stale,
-            supports: None,
-            encode: None,
-            destroy: None,
-        };
+        let vtable = encoder_vtable_of(stale);
         // SAFETY: as above.
         assert!(unsafe { ForeignEncoder::new(&vtable, ptr::null_mut()) }.is_none());
     }

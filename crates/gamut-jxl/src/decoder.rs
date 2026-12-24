@@ -221,7 +221,8 @@ fn exif_box_tiff_stream(payload: &[u8]) -> Result<&[u8]> {
 ///
 /// The type is `Clone` but **not `Copy`**: it owns a backend list. Cloning copies the list,
 /// sharing the backend instances themselves (see [`with_backend`](Self::with_backend)).
-/// `PartialEq`/`Eq` compare the **configuration** only, since backends are opaque.
+/// `PartialEq` compares the **configuration** only, since backends are opaque. Not `Eq`: a later
+/// setting may be a float, as JPEG XL's target display intensity is.
 #[derive(Debug, Clone, Default)]
 pub struct JxlDecoder {
     /// Whether integer output carries the codestream's declared bit depth.
@@ -243,8 +244,6 @@ impl PartialEq for JxlDecoder {
             && self.limits == other.limits
     }
 }
-
-impl Eq for JxlDecoder {}
 
 /// Refuses a `width` × `height` raster of `bytes_per_pixel`-byte pixels that exceeds `limits`,
 /// checked against the stream's parsed image header before any pixel buffer is sized. A byte count
@@ -276,7 +275,7 @@ pub(crate) fn check_limits(
 
 /// What [`JxlDecoder::decode_partial`] returns: the best-effort image and how far the decode got.
 #[cfg(feature = "decode")]
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct JxlPartialImage<P: Pixel> {
     /// The decoded image — complete, partly drawn, or blank; [`report`](Self::report) says which.

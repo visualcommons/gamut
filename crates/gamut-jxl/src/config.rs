@@ -147,6 +147,7 @@ impl ModularMode {
 /// The discriminants are permanent and append-only (a C caller may name them as constants); they
 /// are not libjxl's option values — [`Toggle::option_value`] is the mapping.
 #[repr(u8)]
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum Toggle {
     /// Leave the setting unsent so libjxl chooses; the default.
@@ -178,6 +179,7 @@ impl Toggle {
 /// choice applies. The discriminants are permanent and append-only; [`ProgressiveDc::option_value`]
 /// is the mapping onto libjxl's values.
 #[repr(u8)]
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum ProgressiveDc {
     /// Leave the setting unsent so libjxl chooses; the default.
@@ -214,6 +216,7 @@ impl ProgressiveDc {
 /// discriminants are permanent and append-only; [`DecodingSpeed::option_value`] is the mapping
 /// onto libjxl's tiers.
 #[repr(u8)]
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum DecodingSpeed {
     /// Leave the setting unsent so libjxl chooses; the default.
@@ -274,7 +277,10 @@ impl DecodingSpeed {
 ///
 /// [`Effort`] and [`ModularMode`] are libjxl frame settings too, but predate this struct and stay
 /// separate builders on the encoder.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+///
+/// Compares with [`PartialEq`] alone, not `Eq` or `Hash`: libjxl also has float-valued settings, and
+/// a later one joins as a field.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct FrameSettings {
     /// Spectral progression of the VarDCT AC coefficients.
     progressive_ac: Toggle,

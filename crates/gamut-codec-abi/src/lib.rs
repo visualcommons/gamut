@@ -40,6 +40,15 @@
 //! knows. Appending a field therefore never bumps [`ABI_VERSION`]; reordering, retyping or
 //! removing one does.
 //!
+//! A vtable has no `struct_size`, so the rule does not cover it: a reader has only
+//! [`abi_version`](DecoderVTable::abi_version) to tell how long the table is. Appending a slot to
+//! [`DecoderVTable`] or [`EncoderVTable`] therefore **must** bump [`ABI_VERSION`]; otherwise a host
+//! would read the new slot past the end of an older backend's table.
+//!
+//! The descriptors and both vtables are `#[non_exhaustive]`, so neither append breaks Rust source:
+//! build one with its `new` and set the remaining public fields on the value. The attribute
+//! changes nothing about the C layout.
+//!
 //! The [`bridge`] shims enforce the rule where a foreign producer's bytes enter Rust: they read
 //! `struct_size` first, refuse a descriptor below `MIN_SIZE`, and copy only the covered prefix
 //! into a full-size value whose uncovered tail holds the defaults (so a Rust twin never reads past
@@ -106,9 +115,10 @@ pub use registry::{Registry, RegistryError};
 /// Every [`DecoderVTable`] / [`EncoderVTable`] leads with an `abi_version` field; a host (and the
 /// [`bridge`] adapters) accept a vtable only when its `abi_version` equals this constant. Bump it
 /// whenever the vtable or descriptor layout changes incompatibly — a reorder, a retype, a removal,
-/// or a change to what a call may do with its arguments. Appending a descriptor field is *not*
-/// such a change: the [`struct_size` prefix rule](crate#descriptor-growth-the-struct_size-prefix-rule)
-/// keeps both older and newer peers readable.
+/// an appended vtable slot, or a change to what a call may do with its arguments. Appending a
+/// descriptor field is *not* such a change: the
+/// [`struct_size` prefix rule](crate#descriptor-growth-the-struct_size-prefix-rule) keeps both
+/// older and newer peers readable.
 ///
 /// Revision `2` replaced revision `1`'s `struct_size` *equality* guard with the prefix rule,
 /// appended the CICP colour signalling to [`ImageDesc`], and made [`DecoderVTable::decode`]'s `out`
@@ -169,6 +179,7 @@ impl Status {
 /// [prefix rule](crate#descriptor-growth-the-struct_size-prefix-rule)).
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
+#[non_exhaustive]
 pub struct StreamConfig {
     /// `size_of::<StreamConfig>()` as the producer was built; the prefix of this descriptor a
     /// reader may trust. See [`StreamConfig::covers`].
@@ -240,6 +251,7 @@ impl StreamConfig {
 /// [prefix rule](crate#descriptor-growth-the-struct_size-prefix-rule)).
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
+#[non_exhaustive]
 pub struct EncodeConfig {
     /// `size_of::<EncodeConfig>()` as the producer was built; the prefix of this descriptor a
     /// reader may trust. See [`EncodeConfig::covers`].
@@ -320,6 +332,7 @@ impl EncodeConfig {
 /// [prefix rule](crate#descriptor-growth-the-struct_size-prefix-rule)).
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
+#[non_exhaustive]
 pub struct ImageDesc {
     /// `size_of::<ImageDesc>()` as the producer was built; the prefix of this descriptor a reader
     /// may trust. See [`ImageDesc::covers`].
@@ -479,6 +492,7 @@ pub type WriteFn = unsafe extern "C" fn(ctx: *mut c_void, data: *const u8, len: 
 /// "no teardown". The first argument of every call is the backend's own `ctx`.
 #[repr(C)]
 #[derive(Clone, Copy)]
+#[non_exhaustive]
 pub struct DecoderVTable {
     /// Must equal [`ABI_VERSION`]; a host rejects any other value.
     pub abi_version: u32,
@@ -503,6 +517,35 @@ pub struct DecoderVTable {
     pub destroy: Option<unsafe extern "C" fn(ctx: *mut c_void)>,
 }
 
+impl DecoderVTable {
+    /// Builds a vtable of this revision, filling in [`abi_version`](Self::abi_version) with
+    /// [`ABI_VERSION`]. A callback the backend does not provide is `None`, which every host reads
+    /// as [`DecoderVTable`] documents.
+    #[must_use]
+    pub const fn new(
+        supports: Option<
+            unsafe extern "C" fn(ctx: *mut c_void, cfg: *const StreamConfig) -> Status,
+        >,
+        decode: Option<
+            unsafe extern "C" fn(
+                ctx: *mut c_void,
+                cfg: *const StreamConfig,
+                codestream: *const u8,
+                codestream_len: usize,
+                out: *mut ImageDesc,
+            ) -> Status,
+        >,
+        destroy: Option<unsafe extern "C" fn(ctx: *mut c_void)>,
+    ) -> Self {
+        Self {
+            abi_version: ABI_VERSION,
+            supports,
+            decode,
+            destroy,
+        }
+    }
+}
+
 /// The `repr(C)` encoder backend: an [`abi_version`](Self::abi_version) tag plus function pointers
 /// over an opaque `ctx`. The C twin of [`Encoder`].
 ///
@@ -511,6 +554,7 @@ pub struct DecoderVTable {
 /// same rules as [`DecoderVTable`].
 #[repr(C)]
 #[derive(Clone, Copy)]
+#[non_exhaustive]
 pub struct EncoderVTable {
     /// Must equal [`ABI_VERSION`]; a host rejects any other value.
     pub abi_version: u32,
@@ -529,6 +573,35 @@ pub struct EncoderVTable {
     >,
     /// Releases the backend context. Called exactly once, when the host drops the backend.
     pub destroy: Option<unsafe extern "C" fn(ctx: *mut c_void)>,
+}
+
+impl EncoderVTable {
+    /// Builds a vtable of this revision, filling in [`abi_version`](Self::abi_version) with
+    /// [`ABI_VERSION`]. A callback the backend does not provide is `None`, which every host reads
+    /// as [`EncoderVTable`] documents.
+    #[must_use]
+    pub const fn new(
+        supports: Option<
+            unsafe extern "C" fn(ctx: *mut c_void, cfg: *const EncodeConfig) -> Status,
+        >,
+        encode: Option<
+            unsafe extern "C" fn(
+                ctx: *mut c_void,
+                cfg: *const EncodeConfig,
+                image: *const ImageDesc,
+                write: WriteFn,
+                write_ctx: *mut c_void,
+            ) -> Status,
+        >,
+        destroy: Option<unsafe extern "C" fn(ctx: *mut c_void)>,
+    ) -> Self {
+        Self {
+            abi_version: ABI_VERSION,
+            supports,
+            encode,
+            destroy,
+        }
+    }
 }
 
 // Compile-time ABI pins. These are the layout facts the C side of the seam is built on; an edit
@@ -561,6 +634,9 @@ const _: () = {
     assert!(offset_of!(EncoderVTable, supports) == PTR);
     assert!(offset_of!(EncoderVTable, encode) == 2 * PTR);
     assert!(offset_of!(EncoderVTable, destroy) == 3 * PTR);
+    // A vtable carries no `struct_size`, so an appended slot also needs the bump: pin the length.
+    assert!(size_of::<DecoderVTable>() == 4 * PTR);
+    assert!(size_of::<EncoderVTable>() == 4 * PTR);
 
     // Descriptors lead with `struct_size` — the forward-compatibility guard every reader trusts.
     assert!(offset_of!(StreamConfig, struct_size) == 0);

@@ -313,12 +313,11 @@ pub fn lower_decoder(decoder: Box<dyn Decoder>) -> Lowered<DecoderVTable> {
 
 /// The static vtable shared by every [`lower_decoder`] result; its `ctx` is a
 /// `*mut Box<dyn Decoder>`.
-const DECODER_VTABLE: DecoderVTable = DecoderVTable {
-    abi_version: ABI_VERSION,
-    supports: Some(decoder_supports_shim),
-    decode: Some(decoder_decode_shim),
-    destroy: Some(decoder_destroy_shim),
-};
+const DECODER_VTABLE: DecoderVTable = DecoderVTable::new(
+    Some(decoder_supports_shim),
+    Some(decoder_decode_shim),
+    Some(decoder_destroy_shim),
+);
 
 unsafe extern "C" fn decoder_supports_shim(ctx: *mut c_void, cfg: *const StreamConfig) -> Status {
     // SAFETY: `ctx` is the `*mut Box<dyn Decoder>` produced by `lower_decoder`; `cfg` points to a
@@ -390,12 +389,11 @@ pub fn lower_encoder(encoder: Box<dyn Encoder>) -> Lowered<EncoderVTable> {
 
 /// The static vtable shared by every [`lower_encoder`] result; its `ctx` is a
 /// `*mut Box<dyn Encoder>`.
-const ENCODER_VTABLE: EncoderVTable = EncoderVTable {
-    abi_version: ABI_VERSION,
-    supports: Some(encoder_supports_shim),
-    encode: Some(encoder_encode_shim),
-    destroy: Some(encoder_destroy_shim),
-};
+const ENCODER_VTABLE: EncoderVTable = EncoderVTable::new(
+    Some(encoder_supports_shim),
+    Some(encoder_encode_shim),
+    Some(encoder_destroy_shim),
+);
 
 unsafe extern "C" fn encoder_supports_shim(ctx: *mut c_void, cfg: *const EncodeConfig) -> Status {
     // SAFETY: `ctx` is the `*mut Box<dyn Encoder>` from `lower_encoder`; `cfg` is a valid descriptor
