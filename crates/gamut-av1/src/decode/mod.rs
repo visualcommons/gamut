@@ -1501,7 +1501,7 @@ mod tests {
     #[test]
     fn a_frame_decoder_refuses_a_padded_or_an_upscaled_plane_that_does_not_fit() {
         // `new` must hand `planes_fit` the padded grid and the *upscaled* size. No parsed header
-        // reaches 2^31 samples a side, so each case edits one into a 16 × 16 still's header and
+        // reaches 2^31 samples a side, so each case edits one into a 64 × 64 still's header and
         // leaves every other extent small: a check of the coded width would accept the second.
         let still = testutil::StillBuilder::default().temporal_unit();
         let (seq, fh, _) = Av1Decoder::new().parse_frame(&still, 1).unwrap();
