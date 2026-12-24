@@ -33,7 +33,7 @@ The only numeric mapping `gamut-avif` itself defines (everything else is delegat
 standard for this — libaom/libavif map a quality/`cq-level` to the quantizer through encoder-internal
 tables — so gamut defines its own simple, monotonic mapping (finer, metric- or size-targeting rate
 control is future work, tracked in `STATUS.md`). This mapping — including the silent clamp of
-`quality > 100` to `100` — is a **frozen `gamut-avif` v1 contract**:
+`quality > 100` to `100` — is **guaranteed by `gamut-avif`'s current major**:
 
 ```text
 lossless()  ->  base_q_idx = 0          # AV1 CodedLossless (Walsh–Hadamard); bit-exact

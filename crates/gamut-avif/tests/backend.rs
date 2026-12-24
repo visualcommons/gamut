@@ -1,4 +1,4 @@
-//! The AV1 still-encode backend seam (issue #274): the 1.0 additivity guarantee (an encoder with
+//! The AV1 still-encode backend seam (issue #274): byte identity (an encoder with
 //! no backend is byte-identical to the pre-backend encoder), the push-order fallback contract, and
 //! the `gamut-codec-abi` adapter.
 
@@ -85,11 +85,11 @@ fn fixture_planes(colour: Av1Color, chroma: ChromaSubsampling) -> Planar8 {
 }
 
 // ================================================================================================
-// The 1.0 additivity guarantee.
+// Byte identity with no pushed backend.
 // ================================================================================================
 
-/// **The 1.0 guarantee.** An `AvifEncoder` with no pushed backend must emit exactly the bytes the
-/// built-in encoder produces — pushing a backend and then not using it must perturb nothing.
+/// **The seam changes no byte.** An `AvifEncoder` with no pushed backend must emit exactly the
+/// bytes the built-in encoder produces — pushing a backend and then not using it must perturb nothing.
 ///
 /// The goldens are re-captured whenever the built-in AV1 encoder deliberately changes what it
 /// codes; they pin the seam's additivity, not the codec's output forever. Re-captured when
