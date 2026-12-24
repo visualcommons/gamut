@@ -881,6 +881,11 @@ mod tests {
         /// Runs `configure` with `CC=cc` and `args`, returning whether it succeeded. The default
         /// `BuildEnv` rewrites nothing, so the test's `cc` stands whatever the ambient `CC` is.
         fn configure(&self, cc: &str, args: &[&str]) -> bool {
+            self.configure_under(&BuildEnv::default(), cc, args)
+        }
+
+        /// As [`CmakeProject::configure`], but under `env`, whose rewrites apply over `CC=cc`.
+        fn configure_under(&self, env: &BuildEnv, cc: &str, args: &[&str]) -> bool {
             let build = self.build();
             let mut cmd = Command::new("cmake");
             cmd.arg("-S").arg(&self.root).arg("-B").arg(&build);
@@ -888,13 +893,23 @@ mod tests {
                 .env("CC", cc)
                 .env_remove(Lang::C.cmake_launcher_var());
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                BuildEnv::default().configure(&mut cmd, &build);
+                env.configure(&mut cmd, &build);
             }))
             .is_ok()
         }
 
         fn cache(&self) -> String {
             std::fs::read_to_string(self.build().join("CMakeCache.txt")).expect("read the cache")
+        }
+
+        /// The file name of the C compiler CMake cached.
+        fn cached_compiler(&self) -> Option<String> {
+            let cache = self.cache();
+            let (_, value) = cache
+                .lines()
+                .find(|line| line.starts_with("CMAKE_C_COMPILER:"))?
+                .split_once('=')?;
+            Some(Path::new(value).file_name()?.to_str()?.to_owned())
         }
     }
 
@@ -909,14 +924,25 @@ mod tests {
     fn configure_recovers_once_a_failing_compiler_is_corrected() {
         let project = CmakeProject::new("compiler");
         assert!(!project.configure("false", &[]));
-        assert!(
-            project
-                .cache()
-                .lines()
-                .any(|line| line.starts_with("CMAKE_C_COMPILER:") && line.ends_with("false")),
+        assert_eq!(
+            project.cached_compiler().as_deref(),
+            Some("false"),
             "test presumes the failed configure cached its compiler"
         );
         assert!(project.configure("cc", &[]));
+    }
+
+    /// CMake must see the normalised environment, not the one the command inherited: `false` stands
+    /// for the launcher-prefixed `CC` that [`BuildEnv::detect`] would have rewritten.
+    #[test]
+    fn configure_applies_the_rewritten_compiler() {
+        let project = CmakeProject::new("rewritten");
+        let env = BuildEnv {
+            vars: vec![("CC".to_owned(), "cc".to_owned())],
+            ..BuildEnv::default()
+        };
+        assert!(project.configure_under(&env, "false", &[]));
+        assert_eq!(project.cached_compiler().as_deref(), Some("cc"));
     }
 
     /// A tree that was once configured is no more trustworthy after a later configure fails.
