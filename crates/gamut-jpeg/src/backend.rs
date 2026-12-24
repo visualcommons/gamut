@@ -363,8 +363,9 @@ impl<'a> RasterRef<'a> {
 ///
 /// Metadata is deliberately **absent**: APPn segments are crate-owned and are patched into whatever
 /// the backend produces (see the module docs), so a backend never has to frame them. Marked
-/// `#[non_exhaustive]`; read through the getters.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// `#[non_exhaustive]`; read through the getters. Not `Eq`: a later setting may be a float, as the
+/// distance in [`crate::JpegliConfig`] is.
+#[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
 pub struct JpegEncodeRequest {
     width: u32,
