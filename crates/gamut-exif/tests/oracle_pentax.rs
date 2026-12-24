@@ -5,10 +5,11 @@
 //! its IFD at byte 10 and offsets from the note's start — is built here and placed by gamut's own
 //! writer; exiv2 then has to find it through `Make` and the Exif sub-IFD exactly as it does in a
 //! camera file. Each note's byte-order mark agrees with the outer stream, because exiv2 ignores
-//! the mark (`references/exif/README.md`). The corpus holds no Pentax or Ricoh file, so the note is
-//! synthetic. A `PENTAX \0` note placed as an in-camera DNG's whole `DNGPrivateData` (issue #1306)
-//! is held to exiv2's `PentaxDng` group the same way. Requires the `third_party/exiv2` + `third_party/expat` submodules and a C++
-//! toolchain.
+//! the mark (`references/exif/README.md`). No corpus file carries a Pentax-format note in `0x927C`,
+//! so the note is synthetic. A `PENTAX \0` note placed as an in-camera DNG's whole `DNGPrivateData`
+//! (issue #1306) is held to exiv2's `PentaxDng` group the same way; the corpus's own such note, in
+//! its Pentax K-50 DNG, is held to exiv2 by `tooling/gamut-dng-real-conformance`. Requires the
+//! `third_party/exiv2` + `third_party/expat` submodules and a C++ toolchain.
 
 use exiv2_oracle::exif_get;
 use gamut_exif::{
