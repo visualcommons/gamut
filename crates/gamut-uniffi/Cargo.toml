@@ -32,7 +32,8 @@ uniffi = { workspace = true }
 
 [dev-dependencies]
 # The bindings generator: `examples/uniffi-bindgen.rs` and the Python smoke test. A dev-dependency
-# so that building the library never compiles it.
+# so that building the library never compiles it. It does not compile under a symlinked `CARGO_HOME`
+# (askama's derive mixes resolved and unresolved paths); README.md's "Usage" has the workaround.
 uniffi = { workspace = true, features = ["cli"] }
 
 # A subset of the `gamut` umbrella's table, each feature forwarding the same-named one (enforced by

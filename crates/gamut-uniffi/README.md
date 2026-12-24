@@ -16,6 +16,14 @@ mise run gen-python-bindings   # writes gamut.py and the native library to targe
 PYTHONPATH=target/python python3
 ```
 
+The generator, which the crate's tests build too, does not compile when Cargo's home directory is
+reached through a symlink: `uniffi_bindgen` stops with ``couldn't read `…/askama.toml` ``. Give
+Cargo the resolved path instead:
+
+```sh
+export CARGO_HOME="$(realpath "${CARGO_HOME:-$HOME/.cargo}")"
+```
+
 ```python
 import gamut
 
@@ -40,8 +48,10 @@ except gamut.GamutError.InvalidInput as error:
 The surface `gamut-ffi` gives C callers for running codecs, behind the `avif` feature:
 
 - **AVIF encode** — `AvifEncoder`, one `encode_*` method per input layout (RGB, RGBA and grey at 8
-  bits, RGB and RGBA at 16). Every setting is a field of `AvifEncoderSettings`, checked when the
-  encoder is built; leaving `quality` out encodes losslessly.
+  bits, RGB and RGBA at 16). Every setting is a field of `AvifEncoderSettings`; leaving `quality`
+  out encodes losslessly. A value gamut does not model, such as an unknown colour code point, is
+  refused when the encoder is built. One it models but AVIF cannot code, such as `bit_depth=8` with
+  16-bit input, is refused by the encode.
 - **AVIF container parse** — `AvifImage`: dimensions, the primary and alpha AV1 codestreams, the
   `av1C` record, and the Exif, XMP and ICC payloads.
 
@@ -49,7 +59,8 @@ Features follow `gamut-ffi`'s convention: none is on by default, and each forwar
 feature of the same name (held by `mise run check-ffi-features`). Unlike `gamut-ffi`, a format is
 listed only once it has a surface here.
 
-Images cross as `bytes` and are copied once in each direction. Errors are raised as `GamutError`
+Images cross as `bytes`, through a buffer UniFFI allocates: samples and files are copied into it and
+again out of it, in each direction, and 16-bit samples once more to align them. Errors are raised as `GamutError`
 subclasses: `InvalidInput`, `Unsupported` and `Io`.
 
 ## Not bound

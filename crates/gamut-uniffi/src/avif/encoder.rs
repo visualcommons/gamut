@@ -123,8 +123,8 @@ pub struct AvifEncoderSettings {
     /// Ignored by a lossless encode.
     #[uniffi(default = None)]
     pub full_range: Option<bool>,
-    /// The depth 16-bit inputs are coded at: `10` or `12` (the default). 8-bit inputs are always
-    /// coded at 8.
+    /// The depth the samples are coded at. 8-bit inputs take `8` (their default), `10` or `12`;
+    /// 16-bit inputs take `10` or `12` (their default), and their encode refuses `8`.
     #[uniffi(default = None)]
     pub bit_depth: Option<u32>,
     /// How an RGBA input's colour relates to its alpha. Absent means unassociated.
