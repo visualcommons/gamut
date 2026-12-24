@@ -96,6 +96,11 @@ fn main() {
         .include(libjxl.join("third_party/highway"))
         .include(&include)
         .define("HWY_STATIC_DEFINE", None)
+        // gamut's distance arithmetic is compared with jpegli's bit for bit. GCC contracts
+        // `a + b * c` into a fused multiply-add wherever the target has one, which rounds once
+        // where the source rounds twice, so without this the reference values depend on the
+        // compiler's `-march`. Highway's explicit `MulAdd` intrinsics are unaffected.
+        .flag_if_supported("-ffp-contract=off")
         .flag_if_supported("-w");
     for file in JPEGLI_SOURCES {
         build.file(libjxl.join("lib/jpegli").join(file));
