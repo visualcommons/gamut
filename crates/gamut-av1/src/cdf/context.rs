@@ -154,7 +154,9 @@ pub struct CdfContext {
     /// `TileDeltaLFCdf` — same defaults as `delta_q`, but a distinct context that adapts apart.
     pub delta_lf: Cdf<4>,
     /// `TileDeltaLFMultiCdf[FRAME_LF_COUNT]`, one per loop-filter level under `delta_lf_multi`,
-    /// each starting from `Default_Delta_Lf_Cdf` and adapting apart.
+    /// each starting from `Default_Delta_Lf_Cdf` and adapting apart. Decode-only: the encoder always
+    /// signals `delta_lf_multi = 0`.
+    #[cfg(feature = "decode")]
     pub delta_lf_multi: [Cdf<4>; 4],
     /// `TileIntraFrameYModeCdf`, indexed by the above/left mode contexts.
     pub intra_frame_y_mode: [[Cdf<13>; 5]; 5],
@@ -286,6 +288,7 @@ impl CdfContext {
             segment_id: rows(&SEGMENT_ID),
             delta_q: Cdf::new(DELTA_Q),
             delta_lf: Cdf::new(DELTA_LF),
+            #[cfg(feature = "decode")]
             delta_lf_multi: [Cdf::new(DELTA_LF); 4],
             intra_frame_y_mode: rows2(&INTRA_FRAME_Y_MODE),
             angle_delta: rows(&ANGLE_DELTA),
