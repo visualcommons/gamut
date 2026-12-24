@@ -152,8 +152,8 @@ fn rgba_fixture() -> Vec<u8> {
 
 #[test]
 fn monochrome_jobs_never_reach_the_backend_registry() {
-    // The seam's v1 contract is 8-bit 4:4:4 `seq_profile = 1`, and `Av1EncodeRequest` cannot
-    // express anything else — so a backend written against it has no way to *decline* a monochrome
+    // The seam's contract is three planes, and `Av1EncodeRequest` carries the chroma format and the
+    // bit depth but cannot express monochrome — so a backend has no way to *decline* a monochrome
     // job. Offering one would hand it single-plane input it never agreed to encode, which is why
     // the alpha auxiliary and a `Gray8` primary go straight to the built-in tail. `Scripted`
     // asserts the 4:4:4 layout itself, so a monochrome job reaching it fails loudly rather than
@@ -622,7 +622,7 @@ fn backend_stream_without_sequence_header_is_rejected() {
     );
 }
 
-/// A sequence header without `reduced_still_picture_header` is out of the v1 surface's scope.
+/// A sequence header without `reduced_still_picture_header` is outside what the seam accepts.
 #[test]
 fn backend_stream_must_be_a_reduced_still_picture() {
     // A well-formed *general* sequence header (§5.5.1, `reduced_still_picture_header = 0`) for the
