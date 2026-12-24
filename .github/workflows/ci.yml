@@ -82,6 +82,15 @@ jobs:
       - name: AGENTS.md dependency edges
         # Static, like the step above: `cargo metadata --no-deps` plus awk over AGENTS.md.
         run: mise run check-agents-edges
+      - name: Drift guard fixtures
+        # The regression batteries of three guards this job runs: README crates table, AGENTS.md
+        # edges, § citations. Two are cut from README.md and AGENTS.md, so an edit to either
+        # document can strand a fixture; run nowhere, one stayed broken unnoticed (issue #1344).
+        # Static: awk plus one `cargo metadata --no-deps` per fixture, well under a minute.
+        run: |
+          mise run check-readme-crates-fixtures
+          mise run check-agents-edges-fixtures
+          mise run check-citations-fixtures
       - name: Test conventions (docs/testing.md)
         # Static: greps the tree, builds nothing, sub-second. Enforces that every integration-test
         # file names what it pins, that every proptest configuration pins its seed and disables
