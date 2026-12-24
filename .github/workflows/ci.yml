@@ -322,6 +322,11 @@ jobs:
       # so both the Clippy and the test half are cheap enough for this job.
       - name: RD harness lints and tests
         run: mise run check-rd-harness
+      # Same hole for `tooling/build-env` (issue #1353), which every oracle's build script calls: its
+      # tests ran in no workflow. They configure a one-line CMake project, so they need the cmake
+      # and C compiler this job has, and take seconds.
+      - name: Oracle build helper lints and tests
+        run: mise run check-build-env
       # Same hole for `examples/icc-sandbox` (issue #1005): the workspace-excluded egui app that
       # exercises gamut-icc, gamut-cmm, gamut-png and gamut-jpeg, so an API change in any of them
       # breaks it with every other gate green. Clippy under `-D warnings` over the native build

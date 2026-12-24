@@ -299,10 +299,11 @@ tests. No system-installed codec binaries are used.
 These native builds are hermetic to exactly what they configure, **including the toolchain**:
 build scripts normalize an ambient compiler cache (`CC="sccache gcc"`,
 `CMAKE_*_COMPILER_LAUNCHER`, ccache shim dirs) into a bare compiler plus a launcher in
-CMake's one defined position, via `tooling/build-env` at each build script's `run`
-chokepoint. So a native build failure is **not** explained by the invoking shell's compiler
-settings — do not "fix" it by overriding `CC`/`CXX` per command. `GAMUT_BUILD_KEEP_ENV=1`
-opts out (and confirms a suspected env interaction is real).
+CMake's one defined position, via `tooling/build-env`: CMake configures go through
+`build_env::configure`, and the other CMake, ninja and meson commands through the script's `run`,
+which calls `build_env::sanitize`. So a native build failure is **not** explained by the
+invoking shell's compiler settings — do not "fix" it by overriding `CC`/`CXX` per command.
+`GAMUT_BUILD_KEEP_ENV=1` opts out (and confirms a suspected env interaction is real).
 
 A build-script failure that is **not** a compile error — cargo reporting that it could not run
 the build script itself — is usually a lost owner-execute bit under `target/debug/build/`, not a

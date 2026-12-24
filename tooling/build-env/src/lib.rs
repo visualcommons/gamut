@@ -54,6 +54,13 @@
 //! [`build_parallelism`] on the command line. A caller that sets the variable on a specific
 //! command still wins, exactly as with `PATH`.
 //!
+//! # CMake configures
+//!
+//! [`configure`] runs the configure step of every CMake-driven oracle. A configure that fails still
+//! leaves `CMakeCache.txt` behind, holding whatever it had cached, the compiler included. That file
+//! is therefore no proof of a finished configure, and a plain retry over it would keep a broken
+//! compiler after `CC`/`CXX` were corrected (issues #1349, #1353).
+//!
 //! # What this deliberately does not cover
 //!
 //! Only build scripts that shell out to **`cmake`/`meson` directly** need this. Those tools get
@@ -87,6 +94,9 @@ pub const PARALLEL_VAR: &str = "CMAKE_BUILD_PARALLEL_LEVEL";
 /// Cargo's own job count, set for every build script. Used as the fallback dial because it is
 /// what `cc::Build` already obeys, so honouring it keeps the `cc` and `cmake` sites in step.
 pub const NUM_JOBS_VAR: &str = "NUM_JOBS";
+
+/// The file [`configure`] keeps in a build tree whose last configure succeeded.
+const CONFIGURED_MARKER: &str = "gamut-configured";
 
 /// Argv-0 basenames recognised as compiler launchers. Compared against the file *stem* of the
 /// first whitespace-separated word of `CC`/`CXX`, so both `sccache` and `/usr/bin/sccache.exe`
@@ -268,6 +278,20 @@ impl BuildEnv {
         cmd
     }
 
+    /// The core of [`configure`], under an already resolved environment.
+    fn configure(&self, cmd: &mut Command, build: &Path) {
+        let marker = build.join(CONFIGURED_MARKER);
+        if std::fs::remove_file(&marker).is_err() {
+            cmd.arg("--fresh");
+        }
+        self.apply(cmd);
+        let status = cmd
+            .status()
+            .unwrap_or_else(|e| panic!("failed to spawn {cmd:?}: {e}"));
+        assert!(status.success(), "command failed ({status}): {cmd:?}");
+        std::fs::write(&marker, "").unwrap_or_else(|e| panic!("write {}: {e}", marker.display()));
+    }
+
     /// The launcher-shim-filtered `PATH`, for build scripts that do their own `PATH` munging.
     ///
     /// Use this as the base instead of `std::env::var_os("PATH")`: a later per-command
@@ -355,6 +379,23 @@ fn host_parallelism() -> usize {
 /// which cargo deduplicates).
 pub fn sanitize(cmd: &mut Command) -> &mut Command {
     BuildEnv::detect().apply(cmd)
+}
+
+/// Configures the CMake build tree `build` with `cmd`, a `cmake -S <source> -B <build> ...`
+/// command, sanitising it as [`sanitize`] does.
+///
+/// Call it on every run of the build script, never behind a check for `CMakeCache.txt`, which a
+/// failed configure leaves too. It writes a marker into `build` once a configure succeeds and
+/// withdraws it before the next one; where the marker is missing it passes `--fresh` (CMake 3.24),
+/// so nothing a failed configure cached survives into the retry. Over a finished tree the cache and
+/// the objects stay, so rebuilds are incremental.
+///
+/// # Panics
+///
+/// Panics if `cmd` cannot be spawned or fails, or if the marker cannot be written: a build script
+/// has no better error channel.
+pub fn configure(cmd: &mut Command, build: &Path) {
+    BuildEnv::detect().configure(cmd, build);
 }
 
 /// Whether `cmd` already has an explicit override for `key`.
@@ -810,5 +851,115 @@ mod tests {
             OsStr::new("CMAKE_C_COMPILER_LAUNCHER"),
             Some(OsStr::new("sccache"))
         )));
+    }
+
+    /// A throwaway CMake project and its build tree, removed on drop. The project needs a working C
+    /// compiler, and refuses to configure while `REFUSE` is on.
+    struct CmakeProject {
+        root: PathBuf,
+    }
+
+    impl CmakeProject {
+        fn new(name: &str) -> Self {
+            let root =
+                std::env::temp_dir().join(format!("gamut-build-env-{}-{name}", std::process::id()));
+            std::fs::create_dir_all(&root).expect("create the project directory");
+            std::fs::write(
+                root.join("CMakeLists.txt"),
+                "cmake_minimum_required(VERSION 3.24)\n\
+                 project(probe C)\n\
+                 if(REFUSE)\n  message(FATAL_ERROR \"refused\")\nendif()\n",
+            )
+            .expect("write CMakeLists.txt");
+            Self { root }
+        }
+
+        fn build(&self) -> PathBuf {
+            self.root.join("build")
+        }
+
+        /// Runs `configure` with `CC=cc` and `args`, returning whether it succeeded. The default
+        /// `BuildEnv` rewrites nothing, so the test's `cc` stands whatever the ambient `CC` is.
+        fn configure(&self, cc: &str, args: &[&str]) -> bool {
+            self.configure_under(&BuildEnv::default(), cc, args)
+        }
+
+        /// As [`CmakeProject::configure`], but under `env`, whose rewrites apply over `CC=cc`.
+        fn configure_under(&self, env: &BuildEnv, cc: &str, args: &[&str]) -> bool {
+            let build = self.build();
+            let mut cmd = Command::new("cmake");
+            cmd.arg("-S").arg(&self.root).arg("-B").arg(&build);
+            cmd.args(args)
+                .env("CC", cc)
+                .env_remove(Lang::C.cmake_launcher_var());
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                env.configure(&mut cmd, &build);
+            }))
+            .is_ok()
+        }
+
+        fn cache(&self) -> String {
+            std::fs::read_to_string(self.build().join("CMakeCache.txt")).expect("read the cache")
+        }
+
+        /// The file name of the C compiler CMake cached.
+        fn cached_compiler(&self) -> Option<String> {
+            let cache = self.cache();
+            let (_, value) = cache
+                .lines()
+                .find(|line| line.starts_with("CMAKE_C_COMPILER:"))?
+                .split_once('=')?;
+            Some(Path::new(value).file_name()?.to_str()?.to_owned())
+        }
+    }
+
+    impl Drop for CmakeProject {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.root);
+        }
+    }
+
+    /// The defect of issue #1353: `false` is a compiler that runs and fails, and CMake caches it.
+    #[test]
+    fn configure_recovers_once_a_failing_compiler_is_corrected() {
+        let project = CmakeProject::new("compiler");
+        assert!(!project.configure("false", &[]));
+        assert_eq!(
+            project.cached_compiler().as_deref(),
+            Some("false"),
+            "test presumes the failed configure cached its compiler"
+        );
+        assert!(project.configure("cc", &[]));
+    }
+
+    /// CMake must see the normalised environment, not the one the command inherited: `false` stands
+    /// for the launcher-prefixed `CC` that [`BuildEnv::detect`] would have rewritten.
+    #[test]
+    fn configure_applies_the_rewritten_compiler() {
+        let project = CmakeProject::new("rewritten");
+        let env = BuildEnv {
+            vars: vec![("CC".to_owned(), "cc".to_owned())],
+            ..BuildEnv::default()
+        };
+        assert!(project.configure_under(&env, "false", &[]));
+        assert_eq!(project.cached_compiler().as_deref(), Some("cc"));
+    }
+
+    /// A tree that was once configured is no more trustworthy after a later configure fails.
+    #[test]
+    fn configure_discards_the_cache_of_a_failure_over_a_finished_tree() {
+        let project = CmakeProject::new("refused");
+        assert!(project.configure("cc", &[]));
+        assert!(!project.configure("cc", &["-DREFUSE=ON"]));
+        assert!(project.configure("cc", &[]));
+    }
+
+    /// Discarding a finished tree's cache on every run would defeat incremental rebuilds.
+    #[test]
+    fn configure_keeps_the_cache_of_a_finished_tree() {
+        let project = CmakeProject::new("finished");
+        assert!(project.configure("cc", &["-DKEPT=1"]));
+        assert!(project.configure("cc", &[]));
+        assert!(project.cache().contains("KEPT:"), "{}", project.cache());
     }
 }

@@ -318,6 +318,17 @@ cargo clippy --manifest-path tooling/rd-harness/Cargo.toml --all-targets -- -D w
 cargo test --manifest-path tooling/rd-harness/Cargo.toml
 """
 
+# The build helper every oracle's build script calls (issue #1353). Workspace-excluded and reached
+# only as a build dependency, so `clippy --workspace` compiles it without linting it and
+# `test --workspace` never runs its tests. They drive real `cmake` configures of a one-line project,
+# so they need cmake and a C compiler, but no submodule. No `--locked`: it commits no lockfile.
+[tasks.check-build-env]
+description = "Lint tooling/build-env with Clippy and run its tests, including a failed then a working CMake configure"
+run = """
+cargo clippy --manifest-path tooling/build-env/Cargo.toml --all-targets -- -D warnings
+cargo test --manifest-path tooling/build-env/Cargo.toml
+"""
+
 # The interactive ICC sandbox (issue #247), the flagship gamut-icc/gamut-cmm example: an egui/eframe
 # app under `examples/icc-sandbox`, workspace-excluded so egui stays out of `test --workspace` and
 # the coverage gate. Like `tooling/c2pa-oracle` it commits its own lockfile (no root-lockfile entry

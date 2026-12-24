@@ -23,7 +23,7 @@ fn main() {
 
     // ---- CMake-build a static, PIC libjpeg-turbo. ------------------------------------------
     let build = out_dir.join("libjpeg-build");
-    configure(
+    build_env::configure(
         Command::new("cmake")
             .arg("-S")
             .arg(&src)
@@ -113,22 +113,6 @@ fn path_str(p: &Path) -> String {
     p.to_str()
         .unwrap_or_else(|| panic!("non-UTF-8 path: {}", p.display()))
         .to_string()
-}
-
-/// Configures the CMake build tree `build` with `cmd`, on every run of this script (issue #1349).
-///
-/// A configure that fails still leaves `CMakeCache.txt` behind, holding whatever it had cached, the
-/// compiler included. That file is therefore no proof of a finished configure, and a plain retry
-/// would keep a broken compiler after `CC`/`CXX` were corrected. So a marker is written once a
-/// configure succeeds and withdrawn before the next one, and where it is missing `--fresh` discards
-/// the old cache. Over a finished tree the cache and the objects stay, so rebuilds are incremental.
-fn configure(cmd: &mut Command, build: &Path) {
-    let finished = build.join("gamut-configured");
-    if std::fs::remove_file(&finished).is_err() {
-        cmd.arg("--fresh");
-    }
-    run(cmd);
-    std::fs::write(&finished, "").unwrap_or_else(|e| panic!("write {}: {e}", finished.display()));
 }
 
 /// Runs a build subcommand, aborting the build with its output on failure.
