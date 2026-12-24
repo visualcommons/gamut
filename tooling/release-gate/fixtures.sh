@@ -157,6 +157,10 @@ for workflow in ci coverage; do
     holds "release.yml starts $workflow.yml on the release PR" $w/release.yml "          gh workflow run $workflow.yml --ref \"\${HEAD_BRANCH}\""
     holds "$workflow.yml can be started by name" "$w/$workflow.yml" "  workflow_dispatch:"
 done
+# Not this gate's name: `tooling/ci-quiet/run.sh mutants-base` finds the last clean survey by this job
+# name, and has no fixtures of its own. After a rename it would find none and fall back to the last
+# push's diff with only a warning, dropping earlier changes nobody scored.
+holds "mutants.yml names the job ci-quiet reads" $w/mutants.yml "    name: Incremental (push diff)"
 holds "release-plz publishes release PR merges only" release-plz.toml "release_always = false"
 holds "release-plz keeps the branch prefix the gate matches" release-plz.toml 'pr_branch_prefix = "release-plz-"'
 
