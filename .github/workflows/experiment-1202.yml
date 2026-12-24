@@ -1,0 +1,182 @@
+name: "Experiment 1202: libtest vs cargo-nextest"
+
+# Measures the workspace's tests under libtest and cargo-nextest, plain and instrumented (issue
+# #1202). Started by hand and never by an event: a run is `reps` x 4 jobs of 2 to 6 hours each.
+# Dispatch it only while no other workflow run is queued or running, so that every job starts at
+# once under the 20-job cap. What each job does and records, and how the results are checked, is in
+# the header of experiments/1202/run.sh.
+
+on:
+  workflow_dispatch:
+    inputs:
+      reps:
+        description: Repetitions of each mode x arm (4 jobs per repetition; 5 fills the 20-job cap)
+        type: choice
+        options: ["1", "2", "3", "4", "5"]
+        default: "4"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: experiment-1202
+
+jobs:
+  plan:
+    name: Plan the repetitions
+    runs-on: ubuntu-latest
+    outputs:
+      reps: ${{ steps.reps.outputs.reps }}
+    steps:
+      - id: reps
+        env:
+          REPS: ${{ inputs.reps }}
+        run: echo "reps=$(jq -nc --argjson n "$REPS" '[range(1; $n + 1)]')" >> "$GITHUB_OUTPUT"
+
+  measure:
+    name: ${{ matrix.mode }} / ${{ matrix.arm }} / ${{ matrix.rep }}
+    needs: plan
+    # The gate's runner class (coverage.yml).
+    runs-on: ubuntu-latest
+    # GitHub's maximum for a hosted runner, and it may not be enough for libtest in coverage mode on
+    # a slow runner. Coverage run 51433995824 needed 11 min to build and 295 min for the 40 test
+    # binaries up to the one that failed. The rest took 12 min in run 41966103604, whose runner was up
+    # to 2.9x faster, so about 35 min here: some 340 min, before the report. The measuring step
+    # stops 10 min earlier, so a job that runs out of time still uploads what it has, and the
+    # aggregate reports it as unfinished.
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [test, coverage]
+        arm: [libtest, nextest]
+        rep: ${{ fromJSON(needs.plan.outputs.reps) }}
+    env:
+      MISE_TASK_RUN_AUTO_INSTALL: false
+      # As in coverage.yml; these shape the build, which is not timed.
+      CARGO_BUILD_JOBS: 2
+      SCCACHE_GHA_ENABLED: "true"
+      CC: sccache gcc
+      CXX: sccache g++
+    steps:
+      # The setup steps are coverage.yml's `coverage` job's, down to the sccache action. Three
+      # differences: GNU time and cargo-nextest are installed too, and there is no
+      # Swatinem/rust-cache, because these jobs would save a cache each into the 10 GB the gates'
+      # caches share.
+      - uses: actions/checkout@v5
+        with:
+          submodules: recursive
+      - name: Install system build deps (pkg-config, GNU time; nasm is vendored, rest via mise)
+        # Same third-party apt-source guard as ci.yml's `lint` job (issue #517): a broken
+        # Chrome/Microsoft source on the runner image makes `apt-get update` exit 100, so drop
+        # the entries this project does not consume, then update and install unmasked. Full
+        # rationale, and why classification is per source entry, is in ci.yml.
+        run: |
+          # Print an apt source file with only Ubuntu's own entries; exit 10 if it had none.
+          # SC2016: `$0` is awk's, not the shell's; the program is single-quoted so it stays literal.
+          # shellcheck disable=SC2016
+          prune='
+          function ok(u) { u = tolower(u); return u ~ /apt-mirrors\.txt/ || u ~ /\/\/[a-z0-9._-]+\.ubuntu\.com/ }
+          function flush(  i) {
+            if (n == 0) return
+            if (uri == "" || ok(uri)) { for (i = 0; i < n; i++) print s[i]; if (uri != "") keep++ } else drop++
+            n = 0; uri = ""
+          }
+          /^[ \t]*(deb|deb-src)[ \t]/ { flush(); if (ok($0)) { print; keep++ } else drop++; next }
+          /^[ \t]*$/ { flush(); print; next }
+          /^[ \t]*URIs:/ { uri = $0 }
+          { s[n++] = $0 }
+          END { flush(); exit (keep > 0 ? 0 : 10) }'
+          work=$(mktemp -d)
+          ubuntu=0
+          for f in /etc/apt/sources.list /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources; do
+            [ -f "$f" ] || continue
+            out="$work/$(echo "$f" | tr / _)"
+            rc=0
+            # SC2024: only the read of "$f" needs root; "$out" is our own mktemp file.
+            # shellcheck disable=SC2024
+            sudo awk "$prune" "$f" > "$out" || rc=$?
+            case "$rc" in
+              0) ubuntu=$((ubuntu + 1)) ;;
+              10) ;;
+              *) echo "::error::could not read or classify $f (awk exit $rc); not guessing at it"
+                 exit 1 ;;
+            esac
+            echo "$rc" > "$out.rc"
+          done
+          if [ "$ubuntu" -eq 0 ]; then
+            # Classification recognised nothing as Ubuntu's -- a re-hosted archive, a renamed mirrorlist.
+            # Prune nothing and carry on: that is exactly how this step behaved before the guard existed,
+            # whereas failing here would turn one runner-image change into a total outage across every
+            # job. A genuinely unreachable archive, or a missing package, still fails loudly at the
+            # unmasked `update`/`install` below.
+            echo "::warning::no Ubuntu apt source recognised; standing down and leaving sources as they are"
+          else
+            for f in /etc/apt/sources.list /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources; do
+              [ -f "$f" ] || continue
+              out="$work/$(echo "$f" | tr / _)"
+              if [ "$(cat "$out.rc")" = 10 ]; then
+                echo "removing third-party source $f"
+                sudo rm -f "$f"
+              elif sudo cmp -s "$out" "$f"; then
+                echo "keeping $f"
+              else
+                echo "dropping third-party entries from $f"
+                sudo rm -f "$f"
+                sudo cp "$out" "$f"
+              fi
+            done
+          fi
+          sudo apt-get update
+          sudo apt-get install -y pkg-config time
+      - uses: jdx/mise-action@v4
+        with:
+          install_args: jq cmake ninja meson aqua:taiki-e/cargo-llvm-cov aqua:nextest-rs/nextest/cargo-nextest
+      # `aom`/`dav1d` are `update = none` in `.gitmodules` (issue #378), so the `recursive`
+      # checkout above deliberately skips them; this job builds the AV1/AVIF oracles, so it
+      # pulls them explicitly. Every other submodule still arrives with the checkout.
+      - name: Fetch the AV1 oracle submodules
+        run: mise run fetch-av1-oracles
+      - name: Clear pre-installed Rust toolchain
+        # Same rustup `bin/cargo-fmt` conflict guard as ci.yml's lint job.
+        run: rustup toolchain uninstall stable || true
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: llvm-tools-preview
+      - uses: mozilla-actions/sccache-action@v0.0.10
+      - name: Measure
+        timeout-minutes: 350
+        env:
+          EXPERIMENT_REP: ${{ matrix.rep }}
+          EXPERIMENT_REPS: ${{ inputs.reps }}
+        run: experiments/1202/run.sh ${{ matrix.mode }} ${{ matrix.arm }}
+      - name: Upload the job's raw output
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: job-${{ matrix.mode }}-${{ matrix.arm }}-${{ matrix.rep }}
+          path: target/experiments/1202/
+
+  aggregate:
+    name: Aggregate
+    needs: measure
+    # A job that failed or ran out of time is a finding of the aggregate, not a reason to skip it.
+    if: "!cancelled()"
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: job-*
+          path: jobs
+      # Exits 1, after writing everything, when a validity check fails.
+      - name: Aggregate
+        run: experiments/1202/run.sh aggregate jobs
+      - name: Upload raw/ and run.json
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: experiment-1202
+          path: |
+            experiments/1202/raw/
+            experiments/1202/run.json
