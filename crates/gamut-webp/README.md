@@ -97,6 +97,43 @@ a typed `ImageRef` and returning a typed `ImageBuf`, for RGB and RGBA:
   will not report a range that is not over the configured bytes. gamut carries the store; building,
   hashing, signing and validating it belong to a C2PA implementation.
 
+### Every quality, effort and thread knob
+
+Lossy quality is libwebp's 0 to 100, with the alpha plane's own `with_alpha_quality`; lossless takes
+no quality, only an optional near-lossless strength. `Effort` (levels 0 to 6, or
+`Effort::from_level`) is libwebp's `method` for both. `with_threads` caps the threads a lossless
+search and a transparent image's alpha plane may use; the default is one, and the output bytes do
+not depend on the count:
+
+```rust
+use std::num::NonZeroUsize;
+
+use gamut_core::{DecodeImage, Dimensions, EncodeImage, ImageBuf, ImageRef, Rgb8};
+use gamut_webp::{Effort, NearLossless, WebpDecoder, WebpEncoder};
+
+let (w, h) = (32, 32);
+let rgb: Vec<u8> = (0..w * h * 3).map(|i| (i / 12) as u8).collect();
+let image = ImageRef::<Rgb8>::new(&rgb, Dimensions::new(w, h)?)?;
+let threads = NonZeroUsize::new(4).unwrap();
+
+let lossless = WebpEncoder::lossless()
+    .with_effort(Effort::Slowest)
+    .with_threads(threads);
+let decoded: ImageBuf<Rgb8> = WebpDecoder::new().decode_image(&lossless.encode_to_vec(image)?)?;
+assert_eq!(decoded.as_samples(), rgb);
+
+let near_lossless = lossless.with_near_lossless(Some(NearLossless::new(60)?));
+let lossy = WebpEncoder::lossy(80)
+    .with_alpha_quality(90) // no effect on this image, which has no alpha
+    .with_effort(Effort::Default)
+    .with_threads(threads);
+for encoder in [near_lossless, lossy] {
+    let decoded: ImageBuf<Rgb8> = WebpDecoder::new().decode_image(&encoder.encode_to_vec(image)?)?;
+    assert_eq!(decoded.dimensions(), image.dimensions());
+}
+# Ok::<(), gamut_core::Error>(())
+```
+
 ### Pluggable codestream backends
 
 The container and the coded picture are separable. `WebpDecoder::with_backend` /
