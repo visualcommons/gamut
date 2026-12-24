@@ -109,6 +109,22 @@ check "another crate's heading, unqualified" 1 "crates/gamut-a/STATUS.md" "$lib"
 check "a crate with no STATUS.md" 1 "crates/gamut-c/STATUS.md does not exist" "$lib" <<<'// gamut-c STATUS.md "Only in b"'
 check "a tooling file that names no crate" 1 "whose crate is not named" tooling/t/src/lib.rs <<<'// STATUS.md "Only in b"'
 
+# KNOWN: a listed pair is suppressed, and only that pair; one that no longer fires is an error.
+export CHECK_STATUS_KNOWN="$lib	Old section
+"
+check "a known pair is suppressed" 0 "but for those in KNOWN" "$lib" <<<'// See STATUS.md, "Old section".'
+check "a known pair does not cover another quote" 1 'lib.rs:2: "Older section": no such heading' "$lib" <<'SOURCE'
+// See STATUS.md, "Old section".
+// See STATUS.md, "Older section".
+SOURCE
+check "a known pair does not cover another file" 1 'main.rs:1: "Old section": no such heading' \
+    crates/gamut-a/src/main.rs <<<'// See STATUS.md, "Old section".'
+check "a known pair whose quote is gone" 1 '"Old section" is in KNOWN but no longer reported' "$lib" <<<'// Nothing quoted.'
+CHECK_STATUS_KNOWN="$lib	Exif / XMP boxes
+"
+check "a known pair that resolves again" 1 '"Exif / XMP boxes" is in KNOWN but no longer reported' "$lib" <<<'// See STATUS.md, "Exif / XMP boxes".'
+unset CHECK_STATUS_KNOWN
+
 # What is not a quoted heading.
 check "a string literal that ends in the name" 0 "all 0 quoted" "$lib" <<<'let x = ["STATUS.md", "Old section"];'
 check "a quote in the next sentence" 0 "all 0 quoted" "$lib" <<<'// It is in STATUS.md. "Old section" is a phrase.'

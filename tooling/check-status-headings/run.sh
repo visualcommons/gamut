@@ -28,7 +28,8 @@
 #
 # Usage:
 #     tooling/check-status-headings/run.sh           # this repository
-#     tooling/check-status-headings/run.sh DIR       # a tree with crates/ under DIR; KNOWN unused
+#     tooling/check-status-headings/run.sh DIR       # a tree with crates/ under DIR; KNOWN is read
+#                                                    # from CHECK_STATUS_KNOWN, empty if unset
 set -euo pipefail
 
 root="$(git rev-parse --show-toplevel)" || {
@@ -42,7 +43,8 @@ KNOWN="crates/gamut/src/capability.rs	Not implemented
 
 if [ "$#" -gt 0 ]; then
     cd "$1" || exit 1
-    KNOWN=""
+    # This repository's list says nothing about another tree. The fixtures pass their own.
+    KNOWN="${CHECK_STATUS_KNOWN:-}"
     files="$(find crates tooling -type f \( -name '*.rs' -o -name '*.toml' \) 2>/dev/null | sort)" || true
 else
     cd "$root" || exit 1
