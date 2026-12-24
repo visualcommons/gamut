@@ -156,7 +156,7 @@ it supports and what it defers.
 | `gamut-codec-abi` | The seam through which a foreign or alternate codestream backend plugs into a format crate | stable             |
 | `gamut-isobmff`   | ISOBMFF container utilities (AVIF, HEIC)                               | stable                                 |
 | `gamut-riff`      | RIFF container utilities (WebP)                                        | stable                                 |
-| `gamut-av1`       | AV1 still-image encoder and decoder, the codec layer beneath AVIF      | 0.x; the [decoder ledger](crates/gamut-avif/STATUS.md#n-pure-rust-av1-codestream-decoder-issue-259) lists the tools it refuses |
+| `gamut-av1`       | AV1 still-image encoder and decoder, the codec layer beneath AVIF      | 0.x; the [decoder ledger][av1-decoder-ledger] lists the tools it refuses |
 | `gamut-av2`       | AV2 still-image codec                                                  | placeholder                            |
 | `gamut-avif`      | AVIF encoder and decoder                                               | released, but its API is not frozen (#1355) |
 | `gamut-jxl`       | JPEG XL encoder and decoder, wrapping libjxl and jxl-rs                | stable                                 |
@@ -220,3 +220,5 @@ necessary but not sufficient. Review your output before opening a PR.
 ## License
 
 Licensed under either of [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE) at your option.
+
+[av1-decoder-ledger]: crates/gamut-avif/STATUS.md#n-pure-rust-av1-codestream-decoder-issue-259
