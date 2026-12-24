@@ -49,6 +49,10 @@ use crate::policy::EncodePolicy;
 /// [`Thorough`](Self::Thorough) needs fewer bits than every faster preset for the same PSNR.
 /// Palette is still decided by a colour count, at every preset that tries it.
 ///
+/// **What is contractual, and what is not.** The names, the [`level`](Self::level)s and their
+/// order from fastest to most thorough are permanent. What each preset prunes, the table above
+/// and so the bytes and the time a preset gives, is not: a release may re-tune any preset.
+///
 /// The presets prune *search*, so they move only lossy encodes. Lossless coding (`qindex = 0`)
 /// has a single fixed path — `DC_PRED` and the 4×4 Walsh–Hadamard transform — and is identical at
 /// every effort. The in-loop filters are decided the same way at every effort: once the blocks are
