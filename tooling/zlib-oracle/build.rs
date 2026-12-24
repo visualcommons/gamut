@@ -23,21 +23,21 @@ fn main() {
 
     // ---- CMake-build a static zlib. -------------------------------------------------------
     let build = out_dir.join("zlib-build");
-    if !build.join("CMakeCache.txt").exists() {
-        run(Command::new("cmake")
-            .arg("-S")
-            .arg(&src)
-            .arg("-B")
-            .arg(&build)
-            .args([
-                "-DCMAKE_BUILD_TYPE=Release",
-                // Rust links into a position-independent executable; the static archive must be
-                // PIC or the final link fails with R_X86_64_32S relocation errors.
-                "-DCMAKE_POSITION_INDEPENDENT_CODE=ON",
-                // No examples/minigzip; we only need the static archive.
-                "-DZLIB_BUILD_EXAMPLES=OFF",
-            ]));
-    }
+    // Always configure: a configure that fails still leaves `CMakeCache.txt` behind, so that file
+    // must not be read as a finished one (issue #1345). Over an unchanged tree this is quick.
+    run(Command::new("cmake")
+        .arg("-S")
+        .arg(&src)
+        .arg("-B")
+        .arg(&build)
+        .args([
+            "-DCMAKE_BUILD_TYPE=Release",
+            // Rust links into a position-independent executable; the static archive must be
+            // PIC or the final link fails with R_X86_64_32S relocation errors.
+            "-DCMAKE_POSITION_INDEPENDENT_CODE=ON",
+            // No examples/minigzip; we only need the static archive.
+            "-DZLIB_BUILD_EXAMPLES=OFF",
+        ]));
     // `--parallel` takes an explicit count. Bare, it becomes `make -j` with no limit *and*
     // overrides CMAKE_BUILD_PARALLEL_LEVEL, so the shared dial would be silently ignored.
     run(Command::new("cmake").arg("--build").arg(&build).args([
@@ -64,6 +64,9 @@ fn main() {
             .to_str()
             .unwrap_or_else(|| panic!("non-UTF-8 include path: {include:?}"))
     );
+    // The archive itself (`DEP_Z_ARCHIVE`), for a dependent whose own build system asks for zlib by
+    // file, as CMake's `FindZLIB` does with `ZLIB_LIBRARY`.
+    println!("cargo:archive={}", path_str(&build.join("libz.a")));
 
     // ---- Bindings. zlib.h lives in the source tree; the generated `zconf.h` in the build tree. --
     let bindings = bindgen::Builder::default()
