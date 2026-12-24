@@ -188,7 +188,7 @@ fn every_rung_is_strictly_smaller_over_the_corpus_than_the_one_above_it() {
     // Printed, not just asserted, so the command `STATUS.md` names for the size columns actually
     // produces them: a documented table nobody can regenerate goes stale silently. `cargo test`
     // captures this unless `--nocapture` is passed. The time columns there are not produced here
-    // — see that section for why they are not a test's output.
+    // — `experiments/484/RESULTS.md` says how they were taken and why they are not a test's output.
     let cells = |values: &[usize]| -> String {
         values.iter().map(|value| format!("{value:>12}")).collect()
     };

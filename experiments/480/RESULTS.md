@@ -123,6 +123,28 @@ between parse spans or during block encoding, after most of the work, so the rea
 `Level::Best` would be below this linear-model ceiling. It is a smaller lever than two-tier and a
 cross-crate change, so it is not filed as its own work here.
 
+## The shipped heuristics, on `STATUS.md`'s eight rows
+
+Moved from `crates/gamut-png/STATUS.md`, which keeps the table and the verdicts.
+
+Bigrams wins two rows outright and ties Trial on a third; MinSumAbs wins one and ties Entropy on
+another; Trial wins two, by 21.0% and 5.1% over the best of the rest. All three stay in the
+brute-force set: none dominates, and the margins run the wrong way to drop any. That matches oxipng
+keeping MinSum at `-o 0`/`-o 6` while its default preset leads with Bigrams.
+
+**Entropy is never the unique winner**, a negative result. It beats MinSumAbs on the photographic and
+palette rows but loses to Bigrams on both, and elsewhere it at best ties MinSumAbs. The brute-force
+set is resolved by taking the smallest, so a candidate dominated everywhere costs a full filter pass
+and a full DEFLATE for nothing, and Entropy is not in that set. It stays selectable: eight images is
+a corpus, not a proof.
+
+**What adding the trial moved in the finished files.** The size table was regenerated with it.
+`gradient_rgb8` (from 1 562) and `sprite_rgba8` (from 3 729) are the trial's doing. The table had also
+drifted since it was last pasted: `photo_rgb8` moved from 19 570 to 19 408, and the trial never wins
+that row. `palette64_rgba8` moved by one and two bytes (from 726 and 688, the second with cleanup), on
+the reduced indexed image, which this experiment does not measure, so those are not attributed. The
+other columns of the per-heuristic table had drifted by under 1%.
+
 ## Limits
 
 - **The corpus is synthetic.** It is the crate's own generators, because there is no vendored image
