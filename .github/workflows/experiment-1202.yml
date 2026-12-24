@@ -41,7 +41,7 @@ jobs:
     # GitHub's maximum for a hosted runner, and it may not be enough for libtest in coverage mode on
     # a slow runner. Coverage run 51433995824 needed 11 min to build and 295 min for the 40 test
     # binaries up to the one that failed. The rest took 12 min in run 41966103604, whose runner was up
-    # to 2.9x faster, so about 35 min here: some 340 min, before the report. The measuring step
+    # to 3.2x faster, so about 35 min here: some 340 min, before the report. The measuring step
     # stops 10 min earlier, so a job that runs out of time still uploads what it has, and the
     # aggregate reports it as unfinished.
     timeout-minutes: 360
