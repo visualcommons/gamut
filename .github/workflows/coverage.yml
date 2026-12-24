@@ -14,10 +14,10 @@ name: Coverage
 #     queueing one ~2 h run per commit. A failure turns that master commit red.
 #   * nightly and manual — the same wait, capped, so the tree is verified at least daily.
 #   * release PRs (`release-plz-*`) — straight away, no wait, so the code that will be published
-#     is re-verified. release.yml dispatches this on the PR's branch, because a pull request
+#     is verified. release.yml dispatches this on the PR's branch, because a pull request
 #     pushed with the default token starts no workflow itself (issue #826). It is not a required
-#     check: master passed the same suite before the release PR was opened, so the result is there
-#     to read and does not hold the merge.
+#     check, and the release PR is opened without waiting for this workflow on master (issue
+#     #1354), so whoever merges the release PR checks this run's result first.
 
 on:
   push:

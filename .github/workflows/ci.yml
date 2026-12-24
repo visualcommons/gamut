@@ -1,8 +1,9 @@
 name: CI
 
-# The pull-request gate, and one of the four workflows release.yml waits on for master: format and
-# metadata guards, then Clippy, doctests and rustdoc over everything. Tests and coverage are NOT here; they run in
-# coverage.yml after the merge, once master is quiet, and on release PRs (issue #956).
+# The pull-request gate, and the only workflow release.yml waits on for master: format and
+# metadata guards, then Clippy, doctests and rustdoc over everything. Tests and coverage are NOT
+# here; they run in coverage.yml after the merge, once master is quiet, and on release PRs
+# (issue #956).
 
 on:
   push:

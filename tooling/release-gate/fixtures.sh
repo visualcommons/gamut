@@ -2,11 +2,11 @@
 # The regression battery for `run.sh`, the release gate beside this file.
 #
 # Each fixture starts from answers GitHub gives when the gate should open -- a merged release pull
-# request, or a master head with four green workflows -- changes one thing, and asserts the exit
+# request, or a master head with green workflows -- changes one thing, and asserts the exit
 # code, the `run=` line and a fragment of the stated reason. `gh` is a stub that serves those
 # answers from files, so nothing here touches the network. The last fixtures hold the names the
-# gate matches on (workflow files, job names, the branch prefix) to the files that define them,
-# because a renamed job would otherwise keep the gate shut with nothing saying why, and hold
+# gate matches on (workflow names, the branch prefix) to the files that define them,
+# because a renamed workflow would otherwise keep the gate shut with nothing saying why, and hold
 # release.yml to obeying the gate's answers and to starting the release pull request's checks.
 #
 # Usage: tooling/release-gate/fixtures.sh
@@ -53,17 +53,11 @@ reset_api() {
         head: {ref: "release-plz-2026-12-19T19-42-07Z", repo: {full_name: "o/r"}}
     }]' > "$work/api/$pulls"
     jq -n --arg sha "$sha" '{sha: $sha}' > "$work/api/commits_master.json"
-    local id=0 workflow
+    local workflow
     for workflow in ci coverage extended mutants; do
-        id=$((id + 1))
-        jq -n --argjson id "$id" '{workflow_runs: [{id: $id, status: "completed", conclusion: "success"}]}' \
+        jq -n '{workflow_runs: [{id: 1, status: "completed", conclusion: "success"}]}' \
             > "$work/api/actions_workflows_${workflow}.yml_runs.json"
     done
-    jq -n '{jobs: [{name: "Wait for master to go quiet", conclusion: "success"},
-        {name: "Coverage (test gate)", conclusion: "success"}]}' > "$work/api/actions_runs_2_jobs.json"
-    jq -n '{jobs: [{name: "Incremental (push diff) (0)", conclusion: "success"},
-        {name: "Incremental (push diff) (1)", conclusion: "success"},
-        {name: "Pick the rotation round", conclusion: "skipped"}]}' > "$work/api/actions_runs_4_jobs.json"
 }
 
 # edit <answer file> <jq filter>: change one thing about an answer.
@@ -125,38 +119,35 @@ check "a release PR merged elsewhere" publish 0 false "$no" edit "$pulls" '.[0].
 check "an ordinary PR listed before the release PR" publish 0 true "#7" edit "$pulls" '[(.[0] | .number = 6 | .head.ref = "feat/x"), .[0]]'
 check "the pull request API fails" publish 1 "" "HTTP 502" rm "$work/api/$pulls"
 
-check "a green master head" release-pr 0 true "passed all 4 workflows"
+check "a green master head" release-pr 0 true "passed CI"
 check "master moved on" release-pr 0 false "master moved on to $other" edit commits_master.json ".sha = \"$other\""
 check "the head cannot be read" release-pr 1 "" "HTTP 502" rm "$work/api/commits_master.json"
-for workflow in ci coverage extended mutants; do
+runs=actions_workflows_ci.yml_runs.json
+check "CI failed" release-pr 0 false "ci.yml at $sha: failure" edit "$runs" '.workflow_runs[0].conclusion = "failure"'
+check "CI still running" release-pr 0 false "ci.yml at $sha: in_progress" edit "$runs" '.workflow_runs[0] |= (.status = "in_progress" | .conclusion = null)'
+check "CI never started" release-pr 0 false "ci.yml at $sha: not started" edit "$runs" '.workflow_runs = []'
+check "CI cannot be read" release-pr 1 "" "HTTP 502" rm "$work/api/$runs"
+# The slow workflows report and hold nothing (issue #1354).
+for workflow in coverage extended mutants; do
     runs="actions_workflows_${workflow}.yml_runs.json"
-    check "$workflow failed" release-pr 0 false "$workflow.yml at $sha: failure" edit "$runs" '.workflow_runs[0].conclusion = "failure"'
-    check "$workflow still running" release-pr 0 false "$workflow.yml at $sha: in_progress" edit "$runs" '.workflow_runs[0] |= (.status = "in_progress" | .conclusion = null)'
-    check "$workflow never started" release-pr 0 false "$workflow.yml at $sha: not started" edit "$runs" '.workflow_runs = []'
-    check "$workflow cannot be read" release-pr 1 "" "HTTP 502" rm "$work/api/$runs"
+    check "$workflow failed, and CI passed" release-pr 0 true "passed CI" edit "$runs" '.workflow_runs[0].conclusion = "failure"'
+    check "$workflow still running, and CI passed" release-pr 0 true "passed CI" edit "$runs" '.workflow_runs[0] |= (.status = "in_progress" | .conclusion = null)'
 done
-check "coverage skipped its tests" release-pr 0 false "'Coverage (test gate)' did not run" edit actions_runs_2_jobs.json '.jobs[1].conclusion = "skipped"'
-check "coverage has no test job" release-pr 0 false "'Coverage (test gate)' did not run" edit actions_runs_2_jobs.json 'del(.jobs[1])'
-check "one mutation shard skipped" release-pr 0 false "'Incremental (push diff)' did not run" edit actions_runs_4_jobs.json '.jobs[1].conclusion = "skipped"'
 check "an unknown subcommand" nonsense 2 "" "usage:"
 
 # Only push runs at the commit itself count: a nightly run does different work.
 reset_api
 PATH="$work/bin:$PATH" STUB_API="$work/api" GITHUB_REPOSITORY=o/r SHA="$sha" GITHUB_OUTPUT=/dev/null "$gate" release-pr > /dev/null
 asked="$(grep -cE "/runs\?branch=master&event=push&head_sha=$sha&" "$work/api/calls")"
-report "the gate asks for push runs at the commit" "$([ "$asked" = 4 ] || echo "$asked of 4 queries did")"
+report "the gate asks for push runs at the commit" "$([ "$asked" = 1 ] || echo "$asked queries did, not 1")"
 
 # holds <name> <file> <line it must contain>
 holds() {
     report "$1" "$(grep -qxF -- "$3" "$2" || echo "$2 has no line '$3'")"
 }
 w=.github/workflows
-holds "coverage.yml names the job the gate reads" $w/coverage.yml "    name: Coverage (test gate)"
-holds "mutants.yml names the job the gate reads" $w/mutants.yml "    name: Incremental (push diff)"
-holds "release.yml wakes on all four workflows" $w/release.yml "    workflows: [CI, Coverage, Extended, Mutants]"
-for workflow in CI Coverage Extended Mutants; do
-    holds "$workflow keeps its name" "$w/$(tr '[:upper:]' '[:lower:]' <<< "$workflow").yml" "name: $workflow"
-done
+holds "release.yml wakes on CI alone" $w/release.yml "    workflows: [CI]"
+holds "CI keeps the name release.yml wakes on" $w/ci.yml "name: CI"
 holds "the publish job obeys the gate" $w/release.yml "    if: needs.release-merged.outputs.run == 'true'"
 holds "the release PR job obeys the gate" $w/release.yml "    if: needs.master-green.outputs.run == 'true'"
 # Losing either half of a dispatch leaves the release PR without those checks: the line that starts
