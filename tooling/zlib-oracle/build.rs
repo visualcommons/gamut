@@ -64,6 +64,9 @@ fn main() {
             .to_str()
             .unwrap_or_else(|| panic!("non-UTF-8 include path: {include:?}"))
     );
+    // The archive itself (`DEP_Z_ARCHIVE`), for a dependent whose own build system asks for zlib by
+    // file, as CMake's `FindZLIB` does with `ZLIB_LIBRARY`.
+    println!("cargo:archive={}", path_str(&build.join("libz.a")));
 
     // ---- Bindings. zlib.h lives in the source tree; the generated `zconf.h` in the build tree. --
     let bindings = bindgen::Builder::default()
