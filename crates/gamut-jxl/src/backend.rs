@@ -52,7 +52,11 @@ use crate::config::{AlphaDistance, ColorSpec, Distance, Effort, FrameSettings, M
 ///
 /// Multi-byte samples are in **native** byte order — the in-memory representation of the caller's
 /// `&[u16]`, unmodified.
+///
+/// Non-exhaustive, since JPEG XL also codes floating-point samples: a backend declines a storage
+/// width it does not know.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum JxlSamples<'a> {
     /// 8-bit samples, one byte each.
     U8(&'a [u8]),
@@ -91,6 +95,7 @@ impl JxlSamples<'_> {
 ///
 /// The owned counterpart of [`JxlSamples`]; multi-byte samples are in native byte order.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum JxlOwnedSamples {
     /// 8-bit samples, one byte each.
     U8(Vec<u8>),

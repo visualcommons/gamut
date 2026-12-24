@@ -6,6 +6,9 @@ reference implementations** rather than implementing the ISO/IEC 18181 bitstream
 libjxl for encode, jxl-rs for decode — a deliberate, maintainer-confirmed departure justified in the
 crate [README](README.md#why-a-wrapper).
 
+**Public API: stable since 1.0 (#1355).** Further work lands without breaking it; encoder output
+bytes are not part of the promise except where a section below freezes them.
+
 **Architecture:** encode wraps **libjxl v0.12.0** (statically linked via
 [`gamut-jxl-sys`](../gamut-jxl-sys); source vendored by the BSD-3-Clause `jpegxl-src = "=0.12.0"`,
 bundled skcms, no lcms2); decode wraps the pure-Rust [`jxl` crate v0.8.0](https://crates.io/crates/jxl)
