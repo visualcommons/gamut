@@ -285,10 +285,10 @@ cover it.
 | gamut-isobmff | ISO/IEC 14496-12 + 23008-12; libavif/dav1d via gamut-avif | exact-byte + law | `IsoBmffImage::parse` ☑ |
 | gamut-riff | libwebp demux | differential + law | `RiffReader` ☑ |
 | gamut-webp | libwebp (both directions) | differential + size/effort contract | `WebpDecoder` ☑ |
-| gamut-heif | none of its own; libavif and libheif via gamut-avif / gamut-heic once they move onto it | exact-byte + law | `HeifImage` decode (stub binding) ☑ law |
+| gamut-heif | none of its own; libavif via gamut-avif and libheif via gamut-heic, which both bind onto it | exact-byte + law | `HeifImage` decode (stub binding) ☑ law |
 | gamut-avif | libavif; dav1d | differential + law | `decode` ☑ |
 | gamut-heic | libheif + libde265 | differential + law | container `parse`, NAL `parse` ☑ |
-| gamut-av1 | libaom (definitive); dav1d | differential | `Av1Decoder::inspect` ☑ |
+| gamut-av1 | libaom (definitive); dav1d | differential | `Av1Decoder::{inspect, decode, decode16}` ☑ |
 | gamut-jxl | libjxl (the `jxl` crate is the decoder under test, not an authority) | differential | `decode` ☑ |
 | gamut-exif | exiv2 | differential + golden | `parse` ☑ |
 | gamut-xmp | exiv2 XMPCore | differential + golden | `parse` ☑ |
@@ -310,8 +310,7 @@ goldens (no libjpeg table-byte differential); `gamut-codec-abi` pins its ABI at 
 
 **Where a property is the primary signal rather than a supplement: `gamut-core`, `gamut-ifd` and
 `gamut-tonemap`** — real algorithmic content, no reference implementation to defer to, and no
-vectors shipped with a specification. `gamut-ifd` has one today (`src/invariants.rs`); the other
-two are the next targets, not a description of what is there.
+vectors shipped with a specification. Each keeps its laws in `src/invariants.rs`.
 
 ## Not governed here
 

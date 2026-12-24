@@ -1,6 +1,6 @@
 # AV1 (AOMedia Video 1 — still-image intra subset)
 
-Reference for **`gamut-av1`** — the pure-Rust AV1 still-image encoder, and the codec layer beneath
+Reference for **`gamut-av1`** — the pure-Rust AV1 still-image encoder and decoder, and the codec layer beneath
 [`gamut-avif`](../avif). gamut implements AV1 **clean-slate from the specification** rather than
 wrapping libaom, so the coded bitstream is validated *against* the reference codec, not produced by
 it.
@@ -28,16 +28,17 @@ stable tag (**v3.14.1**), and built into a static library by the dev-only `tooli
 crate (cmake + ninja; nasm for the x86 SIMD is auto-vendored). It exposes both directions, which
 together validate gamut end-to-end:
 
-- **Decoder → validates gamut's encoder (today).** `gamut-av1/tests/recon.rs` encodes a still with
+- **Decoder → validates gamut's encoder.** `gamut-av1/tests/recon.rs` encodes a still with
   gamut, then decodes the raw AV1 temporal unit with libaom's reference decoder and asserts the
   result equals the encoder's own reconstruction buffer **byte-for-byte**. Because a conformant
   decoder reproduces exactly what a spec-legal bitstream prescribes, this is the definitive
   correctness gate for the encoder.
-- **Encoder → validates the future gamut decoder.** gamut is encoder-first and has no AV1 decoder
-  yet ([`../../crates/gamut-avif/STATUS.md`](../../crates/gamut-avif/STATUS.md)); libaom's reference
-  **encoder** (`aom-oracle::encode_still_intra`) is the reference bitstream source that a future
-  gamut decoder will be checked against. It is exercised today by `aom-oracle`'s own lossless
-  encode→decode round-trip self-test.
+- **Encoder → validates gamut's decoder.** libaom's reference **encoder** is the source of
+  conformant streams gamut's own encoder would never write. `gamut-av1/tests/decode_headers.rs`
+  parses `aom-oracle::encode_still_intra` output, and `gamut-av1/tests/decode_profile0.rs` requires
+  `Av1Decoder`'s planes to equal libaom's and dav1d's sample for sample on committed libaom-encoded
+  stills. What the decoder still refuses is tracked in
+  [`../../crates/gamut-avif/STATUS.md`](../../crates/gamut-avif/STATUS.md).
 
 ### dav1d — corroborating secondary decoder
 
