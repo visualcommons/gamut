@@ -108,25 +108,37 @@ pub fn check_planar_bytes(
 ///   the first tile fixes the tile size;
 /// - an `iovl`'s output canvas, before it is allocated.
 ///
+/// A `grid` the RGBA surfaces assemble from **transformed tiles** — one with a `clap`, `imir` or
+/// turning `irot` on a tile, or on an item a tile is derived from, unless
+/// [`ignore_transformations`](Self::ignore_transformations) is set — takes its tile size from the
+/// first tile *after* those transforms, so its tiled canvas is checked at that size. Each tile's
+/// own frame is still checked as decoded, before them.
+///
 /// **Bytes.** [`max_image_bytes`](DecodeLimits::max_image_bytes) holds each output buffer the
 /// decode sizes from the image to the budget **on its own** (they are not summed), counting the
 /// bytes that buffer occupies in memory:
 ///
-/// - a planar frame — the coded item's frame the backend returns, and a `grid`'s tiled canvas
-///   (whose tiles the decode holds together) once the first tile fixes its size and layout — is
-///   every sample of its luma plane and both chroma planes at two bytes each, the `u16` sample of
-///   [`DecodedFrame`](crate::DecodedFrame), whatever the coded bit depth: a `W × H` 4:2:0 frame is
+/// - a planar frame — the coded item's frame the backend returns, and the tiled canvas of a `grid`
+///   without transformed tiles (whose tiles the decode holds together) once the first tile fixes
+///   its size and layout — is every sample of its luma plane and both chroma planes at two bytes
+///   each, the `u16` sample of [`DecodedFrame`](crate::DecodedFrame), whatever the coded bit
+///   depth: a `W × H` 4:2:0 frame is
 ///   `2 · (W·H + 2·⌈W/2⌉·⌈H/2⌉)` bytes, a monochrome one `2·W·H`;
 /// - the RGBA buffer a frame is presented into, before the colour conversion, and an `iovl`'s
 ///   canvas, before it is allocated, are `4 · W · H` samples at the surface's sample size — one
-///   byte on the RGBA8 surface, two on RGBA16.
+///   byte on the RGBA8 surface, two on RGBA16;
+/// - a `grid` of transformed tiles has no planar canvas. Its tiles are decoded, presented and
+///   placed one at a time, so what is charged is each tile's own buffers, as above and at its size
+///   before its transforms, and the RGBA buffer of the grid's *output* size they are placed in,
+///   once the first tile is presented. The tiled canvas is not charged: it is never held.
 ///
 /// The transformative properties never grow an RGBA buffer, so their outputs need no charge of
 /// their own; transient conversion scratch (upsampled chroma rows) is not charged. The budget is
 /// unbounded by default.
 ///
-/// The caps apply to the image *as decoded*, before `clap`/`irot`/`imir`. None of those can grow
-/// the pixel count; a quarter-turn `irot` swaps the axes, so under unequal
+/// The caps apply to the image *as decoded*, before its `clap`/`irot`/`imir` — for a `grid` of
+/// transformed tiles, before the grid's own but after its tiles'. None of those can grow the pixel
+/// count; a quarter-turn `irot` swaps the axes, so under unequal
 /// [`max_width`](DecodeLimits::max_width) and [`max_height`](DecodeLimits::max_height) the
 /// presented width is held to the height bound and the presented height to the width bound — the
 /// buffers allocated are the same size either way. Each refusal is

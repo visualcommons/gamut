@@ -9,7 +9,8 @@
 //!   native chroma. `iovl` compositing is *not* on this surface (it is defined over RGBA).
 //! - [`HeifImage::decode_item_rgba8`] — the **presentation** surface: planar decode (or `iovl`
 //!   compositing), colour conversion, alpha merge and un-premultiplication, then the
-//!   transformative properties in `ipma` order. It presents **8-bit coded frames only**, unless
+//!   transformative properties in `ipma` order — those of an `iden`'s source and of a `grid`'s
+//!   tiles before the item's own. It presents **8-bit coded frames only**, unless
 //!   [`DecodeOptions::narrow_to_8bit`](crate::DecodeOptions::narrow_to_8bit) is set.
 //! - [`HeifImage::decode_item_rgba16`] — the same pipeline over 16-bit samples, accepting every
 //!   coded depth a [`DecodedFrame`] admits.
@@ -17,7 +18,7 @@
 //! Each is generic over the [`Codestream`] binding whose coded items it decodes, and takes that
 //! binding's backend [`Registry`].
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use gamut_codec_abi::Registry;
 use gamut_color::{ChromaSubsampling, ColorRange};
@@ -30,7 +31,7 @@ use crate::convert::{
     frame_to_rgba, unpremultiply,
 };
 use crate::frame::DecodedFrame;
-use crate::image::{HeifImage, HeifItem, ItemKind};
+use crate::image::{HeifImage, HeifItem, ItemKind, TransformativeProperty};
 use crate::limits::{
     DECODED_ITEM_LIMIT, DERIVED_ITEM_LIMIT, DecodeOptions, charge, check_bytes, check_dimensions,
     check_planar_bytes, rgba_samples, try_filled,
@@ -94,11 +95,13 @@ impl HeifImage {
     /// **Colour policy.** Shared with [`decode_item_rgba16`](Self::decode_item_rgba16); this
     /// surface additionally presents **8-bit coded frames only**. The matrix and range come from
     /// the item's [`presentation_colour`](HeifItem::presentation_colour) — its `nclx` `colr`
-    /// wherever it sits beside an ICC one — or, with no `colr` at all, from the colour the backend
-    /// reported on the decoded frame ([`DecodedFrame::colour`]) and, where it reported none, from
-    /// [`C::signalled_colour`](Codestream::signalled_colour) of the coded item whose samples it
-    /// presents (for a `grid` its first tile, for an `iden` its source). An ICC-only `colr` is
-    /// refused here; the planar surface still delivers the samples.
+    /// wherever it sits beside an ICC one. An item with no `colr` at all takes that of the item
+    /// whose samples it presents (for an `iden` its source, for a `grid` its first tile), followed
+    /// down to the first that has one, as libheif has it. With none on the way the colour is the
+    /// one the backend reported on the decoded frame ([`DecodedFrame::colour`]) and, where it
+    /// reported none, [`C::signalled_colour`](Codestream::signalled_colour) of the coded item
+    /// reached. One colour converts every tile of a `grid`. A `colr` that is ICC-only, inherited
+    /// or not, is refused here; the planar surface still delivers the samples.
     ///
     /// - **Matrix 0 (identity / GBR)** — requires 4:4:4; samples are mapped directly
     ///   (`R=Cr, G=Y, B=Cb`) with no range expansion.
@@ -121,8 +124,9 @@ impl HeifImage {
     /// [`Nearest`](gamut_color::ChromaUpsampling::Nearest) replicates each chroma sample.
     ///
     /// **Alpha.** The item's alpha auxiliary (if any) is decoded through the same planar path,
-    /// must match the master's **pre-transform** dimensions, and its luma plane is rescaled to
-    /// the surface; [`C::ALPHA`](Codestream::ALPHA) says whether a coloured auxiliary is
+    /// must match the master's **pre-transform** dimensions (for an `iden`, its source's as
+    /// presented), and its luma plane is rescaled to the surface; transforms on the auxiliary, or
+    /// below it, are not applied; [`C::ALPHA`](Codestream::ALPHA) says whether a coloured auxiliary is
     /// accepted. A `grid` with no alpha auxiliary of its own takes its tiles': each tile's
     /// auxiliary, held to that tile's dimensions, fills the tile's rectangle, and a tile without
     /// one is opaque, as libheif has it (libavif drops the alpha of every tile as soon as one has
@@ -136,8 +140,12 @@ impl HeifImage {
     ///
     /// **Transforms** are applied in `ipma` order even when it violates the MIAF constraint.
     /// `clap` crops per ISO/IEC 14496-12 §12.1.4, `irot` rotates anti-clockwise, and `imir`
-    /// mirrors per ISO/IEC 23008-12:2022 §6.5.12. `options.ignore_transformations` skips all
-    /// three, on the item and on every `iovl` input.
+    /// mirrors per ISO/IEC 23008-12:2022 §6.5.12. A derived item is built from its inputs as
+    /// presented, as libheif has it: an `iden` applies its source's transforms, colour and alpha
+    /// alike, before its own, and a `grid` applies each tile's before placing it, so its tiles must
+    /// be uniform in the dimensions their transforms leave. A `grid` with a transform at or below a
+    /// tile is therefore assembled in RGBA, where interpolated chroma does not cross tile edges.
+    /// `options.ignore_transformations` skips all three, on the item and on every item below it.
     ///
     /// **Depth.** A frame deeper than 8 bits is refused unless `options.narrow_to_8bit` is set,
     /// when its samples are rescaled round-to-nearest onto `0..=255`.
@@ -155,7 +163,7 @@ impl HeifImage {
         backends: &Registry<C::Backend>,
         options: DecodeOptions,
     ) -> Result<ImageBuf<Rgba8>> {
-        let (rgba, dims) = Walk::<C>::new(self, backends, options).rgba::<u8>(id)?;
+        let (rgba, dims) = Walk::<C>::new(self, backends, options).present::<u8>(id)?;
         ImageBuf::<Rgba8>::new(rgba, dims)
     }
 
@@ -182,10 +190,13 @@ impl HeifImage {
         backends: &Registry<C::Backend>,
         options: DecodeOptions,
     ) -> Result<ImageBuf<Rgba16>> {
-        let (rgba, dims) = Walk::<C>::new(self, backends, options).rgba::<u16>(id)?;
+        let (rgba, dims) = Walk::<C>::new(self, backends, options).present::<u16>(id)?;
         ImageBuf::<Rgba16>::new(rgba, dims)
     }
 }
+
+/// The refusal of a `grid` whose tiles differ in shape.
+const MIXED_TILES: &str = "HEIF: grid tiles are not uniform in dimensions, chroma, or bit depth";
 
 /// One top-level decode's walk through the derivation graph: the image and backends it reads,
 /// the current branch (for the cycle and depth guard), and the work spent so far against the
@@ -204,6 +215,78 @@ struct Walk<'a, C: Codestream> {
     /// The dimensions the tiles of each `grid` assembled so far share, by the grid's id: what
     /// their alpha auxiliaries are held to and placed by.
     grid_tiles: BTreeMap<u32, Dimensions>,
+}
+
+/// The relations between an image's items that the RGBA surfaces read, gathered once per top-level
+/// call, by [`Walk::present`], so that no step rescans the file.
+struct Relations {
+    /// The alpha auxiliary of each master.
+    alphas: BTreeMap<u32, u32>,
+    /// Every item whose presentation applies a transform, its own or that of an item its `dimg`
+    /// references lead to; an `irot` of no turns is none. Empty when the options ignore
+    /// transformations.
+    transformed: BTreeSet<u32>,
+}
+
+impl Relations {
+    fn new(image: &HeifImage, ignore_transformations: bool) -> Self {
+        #[cfg(test)]
+        tests::RELATIONS_GATHERED.set(tests::RELATIONS_GATHERED.get() + 1);
+        // From each transformed item up through the items derived from it: every item enters
+        // `pending` once per `dimg` reference to it at most, so the walk is linear in the file.
+        let mut derived: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
+        let mut pending = Vec::new();
+        if !ignore_transformations {
+            for item in image.items() {
+                for &source in item.derivation_target_ids() {
+                    derived.entry(source).or_default().push(item.id());
+                }
+                let transforms = item.transformative_properties();
+                if transforms
+                    .iter()
+                    .any(|t| *t != TransformativeProperty::Rotation(0))
+                {
+                    pending.push(item.id());
+                }
+            }
+        }
+        let mut transformed = BTreeSet::new();
+        while let Some(id) = pending.pop() {
+            if transformed.insert(id) {
+                pending.extend(derived.remove(&id).unwrap_or_default());
+            }
+        }
+        Self {
+            alphas: image.alpha_auxiliaries(),
+            transformed,
+        }
+    }
+}
+
+/// What the items a presentation has come through settle for the item it reaches.
+#[derive(Clone, Copy)]
+struct Outer {
+    /// The colour of the nearest item above that carries a `colr`, or of a `grid`'s first tile.
+    colour: Option<(u16, ColorRange)>,
+    /// Whether an item above carries an alpha auxiliary, which replaces any found below.
+    alpha: bool,
+    /// Whether an item above declares its colour premultiplied.
+    premultiplied: bool,
+}
+
+/// An item as presented, transforms included.
+struct Layer<T> {
+    rgba: Rgba<T>,
+    format: Format,
+}
+
+/// What the tiles of a `grid` must share beside their dimensions.
+#[derive(Clone, Copy, PartialEq)]
+struct Format {
+    chroma: ChromaSubsampling,
+    bit_depth: u8,
+    /// The matrix coefficients and range the samples were converted with.
+    colour: (u16, ColorRange),
 }
 
 /// Where the alpha of an item comes from, once every `iden` without its own is followed to its
@@ -315,13 +398,8 @@ impl<'a, C: Codestream> Walk<'a, C> {
                 "HEIF: coded item is not of this binding's codec",
             )),
             ItemKind::Identity => {
-                let [source] = item.derivation_target_ids() else {
-                    return Err(Self::invalid(
-                        "HEIF: iden item must reference exactly one source",
-                    ));
-                };
-                self.charge_derivation()?;
-                self.planar(*source)
+                let source = self.identity_source(item)?;
+                self.planar(source)
             }
             ItemKind::Grid => self.grid(id, item),
             ItemKind::Overlay => Err(Self::unsupported(
@@ -330,6 +408,17 @@ impl<'a, C: Codestream> Walk<'a, C> {
             )),
             _ => Err(Self::invalid("HEIF: item is not a decodable image")),
         }
+    }
+
+    /// The sole source of the `iden` `item`, whose evaluation this counts.
+    fn identity_source(&mut self, item: HeifItem<'a>) -> Result<u32> {
+        let [source] = item.derivation_target_ids() else {
+            return Err(Self::invalid(
+                "HEIF: iden item must reference exactly one source",
+            ));
+        };
+        self.charge_derivation()?;
+        Ok(*source)
     }
 
     /// The configuration and payload of a coded item of this codec.
@@ -383,11 +472,12 @@ impl<'a, C: Codestream> Walk<'a, C> {
         for &tile_id in item.derivation_target_ids() {
             let tile = self.planar(tile_id)?;
             match tiles.first() {
-                None => self.check_grid_canvas((cols, rows), &tile, output)?,
+                None => {
+                    let (w, h) = self.check_grid_canvas((cols, rows), tile.dimensions(), output)?;
+                    self.check_planar_bytes(w, h, tile.chroma())?;
+                }
                 Some(first) if !same_shape(first, &tile) => {
-                    return Err(Self::unsupported(
-                        "HEIF: grid tiles are not uniform in dimensions, chroma, or bit depth",
-                    ));
+                    return Err(Self::unsupported(MIXED_TILES));
                 }
                 Some(_) => {}
             }
@@ -401,19 +491,20 @@ impl<'a, C: Codestream> Walk<'a, C> {
     /// Checks a grid's tiled canvas — `columns·tile_w × rows·tile_h`, the samples its tiles hold
     /// before the crop — once the first tile has fixed the tile size: the arithmetic is checked,
     /// the declared output must be non-empty and fit within the canvas (ISO/IEC 23008-12
-    /// §6.6.2.3.2), and the canvas itself must be within the limits, its bytes counted as a
-    /// planar frame in the tile's chroma layout.
+    /// §6.6.2.3.2), and the canvas itself must be within the dimensional limits. Returns its
+    /// size.
     ///
     /// Holding the canvas, not only the output, to the limits is what bounds the memory the
-    /// decoded tiles occupy together. It refuses a grid whose tiles overhang its output by enough
-    /// to cross a limit the output itself respects; raise the limits to accept one. The cropped
-    /// output frame is no larger than the canvas, so it needs no byte check of its own.
+    /// decoded tiles occupy together, so the planar path holds its bytes to the budget too, as a
+    /// planar frame in the tile's chroma layout. It refuses a grid whose tiles overhang its output
+    /// by enough to cross a limit the output itself respects; raise the limits to accept one. The
+    /// cropped output frame is no larger than the canvas, so it needs no byte check of its own.
     fn check_grid_canvas(
         &self,
         (cols, rows): (usize, usize),
-        tile: &DecodedFrame,
+        tile: Dimensions,
         (ow, oh): (u32, u32),
-    ) -> Result<()> {
+    ) -> Result<(u32, u32)> {
         let canvas_w = (cols as u32)
             .checked_mul(tile.width())
             .ok_or_else(|| Self::invalid("HEIF: grid canvas width overflow"))?;
@@ -426,65 +517,209 @@ impl<'a, C: Codestream> Walk<'a, C> {
             ));
         }
         self.check(canvas_w, canvas_h)?;
-        self.check_planar_bytes(canvas_w, canvas_h, tile.chroma())
+        Ok((canvas_w, canvas_h))
     }
 
     // ---- RGBA pipeline -----------------------------------------------------------------------
+
+    /// The top-level call of the RGBA surfaces: item `id` as presented, under the image's relations
+    /// gathered here for every step below.
+    fn present<T: RgbaSample>(&mut self, id: u32) -> Result<(Vec<T>, Dimensions)> {
+        let relations = Relations::new(self.image, self.options.ignore_transformations);
+        self.rgba(id, &relations)
+    }
 
     /// The shared RGBA pipeline, generic over the presentation sample width. Returns the
     /// interleaved buffer and its post-transform dimensions rather than an `ImageBuf`, so the
     /// overlay recursion can composite sub-images without allocating and revalidating one per
     /// sub-item.
-    fn rgba<T: RgbaSample>(&mut self, id: u32) -> Result<(Vec<T>, Dimensions)> {
+    fn rgba<T: RgbaSample>(
+        &mut self,
+        id: u32,
+        relations: &Relations,
+    ) -> Result<(Vec<T>, Dimensions)> {
         let item = self.renderable(id)?;
-        let decoded = if item.kind() == ItemKind::Overlay {
+        let (rgba, w, h) = if item.kind() == ItemKind::Overlay {
             self.charge_derivation()?;
-            self.nested(id, |walk| walk.overlay::<T>(id, item))?
+            let canvas = self.nested(id, |walk| walk.overlay::<T>(id, item, relations))?;
+            self.transform(item, canvas)?
         } else {
-            // The planar path applies its own cycle/depth guard for `id`, and its own limits: a
-            // frame it returns is within the dimensional ones, so the RGBA buffer sized from it is
-            // too. Its bytes are not: four samples a pixel can outgrow a budget the planar frame
-            // fits, so the buffer is charged before the conversion allocates it.
-            let frame = self.planar(id)?;
-            self.check_rgba_bytes::<T>(frame.width(), frame.height())?;
-            let colour = self.presentation_colour(item, &frame)?;
-            let mut rgba = frame_to_rgba::<T>(
-                &frame,
-                colour,
-                self.options.chroma_upsampling,
-                self.options.narrow_to_8bit,
-                C::ORIGIN,
-            )?;
-            let size = (frame.width(), frame.height());
-            let alphas = self.image.alpha_auxiliaries();
-            let source = self.alpha_source(&alphas, id, false);
-            if let Some(alpha_id) = source.alpha {
-                let alpha = self.planar(alpha_id)?;
-                apply_alpha(&mut rgba, size, &alpha, C::ALPHA, C::ORIGIN)?;
-                // `prem` names the alpha the colour was multiplied by; with none merged there is
-                // nothing to divide by, so the declaration is moot (libavif likewise ignores it).
-                if self.options.unpremultiply && source.premultiplied {
-                    unpremultiply(&mut rgba);
-                }
-            } else {
-                self.merge_tile_alphas(&mut rgba, size.0 as usize, &alphas, source, (0, 0), size)?;
-            }
-            (rgba, size.0, size.1)
+            let outer = Outer {
+                colour: None,
+                alpha: false,
+                premultiplied: false,
+            };
+            self.layer(id, outer, relations)?.rgba
         };
-        let transforms = if self.options.ignore_transformations {
-            Vec::new()
-        } else {
-            item.transformative_properties()
-        };
-        let (rgba, w, h) = apply_transforms(transforms, decoded, C::ORIGIN)?;
         Ok((rgba, Dimensions::new(w, h)?))
+    }
+
+    /// Applies `item`'s own transformative properties, unless the options ignore them.
+    fn transform<T: RgbaSample>(&self, item: HeifItem<'a>, rgba: Rgba<T>) -> Result<Rgba<T>> {
+        if self.options.ignore_transformations {
+            return Ok(rgba);
+        }
+        apply_transforms(item.transformative_properties(), rgba, C::ORIGIN)
+    }
+
+    /// Item `id` as presented under what `outer` settles: its samples, or those of the items it is
+    /// derived from as they present, then its own alpha, then its own transforms.
+    fn layer<T: RgbaSample>(
+        &mut self,
+        id: u32,
+        outer: Outer,
+        relations: &Relations,
+    ) -> Result<Layer<T>> {
+        let item = self.renderable(id)?;
+        let colour = match (outer.colour, item.presentation_colour()) {
+            (None, Some(colr)) => Some(Self::colr(colr)?),
+            (settled, _) => settled,
+        };
+        let own_alpha = relations.alphas.get(&id).filter(|_| !outer.alpha);
+        let inner = Outer {
+            colour,
+            alpha: outer.alpha || own_alpha.is_some(),
+            premultiplied: outer.premultiplied || self.image.is_premultiplied(id),
+        };
+        let tiles = item.derivation_target_ids();
+        let Layer {
+            rgba: (mut rgba, w, h),
+            format,
+        } = match item.kind() {
+            ItemKind::Identity => {
+                let source = self.identity_source(item)?;
+                self.nested(id, |walk| walk.layer(source, inner, relations))?
+            }
+            ItemKind::Grid if tiles.iter().any(|id| relations.transformed.contains(id)) => {
+                self.nested(id, |walk| walk.layered_grid(id, tiles, inner, relations))?
+            }
+            _ => self.converted(id, inner, relations)?,
+        };
+        if let Some(&alpha_id) = own_alpha {
+            let alpha = self.alpha(alpha_id)?;
+            apply_alpha(&mut rgba, (w, h), &alpha, C::ALPHA, C::ORIGIN)?;
+            // `prem` names the alpha the colour was multiplied by; with none merged there is
+            // nothing to divide by, so the declaration is moot (libavif likewise ignores it).
+            if self.options.unpremultiply && inner.premultiplied {
+                unpremultiply(&mut rgba);
+            }
+        }
+        Ok(Layer {
+            rgba: self.transform(item, (rgba, w, h))?,
+            format,
+        })
+    }
+
+    /// Item `id` decoded in the plane domain and converted, with the alphas of its tiles if it is a
+    /// `grid` and `outer` has none; neither its own alpha nor its own transforms are applied.
+    fn converted<T: RgbaSample>(
+        &mut self,
+        id: u32,
+        outer: Outer,
+        relations: &Relations,
+    ) -> Result<Layer<T>> {
+        // The planar path applies its own cycle/depth guard for `id`, and its own limits: a frame
+        // it returns is within the dimensional ones, so the RGBA buffer sized from it is too. Its
+        // bytes are not: four samples a pixel can outgrow a budget the planar frame fits, so the
+        // buffer is charged before the conversion allocates it.
+        let frame = self.planar(id)?;
+        let (w, h) = (frame.width(), frame.height());
+        self.check_rgba_bytes::<T>(w, h)?;
+        let format = Format {
+            chroma: frame.chroma(),
+            bit_depth: frame.bit_depth(),
+            colour: match outer.colour {
+                Some(colour) => colour,
+                None => self.inherited_colour(id, &frame)?,
+            },
+        };
+        let mut rgba = frame_to_rgba::<T>(
+            &frame,
+            format.colour,
+            self.options.chroma_upsampling,
+            self.options.narrow_to_8bit,
+            C::ORIGIN,
+        )?;
+        if !outer.alpha {
+            let source = AlphaSource {
+                id,
+                alpha: None,
+                premultiplied: outer.premultiplied,
+            };
+            let alphas = &relations.alphas;
+            self.merge_tile_alphas(&mut rgba, w as usize, alphas, source, (0, 0), (w, h))?;
+        }
+        Ok(Layer {
+            rgba: (rgba, w, h),
+            format,
+        })
+    }
+
+    /// The `grid` `id` assembled from its `tiles` as they present, for one whose tiles carry
+    /// transforms: those apply to a tile before it is placed, and in RGBA, where a crop or a turn
+    /// need not respect the chroma sampling. The tiles are decoded and placed one at a time, so no
+    /// more than one is held.
+    fn layered_grid<T: RgbaSample>(
+        &mut self,
+        id: u32,
+        tiles: &[u32],
+        outer: Outer,
+        relations: &Relations,
+    ) -> Result<Layer<T>> {
+        self.charge_derivation()?;
+        let grid = self.image.grid_for(id, C::ORIGIN)?;
+        let (cols, rows) = (usize::from(grid.columns), usize::from(grid.rows));
+        let (ow, oh) = (grid.output_width, grid.output_height);
+        // The declared output is refused before a single tile is decoded.
+        self.check(ow, oh)?;
+
+        // In range: `grid_for` held the count to `rows · columns`, each at least 1.
+        let Layer {
+            rgba: (first, tw, th),
+            format,
+        } = self.layer::<T>(tiles[0], outer, relations)?;
+        self.check_grid_canvas((cols, rows), Dimensions::new(tw, th)?, (ow, oh))?;
+        self.check_rgba_bytes::<T>(ow, oh)?;
+        let len = rgba_samples(ow, oh)
+            .ok_or_else(|| Self::unsupported("HEIF: grid output overflows usize"))?;
+        let mut canvas = try_filled(len, T::default(), C::ORIGIN)?;
+        paste_tile(&mut canvas, ow, &first, tw, (0, 0));
+        drop(first);
+        // Every tile converts with the first's colour, as in the plane domain.
+        let outer = Outer {
+            colour: Some(format.colour),
+            ..outer
+        };
+        for (i, &tile_id) in tiles.iter().enumerate().skip(1) {
+            let tile = self.layer::<T>(tile_id, outer, relations)?;
+            let (rgba, w, h) = tile.rgba;
+            if (w, h, tile.format) != (tw, th, format) {
+                return Err(Self::unsupported(MIXED_TILES));
+            }
+            // Inside the canvas `check_grid_canvas` held to `u32` sides.
+            let at = ((i % cols) as u32 * tw, (i / cols) as u32 * th);
+            paste_tile(&mut canvas, ow, &rgba, tw, at);
+        }
+        Ok(Layer {
+            rgba: (canvas, ow, oh),
+            format,
+        })
+    }
+
+    /// The planar decode of alpha auxiliary `id`, on a branch of its own: it is not derived from
+    /// the item it is merged into, so neither the cycle nor the depth guard counts the items above.
+    fn alpha(&mut self, id: u32) -> Result<DecodedFrame> {
+        let branch = std::mem::take(&mut self.stack);
+        let alpha = self.planar(id);
+        self.stack = branch;
+        alpha
     }
 
     /// Follows item `id` through every `iden` without an alpha auxiliary of its own to the item
     /// whose alpha it presents. `alphas` is the image's (master, alpha) relation, and
     /// `premultiplied` whether an item `id` was reached from already declared it.
     ///
-    /// As for [`signalled_colour`](Self::signalled_colour), the planar walk has followed these same
+    /// As for [`inherited_colour`](Self::inherited_colour), the planar walk has followed these same
     /// `dimg` edges under its guard, so the hop bound is never what stops this.
     fn alpha_source(
         &self,
@@ -547,7 +782,7 @@ impl<'a, C: Codestream> Walk<'a, C> {
                 self.merge_tile_alphas(rgba, canvas_w, alphas, source, at, kept)?;
                 continue;
             };
-            let mut alpha = self.planar(alpha_id)?;
+            let mut alpha = self.alpha(alpha_id)?;
             check_alpha((tw, th), &alpha, C::ALPHA, C::ORIGIN)?;
             if kept.0 == 0 || kept.1 == 0 {
                 // The crop dropped the whole tile.
@@ -564,7 +799,12 @@ impl<'a, C: Codestream> Walk<'a, C> {
         Ok(())
     }
 
-    fn overlay<T: RgbaSample>(&mut self, id: u32, item: HeifItem<'a>) -> Result<Rgba<T>> {
+    fn overlay<T: RgbaSample>(
+        &mut self,
+        id: u32,
+        item: HeifItem<'a>,
+        relations: &Relations,
+    ) -> Result<Rgba<T>> {
         // `overlay_for` validates the payload holds exactly one offset per `dimg` reference.
         let overlay = self.image.overlay_for(id, C::ORIGIN)?;
         let (ow, oh) = (overlay.output_width, overlay.output_height);
@@ -583,7 +823,7 @@ impl<'a, C: Codestream> Walk<'a, C> {
             *px = fill;
         }
         for (&input_id, offset) in item.derivation_target_ids().iter().zip(&overlay.offsets) {
-            let (src, dims) = self.rgba::<T>(input_id)?;
+            let (src, dims) = self.rgba::<T>(input_id, relations)?;
             composite_over(
                 &mut canvas,
                 (ow, oh),
@@ -595,59 +835,78 @@ impl<'a, C: Codestream> Walk<'a, C> {
         Ok((canvas, ow, oh))
     }
 
-    /// The matrix coefficients and range the RGBA surfaces de-matrix `item`'s decoded `frame`
-    /// with: its [`presentation_colour`](HeifItem::presentation_colour), else the colour the
-    /// backend reported on the frame ([`DecodedFrame::colour`]), else the colour its codestream
-    /// signals.
-    fn presentation_colour(
-        &self,
-        item: HeifItem<'a>,
-        frame: &DecodedFrame,
-    ) -> Result<(u16, ColorRange)> {
-        let cicp = match (item.presentation_colour(), frame.colour()) {
-            (None, Some(reported)) => reported,
-            (None, None) => self.signalled_colour(item.id())?,
-            (Some(ColourInformation::Nclx(nclx)), _) => *nclx,
-            (Some(_), _) => {
-                return Err(Self::unsupported(
-                    "HEIF: ICC-profile colr is not supported on the RGBA surface (use the planar \
-                     surface)",
-                ));
-            }
-        };
-        let range = if cicp.full_range {
-            ColorRange::Full
-        } else {
-            ColorRange::Limited
-        };
-        Ok((cicp.matrix_coefficients, range))
+    /// The matrix coefficients and range a `colr` presents with.
+    fn colr(colr: &ColourInformation) -> Result<(u16, ColorRange)> {
+        match colr {
+            ColourInformation::Nclx(nclx) => Ok(matrix_and_range(*nclx)),
+            _ => Err(Self::unsupported(
+                "HEIF: ICC-profile colr is not supported on the RGBA surface (use the planar \
+                 surface)",
+            )),
+        }
     }
 
-    /// The colour signalled by the coded item whose samples item `id` presents: `id` itself when
-    /// it is coded; for a `grid`, its **first** tile (the one libavif harvests an absent `colr`
-    /// from); for an `iden`, its sole source — followed down to a coded item.
+    /// The matrix coefficients and range the RGBA surfaces de-matrix item `id`'s decoded `frame`
+    /// with: the `colr` of the first item to carry one on the way from `id` down to the coded item
+    /// whose samples it presents, else the colour the backend reported on the frame
+    /// ([`DecodedFrame::colour`]), else the colour that coded item's codestream signals. The way
+    /// down goes through a `grid`'s **first** tile (the one libheif takes an absent `colr` from,
+    /// and libavif an absent signal) and an `iden`'s sole source.
     ///
     /// It is only reached after the planar walk has followed these same `dimg` edges under its
     /// cycle and depth guard, so the chain is at most [`MAX_DERIVATION_DEPTH`] items long and the
     /// hop bound is never what stops it. The bound is there so termination does not rest on that
     /// argument alone (#890).
-    fn signalled_colour(&self, mut id: u32) -> Result<Cicp> {
+    fn inherited_colour(&self, mut id: u32, frame: &DecodedFrame) -> Result<(u16, ColorRange)> {
         for _ in 0..MAX_DERIVATION_DEPTH {
-            match self
-                .image
-                .item(id)
-                .map(|item| (item.kind(), item.derivation_target_ids()))
-            {
-                Some((ItemKind::Grid | ItemKind::Identity, [first, ..])) => id = *first,
+            let Some(item) = self.image.item(id) else {
+                break;
+            };
+            if let Some(colr) = item.presentation_colour() {
+                return Self::colr(colr);
+            }
+            match (item.kind(), item.derivation_target_ids()) {
+                (ItemKind::Grid | ItemKind::Identity, [first, ..]) => id = *first,
                 _ => break,
             }
+        }
+        if let Some(reported) = frame.colour() {
+            return Ok(matrix_and_range(reported));
         }
         let item = self
             .image
             .item(id)
             .ok_or_else(|| Self::invalid("HEIF: item id names no item"))?;
         let (config, payload) = Self::config(item)?;
-        C::signalled_colour(&config, payload)
+        C::signalled_colour(&config, payload).map(matrix_and_range)
+    }
+}
+
+/// The matrix coefficients and range of a CICP signal.
+fn matrix_and_range(cicp: Cicp) -> (u16, ColorRange) {
+    let range = if cicp.full_range {
+        ColorRange::Full
+    } else {
+        ColorRange::Limited
+    };
+    (cicp.matrix_coefficients, range)
+}
+
+/// Copies an RGBA `tile`, `tile_w` pixels wide, into a `canvas` `canvas_w` pixels wide with its
+/// top-left corner at `(x, y)`, dropping what overhangs the canvas.
+fn paste_tile<T: RgbaSample>(
+    canvas: &mut [T],
+    canvas_w: u32,
+    tile: &[T],
+    tile_w: u32,
+    (x, y): (u32, u32),
+) {
+    let (canvas, tile) = (canvas.as_chunks_mut::<4>().0, tile.as_chunks::<4>().0);
+    let rows = canvas.chunks_exact_mut(canvas_w as usize).skip(y as usize);
+    for (row, pixels) in rows.zip(tile.chunks_exact(tile_w as usize)) {
+        for (to, from) in row.iter_mut().skip(x as usize).zip(pixels) {
+            *to = *from;
+        }
     }
 }
 
@@ -726,6 +985,7 @@ fn assemble_plane(
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
     use std::sync::{Arc, Mutex};
 
     use gamut_codec_abi::Registry;
@@ -737,7 +997,12 @@ mod tests {
 
     use super::*;
     use crate::invariants::{STUB_ORIGIN, StubBackend, StubCodec};
-    use crate::{BACKEND_POISONED, BYTE_LIMIT, DIMENSION_LIMIT, NO_BACKEND};
+    use crate::{BACKEND_POISONED, BYTE_LIMIT, DIMENSION_LIMIT, NO_BACKEND, PIXEL_LIMIT};
+
+    std::thread_local! {
+        /// How many times [`Relations::new`] has run on this thread.
+        pub(super) static RELATIONS_GATHERED: Cell<u32> = const { Cell::new(0) };
+    }
 
     /// The stub's `hvcC` body: `chroma` code (0 4:4:4, 3 monochrome), 8-bit, signalling
     /// `matrix` at full range.
@@ -1641,6 +1906,304 @@ mod tests {
         }
     }
 
+    /// The size and samples item 1 of `items` presents with, under `options`.
+    fn presented(items: Vec<Item>, options: DecodeOptions) -> ((u32, u32), Vec<u8>) {
+        let rgba = image(items)
+            .decode_item_rgba8::<StubCodec>(1, &StubBackend::registry(), options)
+            .unwrap();
+        ((rgba.width(), rgba.height()), rgba.as_samples().to_vec())
+    }
+
+    /// `item` rotated `turns` quarter turns anti-clockwise.
+    fn turned(item: Item, turns: u8) -> Item {
+        with(item, PropertyKind::Rotation(turns))
+    }
+
+    #[test]
+    fn an_iden_applies_its_sources_transforms_before_its_own() {
+        // A 2×1 source and its alpha, turned to 1×2, then flipped top to bottom by the `iden`:
+        // flipped first, the 2×1 row would not change and the turn would leave the halves swapped.
+        let items = |between: Vec<Item>, source: u32| {
+            let mut items = vec![with(iden(1, source), PropertyKind::Mirror(0))];
+            items.extend(between);
+            items.push(turned(coded(2, &[1, 0]), 1));
+            items.push(alpha_of(3, 2, &[17, 0], hvcc(3, 1)));
+            items
+        };
+        let options = DecodeOptions::default();
+        let expected = ((1, 2), gray_alpha(&[(1, 17), (0, 0)]));
+        assert_eq!(presented(items(vec![], 2), options), expected);
+        assert_eq!(presented(items(vec![iden(4, 2)], 4), options), expected);
+        // Ignoring transformations ignores the source's too.
+        assert_eq!(
+            presented(items(vec![], 2), options.with_ignore_transformations(true)),
+            ((2, 1), gray_alpha(&[(1, 17), (0, 0)]))
+        );
+    }
+
+    #[test]
+    fn an_alpha_of_an_iden_itself_covers_its_source_as_presented() {
+        let items = |payload: &[u8]| {
+            vec![
+                iden(1, 2),
+                turned(coded(2, &[1, 0]), 1),
+                alpha_of(3, 1, payload, hvcc(3, 1)),
+            ]
+        };
+        // The turned source is 1×2, its pixels (0, 1); so is the alpha.
+        assert_eq!(
+            presented(items(&[0, 1]), DecodeOptions::default()),
+            ((1, 2), gray_alpha(&[(0, 0), (1, 1)]))
+        );
+        assert_eq!(
+            refusal(rgba8(&image(items(&[1, 0])), 1)).1,
+            Some("HEIF: alpha auxiliary dimensions do not match the master image")
+        );
+    }
+
+    #[test]
+    fn an_alpha_derived_from_the_iden_it_is_reached_through_is_no_cycle() {
+        let mut alpha = iden(3, 1);
+        alpha.references.push(ItemReference::new(*b"auxl", vec![2]));
+        let alpha = with(
+            alpha,
+            PropertyKind::AuxiliaryType {
+                aux_type: "urn:mpeg:mpegB:cicp:systems:auxiliary:alpha".to_owned(),
+                aux_subtype: vec![],
+            },
+        );
+        let items = vec![iden(1, 2), coded(2, &[17, 0]), alpha];
+        assert_eq!(
+            presented(items, DecodeOptions::default()).1,
+            gray_alpha(&[(17, 17), (0, 0)])
+        );
+    }
+
+    #[test]
+    fn a_derived_item_without_a_colr_presents_with_the_nearest_below_it() {
+        // Every codestream signals identity, and so does the backend's report.
+        let present = |items: Vec<Item>| {
+            let image = image(items);
+            let signalled = rgba8(&image, 1).unwrap().as_samples().to_vec();
+            let reported = rgba8_reporting(&image, 1, REPORTS_IDENTITY).unwrap();
+            assert_eq!(signalled, reported.as_samples());
+            signalled
+        };
+        let bt601 = || with(pixel(3, 0), nclx(6));
+        assert_eq!(present(vec![iden(1, 3), bt601()]), as_bt601());
+        assert_eq!(present(vec![iden(1, 2), iden(2, 3), bt601()]), as_bt601());
+        // The nearest wins: the `iden`'s own, else that of the `iden` below it.
+        let own = |id, source| with(iden(id, source), nclx(0));
+        assert_eq!(present(vec![own(1, 3), bt601()]), AS_IDENTITY);
+        assert_eq!(present(vec![iden(1, 2), own(2, 3), bt601()]), AS_IDENTITY);
+        // A grid takes its first tile's, through an `iden` or not, for every tile.
+        for first in [2, 3] {
+            let tiled = |own: Option<PropertyKind>| {
+                let mut top = grid(1, (2, 1), (2, 1), &[first, 4]);
+                if let Some(colr) = own {
+                    top = with(top, colr);
+                }
+                present(vec![top, iden(2, 3), bt601(), pixel(4, 0)])
+            };
+            assert_eq!(tiled(None), as_bt601().repeat(2));
+            assert_eq!(tiled(Some(nclx(0))), AS_IDENTITY.repeat(2));
+        }
+    }
+
+    #[test]
+    fn an_icc_only_colr_below_a_derived_item_is_refused_as_on_the_item_itself() {
+        let icc = || PropertyKind::Colour(ColourInformation::UnrestrictedIcc(vec![1, 2]));
+        for top in [iden(1, 2), grid(1, (1, 1), (1, 1), &[2])] {
+            let source = || with(pixel(2, 0), icc());
+            let direct = refusal(rgba8(&image(vec![source()]), 2));
+            let below = image(vec![top.clone(), source()]);
+            assert_eq!(refusal(rgba8(&below, 1)), direct);
+            // An `nclx` above it settles the colour.
+            let settled = vec![with(top, nclx(6)), source()];
+            assert_eq!(presented(settled, DecodeOptions::default()).1, as_bt601());
+        }
+    }
+
+    #[test]
+    fn a_grid_places_its_tiles_as_their_transforms_leave_them() {
+        // A 2×2 grid of 3×2 tiles turned to 2×3, cropped from 4×6 to 3×5; each tile's last luma
+        // names it. Tile 3 takes its turn through an `iden`, and tile 4 has an alpha.
+        let tile = |id: u32, name: u8| turned(coded(id, &[2, 1, 30, 40, 50, name]), 1);
+        let items = || {
+            vec![
+                grid(1, (2, 2), (3, 5), &[2, 6, 4, 5]),
+                tile(2, 102),
+                tile(3, 103),
+                tile(4, 104),
+                tile(5, 105),
+                iden(6, 3),
+                alpha_of(7, 4, &[2, 1, 7, 8, 9, 10], hvcc(3, 1)),
+            ]
+        };
+        // Rows [2, 1, 30] and [40, 50, name], turned: [30, name], [1, 50], [2, 40].
+        let o = 255;
+        let expected = [
+            [(30, o), (102, o), (30, o)],
+            [(1, o), (50, o), (1, o)],
+            [(2, o), (40, o), (2, o)],
+            [(30, 7), (104, 10), (30, o)],
+            [(1, 1), (50, 9), (1, o)],
+        ];
+        let options = DecodeOptions::default();
+        assert_eq!(
+            presented(items(), options),
+            ((3, 5), gray_alpha(&expected.concat()))
+        );
+        // An `iden` over the grid passes it all on, and an alpha of its own replaces the tiles'.
+        let mut above = items();
+        above[0].id = 8;
+        above.insert(0, iden(1, 8));
+        assert_eq!(
+            presented(above.clone(), options),
+            presented(items(), options)
+        );
+        above.push(alpha_of(9, 1, &[2, 4, 60], hvcc(3, 1)));
+        let covered: Vec<(u8, u8)> = expected
+            .iter()
+            .flat_map(|row| row.iter().zip([2, 4, 60]).map(|(&(y, _), a)| (y, a)))
+            .collect();
+        assert_eq!(presented(above, options), ((3, 5), gray_alpha(&covered)));
+        // Ignoring transformations, the tiles are 3×2 and no longer reach the fifth row.
+        let ignoring = image(items()).decode_item_rgba8::<StubCodec>(
+            1,
+            &StubBackend::registry(),
+            options.with_ignore_transformations(true),
+        );
+        assert_eq!(
+            refusal(ignoring).1,
+            Some("HEIF: grid output dimensions exceed the tiled canvas")
+        );
+    }
+
+    #[test]
+    fn a_grid_of_transformed_tiles_presents_them_all_in_its_first_tiles_colour() {
+        let items = |own: Option<PropertyKind>| {
+            let mut top = grid(1, (2, 1), (2, 1), &[2, 3]);
+            if let Some(colr) = own {
+                top = with(top, colr);
+            }
+            vec![top, turned(pixel(2, 0), 2), with(pixel(3, 0), nclx(6))]
+        };
+        let options = DecodeOptions::default();
+        assert_eq!(presented(items(None), options).1, AS_IDENTITY.repeat(2));
+        assert_eq!(
+            presented(items(Some(nclx(6))), options).1,
+            as_bt601().repeat(2)
+        );
+    }
+
+    #[test]
+    fn a_prem_of_a_grid_divides_the_colour_of_its_transformed_tiles() {
+        let items = |top: Item| {
+            vec![
+                top,
+                turned(coded(2, &[64, 0]), 2),
+                coded(3, &[64, 0]),
+                alpha_of(4, 2, &[128, 0], hvcc(3, 1)),
+            ]
+        };
+        let top = || grid(1, (2, 1), (2, 1), &[2, 3]);
+        let options = DecodeOptions::default();
+        assert_eq!(
+            presented(items(top()), options).1,
+            gray_alpha(&[(64, 128), (64, 255)])
+        );
+        assert_eq!(
+            presented(items(prem(top(), 4)), options).1,
+            gray_alpha(&[(128, 128), (64, 255)])
+        );
+    }
+
+    /// A 2×1 grid of a 2×1 tile turned to 1×2, and of `second`.
+    fn turned_pair(output: (u32, u32), second: Item) -> Vec<Item> {
+        vec![
+            grid(1, (2, 1), output, &[2, 3]),
+            turned(coded(2, &[1, 0]), 1),
+            second,
+        ]
+    }
+
+    #[test]
+    fn a_grid_of_tiles_their_transforms_leave_mismatched_or_short_of_its_output_is_refused() {
+        // Uniform as coded but not as presented, and as presented but for the chroma.
+        for second in [
+            coded(3, &[1, 0]),
+            turned(coded_as(3, &[1, 0], hvcc(0, 1)), 1),
+        ] {
+            assert_eq!(
+                refusal(rgba8(&image(turned_pair((2, 2), second)), 1)),
+                (ErrorKind::Unsupported, Some(MIXED_TILES))
+            );
+        }
+        for output in [(3, 2), (2, 3), (0, 2)] {
+            let items = turned_pair(output, turned(coded(3, &[1, 0]), 1));
+            assert_eq!(
+                refusal(rgba8(&image(items), 1)).1,
+                Some("HEIF: grid output dimensions exceed the tiled canvas"),
+                "{output:?}"
+            );
+        }
+        // A tile leading back to the grid.
+        let cycle = vec![grid(1, (1, 1), (1, 1), &[2]), turned(iden(2, 1), 1)];
+        assert_eq!(
+            refusal(rgba8(&image(cycle), 1)).1,
+            Some("HEIF: derivation reference cycle")
+        );
+    }
+
+    #[test]
+    fn a_grid_of_transformed_tiles_is_held_to_the_limits_and_the_work_caps() {
+        let present = |output, options| {
+            let items = turned_pair(output, turned(coded(3, &[1, 0]), 1));
+            image(items).decode_item_rgba8::<StubCodec>(1, &StubBackend::registry(), options)
+        };
+        // The 2×2 canvas crosses a 3-pixel cap its 1×2 output respects.
+        assert!(present((1, 2), bounded(2, 4)).is_ok());
+        assert_eq!(refusal(present((1, 2), bounded(2, 3))).1, Some(PIXEL_LIMIT));
+        // The 2×2 output is 16 bytes of RGBA8; a tile is 8.
+        assert!(present((2, 2), budget(16)).is_ok());
+        assert_eq!(refusal(present((2, 2), budget(15))).1, Some(BYTE_LIMIT));
+        // One derivation and two coded items are charged.
+        let caps = |decoded, derived| DecodeOptions::default().with_item_limits(decoded, derived);
+        assert!(present((2, 2), caps(2, 1)).is_ok());
+        assert_eq!(
+            refusal(present((2, 2), caps(2, 0))).1,
+            Some(DERIVED_ITEM_LIMIT)
+        );
+        assert_eq!(
+            refusal(present((2, 2), caps(1, 1))).1,
+            Some(DECODED_ITEM_LIMIT)
+        );
+    }
+
+    #[test]
+    fn only_a_tile_transform_that_moves_samples_takes_a_grid_out_of_the_plane_domain() {
+        // Interpolated chroma crosses the tile edge in the plane domain only.
+        let items = |turns: Option<u8>| {
+            let mut first = coded_420(2, &[1, 1, 200, 90]);
+            if let Some(turns) = turns {
+                first = turned(first, turns);
+            }
+            vec![
+                grid(1, (2, 1), (4, 2), &[2, 3]),
+                first,
+                coded_420(3, &[17, 33, 20, 240]),
+            ]
+        };
+        let options = DecodeOptions::default();
+        let (_, plane) = presented(items(None), options);
+        assert_eq!(presented(items(Some(0)), options).1, plane);
+        // The second tile, which nothing turns, differs only where it met the first's chroma.
+        let (_, layered) = presented(items(Some(2)), options);
+        assert_ne!(layered[8..12], plane[8..12]);
+        assert_eq!(layered[12..16], plane[12..16]);
+    }
+
     #[test]
     fn transforms_apply_after_presentation() {
         let rotated = with(coded(1, &[2, 0, 5]), PropertyKind::Rotation(1));
@@ -1754,6 +2317,26 @@ mod tests {
     }
 
     #[test]
+    fn the_relations_are_gathered_once_however_many_inputs_an_overlay_has() {
+        // Repeated inputs, a transformed one and a nested overlay: `Relations::new` scans the whole
+        // file, so one scan an input would let a small file cost items times inputs.
+        let image = image(vec![
+            overlay(
+                1,
+                [0; 4],
+                (2, 2),
+                &[(2, 0, 0), (2, 1, 0), (3, 0, 1), (4, 1, 1)],
+            ),
+            coded(2, &[1, 1, 7]),
+            turned(coded(3, &[1, 1, 9]), 1),
+            overlay(4, [0; 4], (1, 1), &[(2, 0, 0), (3, 0, 0)]),
+        ]);
+        let before = RELATIONS_GATHERED.get();
+        assert!(rgba8(&image, 1).is_ok());
+        assert_eq!(RELATIONS_GATHERED.get() - before, 1);
+    }
+
+    #[test]
     fn an_empty_overlay_canvas_is_refused() {
         for output in [(0, 1), (1, 0)] {
             let image = image(vec![
@@ -1778,7 +2361,7 @@ mod tests {
     }
 
     /// The pinned-seed driver of `invariants::decoding_stays_within_limits` over generated
-    /// coded, `grid` and `iovl` files.
+    /// coded, `grid`, `iovl` and transformed `iden` files.
     mod limits_law {
         use proptest::collection;
         use proptest::prelude::{Strategy, prop_assert_eq, prop_oneof, proptest};
@@ -1861,6 +2444,21 @@ mod tests {
             })
         }
 
+        /// An `iden`, itself turned, over a grid of turned tiles.
+        fn turned_file() -> impl Strategy<Value = Vec<u8>> {
+            (0u8..=3, 0u8..=3, frame_bytes(), 1u32..=48, 1u32..=48).prop_map(
+                |(above, below, frame, ow, oh)| {
+                    let tile = |id| turned(coded_with(id, frame, None, true), below);
+                    file(vec![
+                        turned(iden(1, 2), above),
+                        grid(2, (2, 1), (ow, oh), &[3, 4]).with_hidden(true),
+                        tile(3),
+                        tile(4),
+                    ])
+                },
+            )
+        }
+
         /// The property is vacuous if the generated files never decode: pin that one of each
         /// shape does, at the size the stub and the derivation give it.
         #[test]
@@ -1891,6 +2489,16 @@ mod tests {
                 ])),
                 (9, 2)
             );
+            // Two 4×5 tiles turned to 5×4, side by side, cropped and turned.
+            assert_eq!(
+                sizes(file(vec![
+                    turned(iden(1, 2), 1),
+                    grid(2, (2, 1), (9, 3), &[3, 4]).with_hidden(true),
+                    turned(coded_with(3, (3, 4), None, true), 1),
+                    turned(coded_with(4, (3, 4), None, true), 3),
+                ])),
+                (3, 9)
+            );
         }
 
         proptest! {
@@ -1898,7 +2506,7 @@ mod tests {
 
             #[test]
             fn decoding_never_returns_an_image_past_its_limits(
-                bytes in prop_oneof![coded_file(), grid_file(), overlay_file()],
+                bytes in prop_oneof![coded_file(), grid_file(), overlay_file(), turned_file()],
                 max_dimension in 1u32..=40,
                 max_pixels in 1u64..=1600,
             ) {
