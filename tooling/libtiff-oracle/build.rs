@@ -31,20 +31,21 @@ fn main() {
     }
     let zlib_build = out_dir.join("zlib-build");
     let zlib_prefix = out_dir.join("zlib-prefix");
-    // Always configure: a configure that fails still leaves `CMakeCache.txt` behind, so that file
-    // must not be read as a finished one (issue #1349). Over an unchanged tree this is quick.
-    run(Command::new("cmake")
-        .arg("-S")
-        .arg(&zlib_src)
-        .arg("-B")
-        .arg(&zlib_build)
-        .args([
-            "-DCMAKE_BUILD_TYPE=Release",
-            "-DCMAKE_POSITION_INDEPENDENT_CODE=ON",
-            "-DZLIB_BUILD_EXAMPLES=OFF",
-            &format!("-DCMAKE_INSTALL_PREFIX={}", path_str(&zlib_prefix)),
-            "-DCMAKE_INSTALL_LIBDIR=lib",
-        ]));
+    configure(
+        Command::new("cmake")
+            .arg("-S")
+            .arg(&zlib_src)
+            .arg("-B")
+            .arg(&zlib_build)
+            .args([
+                "-DCMAKE_BUILD_TYPE=Release",
+                "-DCMAKE_POSITION_INDEPENDENT_CODE=ON",
+                "-DZLIB_BUILD_EXAMPLES=OFF",
+                &format!("-DCMAKE_INSTALL_PREFIX={}", path_str(&zlib_prefix)),
+                "-DCMAKE_INSTALL_LIBDIR=lib",
+            ]),
+        &zlib_build,
+    );
     // `--parallel` takes an explicit count. Bare, it becomes `make -j` with no limit *and*
     // overrides CMAKE_BUILD_PARALLEL_LEVEL, so the shared dial would be silently ignored.
     run(Command::new("cmake").arg("--build").arg(&zlib_build).args([
@@ -59,39 +60,42 @@ fn main() {
     // ---- CMake-build a static libtiff with only the vendored zlib codec enabled. ------------
     let build = out_dir.join("libtiff-build");
     // Always configure: changing the oracle's codec matrix must update an existing OUT_DIR cache.
-    run(Command::new("cmake")
-        .arg("-S")
-        .arg(&src)
-        .arg("-B")
-        .arg(&build)
-        .args([
-            "-DCMAKE_BUILD_TYPE=Release",
-            "-DBUILD_SHARED_LIBS=OFF",
-            // Compile the static archive position-independent so it links into Rust test
-            // binaries on PIE-by-default toolchains (e.g. Fedora). libtiff's own CMake does
-            // not enable PIC (unlike the vendored libavif), so we set it here; it is a no-op
-            // on platforms that don't produce PIE executables.
-            "-DCMAKE_POSITION_INDEPENDENT_CODE=ON",
-            // Deflate uses the vendored static zlib. Disable every other optional codec/dependency
-            // and auxiliary target so the archive remains self-contained.
-            "-Dzlib=ON",
-            &format!("-DZLIB_ROOT={}", path_str(&zlib_prefix)),
-            &format!("-DCMAKE_PREFIX_PATH={}", path_str(&zlib_prefix)),
-            "-Dlibdeflate=OFF",
-            "-Dpixarlog=OFF",
-            "-Djpeg=OFF",
-            "-Dold-jpeg=OFF",
-            "-Djbig=OFF",
-            "-Dlzma=OFF",
-            "-Dzstd=OFF",
-            "-Dwebp=OFF",
-            "-Dlerc=OFF",
-            "-Dcxx=OFF",
-            "-Dtiff-tools=OFF",
-            "-Dtiff-tests=OFF",
-            "-Dtiff-contrib=OFF",
-            "-Dtiff-docs=OFF",
-        ]));
+    configure(
+        Command::new("cmake")
+            .arg("-S")
+            .arg(&src)
+            .arg("-B")
+            .arg(&build)
+            .args([
+                "-DCMAKE_BUILD_TYPE=Release",
+                "-DBUILD_SHARED_LIBS=OFF",
+                // Compile the static archive position-independent so it links into Rust test
+                // binaries on PIE-by-default toolchains (e.g. Fedora). libtiff's own CMake does
+                // not enable PIC (unlike the vendored libavif), so we set it here; it is a no-op
+                // on platforms that don't produce PIE executables.
+                "-DCMAKE_POSITION_INDEPENDENT_CODE=ON",
+                // Deflate uses the vendored static zlib. Disable every other optional codec/dependency
+                // and auxiliary target so the archive remains self-contained.
+                "-Dzlib=ON",
+                &format!("-DZLIB_ROOT={}", path_str(&zlib_prefix)),
+                &format!("-DCMAKE_PREFIX_PATH={}", path_str(&zlib_prefix)),
+                "-Dlibdeflate=OFF",
+                "-Dpixarlog=OFF",
+                "-Djpeg=OFF",
+                "-Dold-jpeg=OFF",
+                "-Djbig=OFF",
+                "-Dlzma=OFF",
+                "-Dzstd=OFF",
+                "-Dwebp=OFF",
+                "-Dlerc=OFF",
+                "-Dcxx=OFF",
+                "-Dtiff-tools=OFF",
+                "-Dtiff-tests=OFF",
+                "-Dtiff-contrib=OFF",
+                "-Dtiff-docs=OFF",
+            ]),
+        &build,
+    );
     run(Command::new("cmake").arg("--build").arg(&build).args([
         "--config",
         "Release",
@@ -176,6 +180,22 @@ fn path_str(p: &Path) -> String {
     p.to_str()
         .unwrap_or_else(|| panic!("non-UTF-8 path: {}", p.display()))
         .to_string()
+}
+
+/// Configures the CMake build tree `build` with `cmd`, on every run of this script (issue #1349).
+///
+/// A configure that fails still leaves `CMakeCache.txt` behind, holding whatever it had cached, the
+/// compiler included. That file is therefore no proof of a finished configure, and a plain retry
+/// would keep a broken compiler after `CC`/`CXX` were corrected. So a marker is written once a
+/// configure succeeds and withdrawn before the next one, and where it is missing `--fresh` discards
+/// the old cache. Over a finished tree the cache and the objects stay, so rebuilds are incremental.
+fn configure(cmd: &mut Command, build: &Path) {
+    let finished = build.join("gamut-configured");
+    if std::fs::remove_file(&finished).is_err() {
+        cmd.arg("--fresh");
+    }
+    run(cmd);
+    std::fs::write(&finished, "").unwrap_or_else(|e| panic!("write {}: {e}", finished.display()));
 }
 
 /// Runs a build subcommand, aborting the build with its output on failure.
