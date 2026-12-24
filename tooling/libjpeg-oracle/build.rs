@@ -23,29 +23,29 @@ fn main() {
 
     // ---- CMake-build a static, PIC libjpeg-turbo. ------------------------------------------
     let build = out_dir.join("libjpeg-build");
-    if !build.join("CMakeCache.txt").exists() {
-        run(Command::new("cmake")
-            .arg("-S")
-            .arg(&src)
-            .arg("-B")
-            .arg(&build)
-            .args([
-                "-DCMAKE_BUILD_TYPE=Release",
-                // Static archive only, no shared object; we link it into the Rust test binary.
-                "-DENABLE_SHARED=0",
-                "-DENABLE_STATIC=1",
-                // WITH_SIMD=0 drops the x86 SIMD kernels and, with them, the nasm build dependency.
-                // The oracle is a correctness reference, not a benchmark, so the C scalar paths are
-                // fine — its speed is irrelevant and this keeps the build hermetic (no assembler).
-                "-DWITH_SIMD=0",
-                // We only need the classic libjpeg API (jpeg_mem_src/dest); skip the TurboJPEG wrapper.
-                "-DWITH_TURBOJPEG=0",
-                // The static archive links into a (position-independent) Rust test executable, so its
-                // objects must be PIC — otherwise R_X86_64_32 relocations fail at link time on
-                // PIE-by-default toolchains (e.g. Fedora).
-                "-DCMAKE_POSITION_INDEPENDENT_CODE=ON",
-            ]));
-    }
+    // Always configure: a configure that fails still leaves `CMakeCache.txt` behind, so that file
+    // must not be read as a finished one (issue #1349). Over an unchanged tree this is quick.
+    run(Command::new("cmake")
+        .arg("-S")
+        .arg(&src)
+        .arg("-B")
+        .arg(&build)
+        .args([
+            "-DCMAKE_BUILD_TYPE=Release",
+            // Static archive only, no shared object; we link it into the Rust test binary.
+            "-DENABLE_SHARED=0",
+            "-DENABLE_STATIC=1",
+            // WITH_SIMD=0 drops the x86 SIMD kernels and, with them, the nasm build dependency.
+            // The oracle is a correctness reference, not a benchmark, so the C scalar paths are
+            // fine — its speed is irrelevant and this keeps the build hermetic (no assembler).
+            "-DWITH_SIMD=0",
+            // We only need the classic libjpeg API (jpeg_mem_src/dest); skip the TurboJPEG wrapper.
+            "-DWITH_TURBOJPEG=0",
+            // The static archive links into a (position-independent) Rust test executable, so its
+            // objects must be PIC — otherwise R_X86_64_32 relocations fail at link time on
+            // PIE-by-default toolchains (e.g. Fedora).
+            "-DCMAKE_POSITION_INDEPENDENT_CODE=ON",
+        ]));
     // `--parallel` takes an explicit count. Bare, it becomes `make -j` with no limit *and*
     // overrides CMAKE_BUILD_PARALLEL_LEVEL, so the shared dial would be silently ignored.
     run(Command::new("cmake").arg("--build").arg(&build).args([

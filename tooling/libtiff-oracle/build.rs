@@ -31,20 +31,20 @@ fn main() {
     }
     let zlib_build = out_dir.join("zlib-build");
     let zlib_prefix = out_dir.join("zlib-prefix");
-    if !zlib_build.join("CMakeCache.txt").exists() {
-        run(Command::new("cmake")
-            .arg("-S")
-            .arg(&zlib_src)
-            .arg("-B")
-            .arg(&zlib_build)
-            .args([
-                "-DCMAKE_BUILD_TYPE=Release",
-                "-DCMAKE_POSITION_INDEPENDENT_CODE=ON",
-                "-DZLIB_BUILD_EXAMPLES=OFF",
-                &format!("-DCMAKE_INSTALL_PREFIX={}", path_str(&zlib_prefix)),
-                "-DCMAKE_INSTALL_LIBDIR=lib",
-            ]));
-    }
+    // Always configure: a configure that fails still leaves `CMakeCache.txt` behind, so that file
+    // must not be read as a finished one (issue #1349). Over an unchanged tree this is quick.
+    run(Command::new("cmake")
+        .arg("-S")
+        .arg(&zlib_src)
+        .arg("-B")
+        .arg(&zlib_build)
+        .args([
+            "-DCMAKE_BUILD_TYPE=Release",
+            "-DCMAKE_POSITION_INDEPENDENT_CODE=ON",
+            "-DZLIB_BUILD_EXAMPLES=OFF",
+            &format!("-DCMAKE_INSTALL_PREFIX={}", path_str(&zlib_prefix)),
+            "-DCMAKE_INSTALL_LIBDIR=lib",
+        ]));
     // `--parallel` takes an explicit count. Bare, it becomes `make -j` with no limit *and*
     // overrides CMAKE_BUILD_PARALLEL_LEVEL, so the shared dial would be silently ignored.
     run(Command::new("cmake").arg("--build").arg(&zlib_build).args([

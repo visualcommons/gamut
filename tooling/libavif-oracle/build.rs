@@ -77,26 +77,26 @@ fn main() {
 
     // ---- Stage 2: cmake-build a static libavif against that dav1d. -------------------------
     let avif_build = out_dir.join("avif-build");
-    if !avif_build.join("CMakeCache.txt").exists() {
-        run(Command::new("cmake")
-            .env("PKG_CONFIG_PATH", &pkgconfig)
-            .arg("-S")
-            .arg(&avif_src)
-            .arg("-B")
-            .arg(&avif_build)
-            .args([
-                "-DCMAKE_BUILD_TYPE=Release",
-                "-DBUILD_SHARED_LIBS=OFF",
-                "-DAVIF_CODEC_DAV1D=SYSTEM",
-                "-DAVIF_LIBYUV=OFF",
-                "-DAVIF_LIBSHARPYUV=OFF",
-                "-DAVIF_JPEG=OFF",
-                "-DAVIF_ZLIBPNG=OFF",
-                "-DAVIF_BUILD_APPS=OFF",
-                "-DAVIF_BUILD_TESTS=OFF",
-            ])
-            .arg(format!("-DCMAKE_PREFIX_PATH={}", path_str(&dav1d_prefix))));
-    }
+    // Always configure: a configure that fails still leaves `CMakeCache.txt` behind, so that file
+    // must not be read as a finished one (issue #1349). Over an unchanged tree this is quick.
+    run(Command::new("cmake")
+        .env("PKG_CONFIG_PATH", &pkgconfig)
+        .arg("-S")
+        .arg(&avif_src)
+        .arg("-B")
+        .arg(&avif_build)
+        .args([
+            "-DCMAKE_BUILD_TYPE=Release",
+            "-DBUILD_SHARED_LIBS=OFF",
+            "-DAVIF_CODEC_DAV1D=SYSTEM",
+            "-DAVIF_LIBYUV=OFF",
+            "-DAVIF_LIBSHARPYUV=OFF",
+            "-DAVIF_JPEG=OFF",
+            "-DAVIF_ZLIBPNG=OFF",
+            "-DAVIF_BUILD_APPS=OFF",
+            "-DAVIF_BUILD_TESTS=OFF",
+        ])
+        .arg(format!("-DCMAKE_PREFIX_PATH={}", path_str(&dav1d_prefix))));
     // `--parallel` takes an explicit count. Bare, it becomes `make -j` with no limit *and*
     // overrides CMAKE_BUILD_PARALLEL_LEVEL, so the shared dial would be silently ignored.
     run(Command::new("cmake")

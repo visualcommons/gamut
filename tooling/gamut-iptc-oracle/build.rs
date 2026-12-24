@@ -22,32 +22,32 @@ fn main() {
 
     // ---- CMake-build a static libexiv2 with XMP/PNG and all optional features disabled. ----------
     let build = out.join("exiv2-build");
-    if !build.join("CMakeCache.txt").exists() {
-        run(Command::new("cmake")
-            .arg("-S")
-            .arg(&src)
-            .arg("-B")
-            .arg(&build)
-            .args([
-                "-GNinja",
-                "-DCMAKE_BUILD_TYPE=Release",
-                "-DBUILD_SHARED_LIBS=OFF",
-                // PIC so the static archive links into Rust test binaries on PIE-by-default toolchains.
-                "-DCMAKE_POSITION_INDEPENDENT_CODE=ON",
-                // XMP off → no Expat; PNG off → no zlib; INIH off → no FetchContent (hermetic).
-                "-DEXIV2_ENABLE_XMP=OFF",
-                "-DEXIV2_ENABLE_PNG=OFF",
-                "-DEXIV2_ENABLE_NLS=OFF",
-                "-DEXIV2_ENABLE_CURL=OFF",
-                "-DEXIV2_ENABLE_WEBREADY=OFF",
-                "-DEXIV2_ENABLE_BMFF=OFF",
-                "-DEXIV2_ENABLE_INIH=OFF",
-                "-DEXIV2_BUILD_SAMPLES=OFF",
-                "-DEXIV2_BUILD_EXIV2_COMMAND=OFF",
-                "-DEXIV2_BUILD_UNIT_TESTS=OFF",
-                "-DEXIV2_BUILD_DOC=OFF",
-            ]));
-    }
+    // Always configure: a configure that fails still leaves `CMakeCache.txt` behind, so that file
+    // must not be read as a finished one (issue #1349). Over an unchanged tree this is quick.
+    run(Command::new("cmake")
+        .arg("-S")
+        .arg(&src)
+        .arg("-B")
+        .arg(&build)
+        .args([
+            "-GNinja",
+            "-DCMAKE_BUILD_TYPE=Release",
+            "-DBUILD_SHARED_LIBS=OFF",
+            // PIC so the static archive links into Rust test binaries on PIE-by-default toolchains.
+            "-DCMAKE_POSITION_INDEPENDENT_CODE=ON",
+            // XMP off → no Expat; PNG off → no zlib; INIH off → no FetchContent (hermetic).
+            "-DEXIV2_ENABLE_XMP=OFF",
+            "-DEXIV2_ENABLE_PNG=OFF",
+            "-DEXIV2_ENABLE_NLS=OFF",
+            "-DEXIV2_ENABLE_CURL=OFF",
+            "-DEXIV2_ENABLE_WEBREADY=OFF",
+            "-DEXIV2_ENABLE_BMFF=OFF",
+            "-DEXIV2_ENABLE_INIH=OFF",
+            "-DEXIV2_BUILD_SAMPLES=OFF",
+            "-DEXIV2_BUILD_EXIV2_COMMAND=OFF",
+            "-DEXIV2_BUILD_UNIT_TESTS=OFF",
+            "-DEXIV2_BUILD_DOC=OFF",
+        ]));
     // `--parallel` with an explicit count, so this C++ exiv2 tree is bounded by the shared dial
     // rather than by whatever the default generator would pick.
     run(Command::new("cmake")
