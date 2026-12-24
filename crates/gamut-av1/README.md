@@ -139,8 +139,10 @@ sample against libaom's decoder and, as an independent corroboration, **dav1d** 
 4:2:0 and 4:4:4 stills (`tests/decode_profile0.rs`), including per-superblock `delta_q` and
 `delta_lf`, lossless stills, non-adapting CDFs, tile rows, explicit tile spacing, and deblocking
 plus CDEF at libaom's choices, and on libaom's 10- and 12-bit, 4:2:2 and monochrome stills
-(`tests/decode_profile0/formats.rs`), and on libaom's self-guided-restored stills at 8, 10 and 12
-bits plus this crate's own superres and luma-Wiener encodes (`tests/decode_profile0/restoration.rs`).
+(`tests/decode_profile0/formats.rs`). Loop restoration and superres are held to libaom's
+self-guided, Wiener (luma and chroma) and `RESTORE_SWITCHABLE` stills, and to its 4:2:0 and 4:2:2
+superres stills at 8, 10 and 12 bits, some over two tile columns, plus this crate's own
+8-bit 4:4:4 superres and luma-Wiener encodes (`tests/decode_profile0/restoration.rs`).
 libaom's one-pass all-intra encoder codes no segmentation, so the
 segmented streams are this crate's own syntax-exercise encodes, held to libaom and dav1d first.
 
