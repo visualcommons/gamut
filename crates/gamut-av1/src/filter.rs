@@ -830,6 +830,8 @@ pub(crate) struct CdefPass<'a> {
 
 impl CdefPass<'_> {
     /// The CDEF direction process (§7.15.2) for the 8×8 luma block at `(x0, y0)`: `(yDir, var)`.
+    /// Decode-only: the encoder searches every block once up front, in [`CdefBlocks::analyse`].
+    #[cfg(feature = "decode")]
     pub(crate) fn direction(&self, (x0, y0): (usize, usize)) -> (usize, i32) {
         let stride = self.regions[0].stride;
         cdef_direction(&self.input[0], stride, x0, y0, self.bit_depth - 8)
