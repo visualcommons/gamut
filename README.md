@@ -201,10 +201,10 @@ serves as the headline project version.
 The lifecycle runs off commit history. Commits are
 [Conventional Commits](https://www.conventionalcommits.org), enforced by the git hooks and on every
 pull request. Pull requests gate on fast static checks; the full test suite, the 80% coverage gate
-and mutation testing run on `master` after merge. Once CI passes there,
-[release-plz](https://release-plz.dev) opens a release pull request with each changed crate's
-version bump and `CHANGELOG.md`, and merging it publishes those crates to crates.io in dependency
-order, tagged `<crate>-v<version>`.
+and mutation testing run on `master` after merge. Once `master`'s latest commit has passed all of
+its workflows, [release-plz](https://release-plz.dev) opens or refreshes a release pull request with
+each changed crate's version bump and `CHANGELOG.md`. Merging it is the only thing that publishes:
+those crates go to crates.io in dependency order, tagged `<crate>-v<version>`.
 
 ## AI Policy
 

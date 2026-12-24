@@ -663,6 +663,13 @@ run = '''cargo metadata --no-deps --format-version 1 | jq -r -e '
     end
 ' '''
 
+# `tooling/release-gate/run.sh` decides whether a push to master publishes and whether master is
+# green enough to offer a release PR (issue #826). Both answers are only ever seen for real at a
+# release, so the fixtures are where a loosened refusal shows up. Static: a stubbed `gh` and jq.
+[tasks.check-release-gate]
+description = "Run the release gate (publish only a merged release PR; offer one only on a green master) against its fixture battery"
+run = "./tooling/release-gate/fixtures.sh"
+
 # gamut-ffi's feature table must strictly mirror gamut's (issue #242): identical feature-name
 # set, each feature forwarding the same-named gamut feature, and `all`/`default` member-for-member
 # equal. Metadata-only, near-free; CI runs it in the lint job.

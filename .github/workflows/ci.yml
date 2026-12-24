@@ -129,6 +129,10 @@ jobs:
         # `test --workspace` nor the lint job ever builds its tests or lints it; without this step
         # they run nowhere.
         run: mise run test-spec-clauses
+      - name: Release gate fixtures
+        # Static: a stubbed `gh` and jq, sub-second. What stands between an ordinary push and
+        # crates.io is tooling/release-gate/run.sh, and nothing else exercises its refusals.
+        run: mise run check-release-gate
       - name: Check PR commit messages
         # Only PRs have a base..head range; validate just the PR's own commits so the pre-existing
         # non-conventional history on master doesn't fail the check. A dispatched run (the release

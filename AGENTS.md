@@ -403,6 +403,13 @@ automated by release-plz from conventional-commit history — write conventional
 routine changes. `mise run versions` lists every crate's current version; `mise run bump
 <crate> <level>` is a manual escape hatch.
 
+Merging the release pull request is the only act that publishes. `.github/workflows/release.yml`
+opens or refreshes that pull request once `master`'s head has passed CI, Coverage, Extended and
+Mutants, and publishes only on the push that merges it; `tooling/release-gate/run.sh` answers both
+questions and `mise run check-release-gate` tests it. Do not add another trigger that publishes.
+The one exception is a crate crates.io has never seen, which Trusted Publishing cannot create: its
+first version is published by hand.
+
 Release ordering follows normal and build dependency edges; release-plz deliberately ignores
 dev-only edges. A publishable crate must therefore not dev-depend on another distinct publishable
 workspace crate unless it also has a normal/build dependency on that crate. Put cross-crate
