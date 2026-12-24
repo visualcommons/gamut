@@ -40,9 +40,14 @@
 //! knows. Appending a field therefore never bumps [`ABI_VERSION`]; reordering, retyping or
 //! removing one does.
 //!
-//! The descriptors and both vtables are `#[non_exhaustive]`, so the same append is not a break for
-//! Rust either: build one with its `new` and set the remaining public fields on the value. The
-//! attribute changes nothing about the C layout.
+//! A vtable has no `struct_size`, so the rule does not cover it: a reader has only
+//! [`abi_version`](DecoderVTable::abi_version) to tell how long the table is. Appending a slot to
+//! [`DecoderVTable`] or [`EncoderVTable`] therefore **must** bump [`ABI_VERSION`]; otherwise a host
+//! would read the new slot past the end of an older backend's table.
+//!
+//! The descriptors and both vtables are `#[non_exhaustive]`, so neither append breaks Rust source:
+//! build one with its `new` and set the remaining public fields on the value. The attribute
+//! changes nothing about the C layout.
 //!
 //! The [`bridge`] shims enforce the rule where a foreign producer's bytes enter Rust: they read
 //! `struct_size` first, refuse a descriptor below `MIN_SIZE`, and copy only the covered prefix
@@ -110,9 +115,10 @@ pub use registry::{Registry, RegistryError};
 /// Every [`DecoderVTable`] / [`EncoderVTable`] leads with an `abi_version` field; a host (and the
 /// [`bridge`] adapters) accept a vtable only when its `abi_version` equals this constant. Bump it
 /// whenever the vtable or descriptor layout changes incompatibly — a reorder, a retype, a removal,
-/// or a change to what a call may do with its arguments. Appending a descriptor field is *not*
-/// such a change: the [`struct_size` prefix rule](crate#descriptor-growth-the-struct_size-prefix-rule)
-/// keeps both older and newer peers readable.
+/// an appended vtable slot, or a change to what a call may do with its arguments. Appending a
+/// descriptor field is *not* such a change: the
+/// [`struct_size` prefix rule](crate#descriptor-growth-the-struct_size-prefix-rule) keeps both
+/// older and newer peers readable.
 ///
 /// Revision `2` replaced revision `1`'s `struct_size` *equality* guard with the prefix rule,
 /// appended the CICP colour signalling to [`ImageDesc`], and made [`DecoderVTable::decode`]'s `out`
@@ -628,6 +634,9 @@ const _: () = {
     assert!(offset_of!(EncoderVTable, supports) == PTR);
     assert!(offset_of!(EncoderVTable, encode) == 2 * PTR);
     assert!(offset_of!(EncoderVTable, destroy) == 3 * PTR);
+    // A vtable carries no `struct_size`, so an appended slot also needs the bump: pin the length.
+    assert!(size_of::<DecoderVTable>() == 4 * PTR);
+    assert!(size_of::<EncoderVTable>() == 4 * PTR);
 
     // Descriptors lead with `struct_size` — the forward-compatibility guard every reader trusts.
     assert!(offset_of!(StreamConfig, struct_size) == 0);
