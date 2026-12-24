@@ -11,6 +11,7 @@ bind onto it — `gamut-avif` with `Av1` (#1085), `gamut-heic` with `Hevc` (#108
 | Alpha / depth auxiliaries (MIAF/CICP and HEVC URNs) | ISO/IEC 23008-12 §6.5.8; MIAF §7.3.5 | ✅ |
 | Alpha of a `grid` linked to its tiles rather than to the grid: merged tile by tile on the RGBA surfaces, a tile without one opaque (libheif's reading; libavif then drops every tile's) | ISO/IEC 23008-12 §6.5.8, §6.6.2.3 | ✅ |
 | Alpha of an `iden` without its own: its source's, with the source's `prem` (libheif's reading; libavif does not read `iden`), through any nesting of `iden` and `grid` on the RGBA surfaces | ISO/IEC 23008-12 §6.5.8, §6.6.2.1 | ✅ |
+| Transforms and `colr` of a derived item's inputs, on the RGBA surfaces: an `iden` applies its source's `clap`/`irot`/`imir` before its own, and a `grid` its tiles' before placing them, on colour and alpha alike; without a `colr` of its own each presents with its source's or first tile's, an ICC-only one refused as on the item itself (libheif's reading; libavif reads neither from a tile) | ISO/IEC 23008-12 §6.5, §6.6.2.1, §6.6.2.3 | ✅ (#1351) |
 | `irot`/`imir` composed into an EXIF `Orientation` | ISO/IEC 23008-12:2022 §6.5 (`imir` §6.5.12) | ✅ |
 | Derivation walk (`iden`, `grid`), cycle/depth guard | ISO/IEC 23008-12 §6.6.2 | ✅ |
 | `iovl` compositing (RGBA surfaces only) | ISO/IEC 23008-12 §6.6.2.4 | ✅ |
