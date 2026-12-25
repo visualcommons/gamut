@@ -104,7 +104,8 @@ Decoding: gamut-avif is the AV1 binding over [`gamut-heif`](../gamut-heif), the 
 shares with `gamut-heic`. `AvifDecoder::new()` implements `DecodeImage` for `Rgb8`, `Rgb16`,
 `Rgba8` and `Rgba16` (the RGB pair refuses real transparency unless `with_convert_policy` says how
 to lose it) and offers `decode_planar`, decoding each coded item with `gamut-av1` — or, after
-`with_backend(..)`, handing its `Av1Config` + OBU payload to your `Av1CodestreamDecoder` — and
+`with_backend(..)`, handing its `Av1Config` + OBU payload to your `Av1CodestreamDecoder` (a
+`gamut-codec-abi` C decoder through `AbiAv1Decoder`) — and
 reassembling the result with colour conversion, alpha merge, and
 the `clap`/`irot`/`imir` transforms. `AvifContainer::parse` gives the byte-accounting view and the
 role-typed `HeifImage` (primary item, alpha/depth auxiliaries, thumbnails, Exif/XMP,
@@ -204,7 +205,7 @@ libavif + dav1d over the libavif conformance corpus (`tests/conformance.rs`).
 Everything beyond is dispositioned in [STATUS.md](STATUS.md), row by row against the relevant
 specs: **deferred, planned** features (the HDR
 metadata properties beyond CICP tagging and `clli`/`mdcv`, gain maps, layered/progressive images,
-the decode-side `gamut-codec-abi` adapter, …) land additively where they can and in a new major where
+…) land additively where they can and in a new major where
 they cannot, while image sequences/tracks and AV1 inter coding are **permanently out of scope** per
 the image-first workspace charter.
 

@@ -2,7 +2,8 @@
 //! alternate AV1 encoder into, the [`Av1EncodeRequest`] describing one encode job, the
 //! [`AbiAv1Encoder`] adapter that bridges a [`gamut_codec_abi::Encoder`] (and, through
 //! [`gamut_codec_abi::bridge::ForeignEncoder`], a C/`-sys` backend) onto it, and the decode-side
-//! [`Av1CodestreamDecoder`] the [`AvifDecoder`](crate::AvifDecoder) runs coded items through.
+//! [`Av1CodestreamDecoder`] the [`AvifDecoder`](crate::AvifDecoder) runs coded items through, with
+//! [`AbiAv1Decoder`] bridging a [`gamut_codec_abi::Decoder`] onto it the same way.
 //!
 //! `gamut-avif` owns the container and everything around the coded picture, while the AV1
 //! codestream itself may come from a platform or reference codec (libaom, SVT-AV1, dav1d, a
@@ -39,19 +40,20 @@ use std::num::NonZeroUsize;
 
 use gamut_av1::{Av1Color, Av1Decoder, Av1StillConfig, Effort, EncodedStill, SequenceHeader};
 use gamut_codec_abi::{
-    EncodeConfig, Encoder, ImageDesc, Registry, RegistryError, Status, codec_id, pixel_format,
+    Decoder, EncodeConfig, Encoder, ImageDesc, MAX_PLANES, Registry, RegistryError, Status,
+    StreamConfig, codec_id, pixel_format,
 };
 use gamut_color::{
     BitDepth, ChromaSubsampling, ColorPrimaries, ColorRange, MatrixCoefficients, Planar8, Planar16,
     TransferCharacteristics,
 };
 use gamut_core::{DecodeLimits, Dimensions, Error, Result};
-use gamut_heif::DecodedFrame;
+use gamut_heif::{DecodedFrame, check_dimensions, check_planar_bytes};
 
 use crate::av1c::{Av1Config, first_sequence_header};
 
-/// The `codec_id` `gamut-avif` stamps into a [`EncodeConfig`] when it drives a
-/// [`gamut_codec_abi`] backend: the big-endian `av01` FourCC — the same four bytes AV1-ISOBMFF
+/// The `codec_id` `gamut-avif` stamps into an [`EncodeConfig`] or a [`StreamConfig`] when it drives
+/// a [`gamut_codec_abi`] backend: the big-endian `av01` FourCC — the same four bytes AV1-ISOBMFF
 /// v1.3.0 §2.2 assigns the AV1 image item type — so a backend can dispatch on the codec without a
 /// gamut-specific table.
 pub const AV1_CODEC_ID: u32 = codec_id(*b"av01");
@@ -325,7 +327,8 @@ pub(crate) fn run_backends(
 /// decoder, …), or, when none accepts the item, to `gamut-av1`'s pure-Rust
 /// [`Av1Decoder`]. The shape is the workspace's codestream-hook one: object-safe, borrowed bytes in,
 /// owned plain data out. `Send` is not a supertrait; the decoder requires it where a backend is
-/// added.
+/// added. A C or `-sys` backend reaches this trait through [`AbiAv1Decoder`] rather than
+/// implementing it directly.
 ///
 /// `config` is the item's parsed `av1C` and `payload` the item's OBU stream — sequence header
 /// plus frame OBUs, already validated against the AVIF still-image constraints
@@ -855,6 +858,297 @@ impl<E: Encoder> Av1CodestreamEncoder for AbiAv1Encoder<E> {
 /// The bit writer duplicates the one in `tests/backend.rs` deliberately: an integration-test binary
 /// and a unit-test module cannot share code, and the crate may not dev-depend on `gamut-bitstream`
 /// (a publishable crate must not dev-depend on another without a normal edge — `check-release-deps`).
+/// The message of the terminal error [`AbiAv1Decoder`] returns when its backend reports
+/// [`Status::UNSUPPORTED`] from [`decode`](Decoder::decode), after its `supports` accepted the job.
+const DECODE_LATE_DECLINE: &str =
+    "AVIF: AV1 decode backend declined the codestream after accepting it";
+
+/// The message of the terminal error [`AbiAv1Decoder`] returns for any other non-OK status.
+const DECODE_FAILED: &str = "AVIF: AV1 decode backend failed";
+
+/// The message of the error [`AbiAv1Decoder`] returns when the system refuses a plane.
+const PLANE_ALLOCATION: &str = "AVIF: out of memory allocating a decode plane";
+
+/// Bridges a [`gamut_codec_abi::Decoder`] — the workspace-wide codestream seam, and hence any C /
+/// `-sys` backend reached through [`gamut_codec_abi::bridge::ForeignDecoder`] — onto
+/// [`Av1CodestreamDecoder`]: the decode-side counterpart of [`AbiAv1Encoder`].
+///
+/// # What it translates
+///
+/// - **Down**: the item becomes a [`StreamConfig`] tagged with [`AV1_CODEC_ID`], carrying the
+///   picture size, the bit depth and, as `extradata`, the item's `av1C` record
+///   (AV1-ISOBMFF v1.3.0 §2.3.3, reserved bits zero) — the profile, level and chroma layout a
+///   backend decides [`supports`](Decoder::supports) by. The codestream is the self-contained
+///   temporal unit [`Av1Config::full_stream`] builds: a temporal delimiter, the record's
+///   `configOBUs`, then the item payload, every OBU carrying its size (AV1 §5.3). A backend may
+///   feed it to a decoder as it is and never read `extradata`.
+/// - **Up**: the adapter allocates the `u16` planes itself and hands their pointers to the backend
+///   in an [`ImageDesc`]: one plane for monochrome, otherwise Y/Cb/Cr, with strides of
+///   `plane_width * 2` bytes. The [`pixel_format`](ImageDesc::pixel_format) is the FourCC of the
+///   chroma layout (`Y800`, `I420`, `I422` or `I444`); samples are always `u16` in native byte
+///   order, and [`bit_depth`](ImageDesc::bit_depth) carries the coded depth. The planes come back
+///   through the validating [`DecodedFrame::new`].
+///
+/// This is the contract `gamut-heic`'s `AbiHevcDecoder` has, so one C backend shape serves both
+/// formats.
+///
+/// # The sequence header decides the planes
+///
+/// The size, depth, chroma layout and colour the backend is handed for a decode are those of the
+/// AV1 sequence header the item is coded under ([`Av1Config::sequence_header`]), not the `av1C`
+/// copy of them. A file whose record contradicts its codestream therefore still gets planes of the
+/// layout the codestream decodes to. [`supports`](Decoder::supports) is asked before the payload is
+/// in reach, so there the depth is the record's, and the size is that of a sequence header in
+/// `configOBUs`, or `0 × 0` when the record carries none.
+///
+/// The size is `max_frame_width × max_frame_height`, which a still coded under a reduced sequence
+/// header always has. A frame header that overrides it (AV1 §5.9.5) codes a smaller picture than
+/// the planes; a backend must fail such a job rather than return the picture in planes of another
+/// size.
+///
+/// # Colour
+///
+/// The descriptor's colour group carries the sequence header's `color_config()`, for a backend
+/// whose decoder wants it. What the backend leaves there is not read back: an item without a
+/// `colr` is presented with that same `color_config()`, whichever decoder ran.
+///
+/// # Resource limits
+///
+/// The sequence header is as untrusted as the rest of the file, and the planes are allocated before
+/// the backend runs, so the size it states is held to **both** the [`DecodeLimits`] the call is
+/// handed (the [`AvifDecoder`](crate::AvifDecoder)'s) and the adapter's own
+/// ([`with_limits`](Self::with_limits); [`DecodeLimits::default`] unless set) before the codestream
+/// is copied or a plane is reserved: the stricter bound applies. The planes count at two bytes a
+/// sample. A picture past either bound, and an allocation the system refuses, is an
+/// [`ErrorKind::Unsupported`](gamut_core::ErrorKind::Unsupported) error, and the backend is not
+/// called.
+///
+/// # Status handling
+///
+/// `supports` returning `false` — across the C seam, [`Status::UNSUPPORTED`] — is the one
+/// fall-through. Once a backend has accepted an item, every non-OK status from `decode` is
+/// terminal, and no later backend, nor the built-in decoder, is tried: [`Status::UNSUPPORTED`]
+/// becomes an [`ErrorKind::Unsupported`](gamut_core::ErrorKind::Unsupported) error and every other
+/// status an [`ErrorKind::InvalidInput`](gamut_core::ErrorKind::InvalidInput) error, each carrying
+/// the status in its detail.
+///
+/// ```
+/// use gamut_avif::{AbiAv1Decoder, AvifDecoder, AvifEncoder};
+/// use gamut_codec_abi::{Decoder, ImageDesc, Status, StreamConfig};
+/// use gamut_core::{DecodeImage, Dimensions, EncodeImage, ImageBuf, ImageRef, Rgb8, Rgba8};
+///
+/// /// A platform decoder with no 8-bit support: it declines, so the built-in decoder runs.
+/// struct TenBitOnly;
+/// impl Decoder for TenBitOnly {
+///     fn supports(&mut self, cfg: &StreamConfig) -> bool {
+///         cfg.bit_depth == 10
+///     }
+///     fn decode(&mut self, _: &StreamConfig, _: &[u8], _: &mut ImageDesc) -> Status {
+///         unreachable!("declined")
+///     }
+/// }
+///
+/// let pixels = [255, 0, 0, 0, 255, 0];
+/// let image = ImageRef::<Rgb8>::new(&pixels, Dimensions::new(2, 1)?)?;
+/// let avif = AvifEncoder::lossless().encode_to_vec(image)?;
+/// let decoder = AvifDecoder::new().with_backend(AbiAv1Decoder::new(TenBitOnly));
+/// let decoded: ImageBuf<Rgba8> = decoder.decode_image(&avif)?;
+/// assert_eq!(decoded.as_samples(), [255, 0, 0, 255, 0, 255, 0, 255]);
+/// # Ok::<(), gamut_core::Error>(())
+/// ```
+#[derive(Debug, Clone, Copy)]
+pub struct AbiAv1Decoder<D: Decoder> {
+    /// The wrapped ABI decoder.
+    inner: D,
+    /// The caps the coded size is held to, beside the call's own, before the planes are allocated.
+    limits: DecodeLimits,
+}
+
+impl<D: Decoder> AbiAv1Decoder<D> {
+    /// Wraps a [`gamut_codec_abi::Decoder`] as an [`Av1CodestreamDecoder`], under
+    /// [`DecodeLimits::default`].
+    #[must_use]
+    pub fn new(inner: D) -> Self {
+        Self {
+            inner,
+            limits: DecodeLimits::default(),
+        }
+    }
+
+    /// Replaces the adapter's own caps, which the coded size is held to together with the limits of
+    /// each call before any plane is allocated (see [Resource limits](Self#resource-limits)).
+    #[must_use]
+    pub fn with_limits(mut self, limits: DecodeLimits) -> Self {
+        self.limits = limits;
+        self
+    }
+
+    /// Borrows the wrapped decoder.
+    #[must_use]
+    pub fn get_ref(&self) -> &D {
+        &self.inner
+    }
+
+    /// Mutably borrows the wrapped decoder.
+    #[must_use]
+    pub fn get_mut(&mut self) -> &mut D {
+        &mut self.inner
+    }
+
+    /// Consumes the adapter, returning the wrapped decoder.
+    #[must_use]
+    pub fn into_inner(self) -> D {
+        self.inner
+    }
+
+    /// The [`StreamConfig`] of a `width` × `height` picture at `bit_depth`, borrowing `extradata`
+    /// (the item's [`av1c_extradata`]) for the call.
+    fn stream_config(width: u32, height: u32, bit_depth: u8, extradata: &[u8]) -> StreamConfig {
+        let mut cfg = StreamConfig::new(AV1_CODEC_ID, width, height, u32::from(bit_depth));
+        cfg.extradata = extradata.as_ptr();
+        cfg.extradata_len = extradata.len();
+        cfg
+    }
+}
+
+/// `config` written back as the `AV1CodecConfigurationRecord` it was parsed from, `configOBUs`
+/// included and reserved bits zero.
+fn av1c_extradata(config: &Av1Config) -> Vec<u8> {
+    let mut record = crate::encoder::av1c_record(config).to_vec();
+    if let Some(delay) = config.initial_presentation_delay_minus_one {
+        // initial_presentation_delay_present(1) above the 4-bit delay.
+        record[3] = 0x10 + (delay & 0x0f);
+    }
+    record.extend_from_slice(&config.config_obus);
+    record
+}
+
+/// The [`ImageDesc::pixel_format`] tag of planar samples laid out as `chroma`: one of the layouts
+/// an AV1 sequence header can declare.
+fn planar_pixel_format(chroma: ChromaSubsampling) -> u32 {
+    match chroma {
+        ChromaSubsampling::Cs400 => pixel_format::Y800,
+        ChromaSubsampling::Cs420 => pixel_format::I420,
+        ChromaSubsampling::Cs422 => pixel_format::I422,
+        _ => pixel_format::I444,
+    }
+}
+
+/// A zeroed `width` × `height` plane, reserved fallibly: one the system refuses is an
+/// [`ErrorKind::Unsupported`](gamut_core::ErrorKind::Unsupported) error rather than an abort.
+fn zeroed_plane((width, height): (u32, u32)) -> Result<Vec<u16>> {
+    let refused = || Error::unsupported(env!("CARGO_PKG_NAME"), PLANE_ALLOCATION);
+    let len = (width as usize)
+        .checked_mul(height as usize)
+        .ok_or_else(refused)?;
+    let mut plane = Vec::new();
+    plane.try_reserve_exact(len).map_err(|_| refused())?;
+    plane.resize(len, 0);
+    Ok(plane)
+}
+
+/// Maps the wrapped decoder's terminal status: anything but OK — a late [`Status::UNSUPPORTED`]
+/// included — is the backend's failure.
+fn decode_status(status: Status) -> Result<()> {
+    if status.is_ok() {
+        return Ok(());
+    }
+    let error = if status.is_unsupported() {
+        Error::unsupported(env!("CARGO_PKG_NAME"), DECODE_LATE_DECLINE)
+    } else {
+        Error::invalid_input(env!("CARGO_PKG_NAME"), DECODE_FAILED)
+    };
+    Err(error.with_detail(format!("codec-abi status {}", status.0)))
+}
+
+impl<D: Decoder> Av1CodestreamDecoder for AbiAv1Decoder<D> {
+    /// Forwards to [`Decoder::supports`] with what the `av1C` record says of the item (see
+    /// [The sequence header decides the planes](Self#the-sequence-header-decides-the-planes)).
+    fn supports(&mut self, config: &Av1Config) -> bool {
+        let (width, height) = config
+            .sequence_header(&[])
+            .map_or((0, 0), |h| (h.max_frame_width, h.max_frame_height));
+        let extradata = av1c_extradata(config);
+        self.inner.supports(&Self::stream_config(
+            width,
+            height,
+            config.bit_depth(),
+            &extradata,
+        ))
+    }
+
+    /// Runs the wrapped decoder on the item's self-contained stream, into planes laid out by its
+    /// sequence header.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Av1Config::sequence_header`] and [`Av1Config::full_stream`] for a malformed item;
+    /// an [`ErrorKind::Unsupported`](gamut_core::ErrorKind::Unsupported) error when the picture is
+    /// past `limits` or the adapter's own, or a plane cannot be allocated; the backend's non-OK
+    /// status, as the [type docs](Self#status-handling) map it; and [`DecodedFrame::new`]'s
+    /// validation.
+    fn decode_still(
+        &mut self,
+        config: &Av1Config,
+        payload: &[u8],
+        limits: DecodeLimits,
+    ) -> Result<DecodedFrame> {
+        let header = config.sequence_header(payload)?;
+        let (width, height) = (header.max_frame_width, header.max_frame_height);
+        let chroma = header.color.subsampling;
+        let bit_depth = header.color.bit_depth.bits();
+        let size = Dimensions::new(width, height)?;
+        // The size is the file's claim: hold it to the caller's limits and the adapter's own before
+        // the codestream is copied or a single plane exists.
+        for limits in [limits, self.limits] {
+            check_dimensions(limits, width, height, env!("CARGO_PKG_NAME"))?;
+            check_planar_bytes(limits, width, height, chroma, env!("CARGO_PKG_NAME"))?;
+        }
+        let mut stream = Vec::new();
+        config.full_stream(payload, &mut stream)?;
+
+        // Monochrome's chroma extent is `(0, 0)`, so its chroma planes are empty.
+        let chroma_size = chroma.chroma_dimensions(width, height);
+        let mut y = zeroed_plane((width, height))?;
+        let mut cb = zeroed_plane(chroma_size)?;
+        let mut cr = zeroed_plane(chroma_size)?;
+        let mut planes = [std::ptr::null_mut(); MAX_PLANES];
+        let mut strides = [0; MAX_PLANES];
+        // A row's byte count cannot overflow: the plane holding it was just allocated.
+        planes[0] = y.as_mut_ptr().cast::<u8>();
+        strides[0] = width as usize * size_of::<u16>();
+        let plane_count = if chroma == ChromaSubsampling::Cs400 {
+            1
+        } else {
+            planes[1] = cb.as_mut_ptr().cast::<u8>();
+            planes[2] = cr.as_mut_ptr().cast::<u8>();
+            strides[1] = chroma_size.0 as usize * size_of::<u16>();
+            strides[2] = strides[1];
+            3
+        };
+        let cicp = header.color.cicp;
+        let mut out = ImageDesc::new(
+            planar_pixel_format(chroma),
+            width,
+            height,
+            u32::from(bit_depth),
+            plane_count,
+            planes,
+            strides,
+        )
+        .with_cicp(
+            cicp.color_primaries,
+            cicp.transfer_characteristics,
+            cicp.matrix_coefficients,
+            cicp.full_range,
+        );
+        let extradata = av1c_extradata(config);
+        let cfg = Self::stream_config(width, height, bit_depth, &extradata);
+        decode_status(self.inner.decode(&cfg, &stream, &mut out))?;
+        DecodedFrame::new(size, bit_depth, chroma, y, cb, cr)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

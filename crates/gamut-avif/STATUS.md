@@ -341,7 +341,7 @@ copy, which is what a decoder does for an independently decodable tile.
 | separate alpha quality (`AvifEncoder::with_alpha_quality(Option<u8>)` / `AvifConfig::alpha_quality`; same 0..=100 → `base_q_idx` mapping, `None` follows `quality` — and since #1233 resets it to that — ignored when lossless) | gamut-avif/av1 | ✅ (#656, #1233; CLI `--avif-alpha-quality`, ffi `gamut_avif_encoder_set_alpha_quality`, and uniffi) | M3 |
 | AVIF container decode + codestream handoff (`AvifContainer`/`AvifDecoder`/`Av1` over `gamut-heif`, `Av1CodestreamDecoder`) | gamut-avif §L | ✅ | D |
 | AV1 **encode** backend seam (`Av1CodestreamEncoder`/`Av1EncodeRequest`/`with_backend`/`AbiAv1Encoder`) | gamut-avif §M | ✅ | D |
-| AV1 **decode** backend registry (`AvifDecoder::with_backend` over `Av1CodestreamDecoder`) | gamut-avif §M | ✅ (#1085; the `gamut-codec-abi` adapter is ☐) | D |
+| AV1 **decode** backend registry (`AvifDecoder::with_backend` over `Av1CodestreamDecoder`) | gamut-avif §M | ✅ (#1085; the `gamut-codec-abi` adapter is `AbiAv1Decoder`, #1361) | D |
 | `gamut_core::DecodeImage` (AVIF → pixels with **no** external decoder: `gamut-av1`'s pure-Rust `Av1Decoder` is the tail of `AvifDecoder`'s registry; a tool section N leaves ☐ is refused by name) | gamut-avif | ✅ (#1298) | D |
 | AVIF encode in the CLI (`gamut convert`), the C API and the UniFFI bindings; container parse in the latter two | gamut-cli, gamut-ffi, gamut-uniffi | ✅ (#666, #1301) | D |
 | AVIF decode to pixels in the CLI (`gamut convert` input) and the C API | gamut-cli, gamut-ffi | ☐ (#242) | D |
@@ -418,10 +418,7 @@ offsets, the shape every gamut container reports a C2PA region in and the one `g
 Limit (3) is stated by the field docs; the bespoke `C2paByteRange` that enforced it by type (#780)
 is gone, so a caller indexing a file with one converts the bounds to `usize` itself.
 
-**Deferred for the decode surface:** the `gamut-codec-abi` adapter around
-`Av1CodestreamDecoder` — section M reserves its name and shape; the registry itself ships
-(`AvifDecoder::with_backend`, #1085); ICC application on the
-RGBA path, plus the matrix coefficients outside the modeled Kr/Kb set — YCgCo (8) and the
+**Deferred for the decode surface:** ICC application on the RGBA path, plus the matrix coefficients outside the modeled Kr/Kb set — YCgCo (8) and the
 chromaticity-derived points (12/13/14), which the 10-bit corpus file uses — and coded depths CICP
 does not model (9/11/13…), all explicitly refused rather than approximated (planar delivers them
 today); `tmap`/`sato` derived-item decode; and a shared byte-accounting
@@ -452,22 +449,17 @@ propagating its error rather than being silently re-encoded.
 | Byte-identical output with no pushed backend (the seam changes no byte) | (crate API) | ✅ | #274 |
 | Typed decode trait `Av1CodestreamDecoder` (`supports` + `decode_still` → `DecodedFrame`; `decode_still` is handed the caller's `DecodeLimits`) | (crate API) | ✅ | #250, #1085, #1312 |
 | Decode registry `AvifDecoder::with_backend` | #241 | ✅ | #1085 |
-| `AbiAv1Decoder` adapter over `gamut_codec_abi::Decoder` | #241 | ☐ | D |
+| `AbiAv1Decoder` adapter over `gamut_codec_abi::Decoder` (codec id `av01`; the `av1C` record as `extradata`, `Av1Config::full_stream`'s self-contained temporal unit as the codestream; adapter-allocated native-endian `u16` planes laid out by the item's sequence header, held to the caller's `DecodeLimits` and the adapter's own before they are allocated; a late `UNSUPPORTED` or any other non-OK status is terminal) | #241 | ✅ (`tests/abi_decoder.rs`, over dav1d) | #1361 |
 | Backend selection beyond first-supporter (cost/priority hints, per-request negotiation) | — | ☐ | D |
 | Colour on `Av1EncodeRequest` (`colour()`), validated against the returned stream's `color_config()` | AV1 §5.5.2 | ✅ (#335) | M2 |
 | Chroma on `Av1EncodeRequest` (`chroma()`), validated against the returned stream's `seq_profile` | AV1-ISOBMFF §2.3.4 | ✅ | M2 |
 | Bit depth on `Av1EncodeRequest` (`bit_depth()`), validated the same way, + the defaulted `Av1CodestreamEncoder::encode_still16`, whose default refuses an accepted job as a terminal error (#1085: `supports` is the only fall-through, so an 8-bit backend declines 10/12-bit requests there) | — | ✅ (#399) | M2 |
 | Monochrome on `Av1EncodeRequest` (so a backend can encode, or decline, an alpha auxiliary or a `Gray8` primary — today those go straight to the `gamut-av1` tail, since a backend written against the three-plane contract cannot decline what the request cannot express) | — | ☐ | M3 |
 
-**Reserved: the decode-side `gamut-codec-abi` adapter.** The registry ships (#1085):
-`AvifDecoder::with_backend` keeps `Av1CodestreamDecoder` backends in a `gamut_codec_abi::Registry`,
-tried in the order they were added, `supports` the only fall-through. What remains is its C door,
-mirroring section M's encode side, whose name is reserved here rather than shipped as unused
-surface:
-
-```text
-pub struct AbiAv1Decoder<D: gamut_codec_abi::Decoder>;  // StreamConfig(av01) + ImageDesc
-```
+**The decode side.** `AvifDecoder::with_backend` keeps `Av1CodestreamDecoder` backends in a
+`gamut_codec_abi::Registry` (#1085), tried in the order they were added, `supports` the only
+fall-through. `AbiAv1Decoder` (#1361) is its C door, mirroring the encode side. `gamut-ffi` does
+not expose it yet: the C API decodes no AVIF pixels (#242).
 
 Behind every pushed backend, `gamut-av1`'s pure-Rust `Av1Decoder`
 (section N) is the implicit tail (#1298), exactly as `gamut-av1` is on the encode side.
