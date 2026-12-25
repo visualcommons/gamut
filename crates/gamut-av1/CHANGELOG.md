@@ -7,6 +7,67 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.0](https://github.com/visualcommons/gamut/compare/gamut-av1-v0.5.0...gamut-av1-v0.6.0) - 2026-12-25
+
+### Added
+
+- [**breaking**] finalize the codec public APIs and release six crates at 1.0.0
+- *(gamut-av1)* decode quantizer matrices
+- *(gamut-avif)* decode with gamut-av1 when no backend is pushed
+- *(gamut-av1)* decode loop restoration and superres
+- *(gamut-core)* add DecodeLimits::admits_bytes and migrate decoders' byte-budget checks onto it
+- *(gamut-av1)* decode 10/12-bit, 4:2:2 and monochrome stills with Av1Decoder::decode16
+- *(gamut-av1)* decode 128x128 superblocks, segmentation, delta_lf and lossless stills
+- *(gamut-av1)* decode the full intra tool set (TX_SET_INTRA_1, filter intra, palette)
+- *(gamut-av1)* decode stills with deblocking and CDEF on
+- *(gamut-av1)* reconstruct 8-bit 4:2:0 and 4:4:4 intra stills with the in-loop filters off
+- *(gamut-core)* [**breaking**] one DecodeLimits for every decoder, defaulting to libavif's dimension and pixel caps
+- *(gamut-av1)* [**breaking**] default to one tile like libaom and add Av1Color primaries/transfer setters
+- *(gamut-av1)* report each OBU's size-field flag and raw span ([#1177](https://github.com/visualcommons/gamut/pull/1177))
+
+### Fixed
+
+- *(gamut-av1)* gate decoder-only items on `decode` and lint the encode-only build
+- *(gamut-av1)* bound every decoded plane and record the pixel path's security verdicts
+- *(gamut-av1)* stop overrun tiles, bound the padded frame, and record coefficient-layer security verdicts
+- *(gamut-av1)* audit the AV1 decoder against the #311 checklist
+- iterate slices in needless_range_loop loops flagged by Clippy 1.100 ([#1170](https://github.com/visualcommons/gamut/pull/1170))
+- *(gamut-av1)* code every lossy block at the frame quantizer and loop-filter level ([#1045](https://github.com/visualcommons/gamut/pull/1045))
+
+### Other
+
+- correct three out-of-date source comments
+- *(gamut-av1)* hold Wiener, switchable and superres decode to libaom stills
+- *(gamut-av1)* share one set of intra predictors between encoder and decoder
+- *(gamut-av1)* pin palette neighbour state at tile edges with a 2x2-tile fixture
+- *(gamut-av1)* assert two restored units on the superres Wiener stills
+- *(rd-harness)* add the shared rate-distortion toolkit and measure preset_rd and experiment_29 through it
+- *(gamut-av1)* read lossy-encode decisions from one EncodePolicy
+- [**breaking**] unify color spelling, with_* setters and explicit enum repr
+- *(gamut-av1)* finish the whole-crate mutation survey (shards 3/8-7/8) ([#1200](https://github.com/visualcommons/gamut/pull/1200))
+- *(gamut-av1)* whole-crate mutation survey and survivor resolution ([#1198](https://github.com/visualcommons/gamut/pull/1198))
+- *(gamut-avif)* [**breaking**] AV1 binding over gamut-heif with an AvifDecoder ([#1174](https://github.com/visualcommons/gamut/pull/1174))
+- *(gamut-av1)* split tile, cdf, encoder and header modules by concern ([#1152](https://github.com/visualcommons/gamut/pull/1152))
+- *(gamut-av1)* [**breaking**] one config-driven still encode per depth and a typed header surface ([#1147](https://github.com/visualcommons/gamut/pull/1147))
+- *(gamut-color)* [**breaking**] type ChromaSubsampling::factors as Dimensions ([#1145](https://github.com/visualcommons/gamut/pull/1145))
+- *(gamut-bitstream)* [**breaking**] mirrored reader/writer verbs and named Huffman types ([#1141](https://github.com/visualcommons/gamut/pull/1141))
+- *(gamut-color)* [**breaking**] one chroma/CICP vocabulary, kernels to gamut-dsp, Color spelling ([#1135](https://github.com/visualcommons/gamut/pull/1135))
+- correct per-crate prose that contradicts shipped code ([#1127](https://github.com/visualcommons/gamut/pull/1127))
+- *(gamut-core)* [**breaking**] opaque Error, private Dimensions fields, shared vocabulary ([#1126](https://github.com/visualcommons/gamut/pull/1126))
+- bring repository-wide docs in line with the shipped code ([#1114](https://github.com/visualcommons/gamut/pull/1114))
+- *(gamut-av1)* mutation survey of tile.rs shard 7/8, and its palette-mark survivors ([#933](https://github.com/visualcommons/gamut/pull/933))
+- *(gamut-av1)* mutation survey of tile.rs shard 6/8, and its survivors ([#932](https://github.com/visualcommons/gamut/pull/932))
+- *(gamut-av1)* mutation survey of tile.rs shard 5/8, and its survivors and TIMEOUT ([#931](https://github.com/visualcommons/gamut/pull/931))
+- *(gamut-av1)* mutation survey of tile.rs shard 4/8, and its survivors ([#930](https://github.com/visualcommons/gamut/pull/930))
+- *(gamut-av1)* mutation survey of tile.rs shard 3/8, and its survivors ([#929](https://github.com/visualcommons/gamut/pull/929))
+- *(gamut-av1)* mutation survey of tile.rs shard 2/8, and its four survivors ([#928](https://github.com/visualcommons/gamut/pull/928))
+- *(gamut-av1)* mutation survey of tile.rs shard 1/8, and its survivors and TIMEOUTs ([#927](https://github.com/visualcommons/gamut/pull/927))
+- *(gamut-av1)* mutation survey of tile.rs shard 0/8, and its seven survivors ([#926](https://github.com/visualcommons/gamut/pull/926))
+- *(gamut-av1)* mutation survey of decode/header.rs shard 0/2, and its survivor and TIMEOUT ([#925](https://github.com/visualcommons/gamut/pull/925))
+- *(gamut-av1)* mutation survey of decode/ and the filter.rs tail, and its 26 survivors ([#913](https://github.com/visualcommons/gamut/pull/913))
+- *(gamut-av1)* mutation survey of headers, transform, geom and quant, and its two loop TIMEOUTs ([#912](https://github.com/visualcommons/gamut/pull/912))
+- *(gamut-av1)* partial mutation survey and its six loop TIMEOUTs ([#909](https://github.com/visualcommons/gamut/pull/909))
+
 ### Added
 
 - *(gamut-av1)* `Av1Color::with_primaries` and `Av1Color::with_transfer`, completing the `const`

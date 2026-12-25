@@ -7,6 +7,115 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.0](https://github.com/visualcommons/gamut/compare/gamut-webp-v0.3.1...gamut-webp-v1.0.0) - 2026-12-25
+
+### Added
+
+- [**breaking**] finalize the codec public APIs and release six crates at 1.0.0
+- *(gamut-webp)* add the libwebp lossy presets and a segment-count setting
+- *(gamut-webp)* [**breaking**] decide VP8 modes by rate and distortion from effort 4
+- *(gamut-webp)* [**breaking**] derive loop-filter levels from libwebp's SetupFilterStrength and add an opt-in autofilter search
+- *(gamut-core)* add DecodeLimits::admits_bytes and migrate decoders' byte-budget checks onto it
+- *(gamut-core/gamut-jpeg)* bound the scans a frame may carry and refuse progressive JPEGs past it
+- *(gamut-webp)* add an opt-in scaled decode matching libwebp's use_scaling
+- *(gamut-webp)* add encoder/decoder thread knobs, ALPH filter choice and premultiplied decode
+- *(gamut-webp)* add lossy target size, target PSNR and a bounded pass count
+- *(gamut-webp)* [**breaking**] segment lossy frames with libwebp's SNS analysis and add libwebp-exact sharp YUV
+- *(gamut-webp)* drive the VP8L search with lossless quality and add -z presets
+- *(gamut-webp)* [**breaking**] clean colour under transparent pixels like libwebp exact
+- *(gamut-core)* [**breaking**] one DecodeLimits for every decoder, defaulting to libavif's dimension and pixel caps
+- *(gamut-webp)* level-reduce lossy alpha below a configurable alpha quality
+- *(gamut-webp)* [**breaking**] map lossy quality along libwebp's curve
+- *(gamut-codec-abi)* [**breaking**] accept a struct_size prefix and carry CICP on ImageDesc
+- *(gamut-color, gamut-jpeg, gamut-webp, gamut-avif)* [**breaking**] upsample chroma like each reference decoder by default ([#1044](https://github.com/visualcommons/gamut/pull/1044))
+- *(webp)* [**breaking**] add caller-set decoder resource limits ([#1029](https://github.com/visualcommons/gamut/pull/1029))
+- *(gamut-metadata)* [**breaking**] wire the facade into png, webp, avif and tiff ([#866](https://github.com/visualcommons/gamut/pull/866))
+- *(cli)* [**breaking**] report the C2PA manifest store in gamut inspect for AVIF, WebP, TIFF and DNG ([#718](https://github.com/visualcommons/gamut/pull/718))
+- *(webp)* carry the C2PA manifest store in the C2PA chunk
+- *(cli)* add --webp-effort and --webp-near-lossless
+- *(webp)* fill in the VP8 effort ladder
+- *(webp)* add near-lossless preprocessing
+- *(webp)* fill in the VP8L effort ladder
+- *(webp)* [**breaking**] require an explicit policy for lossy presentation
+- *(webp)* add the compression-effort knob
+- *(riff)* [**breaking**] enforce reconstruction-chunk order and carry unknown chunks
+- *(riff)* [**breaking**] validate the spec's size and canvas bounds
+- *(core)* add structured error diagnostics
+
+### Fixed
+
+- *(gamut-webp)* refuse a truncated VP8 frame where libwebp does and record the decoder security audit
+- *(gamut-webp)* code the lossy ALPH chunk at the configured effort
+- iterate slices in needless_range_loop loops flagged by Clippy 1.100 ([#1170](https://github.com/visualcommons/gamut/pull/1170))
+- *(webp)* [**breaking**] ask gamut-riff which chunks it writes rather than listing them
+- *(webp)* [**breaking**] refuse a chunk that would displace one of the encoder's own
+- *(webp)* guarantee the run-length loop advances
+- *(webp)* discard a zero-length LZ77 match instead of looping on it
+- *(webp)* [**breaking**] report an oversized VP8 control partition
+- *(webp)* widen the probability-cost accumulator to u64
+- *(webp)* quantize near-lossless uniformly and never inflate
+- *(webp)* make VP8L entropy-group assignment deterministic
+
+### Other
+
+- correct and consolidate the root README and the png, avif, webp and deflate documents
+- *(gamut-webp)* zero VP8L predictor residuals under alpha = 0 when cleaning
+- *(gamut-webp)* defer animated-WebP decode indefinitely
+- *(gamut-bitstream)* share an LSB-first reader with gamut-webp and read tiff LZW/CCITT through BitReader
+- share a length-limited Huffman builder in gamut-bitstream and use it for VP8L
+- *(gamut-webp)* [**breaking**] carry VP8 rasters as 4:2:0-by-construction Vp8Planes ([#1225](https://github.com/visualcommons/gamut/pull/1225))
+- squash mutation survivors in the restructured codec crates ([#1197](https://github.com/visualcommons/gamut/pull/1197))
+- *(gamut-webp)* move vp8 frame oracle and robustness tests into child files ([#1192](https://github.com/visualcommons/gamut/pull/1192))
+- *(gamut-webp)* [**breaking**] make vp8 private, libwebp oracle in tooling/ ([#1188](https://github.com/visualcommons/gamut/pull/1188))
+- *(gamut-webp)* split VP8 frame coder into encoder, decoder and reconstruct modules ([#1166](https://github.com/visualcommons/gamut/pull/1166))
+- *(gamut-webp)* [**breaking**] private codec internals, shared limits, metadata and backend seam ([#1164](https://github.com/visualcommons/gamut/pull/1164))
+- *(gamut-metadata)* [**breaking**] one MetadataSink for encoders, transparent errors, capability to the umbrella ([#1150](https://github.com/visualcommons/gamut/pull/1150))
+- *(gamut-icc)* [**breaking**] named tag table, repr'd header enums, core Cicp/Error, split builtin ([#1146](https://github.com/visualcommons/gamut/pull/1146))
+- *(gamut-color)* [**breaking**] one chroma/CICP vocabulary, kernels to gamut-dsp, Color spelling ([#1135](https://github.com/visualcommons/gamut/pull/1135))
+- *(gamut-riff)* [**breaking**] split webp.rs by concern and adopt shared C2PA and chunk types ([#1136](https://github.com/visualcommons/gamut/pull/1136))
+- correct per-crate prose that contradicts shipped code ([#1127](https://github.com/visualcommons/gamut/pull/1127))
+- *(gamut-core)* [**breaking**] opaque Error, private Dimensions fields, shared vocabulary ([#1126](https://github.com/visualcommons/gamut/pull/1126))
+- pin encoder metadata-carrier precedence in jpeg, webp, avif and jxl ([#1122](https://github.com/visualcommons/gamut/pull/1122))
+- pin backend registry fall-through, clone and poison behaviour ([#1123](https://github.com/visualcommons/gamut/pull/1123))
+- bring repository-wide docs in line with the shipped code ([#1114](https://github.com/visualcommons/gamut/pull/1114))
+- *(gamut-webp)* mutation survey and its two equivalent sites ([#907](https://github.com/visualcommons/gamut/pull/907))
+- release ([#412](https://github.com/visualcommons/gamut/pull/412))
+- gate rustdoc warnings and compile README code blocks as doctests ([#713](https://github.com/visualcommons/gamut/pull/713))
+- *(webp)* correct the C2PA exclusion-span rationale
+- *(webp)* band the segmentation fixture across all four segments
+- *(webp)* re-attach a #[test] and drop a one-element loop
+- *(webp)* pin the entropy image's block-size field
+- *(webp)* pin the degenerate histograms, and count used symbols with !=
+- *(webp)* mask the LZ77 extra bits instead of subtracting an offset
+- *(webp)* write the partition size as little-endian bytes
+- *(webp)* reconstruct a macroblock that is both B_PRED and skipped
+- *(webp)* write the bool decoder's range doubling as a multiply
+- *(webp)* read the partition size as one integer, and pin its high byte
+- *(webp)* drop a cache-bits guard the constructor already makes
+- *(webp)* size the prefix-code descriptions, and name the trim's floor
+- *(webp)* pin the segmented stream, which nothing else could see
+- *(webp)* pin the canonical code assignment for a sparse alphabet
+- *(webp)* separate the decode and encode poisoning paths
+- *(webp)* use is_multiple_of in the break-even search
+- *(webp)* pin the deferral's strictness and exclude the equivalent mutants
+- *(webp)* pin the deferred parse's tokens, not just that it differs
+- *(webp)* drive the lazy parse and cache deltas directly
+- *(webp)* add the tiled fixture for the VP8L parse plans
+- *(webp)* add the smooth high-quality fixture to the effort pins
+- *(webp)* give the effort pins fixtures the decisions are visible in
+- *(webp)* pin the effort ladder's output and its boundary decisions
+- merge origin/master into feat/261-webp-encoder-knobs
+- adopt as_chunks for constant-size slice chunking
+- merge origin/master into feat/261-webp-encoder-knobs
+- *(webp)* repair two comments the effort work left behind
+- close the mutation-testing gaps in the conversion paths
+- merge origin/master into feat/268-pixel-conversion
+- *(webp)* resolve VP8L distance codes from a table
+- *(webp)* route VP8L encoding through a candidate-plan harness
+- *(webp)* emit the smallest VP8L prefix-code description
+- *(webp)* [**breaking**] future-proof the v1 public API
+- *(riff)* ledger the v1 surface and correct the RFC citations
+
 ### Added
 
 - *(webp)* lossy presets: `LossyPreset` and `WebpConfig::with_lossy_preset` set the noise-shaping,
