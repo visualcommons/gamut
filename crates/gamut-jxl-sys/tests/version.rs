@@ -1,6 +1,6 @@
 //! Binding-drift guard and link smoke test.
 //!
-//! Asserts the statically linked libjxl reports exactly v0.12.0 — the version the `#[repr(C)]`
+//! Asserts the statically linked libjxl reports exactly v0.13.0 — the version the `#[repr(C)]`
 //! types and `extern "C"` signatures in this crate were transcribed from. If `jpegxl-src` is ever
 //! bumped, this fails until the declarations are re-checked against the new headers. It also
 //! exercises the encoder/decoder create+destroy paths and forces link-time resolution of every
@@ -12,16 +12,16 @@
 use gamut_jxl_sys::decode::{JxlDecoderCreate, JxlDecoderDestroy, JxlDecoderVersion};
 use gamut_jxl_sys::encode::{JxlEncoderCreate, JxlEncoderDestroy, JxlEncoderVersion};
 
-/// libjxl v0.12.0 encoded as `MAJOR*1000000 + MINOR*1000 + PATCH` = 0*1000000 + 12*1000 + 0.
-const LIBJXL_0_12_0: u32 = 12_000;
+/// libjxl v0.13.0 encoded as `MAJOR*1000000 + MINOR*1000 + PATCH` = 0*1000000 + 13*1000 + 0.
+const LIBJXL_0_13_0: u32 = 13_000;
 
 #[test]
 fn encoder_version_matches_pinned_libjxl() {
     // SAFETY: takes no arguments and dereferences no pointers.
     let version = unsafe { JxlEncoderVersion() };
     assert_eq!(
-        version, LIBJXL_0_12_0,
-        "JxlEncoderVersion() = {version}; expected {LIBJXL_0_12_0} (libjxl 0.12.0). \
+        version, LIBJXL_0_13_0,
+        "JxlEncoderVersion() = {version}; expected {LIBJXL_0_13_0} (libjxl 0.13.0). \
          If jpegxl-src was bumped, re-verify the FFI declarations against the new headers."
     );
 }
@@ -32,8 +32,8 @@ fn decoder_version_matches_pinned_libjxl() {
     // SAFETY: takes no arguments and dereferences no pointers.
     let version = unsafe { JxlDecoderVersion() };
     assert_eq!(
-        version, LIBJXL_0_12_0,
-        "JxlDecoderVersion() = {version}; expected {LIBJXL_0_12_0} (libjxl 0.12.0)."
+        version, LIBJXL_0_13_0,
+        "JxlDecoderVersion() = {version}; expected {LIBJXL_0_13_0} (libjxl 0.13.0)."
     );
 }
 

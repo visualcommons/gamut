@@ -224,6 +224,19 @@ pub(crate) fn encode(
         })?;
     }
 
+    // Keep the alpha channel the caller passed. Unset, libjxl drops a fully opaque one from a lossy
+    // image, so whether the stream has alpha would depend on the pixels rather than on the layout.
+    if image.has_alpha() {
+        // SAFETY: `frame_settings` is valid; STRIP_ALPHA takes -1..=2, and 0 never strips.
+        enc.check(unsafe {
+            sys_enc::JxlEncoderFrameSettingsSetOption(
+                frame_settings,
+                sys_enc::JxlEncoderFrameSettingId::STRIP_ALPHA,
+                0,
+            )
+        })?;
+    }
+
     // SAFETY: `frame_settings` is valid; EFFORT takes an integer level in `1..=10`.
     enc.check(unsafe {
         sys_enc::JxlEncoderFrameSettingsSetOption(

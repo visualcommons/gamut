@@ -446,7 +446,7 @@ exclude_re = [
     # that `FrameSettings::validate` lets past (BROTLI_EFFORT and MODULAR_NB_PREV_CHANNELS ∈ 0..=11,
     # MODULAR_COLOR_SPACE ∈ 0..=41, MODULAR_MA_TREE_LEARNING_PERCENT ∈ 0..=100), the group-order
     # centre coordinates and PHOTON_NOISE non-negative, each inside the range
-    # libjxl 0.12.0's `SetOption`/`SetFloatOption` accepts for it (pinned against those ranges
+    # libjxl 0.13.0's `SetOption`/`SetFloatOption` accepts for it (pinned against those ranges
     # by gamut-jxl-sys's `tests/frame_settings.rs`), the alpha distance ∈ [0,25] (`AlphaDistance`)
     # sent only at index 0 of an image that has alpha (issue #1242), and a fixed set of
     # supported pixel formats —

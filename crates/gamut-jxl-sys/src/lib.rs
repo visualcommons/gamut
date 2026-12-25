@@ -1,4 +1,4 @@
-//! Hand-written FFI declarations for the reference **libjxl v0.12.0**, statically built by this
+//! Hand-written FFI declarations for the reference **libjxl v0.13.0**, statically built by this
 //! crate's `build.rs` (via the BSD-3-Clause [`jpegxl-src`] crate). This is the native foundation of
 //! [`gamut-jxl`]'s JPEG XL *encoder*: libjxl is the ISO/IEC 18181 reference implementation and the
 //! only reference-quality JXL encoder available to Rust.

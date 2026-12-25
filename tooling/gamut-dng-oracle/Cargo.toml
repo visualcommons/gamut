@@ -6,7 +6,7 @@
 #
 # XMP is disabled (no Linux XMP toolkit ships), zlib is the static stock build `zlib-oracle` makes
 # from the `third_party/zlib` submodule (pinned, not the system libz: see issue #618), and the libjxl C
-# API — which DNG 1.7.1 wires in unconditionally — is satisfied by the **real libjxl 0.12.0**
+# API — which DNG 1.7.1 wires in unconditionally — is satisfied by the **real libjxl 0.13.0**
 # that `gamut-jxl-sys` statically builds (its `links = "jxl"` guarantees one copy per binary even
 # when a test also links gamut-jxl's encoder), making the oracle genuinely JXL-capable. Under
 # `GAMUT_JXL_SYS_SKIP_NATIVE=1` (check-only environments without cmake) the link-only stubs in

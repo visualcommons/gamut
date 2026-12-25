@@ -1,7 +1,7 @@
 # gamut-jxl-sys
 
 Low-level `-sys` crate for the [gamut](../../README.md) workspace: it statically builds the
-reference **libjxl v0.12.0** and exposes hand-written FFI declarations for the subset of its C API
+reference **libjxl v0.13.0** and exposes hand-written FFI declarations for the subset of its C API
 that [`gamut-jxl`](../gamut-jxl) needs. This is the native foundation of gamut-jxl's JPEG XL
 **encoder** (issue [#243](https://github.com/visualcommons/gamut/issues/243)).
 
@@ -20,10 +20,10 @@ is used only as gamut-jxl's differential-test *oracle* (the reference decoder it
 is cross-checked against), which gamut-jxl's dev-dependency enables.
 The single static libjxl archive contains both halves, and the linker strips whatever is unused.
 
-Bindings are transcribed by hand from the pinned libjxl v0.12.0 headers and pruned to the used
-subset. The pin is exact (`jpegxl-src = "=0.12.0"`, which vendors libjxl v0.12.0): a version bump
+Bindings are transcribed by hand from the pinned libjxl v0.13.0 headers and pruned to the used
+subset. The pin is exact (`jpegxl-src = "=0.13.0"`, which vendors libjxl v0.13.0): a version bump
 would move the headers out of lockstep with the transcription. The `tests/version.rs` drift guard
-asserts `JxlEncoderVersion()`/`JxlDecoderVersion()` both report `12000` (= 0·1000000 + 12·1000 + 0).
+asserts `JxlEncoderVersion()`/`JxlDecoderVersion()` both report `13000` (= 0·1000000 + 13·1000 + 0).
 
 ## Building without a C toolchain
 
@@ -82,7 +82,7 @@ The libjxl source is distributed and built by the BSD-3-Clause `jpegxl-src` crat
 system-provided library linked is the platform C++ runtime (`libstdc++` / `libc++`). Redistributing a
 binary that links this crate therefore requires honoring the above notices.
 
-> **Upstream note.** `jpegxl-src` 0.12.0 carries a leftover GPL-3.0 header comment in its
+> **Upstream note.** `jpegxl-src` 0.13.0 carries a leftover GPL-3.0 header comment in its
 > `src/lib.rs`, which contradicts its declared BSD-3-Clause `SPDX` identifier and bundled `LICENSE`
 > file. This appears to be an editing oversight (the crate is otherwise BSD-3-Clause); it has been
 > flagged upstream. We rely on the declared SPDX + LICENSE (BSD-3-Clause).
