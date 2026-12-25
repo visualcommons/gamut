@@ -14,7 +14,7 @@ sub-IFD **tree layout** — recursive two-pass absolute-offset assignment with p
 **Oracle:** the authoritative **Adobe DNG SDK 1.7.1** (`references/dng/`), built headless via the
 `cc` crate into the dev-only `tooling/gamut-dng-oracle` (XMP stubbed; stock zlib from `third_party/zlib`, statically linked via `zlib-oracle`
 (#618); **real libjxl
-0.12.0** statically linked via `gamut-jxl-sys`, so the SDK genuinely decodes JPEG XL DNGs),
+0.13.0** statically linked via `gamut-jxl-sys`, so the SDK genuinely decodes JPEG XL DNGs),
 exposing `extern "C"` validate / read-stage-1 / read-stage-2 / digest entry points around
 `dng_validate`'s call sequence, plus the SDK ZIP's 14 official `sample_files/*.dng` as
 decode-conformance inputs. gamut-encode → `dng_validate` must accept the file (raw digest

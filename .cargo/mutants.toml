@@ -446,9 +446,10 @@ exclude_re = [
     # that `FrameSettings::validate` lets past (BROTLI_EFFORT and MODULAR_NB_PREV_CHANNELS ∈ 0..=11,
     # MODULAR_COLOR_SPACE ∈ 0..=41, MODULAR_MA_TREE_LEARNING_PERCENT ∈ 0..=100), the group-order
     # centre coordinates and PHOTON_NOISE non-negative, each inside the range
-    # libjxl 0.12.0's `SetOption`/`SetFloatOption` accepts for it (pinned against those ranges
+    # libjxl 0.13.0's `SetOption`/`SetFloatOption` accepts for it (pinned against those ranges
     # by gamut-jxl-sys's `tests/frame_settings.rs`), the alpha distance ∈ [0,25] (`AlphaDistance`)
-    # sent only at index 0 of an image that has alpha (issue #1242), and a fixed set of
+    # sent only at index 0 of an image that has alpha (issue #1242), the constants STRIP_ALPHA = 0
+    # and JPEG_RECON_LFS = 0 (issue #1376), and a fixed set of
     # supported pixel formats —
     # and libjxl's setters accept all of them, so in every reachable state the checked status IS
     # SUCCESS and `check` already returns `Ok(())`. Replacing the whole body with `Ok(())` is therefore

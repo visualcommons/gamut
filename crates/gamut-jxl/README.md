@@ -15,10 +15,10 @@ Two independent halves. Each is the **built-in tail** of a pushable backend regi
 and each is gated behind its own Cargo feature — which selects whether that tail is compiled in, not
 whether the direction works:
 
-- **Encode — the reference libjxl.** The `encode` feature wraps **libjxl v0.12.0**, the ISO/IEC
+- **Encode — the reference libjxl.** The `encode` feature wraps **libjxl v0.13.0**, the ISO/IEC
   18181 reference implementation (C++, BSD-3-Clause), statically linked through the
   [`gamut-jxl-sys`](../gamut-jxl-sys) `-sys` crate. libjxl's source is vendored and cmake-built by
-  the BSD-3-Clause [`jpegxl-src`](https://crates.io/crates/jpegxl-src) crate (pinned `=0.12.0`),
+  the BSD-3-Clause [`jpegxl-src`](https://crates.io/crates/jpegxl-src) crate (pinned `=0.13.0`),
   which bundles highway, brotli and **skcms** — so there is no lcms2 and no dynamic codec
   dependency beyond the platform C++ runtime (`libstdc++`/`libc++`). Building `encode` therefore
   needs **cmake and a C++ toolchain** at build time.
@@ -154,8 +154,8 @@ let stream = JxlEncoder::lossy(Distance::new(1.0).expect("valid distance"))
   `with_modular_nb_prev_channels`, `with_modular_ma_tree_learning_percent`: tune Modular coding.
 
 A combination that would break losslessness is a typed error, and so is one that would fail in
-libjxl, except that a group-order centre inside the image can still fail there with progressive DC,
-patches or dots (see `with_group_order_center_x`).
+libjxl, except that a group-order centre inside the image can still fail there with patches or dots
+(see `with_group_order_center_x`).
 
 Alpha can be coded at its own distance — losslessly under lossy colour, for instance — with
 `with_alpha_distance` (`cjxl -a`). From colour distance 10, where libjxl downsamples by default,
@@ -238,7 +238,7 @@ a backend. Giving gamut-jxl its own container writer is a recorded follow-up ([S
 
 | Feature  | Default | What it pulls in | Toolchain / targets |
 | -------- | ------- | ---------------- | ------------------- |
-| `encode` | yes | the built-in **libjxl 0.12.0** encode tail (`gamut-jxl-sys`) | needs **cmake + a C++ toolchain** (emsdk on `wasm32-unknown-emscripten`); inert — not a build error — on other `wasm32` targets |
+| `encode` | yes | the built-in **libjxl 0.13.0** encode tail (`gamut-jxl-sys`) | needs **cmake + a C++ toolchain** (emsdk on `wasm32-unknown-emscripten`); inert — not a build error — on other `wasm32` targets |
 | `decode` | yes | the built-in **jxl-rs** decode tail (the pure-Rust `jxl` crate), plus the header-only accessors `JxlDecoder::info` / `embedded_icc_profile` and the best-effort `JxlDecoder::decode_partial` | pure safe Rust; builds **everywhere**, every `wasm32` target included |
 
 Each feature means "**include the built-in tail**", not "enable the direction": without `encode`,

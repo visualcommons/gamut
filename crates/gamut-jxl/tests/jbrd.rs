@@ -19,12 +19,21 @@
 
 mod common;
 
-use common::{DecodedSamples, decode, reconstruct_jpeg};
+use common::{DecodedSamples, decode, recompress_direct, reconstruct_jpeg};
 use gamut_core::{DecodeImage, ErrorKind, Rgb8};
 use gamut_jxl::{Container, JxlDecoder, JxlEncoder};
+use gamut_jxl_sys::encode::JxlEncoderFrameSettingId as Id;
 
 /// A tiny deterministic 16x16 baseline JPEG (see `fixtures/README.md` for provenance).
 const TINY_BASELINE_JPEG: &[u8] = include_bytes!("fixtures/tiny_baseline.jpg");
+
+/// A 64x48 4:4:4 JPEG of smooth gradients (see `fixtures/README.md`): unlike the 4:2:0 one, libjxl
+/// marks its DC for smoothing unless told not to.
+const SMOOTH_444_JPEG: &[u8] = include_bytes!("fixtures/smooth_444.jpg");
+
+/// `JXL_ENC_FRAME_SETTING_JPEG_RECON_LFS` in libjxl's `jxl/encode.h`, written as a literal so that a
+/// mistyped gamut-jxl-sys constant cannot cancel out of the comparison.
+const JPEG_RECON_LFS: Id = Id(42);
 
 /// The 12-byte ISO BMFF `.jxl` signature box that must open every container-framed stream.
 const CONTAINER_SIGNATURE: [u8; 12] = [
@@ -53,6 +62,19 @@ fn recompress_reconstructs_the_original_jpeg_bit_for_bit() {
         reconstructed, TINY_BASELINE_JPEG,
         "reconstructed JPEG differs from the original"
     );
+}
+
+#[test]
+fn recompress_never_marks_the_dc_for_smoothing() {
+    // libjxl decoders before 0.13.0 smooth a marked DC even when they reconstruct the JPEG, so the
+    // bytes they give back differ. The linked decoder does not, so only the stream can show it.
+    let mut jxl = Vec::new();
+    JxlEncoder::new()
+        .recompress_jpeg(SMOOTH_444_JPEG, &mut jxl)
+        .expect("recompression failed");
+    assert!(jxl == recompress_direct(SMOOTH_444_JPEG, &[(JPEG_RECON_LFS, 0)]));
+    assert!(jxl != recompress_direct(SMOOTH_444_JPEG, &[]));
+    assert_eq!(reconstruct_jpeg(&jxl), SMOOTH_444_JPEG);
 }
 
 #[test]

@@ -34,7 +34,7 @@ use gamut_jxl::{
 };
 use gamut_jxl_sys::encode::JxlEncoderFrameSettingId as Id;
 
-// The option ids of libjxl 0.12.0's `jxl/encode.h` (`JXL_ENC_FRAME_SETTING_*`), written as
+// The option ids of libjxl 0.13.0's `jxl/encode.h` (`JXL_ENC_FRAME_SETTING_*`), written as
 // literals rather than taken from gamut-jxl-sys's constants: the gamut side forwards through those
 // constants, so a mistyped one would otherwise cancel out of the comparison.
 /// `JXL_ENC_FRAME_SETTING_DECODING_SPEED`.
@@ -675,14 +675,13 @@ fn centred_on(px: &[u8], w: u32, d: f32, fs: FrameSettings, x: u32) -> gamut_cor
 }
 
 #[test]
-fn libjxl_applies_the_group_order_centre_to_its_progressive_dc_frame_too() {
-    // What `with_group_order_center_x` documents: the DC frame of this image is 512 columns wide.
-    let px = gen_u8(4096, 8, 3);
+fn libjxl_scales_the_group_order_centre_to_its_progressive_dc_frame() {
+    // The DC frames are 1/8 as wide: two groups, and one group in several passes. Both read a centre.
     let fs = FrameSettings::default().with_patches(Toggle::Off);
-    let one_level = fs.with_progressive_dc(ProgressiveDc::OneLevel);
-    assert!(centred_on(&px, 4096, 1.0, one_level, 511).is_ok());
-    assert!(centred_on(&px, 4096, 1.0, one_level, 512).is_err());
-    assert!(centred_on(&px, 4096, 1.0, fs, 512).is_ok());
+    let fs = fs.with_progressive_dc(ProgressiveDc::OneLevel);
+    for (w, fs) in [(4096, fs), (1000, fs.with_progressive_ac(Toggle::On))] {
+        assert!(centred_on(&gen_u8(w, 8, 3), w, 1.0, fs, w - 1).is_ok());
+    }
 }
 
 #[test]

@@ -224,6 +224,19 @@ pub(crate) fn encode(
         })?;
     }
 
+    // Keep the alpha channel the caller passed. Unset, libjxl drops a fully opaque one from a lossy
+    // image, so whether the stream has alpha would depend on the pixels rather than on the layout.
+    if image.has_alpha() {
+        // SAFETY: `frame_settings` is valid; STRIP_ALPHA takes -1..=2, and 0 never strips.
+        enc.check(unsafe {
+            sys_enc::JxlEncoderFrameSettingsSetOption(
+                frame_settings,
+                sys_enc::JxlEncoderFrameSettingId::STRIP_ALPHA,
+                0,
+            )
+        })?;
+    }
+
     // SAFETY: `frame_settings` is valid; EFFORT takes an integer level in `1..=10`.
     enc.check(unsafe {
         sys_enc::JxlEncoderFrameSettingsSetOption(
@@ -441,7 +454,7 @@ fn add_box(enc: &Encoder, box_type: &[u8; 4], contents: &[u8]) -> Result<()> {
 /// The output is always ISO BMFF container framing: `JxlEncoderStoreJPEGMetadata` requires the
 /// container to carry the `jbrd` box, so the caller's [`crate::Container`] choice does not apply
 /// here. Image parameters (dimensions, bit depth, colour encoding) are implied by libjxl from the
-/// JPEG itself; only the configured [`crate::Effort`] is forwarded.
+/// JPEG itself; only the configured [`crate::Effort`] and Brotli effort are forwarded.
 ///
 /// # Errors
 ///
@@ -495,7 +508,18 @@ pub(crate) fn recompress(cfg: &JxlEncoder, jpeg: &[u8], out: &mut Vec<u8>) -> Re
         )
     })?;
 
-    // BROTLI_EFFORT is the one frame setting that shapes this path — it compresses the `jbrd`
+    // Smooth no DC. Unset, libjxl marks a 4:4:4 JPEG's DC for smoothing, which its decoders before
+    // 0.13.0 also apply when they reconstruct the JPEG, silently giving back different bytes.
+    // SAFETY: `frame_settings` is valid; JPEG_RECON_LFS takes -1..=1, and 0 is off.
+    enc.check(unsafe {
+        sys_enc::JxlEncoderFrameSettingsSetOption(
+            frame_settings,
+            sys_enc::JxlEncoderFrameSettingId::JPEG_RECON_LFS,
+            0,
+        )
+    })?;
+
+    // BROTLI_EFFORT is the one caller-set frame setting that shapes this path — it compresses the `jbrd`
     // reconstruction data — so it is forwarded here when set; the others do not apply.
     if let Some(brotli_effort) = cfg.frame_settings().brotli_effort() {
         // SAFETY: `frame_settings` is valid; `FrameSettings::validate` has held the value to

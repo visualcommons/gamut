@@ -3,7 +3,7 @@
 //! Unlike the clean-slate codecs elsewhere in the workspace, gamut-jxl is a thin, safe layer over
 //! the JPEG XL reference implementations:
 //!
-//! - the **encoder** wraps the ISO/IEC 18181 reference implementation, libjxl 0.12.0, statically
+//! - the **encoder** wraps the ISO/IEC 18181 reference implementation, libjxl 0.13.0, statically
 //!   linked through [`gamut-jxl-sys`](https://crates.io/crates/gamut-jxl-sys) — the Rust ecosystem
 //!   has no reference-quality JPEG XL *encoder*, so wrapping libjxl is the sole spec-faithful path;
 //! - the **decoder** wraps the pure-Rust [`jxl`](https://crates.io/crates/jxl) crate (jxl-rs, the

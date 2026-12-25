@@ -1,4 +1,4 @@
-//! Encoder API subset of libjxl v0.12.0 (`jxl/encode.h`), the reference JPEG XL encoder that backs
+//! Encoder API subset of libjxl v0.13.0 (`jxl/encode.h`), the reference JPEG XL encoder that backs
 //! [`gamut-jxl`](https://crates.io/crates/gamut-jxl).
 //!
 //! Declarations only. The function names keep libjxl's exact spelling, hence the module-level
@@ -174,7 +174,7 @@ impl JxlEncoderFrameSettingId {
     /// `0` (no learning) to `100` (`JXL_ENC_FRAME_SETTING_MODULAR_MA_TREE_LEARNING_PERCENT`).
     ///
     /// A **float** option, as [`Self::PHOTON_NOISE`]. `encode.h` says values above `100` are
-    /// permitted, but libjxl 0.12.0's setter refuses them.
+    /// permitted, but libjxl 0.13.0's setter refuses them.
     pub const MODULAR_MA_TREE_LEARNING_PERCENT: Self = Self(28);
 
     /// Previous-channel MA-tree properties for modular encoding: `-1` encoder default, or `0` to
@@ -185,6 +185,15 @@ impl JxlEncoderFrameSettingId {
     /// encoder default (derived from [`Self::EFFORT`] for JPEG recompression, `4` for `brob` boxes),
     /// or `0` (fastest) to `11` (slowest) (`JXL_ENC_FRAME_SETTING_BROTLI_EFFORT`).
     pub const BROTLI_EFFORT: Self = Self(32);
+
+    /// Dropping the alpha channel of an image whose one extra channel it is: `-1` encoder default
+    /// (drop a fully opaque one when lossy, keep it when lossless), `0` never, `1` always, `2` when
+    /// fully opaque (`JXL_ENC_FRAME_SETTING_STRIP_ALPHA`).
+    pub const STRIP_ALPHA: Self = Self(41);
+
+    /// LF (adaptive DC) smoothing in lossless JPEG recompression: `-1` encoder default, `0` off,
+    /// `1` on (`JXL_ENC_FRAME_SETTING_JPEG_RECON_LFS`).
+    pub const JPEG_RECON_LFS: Self = Self(42);
 }
 
 unsafe extern "C" {

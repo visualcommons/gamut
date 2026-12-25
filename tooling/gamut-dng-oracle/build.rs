@@ -13,7 +13,7 @@
 //! - **libjpeg** — on (`qDNGUseLibJPEG=1`), for the lossy JPEG and preview paths; lossless JPEG is
 //!   the SDK's own codec. It is the static libjpeg-turbo the `libjpeg-oracle` dependency builds from
 //!   the `third_party/libjpeg-turbo` submodule, found through `DEP_JPEG_INCLUDE`.
-//! - **libjxl** — wired in unconditionally by 1.7.1; satisfied by the **real libjxl 0.12.0** that
+//! - **libjxl** — wired in unconditionally by 1.7.1; satisfied by the **real libjxl 0.13.0** that
 //!   the `gamut-jxl-sys` dependency statically builds. The SDK is compiled against that exact
 //!   build's installed headers (`DEP_JXL_INCLUDE`, published by gamut-jxl-sys's `links = "jxl"`
 //!   metadata), and `links = "jxl"` guarantees a single libjxl copy per binary even when a test

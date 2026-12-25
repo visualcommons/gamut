@@ -1,4 +1,4 @@
-//! Decoder API subset of libjxl v0.12.0 (`jxl/decode.h`).
+//! Decoder API subset of libjxl v0.13.0 (`jxl/decode.h`).
 //!
 //! [`gamut-jxl`](https://crates.io/crates/gamut-jxl) decodes with the pure-Rust `jxl` crate; this
 //! decode surface exists solely as its **differential-test oracle** — the reference decoder that

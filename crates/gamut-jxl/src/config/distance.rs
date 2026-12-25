@@ -38,7 +38,7 @@ impl Distance {
     /// The distance libjxl's `JxlEncoderDistanceFromQuality` — the mapping behind `cjxl -q` —
     /// assigns to a JPEG-style `quality`, for callers whose rate axis is a quality number.
     ///
-    /// The result is bit-identical to libjxl 0.12.0's: from `quality = 30` up it is the line
+    /// The result is bit-identical to libjxl 0.13.0's: from `quality = 30` up it is the line
     /// `0.1 + (100 − quality) · 0.09` (so `90` maps to `1.0` and qualities just below `100`
     /// approach `0.1`), and below `30` the parabola `53/3000 · quality² − 23/20 · quality + 25`,
     /// which meets the line at `30` and reaches `25.0` at `quality = 0`. libjxl evaluates it in

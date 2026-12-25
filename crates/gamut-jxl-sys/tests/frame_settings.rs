@@ -1,15 +1,14 @@
 //! Drift guard for the declared `JxlEncoderFrameSettingId` values.
 //!
-//! The ids are hand-transcribed from libjxl 0.12.0's `jxl/encode.h`, and a wrong one would not fail
+//! The ids are hand-transcribed from libjxl 0.13.0's `jxl/encode.h`, and a wrong one would not fail
 //! to link: it would silently set a different option. libjxl validates each option's value range
 //! per id inside `JxlEncoderFrameSettingsSetOption`, so the accepted range narrows down which
-//! option an id names: it singles out `DECODING_SPEED`, `PROGRESSIVE_DC`, `BROTLI_EFFORT`,
-//! `MODULAR_COLOR_SPACE` and `MODULAR_PREDICTOR`, and `PHOTON_NOISE` as the one float option
-//! accepting ISO-scale values, but only places the others in a class they share: the tri-states,
-//! the resampling factors, the `-1..=3` options, the group-order centre coordinates, the `-1..=11`
-//! options and the percentages. The members of a class are told apart by gamut-jxl's
-//! `tests/frame_settings.rs`, whose direct libjxl encodes name each option by its literal
-//! `encode.h` id.
+//! option an id names: it singles out `DECODING_SPEED`, `BROTLI_EFFORT`, `MODULAR_COLOR_SPACE` and
+//! `MODULAR_PREDICTOR`, and `PHOTON_NOISE` as the one float option accepting ISO-scale values, but
+//! only places the others in a class they share: the tri-states, the `-1..=2` options, the
+//! resampling factors, the `-1..=3` options, the group-order centre coordinates, the `-1..=11`
+//! options and the percentages. The members of a class are told apart by gamut-jxl's `tests/`, whose
+//! direct libjxl encodes name each option by its literal `encode.h` id.
 //!
 //! The two frame-free entry points beside the options, `JxlEncoderSetExtraChannelDistance` and
 //! `JxlEncoderDistanceFromQuality`, are pinned here by the values libjxl documents for them, so a
@@ -100,12 +99,16 @@ fn decoding_speed_is_the_zero_to_four_tier_option() {
 }
 
 #[test]
-fn progressive_dc_is_the_minus_one_to_two_option() {
-    let id = JxlEncoderFrameSettingId::PROGRESSIVE_DC;
-    assert!(accepts(id, -1));
-    assert!(accepts(id, 2));
-    assert!(!accepts(id, -2));
-    assert!(!accepts(id, 3));
+fn progressive_dc_and_strip_alpha_are_the_minus_one_to_two_options() {
+    for id in [
+        JxlEncoderFrameSettingId::PROGRESSIVE_DC,
+        JxlEncoderFrameSettingId::STRIP_ALPHA,
+    ] {
+        assert!(accepts(id, -1), "{id:?} must accept the encoder default");
+        assert!(accepts(id, 2), "{id:?} must accept 2");
+        assert!(!accepts(id, -2), "{id:?} must refuse -2");
+        assert!(!accepts(id, 3), "{id:?} must refuse 3");
+    }
 }
 
 #[test]
@@ -120,6 +123,7 @@ fn on_off_settings_and_group_order_are_tri_state_options() {
         JxlEncoderFrameSettingId::PATCHES,
         JxlEncoderFrameSettingId::GABORISH,
         JxlEncoderFrameSettingId::GROUP_ORDER,
+        JxlEncoderFrameSettingId::JPEG_RECON_LFS,
     ] {
         assert!(accepts(id, -1), "{id:?} must accept the encoder default");
         assert!(accepts(id, 1), "{id:?} must accept on");

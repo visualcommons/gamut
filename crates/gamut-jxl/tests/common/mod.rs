@@ -586,6 +586,36 @@ pub fn encode_direct(job: &DirectEncode<'_>) -> Vec<u8> {
     assert_eq!(st, enc::JxlEncoderStatus::SUCCESS, "AddImageFrame failed");
     unsafe { enc::JxlEncoderCloseInput(encoder.0) };
 
+    drain(&encoder)
+}
+
+/// Recompresses `jpeg` into a container-framed stream **directly through the libjxl C API**, with
+/// reconstruction metadata, at the default effort and setting exactly the given integer options.
+///
+/// Panics on any encoder error (appropriate for a test helper).
+pub fn recompress_direct(jpeg: &[u8], options: &[(enc::JxlEncoderFrameSettingId, i64)]) -> Vec<u8> {
+    let ok = enc::JxlEncoderStatus::SUCCESS;
+    let handle = unsafe { enc::JxlEncoderCreate(core::ptr::null()) };
+    assert!(!handle.is_null(), "JxlEncoderCreate returned null");
+    let encoder = Encoder(handle);
+    let st = unsafe { enc::JxlEncoderUseContainer(encoder.0, ty::JxlBool::TRUE) };
+    assert_eq!(st, ok, "UseContainer failed");
+    let st = unsafe { enc::JxlEncoderStoreJPEGMetadata(encoder.0, ty::JxlBool::TRUE) };
+    assert_eq!(st, ok, "StoreJPEGMetadata failed");
+    let settings = unsafe { enc::JxlEncoderFrameSettingsCreate(encoder.0, core::ptr::null()) };
+    assert!(!settings.is_null(), "FrameSettingsCreate returned null");
+    for &(id, value) in options {
+        let st = unsafe { enc::JxlEncoderFrameSettingsSetOption(settings, id, value) };
+        assert_eq!(st, ok, "{id:?} = {value} failed");
+    }
+    let st = unsafe { enc::JxlEncoderAddJPEGFrame(settings, jpeg.as_ptr(), jpeg.len()) };
+    assert_eq!(st, ok, "AddJPEGFrame failed");
+    unsafe { enc::JxlEncoderCloseInput(encoder.0) };
+    drain(&encoder)
+}
+
+/// Collects everything a closed encoder has to output.
+fn drain(encoder: &Encoder) -> Vec<u8> {
     let mut out = vec![0u8; 64 * 1024];
     let mut produced = 0usize;
     loop {
