@@ -89,7 +89,7 @@ pub(crate) const JPEG_SUBSAMPLING: ChromaSubsampling = ChromaSubsampling::Cs420;
 ///
 /// # Errors
 ///
-/// Returns an [`ErrorKind::Unsupported`](gamut_core::ErrorKind::Unsupported) error for a side past
+/// Returns an [`ErrorKind::InvalidInput`](gamut_core::ErrorKind::InvalidInput) error for a side past
 /// JPEG's 65535.
 pub(crate) fn jpeg_preview(dims: Dimensions, rgb: &[u8], quality: u8) -> Result<Vec<u8>> {
     JpegEncoder::new()
