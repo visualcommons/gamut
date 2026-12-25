@@ -96,6 +96,12 @@ whose declared owner is this crate. Every row there is ✅ or ⊘ as of v1.
 | `c2pa.hash.data` exclusion span: whole chunk, pad byte excluded | #445; conflicts with C2PA §18.5.1 (open) | ✅ |
 | `ANIM` / `ANMF` animation | §2.7.1.1 | ⊘ out of scope |
 
+**Hostile input.** `tests/robustness.rs` sweeps truncation at every length and every single-bit flip
+deterministically. The `riff_chunks` fuzz target
+([`tooling/gamut-fuzz`](../../tooling/gamut-fuzz/README.md)) drives `RiffReader` to its end, plus
+`MetadataChunks::read`, `WebpLayout::parse` and `c2pa_summary`, from a committed seed corpus. It
+checks only that they do not crash, hang or over-allocate; the writers are not fuzzed.
+
 ## Settled design decisions (intentional, not gaps)
 
 - **Animation is out of scope, not unimplemented.** Multi-frame sequences fall outside the
@@ -163,8 +169,7 @@ whose declared owner is this crate. Every row there is ✅ or ⊘ as of v1.
 | Generic RIFF form types | `RiffReader::with_form(data, FourCc)` and a `RiffWriter::with_form`, for a non-WebP RIFF format. No consumer today; purely additive. | ☐ |
 | `LIST` / nested chunks | Not used by WebP's flat layout. The `ANMF` payload is the only nesting the spec defines, and animation is out of scope. | ☐ |
 | A cheap `is_webp` sniff | `gamut-cli` hand-rolls the 12-byte signature check (`crates/gamut-cli/src/sniff.rs`) because no helper is exported. Additive whenever a second caller wants it. | ☐ |
-| Fuzz harness | Issue #264 tracks fuzz coverage for the workspace's parser entry points; `RiffReader` belongs on that list. `tests/robustness.rs` covers exhaustive truncation and bit-flips deterministically in the meantime. | ☐ |
-| Property-based round-trip tests | Issue #240 tracks adopting proptest workspace-wide; the writer→reader round-trip and the pad-byte invariant are natural candidates. | ☐ |
+| Property-based round-trip tests | The crate has no `proptest` tests. The writer→reader round-trip and the pad-byte invariant are natural candidates. | ☐ |
 
 ## Out of scope
 
