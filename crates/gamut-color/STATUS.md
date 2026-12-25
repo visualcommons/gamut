@@ -14,14 +14,17 @@ literals to `1e-7` (`derived_matrices_match_literals`), so no colour constant is
 copy-paste; and the transfer layer exposes both the encoder-exact curves (Adobe `x^2.2`,
 ProPhoto `x^1.8`, BT.2020 PQ→Reinhard@203) and the standard curves, pinned to differ.
 
-**Oracle:** published external values, no FFI — Bruce Lindbloom's sRGB→XYZ (D65) and Bradford
+**Oracle:** published external values — Bruce Lindbloom's sRGB→XYZ (D65) and Bradford
 D65→D50 matrices; Ottosson's published OKLab `M1`/`M2` constants; an independent BT.2100
 forward-OETF inversion of `pq_eotf`; chromahash golden vectors (`unit-color.json`,
 `unit-softgamutclamp.json`, MIT OR Apache-2.0); libwebp's integer-exact `VP8RGBToY/U/V`
 anchors plus the JFIF/BT.601 full-range anchors; and for the `lab` module the Sharma, Wu &
 Dalal (2005) 34-pair CIEDE2000 golden set (`references/color/ciede2000-testdata.txt`, asserted
-to 1e-4 in both argument orders), with lcms2 differential tests as the follow-up oracle
-(issue #322 — the PCS codecs already replicate lcms2 `cmspcs.c` rounding/clamping exactly).
+to 1e-4 in both argument orders). The `lab` module is also compared with lcms2 through the dev-only
+`tooling/lcms2-oracle` FFI crate (`tests/oracle_lab.rs`): CIEDE2000 (weighted too), ΔE\*ab and
+XYZ↔Lab at the D50 white to 1e-12, and the PCSXYZ and 16-bit PCSLAB v4/v2 codecs exactly, except
+that encoder inputs within 2⁻¹⁵ below a rounding boundary are skipped, where lcms2's fast floor can
+round differently. The 8-bit Lab codec has no lcms2 counterpart, and LCh and xyY are not compared.
 Determinism is **Tier-1** (correctness only, `std` `f64`): golden-vector agreement is
 tolerance-level, not bit-for-bit.
 
@@ -94,6 +97,3 @@ tolerance-level, not bit-for-bit.
 - **ΔE94 and ΔE-CMC** — deliberately out of scope (issue #321): CIEDE2000 supersedes both for
   the workspace's conformance-metric and gamut-statistics use cases; either can be added to
   `lab` later without reshaping the module.
-- **lcms2 differential tests for the `lab` module** — issue #322; the PCS codecs are already
-  written to lcms2 `cmspcs.c`'s exact rounding and clamping so the differential can demand
-  exactness rather than tolerance.

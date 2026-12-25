@@ -2,7 +2,7 @@
 
 **Result: 5.4x faster on `photo_rgb8` with a thread per candidate, for 2.7x to 5.0x the memory.** The
 output does not change. The timing was taken with seven candidates; re-measuring it with today's eight
-on a quiet host is [#944](https://github.com/visualcommons/gamut/issues/944).
+on a quiet host is [#1363](https://github.com/visualcommons/gamut/issues/1363).
 
 Moved from `crates/gamut-png/STATUS.md`, which keeps the timing's verdict and the memory table that
 currently holds. There is no `run.sh`, `run.json` or `raw/`: the runs predate this record.
