@@ -1,4 +1,4 @@
-//! Shared `#[repr(C)]` types transcribed field-for-field from the libjxl v0.13.0 public headers
+//! Shared `#[repr(C)]` types transcribed field-for-field from the libjxl public headers
 //! (`jxl/types.h`, `jxl/codestream_header.h`, `jxl/color_encoding.h`, `jxl/memory_manager.h`).
 //!
 //! C `enum`s are `int`, so each is modelled here as a `#[repr(transparent)]` newtype over

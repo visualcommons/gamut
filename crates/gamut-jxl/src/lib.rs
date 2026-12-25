@@ -3,7 +3,7 @@
 //! Unlike the clean-slate codecs elsewhere in the workspace, gamut-jxl is a thin, safe layer over
 //! the JPEG XL reference implementations:
 //!
-//! - the **encoder** wraps the ISO/IEC 18181 reference implementation, libjxl 0.13.0, statically
+//! - the **encoder** wraps the ISO/IEC 18181 reference implementation, libjxl, statically
 //!   linked through [`gamut-jxl-sys`](https://crates.io/crates/gamut-jxl-sys) — the Rust ecosystem
 //!   has no reference-quality JPEG XL *encoder*, so wrapping libjxl is the sole spec-faithful path;
 //! - the **decoder** wraps the pure-Rust [`jxl`](https://crates.io/crates/jxl) crate (jxl-rs, the
@@ -211,6 +211,12 @@ pub use encoder::JxlEncoder;
 // dependency to spell them.
 pub use gamut_color::BitDepth;
 pub use gamut_core::{DecodeLimits, Orientation, RawMetadata};
+// Which libjxl the built-in encoder links.
+#[cfg(all(
+    feature = "encode",
+    any(not(target_arch = "wasm32"), target_os = "emscripten")
+))]
+pub use gamut_jxl_sys::LIBJXL_VERSION;
 // The facade types named in the `metadata`-feature surface, so a caller can spell
 // `JxlEncoder::with_metadata` and read a `RawMetadata` as a `Metadata` without a direct dependency.
 #[cfg(feature = "metadata")]

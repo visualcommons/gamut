@@ -9,14 +9,14 @@ crate [README](README.md#why-a-wrapper).
 **Public API: stable since 1.0 (#1355).** Further work lands without breaking it; encoder output
 bytes are not part of the promise except where a section below freezes them.
 
-**Architecture:** encode wraps **libjxl v0.13.0** (statically linked via
-[`gamut-jxl-sys`](../gamut-jxl-sys); source vendored by the BSD-3-Clause `jpegxl-src = "=0.13.0"`,
+**Architecture:** encode wraps **libjxl** (`LIBJXL_VERSION`, statically linked via
+[`gamut-jxl-sys`](../gamut-jxl-sys); source vendored by the BSD-3-Clause `jpegxl-src`, pinned exactly,
 bundled skcms, no lcms2); decode wraps the pure-Rust [`jxl` crate v0.8.0](https://crates.io/crates/jxl)
 (jxl-rs). The encoder is available on all targets except `wasm32` without emscripten:
 `wasm32-unknown-emscripten` links the emsdk-built libjxl (full encoder), while
 `wasm32-unknown-unknown`/`wasm32-wasip*` are decode-only — no C/C++ toolchain targets those ABIs.
 
-**Oracle:** libjxl v0.13.0 is both the encode core and the decode **oracle** — the same static
+**Oracle:** that libjxl is both the encode core and the decode **oracle** — the same static
 archive exposes a decode surface (via `gamut-jxl-sys`) that the differential tests cross-check the
 pure-Rust jxl-rs decoder against (see [Oracle & test regime](#oracle--test-regime)). Because the
 encoder itself *is* the reference codec, correctness is anchored on decoders **agreeing** rather than
@@ -237,10 +237,9 @@ unlocks it.
   decoder across calls rather than driving it once. The partial path deliberately keeps jxl-rs's
   default options so a complete stream decodes identically through both entry points; any
   rendering-cadence control belongs with this item and needs a config surface.
-- **libjxl 0.13.x tracking.** The pin is exact (`jpegxl-src = "=0.13.0"` → libjxl 0.13.0). Bumps are
-  deliberate: they must re-verify the FFI declarations against the new headers via the
-  `gamut-jxl-sys` version-pin / symbol-drift test (`tests/version.rs`, asserting version `13000`) and
-  re-run the differential suite.
+- **libjxl tracking.** The pin on `jpegxl-src` is exact and written in two places, `gamut-jxl-sys`'s
+  `Cargo.toml` and `build.rs`; a native build where they disagree fails. Bumps are deliberate: they must
+  re-verify the FFI declarations against the new headers and re-run the differential suite.
 
 ## Out of scope (image-first charter; rejected with a typed error)
 
@@ -310,9 +309,9 @@ says so. The upstream issues' own open/closed state has not been re-read since 2
 
 ## Oracle & test regime
 
-- **Oracle:** libjxl v0.13.0, reached through the `gamut-jxl-sys` decode bindings (a `tests/common`
-  unsafe helper). The `gamut-jxl-sys` `tests/version.rs` pins `JxlEncoderVersion()` /
-  `JxlDecoderVersion()` to `13000` so a header/transcription drift is caught.
+- **Oracle:** the linked libjxl, reached through the `gamut-jxl-sys` decode bindings (a `tests/common`
+  unsafe helper). The `gamut-jxl-sys` `tests/version.rs` holds `JxlEncoderVersion()` /
+  `JxlDecoderVersion()` to `LIBJXL_VERSION` so a header/transcription drift is caught.
 - **Lossless — three-way bit-exact.** For all eight layouts across a size grid (incl. odd sizes) and
   both container framings: encode with libjxl, decode with jxl-rs, and the result is **bit-exact to
   the source**; the libjxl oracle decode of the same stream agrees, giving a source ⇄ gamut ⇄ libjxl

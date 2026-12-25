@@ -1,6 +1,6 @@
 // Link-only stubs for the libjxl C API that the Adobe DNG SDK 1.7.1 references — compiled ONLY in
 // the `GAMUT_JXL_SYS_SKIP_NATIVE=1` check-only mode (see build.rs). The normal build links the
-// real libjxl 0.13.0 via the `gamut-jxl-sys` dependency instead, and compiling these there would
+// real libjxl via the `gamut-jxl-sys` dependency instead, and compiling these there would
 // collide with the genuine symbols (duplicate definitions).
 //
 // In 1.7.1 JPEG XL is wired into the SDK unconditionally (the `qDNGSupportJXL` switch was removed),

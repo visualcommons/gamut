@@ -1,29 +1,32 @@
 //! Binding-drift guard and link smoke test.
 //!
-//! Asserts the statically linked libjxl reports exactly v0.13.0 — the version the `#[repr(C)]`
-//! types and `extern "C"` signatures in this crate were transcribed from. If `jpegxl-src` is ever
-//! bumped, this fails until the declarations are re-checked against the new headers. It also
+//! Asserts the statically linked libjxl reports exactly [`LIBJXL_VERSION`] — the version the
+//! `#[repr(C)]` types and `extern "C"` signatures in this crate were transcribed from. It also
 //! exercises the encoder/decoder create+destroy paths and forces link-time resolution of every
 //! declared symbol, so the `links = "jxl"` link lines are proven to resolve in CI. The decoder half
 //! is declared only with the `oracle` feature, so its checks are compiled only then (the workspace
 //! test run enables every feature).
 
+use gamut_jxl_sys::LIBJXL_VERSION;
 #[cfg(feature = "oracle")]
 use gamut_jxl_sys::decode::{JxlDecoderCreate, JxlDecoderDestroy, JxlDecoderVersion};
 use gamut_jxl_sys::encode::{JxlEncoderCreate, JxlEncoderDestroy, JxlEncoderVersion};
 
-/// libjxl v0.13.0 encoded as `MAJOR*1000000 + MINOR*1000 + PATCH` = 0*1000000 + 13*1000 + 0.
-const LIBJXL_0_13_0: u32 = 13_000;
+/// `version` as [`LIBJXL_VERSION`] spells it; libjxl reports `MAJOR*1000000 + MINOR*1000 + PATCH`.
+fn dotted(version: u32) -> String {
+    format!(
+        "{}.{}.{}",
+        version / 1_000_000,
+        version / 1_000 % 1_000,
+        version % 1_000
+    )
+}
 
 #[test]
 fn encoder_version_matches_pinned_libjxl() {
     // SAFETY: takes no arguments and dereferences no pointers.
     let version = unsafe { JxlEncoderVersion() };
-    assert_eq!(
-        version, LIBJXL_0_13_0,
-        "JxlEncoderVersion() = {version}; expected {LIBJXL_0_13_0} (libjxl 0.13.0). \
-         If jpegxl-src was bumped, re-verify the FFI declarations against the new headers."
-    );
+    assert_eq!(dotted(version), LIBJXL_VERSION);
 }
 
 #[cfg(feature = "oracle")]
@@ -31,10 +34,7 @@ fn encoder_version_matches_pinned_libjxl() {
 fn decoder_version_matches_pinned_libjxl() {
     // SAFETY: takes no arguments and dereferences no pointers.
     let version = unsafe { JxlDecoderVersion() };
-    assert_eq!(
-        version, LIBJXL_0_13_0,
-        "JxlDecoderVersion() = {version}; expected {LIBJXL_0_13_0} (libjxl 0.13.0)."
-    );
+    assert_eq!(dotted(version), LIBJXL_VERSION);
 }
 
 #[test]

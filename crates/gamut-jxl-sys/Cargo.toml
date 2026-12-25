@@ -28,7 +28,7 @@ default = []
 oracle = []
 
 [build-dependencies]
-# BSD-3-Clause. Vendors the full libjxl v0.13.0 source (including highway, brotli and skcms) inside
+# BSD-3-Clause. Vendors the full libjxl source (including highway, brotli and skcms) inside
 # the published package and performs a hermetic, static-only cmake build entirely under `OUT_DIR`
 # (bundled skcms, no lcms2). Pinned *exactly* because `src/*.rs` transcribes the vendored libjxl's
 # headers field-for-field: a drift would silently break the ABI — any bump must re-verify every
