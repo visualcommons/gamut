@@ -202,9 +202,10 @@ impl JxlEncoder {
     /// precision for size independently of colour. Layouts without alpha have no channel to apply
     /// it to, so there it changes nothing.
     ///
-    /// libjxl downsamples alpha along with the colour, by default at a [`Distance`] of `10` or more,
-    /// which cannot keep it bit-exact. Lossless alpha at such a distance is therefore rejected when
-    /// encoding unless [`FrameSettings::with_resampling`] is [`Resampling::Off`](crate::Resampling::Off).
+    /// libjxl downsamples alpha along with the colour, which cannot keep it bit-exact. Lossless alpha
+    /// under an explicit [`FrameSettings::with_resampling`] factor above 1 is therefore rejected when
+    /// encoding. With resampling unset or off, the built-in encoder keeps it exact at every
+    /// [`Distance`].
     ///
     /// On a **lossless** encoder only [`AlphaDistance::LOSSLESS`] agrees with the mode: libjxl codes
     /// every channel of a lossless frame losslessly whatever this says, so a positive alpha
@@ -246,7 +247,9 @@ impl JxlEncoder {
     /// chaining.
     ///
     /// Each field left at its encoder-default value stays **unsent**, so
-    /// `FrameSettings::default()` encodes exactly as an encoder that never called this. The built-in
+    /// `FrameSettings::default()` encodes exactly as an encoder that never called this. The one
+    /// exception is an unset resampling at a [`Distance`] of `10` or more, sent as factor 1 for an
+    /// image with lossless alpha (see [`FrameSettings::with_resampling`]). The built-in
     /// libjxl encoder forwards a set field to libjxl's matching frame setting unchanged — the same
     /// stream a libjxl C-API client gets by setting that option (pinned byte for byte by the crate's
     /// tests for 8-bit RGB, lossless and lossy). A value libjxl would fail on, or one that breaks

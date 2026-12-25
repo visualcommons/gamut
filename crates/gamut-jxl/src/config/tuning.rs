@@ -41,9 +41,10 @@ impl GroupOrder {
 /// decoder upsamples it again, so the decoded dimensions do not change.
 ///
 /// [`Resampling::EncoderDefault`] — the default — leaves the setting **unsent**; libjxl then
-/// downsamples by 2 at a [`Distance`](super::Distance) of `10` or more and not at all below. The
-/// discriminants are permanent and append-only; [`Resampling::option_value`] is the mapping onto
-/// libjxl's factors.
+/// downsamples by 2 at a [`Distance`](super::Distance) of `10` or more and not at all below. The one
+/// exception is an image with [lossless alpha](super::AlphaDistance::LOSSLESS) at such a distance:
+/// the built-in encoder sends factor `1` there, so the alpha stays exact. The discriminants are
+/// permanent and append-only; [`Resampling::option_value`] is the mapping onto libjxl's factors.
 #[repr(u8)]
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]

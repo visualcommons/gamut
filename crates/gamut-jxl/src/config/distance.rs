@@ -93,10 +93,9 @@ impl Default for Distance {
 ///
 /// Unlike [`Distance`] this one includes `0.0`, which here means **lossless alpha** — the case it
 /// exists for: a lossy colour image whose alpha must survive bit-exact
-/// ([`AlphaDistance::LOSSLESS`]; from a [`Distance`] of `10` it needs
-/// [`Resampling::Off`](super::Resampling::Off)). An [`AlphaDistance`] is guaranteed finite and in
-/// the closed range `[0.0, 25.0]`; libjxl raises a positive value below `0.01` to `0.01`. Set it
-/// with [`JxlEncoder::with_alpha_distance`](crate::JxlEncoder::with_alpha_distance).
+/// ([`AlphaDistance::LOSSLESS`]). An [`AlphaDistance`] is guaranteed finite and in the closed range
+/// `[0.0, 25.0]`; libjxl raises a positive value below `0.01` to `0.01`. Set it with
+/// [`JxlEncoder::with_alpha_distance`](crate::JxlEncoder::with_alpha_distance).
 #[derive(Debug, Clone, Copy, PartialEq, PartialOrd)]
 pub struct AlphaDistance(f32);
 
