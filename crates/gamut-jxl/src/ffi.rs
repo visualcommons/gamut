@@ -249,10 +249,10 @@ pub(crate) fn encode(
     }
 
     // The frame-setting overrides, each only when the caller set it: an unset field keeps the
-    // libjxl encoder default by never reaching libjxl, the same way an unset MODULAR does. libjxl
-    // accepts every value these can carry here (tri-states in -1..=1, PROGRESSIVE_DC in -1..=2,
-    // DECODING_SPEED in 0..=4, BROTLI_EFFORT in 0..=11 — `FrameSettings::validate` refused anything
-    // above before dispatch — and a non-negative PHOTON_NOISE), and reconciles their interplay
+    // libjxl encoder default by never reaching libjxl, the same way an unset MODULAR does. libjxl's
+    // setters accept every value these can carry here: an enum's `option_value` is one of the
+    // option's own values, a centre coordinate is non-negative, and `FrameSettings::validate` held
+    // the plain numbers to libjxl's ranges before dispatch. libjxl reconciles their interplay
     // itself.
     // Written inline over the raw handle rather than as a helper taking `*mut` (a safe fn could not
     // enforce the pointer's validity); with no helper there is also no whole-body mutant here — the
@@ -287,24 +287,89 @@ pub(crate) fn encode(
             sys_enc::JxlEncoderFrameSettingId::BROTLI_EFFORT,
             fs.brotli_effort().map(i32::from),
         ),
-    ] {
+        (
+            sys_enc::JxlEncoderFrameSettingId::GROUP_ORDER,
+            fs.group_order().option_value(),
+        ),
+        (
+            sys_enc::JxlEncoderFrameSettingId::RESAMPLING,
+            fs.resampling().option_value(),
+        ),
+        (
+            sys_enc::JxlEncoderFrameSettingId::NOISE,
+            fs.adaptive_noise().option_value(),
+        ),
+        (
+            sys_enc::JxlEncoderFrameSettingId::DOTS,
+            fs.dots().option_value(),
+        ),
+        (
+            sys_enc::JxlEncoderFrameSettingId::PATCHES,
+            fs.patches().option_value(),
+        ),
+        (
+            sys_enc::JxlEncoderFrameSettingId::EPF,
+            fs.edge_preserving_filter().option_value(),
+        ),
+        (
+            sys_enc::JxlEncoderFrameSettingId::GABORISH,
+            fs.gaborish().option_value(),
+        ),
+        (
+            sys_enc::JxlEncoderFrameSettingId::MODULAR_COLOR_SPACE,
+            fs.modular_color_space().map(i32::from),
+        ),
+        (
+            sys_enc::JxlEncoderFrameSettingId::MODULAR_GROUP_SIZE,
+            fs.modular_group_size().option_value(),
+        ),
+        (
+            sys_enc::JxlEncoderFrameSettingId::MODULAR_PREDICTOR,
+            fs.modular_predictor().option_value(),
+        ),
+        (
+            sys_enc::JxlEncoderFrameSettingId::MODULAR_NB_PREV_CHANNELS,
+            fs.modular_nb_prev_channels().map(i32::from),
+        ),
+    ]
+    .map(|(id, value)| (id, value.map(i64::from)))
+    .into_iter()
+    // Pixel coordinates span `u32`, past the `i32` the options above fit in.
+    .chain([
+        (
+            sys_enc::JxlEncoderFrameSettingId::GROUP_ORDER_CENTER_X,
+            fs.group_order_center_x().map(i64::from),
+        ),
+        (
+            sys_enc::JxlEncoderFrameSettingId::GROUP_ORDER_CENTER_Y,
+            fs.group_order_center_y().map(i64::from),
+        ),
+    ]) {
         if let Some(value) = value {
             // SAFETY: `frame_settings` is valid for the live `enc` (null-checked above).
             enc.check(unsafe {
-                sys_enc::JxlEncoderFrameSettingsSetOption(frame_settings, id, i64::from(value))
+                sys_enc::JxlEncoderFrameSettingsSetOption(frame_settings, id, value)
             })?;
         }
     }
-    // PHOTON_NOISE is libjxl's one float option among them, so it has its own setter.
-    if let Some(iso) = fs.photon_noise_iso() {
-        // SAFETY: as above. `iso as f32` is non-negative, so libjxl accepts it.
-        enc.check(unsafe {
-            sys_enc::JxlEncoderFrameSettingsSetFloatOption(
-                frame_settings,
-                sys_enc::JxlEncoderFrameSettingId::PHOTON_NOISE,
-                iso as f32,
-            )
-        })?;
+    // libjxl's float options among them have their own setter.
+    for (id, value) in [
+        (
+            sys_enc::JxlEncoderFrameSettingId::PHOTON_NOISE,
+            fs.photon_noise_iso().map(|iso| iso as f32),
+        ),
+        (
+            sys_enc::JxlEncoderFrameSettingId::MODULAR_MA_TREE_LEARNING_PERCENT,
+            fs.modular_ma_tree_learning_percent(),
+        ),
+    ] {
+        if let Some(value) = value {
+            // SAFETY: as above. The ISO is non-negative and `FrameSettings::validate` held the
+            // percentage to 0..=100, so libjxl accepts both.
+            enc.check(unsafe {
+                sys_enc::JxlEncoderFrameSettingsSetFloatOption(frame_settings, id, value)
+            })?;
+        }
     }
 
     // With a coded-depth override, tell libjxl to read the integer input buffer at the basic

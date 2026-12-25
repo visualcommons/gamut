@@ -1,6 +1,7 @@
 //! Encoder configuration: the [`Effort`] speed/density dial, the [`ModularMode`] coding-tool
 //! selector, the [`FrameSettings`] per-frame overrides (in the `frame_settings` submodule, over
-//! [`Toggle`], [`ProgressiveDc`] and [`DecodingSpeed`]), the validated lossy [`Distance`] and the
+//! [`Toggle`], [`ProgressiveDc`], [`DecodingSpeed`] and the enums of the `tuning` submodule), the
+//! validated lossy [`Distance`] and the
 //! alpha channel's [`AlphaDistance`] (both in the `distance` submodule), the output
 //! [`Container`] selector, the [`ColorSpec`] colour signalling, and the internal [`Mode`] that makes
 //! a lossless-with-a-distance state unrepresentable.
@@ -13,9 +14,13 @@ use gamut_core::{Error, Result};
 
 mod distance;
 mod frame_settings;
+mod tuning;
 
 pub use distance::{AlphaDistance, Distance};
 pub use frame_settings::FrameSettings;
+pub use tuning::{
+    EdgePreservingFilter, GroupOrder, ModularGroupSize, ModularPredictor, Resampling,
+};
 
 /// Encoder effort: the speed/density trade-off, from fastest ([`Effort::Lightning`]) to densest
 /// ([`Effort::Glacier`]).
@@ -147,8 +152,8 @@ impl ModularMode {
 /// Several libjxl frame settings are tri-state: `-1` lets the encoder decide, `0` turns the feature
 /// off and `1` turns it on. [`Toggle::EncoderDefault`] — the default — leaves the setting
 /// **unsent**, so libjxl's own choice applies and the stream is byte-identical to one encoded
-/// without naming the knob at all. Used by [`FrameSettings`] for the AC progressions and
-/// responsive mode.
+/// without naming the knob at all. Used by [`FrameSettings`] for the AC progressions, responsive
+/// mode, invisible pixels and the coding-tool toggles.
 ///
 /// The discriminants are permanent and append-only (a C caller may name them as constants); they
 /// are not libjxl's option values — [`Toggle::option_value`] is the mapping.

@@ -443,9 +443,12 @@ exclude_re = [
     # one combination libjxl would override — lossless + forced VarDCT — is rejected before the FFI
     # by `JxlEncoder::validate_modular`), the `FrameSettings` options only as values their enums can
     # produce (PROGRESSIVE_AC/QPROGRESSIVE_AC/RESPONSIVE ∈ {0,1}, PROGRESSIVE_DC ∈ 0..=2,
-    # DECODING_SPEED ∈ 0..=4, KEEP_INVISIBLE ∈ {0,1}, BROTLI_EFFORT ∈ 0..=11 — `FrameSettings::validate`
-    # refuses more before the FFI — and PHOTON_NOISE a non-negative float, each inside the range
-    # libjxl 0.12.0's `SetOption`/`SetFloatOption` accepts for it, and pinned against those ranges
+    # DECODING_SPEED ∈ 0..=4, KEEP_INVISIBLE/NOISE/DOTS/PATCHES/GABORISH/GROUP_ORDER ∈ {0,1},
+    # RESAMPLING ∈ {1,2,4,8}, EPF and MODULAR_GROUP_SIZE ∈ 0..=3, MODULAR_PREDICTOR ∈ 0..=15) or
+    # that `FrameSettings::validate` lets past (BROTLI_EFFORT and MODULAR_NB_PREV_CHANNELS ∈ 0..=11,
+    # MODULAR_COLOR_SPACE ∈ 0..=41, MODULAR_MA_TREE_LEARNING_PERCENT ∈ 0..=100), the group-order
+    # centre coordinates and PHOTON_NOISE non-negative, each inside the range
+    # libjxl 0.12.0's `SetOption`/`SetFloatOption` accepts for it (pinned against those ranges
     # by gamut-jxl-sys's `tests/frame_settings.rs`), the alpha distance ∈ [0,25] (`AlphaDistance`)
     # sent only at index 0 of an image that has alpha (issue #1242), and a fixed set of
     # supported pixel formats —

@@ -1,8 +1,11 @@
 //! [`FrameSettings`]: libjxl's per-frame encoder settings, each unsent until the caller sets it.
 
-use gamut_core::{Error, Result};
+use gamut_core::{Dimensions, Error, Result};
 
-use super::{DecodingSpeed, ProgressiveDc, Toggle};
+use super::{
+    DecodingSpeed, EdgePreservingFilter, GroupOrder, ModularGroupSize, ModularPredictor,
+    ProgressiveDc, Resampling, Toggle,
+};
 
 /// libjxl's per-frame encoder settings beyond the mode, effort and coding tool, each left to libjxl
 /// unless set.
@@ -20,6 +23,19 @@ use super::{DecodingSpeed, ProgressiveDc, Toggle};
 /// | [`keep_invisible`](Self::keep_invisible) | `KEEP_INVISIBLE` (colour under alpha `0`) | images with alpha |
 /// | [`brotli_effort`](Self::brotli_effort) | `BROTLI_EFFORT` (`0..=11`) | JPEG recompression data |
 /// | [`photon_noise_iso`](Self::photon_noise_iso) | `PHOTON_NOISE` (film-grain synthesis) | VarDCT |
+/// | [`group_order`](Self::group_order) | `GROUP_ORDER` (scanline or centre first) | both |
+/// | [`group_order_center_x`](Self::group_order_center_x), [`_y`](Self::group_order_center_y) | `GROUP_ORDER_CENTER_X`, `_Y` | centre-first frames |
+/// | [`resampling`](Self::resampling) | `RESAMPLING` (factor `1`, `2`, `4`, `8`) | both, lossy |
+/// | [`adaptive_noise`](Self::adaptive_noise) | `NOISE` | VarDCT |
+/// | [`dots`](Self::dots) | `DOTS` | both |
+/// | [`patches`](Self::patches) | `PATCHES` | both |
+/// | [`edge_preserving_filter`](Self::edge_preserving_filter) | `EPF` (level `0..=3`) | both, lossy |
+/// | [`gaborish`](Self::gaborish) | `GABORISH` | both, lossy |
+/// | [`modular_color_space`](Self::modular_color_space) | `MODULAR_COLOR_SPACE` (RCT `0..=41`) | lossless colour |
+/// | [`modular_group_size`](Self::modular_group_size) | `MODULAR_GROUP_SIZE` | Modular |
+/// | [`modular_predictor`](Self::modular_predictor) | `MODULAR_PREDICTOR` | Modular parts |
+/// | [`modular_nb_prev_channels`](Self::modular_nb_prev_channels) | `MODULAR_NB_PREV_CHANNELS` (`0..=11`) | Modular parts |
+/// | [`modular_ma_tree_learning_percent`](Self::modular_ma_tree_learning_percent) | `MODULAR_MA_TREE_LEARNING_PERCENT` (`0..=100`) | Modular parts |
 ///
 /// Every field defaults to its encoder-default value, which leaves that setting **unsent**, so
 /// the default value encodes exactly as an encoder that never named it. A set field is forwarded to
@@ -27,13 +43,20 @@ use super::{DecodingSpeed, ProgressiveDc, Toggle};
 /// second-guessed: an AC progression also turns responsive mode on, and on a lossless (Modular)
 /// frame additionally forces the quantized progression; responsive mode also governs the
 /// Modular-coded parts of a lossy VarDCT frame; a lossless frame keeps invisible pixels unless
-/// [`keep_invisible`](Self::keep_invisible) is `Off`, a lossy one drops them unless it is `On`.
+/// [`keep_invisible`](Self::keep_invisible) is `Off`, a lossy one drops them unless it is `On`. A
+/// lossless frame at [`Effort::Lightning`](super::Effort::Lightning) takes libjxl's separate fast
+/// path, which reads none of these settings.
 ///
-/// [`Effort`] and [`ModularMode`] are libjxl frame settings too, but predate this struct and stay
+/// What is **not** forwarded is a setting libjxl would fail on, or one that would break a promise
+/// the encoder makes. Each is a typed
+/// [`ErrorKind::InvalidInput`](gamut_core::ErrorKind::InvalidInput) error when encoding, stated on
+/// the builder concerned.
+///
+/// [`Effort`](super::Effort) and [`ModularMode`](super::ModularMode) are libjxl frame settings too, but predate this struct and stay
 /// separate builders on the encoder.
 ///
-/// Compares with [`PartialEq`] alone, not `Eq` or `Hash`: libjxl also has float-valued settings, and
-/// a later one joins as a field.
+/// Compares with [`PartialEq`] alone, not `Eq` or `Hash`, because
+/// [`modular_ma_tree_learning_percent`](Self::modular_ma_tree_learning_percent) is a float.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct FrameSettings {
     /// Spectral progression of the VarDCT AC coefficients.
@@ -52,6 +75,34 @@ pub struct FrameSettings {
     brotli_effort: Option<u8>,
     /// The photon-noise ISO, or `None` to leave it to libjxl (which adds none).
     photon_noise_iso: Option<u32>,
+    /// The order groups are stored in.
+    group_order: GroupOrder,
+    /// The centre column of a centre-first order, or `None` for the middle.
+    group_order_center_x: Option<u32>,
+    /// The centre row of a centre-first order, or `None` for the middle.
+    group_order_center_y: Option<u32>,
+    /// The downsampling factor.
+    resampling: Resampling,
+    /// Adaptive noise generation.
+    adaptive_noise: Toggle,
+    /// Dots generation.
+    dots: Toggle,
+    /// Patches generation.
+    patches: Toggle,
+    /// The edge-preserving filter strength.
+    edge_preserving_filter: EdgePreservingFilter,
+    /// The gaborish filter.
+    gaborish: Toggle,
+    /// The reversible colour transform index (`0..=41`), or `None` to leave it to libjxl.
+    modular_color_space: Option<u8>,
+    /// The Modular group size.
+    modular_group_size: ModularGroupSize,
+    /// The Modular predictor.
+    modular_predictor: ModularPredictor,
+    /// The previous-channel MA-tree properties (`0..=11`), or `None` to leave them to libjxl.
+    modular_nb_prev_channels: Option<u8>,
+    /// The MA-tree learning percentage (`0..=100`), or `None` to leave it to libjxl.
+    modular_ma_tree_learning_percent: Option<f32>,
 }
 
 // Not `const fn`: cargo-mutants' `Default::default()` body replacement is unviable in a const fn,
@@ -111,9 +162,10 @@ impl FrameSettings {
     ///
     /// libjxl uses Brotli for the JPEG reconstruction data of
     /// [`JxlEncoder::recompress_jpeg`](crate::JxlEncoder::recompress_jpeg) (the one path where this
-    /// setting is forwarded and observable: unset, libjxl derives it from the [`Effort`]) and for
-    /// compressed metadata boxes, which gamut does not write — so a pixel encode's bytes do not
-    /// depend on it. An effort above `11` is refused with a typed error when encoding.
+    /// setting is forwarded and observable: unset, libjxl derives it from the
+    /// [`Effort`](super::Effort)) and for compressed metadata boxes, which gamut does not write — so
+    /// a pixel encode's bytes do not depend on it. An effort above `11` is refused with a typed error
+    /// when encoding.
     #[must_use]
     pub fn with_brotli_effort(mut self, brotli_effort: u8) -> Self {
         self.brotli_effort = Some(brotli_effort);
@@ -134,19 +186,244 @@ impl FrameSettings {
         self
     }
 
-    /// Refuses a set value libjxl would reject, so neither the built-in encoder nor a pushed
-    /// backend ever sees it: today only a [`brotli_effort`](Self::brotli_effort) above `11`.
+    /// Sets the order groups are stored in (`GROUP_ORDER`, `cjxl --group_order`). Returns the
+    /// updated settings.
+    ///
+    /// A frame that fits in one group has no order to choose, so the setting changes nothing there.
+    #[must_use]
+    pub fn with_group_order(mut self, group_order: GroupOrder) -> Self {
+        self.group_order = group_order;
+        self
+    }
+
+    /// Sets the pixel column a [`GroupOrder::CenterFirst`] order starts from
+    /// (`GROUP_ORDER_CENTER_X`), in place of the middle of the image. Returns the updated settings.
+    ///
+    /// The other group orders do not read it. libjxl counts the column in the frame it codes, which
+    /// is the downsampled one when [resampling](Self::with_resampling) is on. A column outside that
+    /// frame is refused with a typed error when encoding.
+    #[must_use]
+    pub fn with_group_order_center_x(mut self, x: u32) -> Self {
+        self.group_order_center_x = Some(x);
+        self
+    }
+
+    /// Sets the pixel row a [`GroupOrder::CenterFirst`] order starts from (`GROUP_ORDER_CENTER_Y`),
+    /// as [`with_group_order_center_x`](Self::with_group_order_center_x) sets the column. Returns
+    /// the updated settings.
+    #[must_use]
+    pub fn with_group_order_center_y(mut self, y: u32) -> Self {
+        self.group_order_center_y = Some(y);
+        self
+    }
+
+    /// Sets how far the image is downsampled before compression (`RESAMPLING`, `cjxl
+    /// --resampling`). Returns the updated settings.
+    ///
+    /// An alpha channel is downsampled with the colour. Downsampling discards samples, so two
+    /// combinations are refused with a typed error when encoding: a factor above 1 on a
+    /// [lossless](crate::JxlEncoder::lossless) encoder, and one on an image whose alpha is coded at
+    /// [`AlphaDistance::LOSSLESS`](super::AlphaDistance::LOSSLESS).
+    #[must_use]
+    pub fn with_resampling(mut self, resampling: Resampling) -> Self {
+        self.resampling = resampling;
+        self
+    }
+
+    /// Sets adaptive noise generation (`NOISE`): libjxl estimates the image's own noise and has the
+    /// decoder synthesize it. Returns the updated settings.
+    ///
+    /// libjxl recommends [`with_photon_noise_iso`](Self::with_photon_noise_iso) over this one. It
+    /// applies to VarDCT frames only, so a lossless frame stays bit-exact with it on.
+    #[must_use]
+    pub fn with_adaptive_noise(mut self, adaptive_noise: Toggle) -> Self {
+        self.adaptive_noise = adaptive_noise;
+        self
+    }
+
+    /// Sets dots generation (`DOTS`): small bright or dark spots coded apart from the image.
+    /// Returns the updated settings.
+    ///
+    /// libjxl looks for dots only in an image it found no [patches](Self::with_patches) in, and not
+    /// at all in a VarDCT frame whose patches are `Off`.
+    #[must_use]
+    pub fn with_dots(mut self, dots: Toggle) -> Self {
+        self.dots = dots;
+        self
+    }
+
+    /// Sets patches generation (`PATCHES`): repeated shapes such as glyphs coded once and reused.
+    /// Returns the updated settings.
+    #[must_use]
+    pub fn with_patches(mut self, patches: Toggle) -> Self {
+        self.patches = patches;
+        self
+    }
+
+    /// Sets the strength of the decoder's edge-preserving filter (`EPF`, `cjxl --epf`). Returns the
+    /// updated settings.
+    ///
+    /// The filter changes decoded samples, so any level above [`EdgePreservingFilter::Off`] on a
+    /// [lossless](crate::JxlEncoder::lossless) encoder is refused with a typed error when encoding.
+    #[must_use]
+    pub fn with_edge_preserving_filter(mut self, filter: EdgePreservingFilter) -> Self {
+        self.edge_preserving_filter = filter;
+        self
+    }
+
+    /// Sets the gaborish filter (`GABORISH`, `cjxl --gaborish`), a mild decoder-side blur the
+    /// encoder sharpens against. Returns the updated settings.
+    ///
+    /// The blur changes decoded samples, so `On` for a [lossless](crate::JxlEncoder::lossless)
+    /// encoder is refused with a typed error when encoding.
+    #[must_use]
+    pub fn with_gaborish(mut self, gaborish: Toggle) -> Self {
+        self.gaborish = gaborish;
+        self
+    }
+
+    /// Sets the reversible colour transform applied to the whole Modular frame, as a JPEG XL RCT
+    /// index `0..=41`: `0` is none and `6` is YCoCg (`MODULAR_COLOR_SPACE`, `cjxl
+    /// --modular_colorspace`). Returns the updated settings.
+    ///
+    /// Unset, libjxl tries several per group. It applies to lossless colour: a lossy frame is coded
+    /// in XYB, and a grayscale or palette-coded one has too few channels to transform. An index
+    /// above `41` is refused with a typed error when encoding.
+    #[must_use]
+    pub fn with_modular_color_space(mut self, rct: u8) -> Self {
+        self.modular_color_space = Some(rct);
+        self
+    }
+
+    /// Sets the group size of a Modular frame (`MODULAR_GROUP_SIZE`, `cjxl --modular_group_size`).
+    /// Returns the updated settings.
+    #[must_use]
+    pub fn with_modular_group_size(mut self, group_size: ModularGroupSize) -> Self {
+        self.modular_group_size = group_size;
+        self
+    }
+
+    /// Sets the predictor of Modular coding (`MODULAR_PREDICTOR`, `cjxl --modular_predictor`).
+    /// Returns the updated settings.
+    #[must_use]
+    pub fn with_modular_predictor(mut self, predictor: ModularPredictor) -> Self {
+        self.modular_predictor = predictor;
+        self
+    }
+
+    /// Sets how many previous channels Modular coding may use as context, `0..=11`
+    /// (`MODULAR_NB_PREV_CHANNELS`, `cjxl --modular_nb_prev_channels`). Returns the updated
+    /// settings.
+    ///
+    /// More is slower to encode and decode, and more than the image's channel count less one adds
+    /// nothing. A count above `11` is refused with a typed error when encoding.
+    #[must_use]
+    pub fn with_modular_nb_prev_channels(mut self, channels: u8) -> Self {
+        self.modular_nb_prev_channels = Some(channels);
+        self
+    }
+
+    /// Sets the share of pixels Modular coding learns its MA (context) trees from, as a percentage
+    /// `0.0..=100.0` (`MODULAR_MA_TREE_LEARNING_PERCENT`, `cjxl --iterations`). Returns the updated
+    /// settings.
+    ///
+    /// A higher share is denser and slower, and uses more encoder memory. `0.0` learns no tree, for
+    /// the fastest decode. Two values are refused with a typed error when encoding: one outside the
+    /// range or not a number, and `0.0` on a [lossy](crate::JxlEncoder::lossy) encoder, because
+    /// libjxl cannot code lossy Modular data without a tree and a lossy frame may hold some whatever
+    /// its [`ModularMode`](super::ModularMode).
+    #[must_use]
+    pub fn with_modular_ma_tree_learning_percent(mut self, percent: f32) -> Self {
+        self.modular_ma_tree_learning_percent = Some(percent);
+        self
+    }
+
+    /// Refuses a set value libjxl's setter would reject whatever the image and mode, so neither the
+    /// built-in encoder nor a pushed backend ever sees it. A percentage that is not a number is
+    /// refused too, though libjxl's setter lets it through.
     ///
     /// # Errors
     ///
     /// Returns an [`ErrorKind::InvalidInput`](gamut_core::ErrorKind::InvalidInput) error for a
-    /// Brotli effort above `11`.
+    /// Brotli effort or previous-channel count above `11`, a colour transform above `41`, or an
+    /// MA-tree learning percentage outside `0..=100`.
     pub(crate) fn validate(&self) -> Result<()> {
         if self.brotli_effort.is_some_and(|effort| effort > 11) {
-            return Err(Error::invalid_input(
-                env!("CARGO_PKG_NAME"),
-                "JXL: Brotli effort must be in 0..=11",
+            return Err(invalid("JXL: Brotli effort must be in 0..=11"));
+        }
+        if self.modular_color_space.is_some_and(|rct| rct > 41) {
+            return Err(invalid("JXL: modular color space must be in 0..=41"));
+        }
+        if self.modular_nb_prev_channels.is_some_and(|n| n > 11) {
+            return Err(invalid(
+                "JXL: modular previous-channel count must be in 0..=11",
             ));
+        }
+        if self
+            .modular_ma_tree_learning_percent
+            .is_some_and(|percent| !(0.0..=100.0).contains(&percent))
+        {
+            return Err(invalid(
+                "JXL: modular MA-tree learning percentage must be in 0..=100",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Refuses a set value the image or the encoder's mode rules out: one libjxl would fail to
+    /// encode, or one whose decode would not keep the lossless promise made for the colour
+    /// (`lossless`) or for the alpha channel alone (`lossless_alpha`).
+    ///
+    /// Photon noise on a lossless encoder is refused by the encoder itself.
+    ///
+    /// # Errors
+    ///
+    /// Returns an [`ErrorKind::InvalidInput`](gamut_core::ErrorKind::InvalidInput) error for
+    /// downsampling, an edge-preserving filter or gaborish in a lossless frame, downsampling under
+    /// lossless alpha, an MA-tree learning percentage of `0` in a lossy frame, or a group-order
+    /// centre outside the coded frame.
+    pub(crate) fn validate_for(
+        &self,
+        lossless: bool,
+        lossless_alpha: bool,
+        dimensions: Dimensions,
+    ) -> Result<()> {
+        // Unset, libjxl may still pick 2 at a high distance. That is its own policy, so a centre
+        // only that choice puts outside the frame is left to libjxl's error.
+        let factor = self.resampling.factor().unwrap_or(1);
+        if factor > 1 && lossless {
+            return Err(invalid("JXL: lossless encoding cannot downsample"));
+        }
+        if factor > 1 && lossless_alpha {
+            return Err(invalid("JXL: lossless alpha cannot be downsampled"));
+        }
+        if lossless {
+            if self
+                .edge_preserving_filter
+                .option_value()
+                .is_some_and(|level| level > 0)
+            {
+                return Err(invalid(
+                    "JXL: lossless encoding cannot use the edge-preserving filter",
+                ));
+            }
+            if self.gaborish == Toggle::On {
+                return Err(invalid("JXL: lossless encoding cannot use gaborish"));
+            }
+        } else if self.modular_ma_tree_learning_percent == Some(0.0) {
+            return Err(invalid(
+                "JXL: lossy encoding needs an MA-tree learning percentage above 0",
+            ));
+        }
+        for (center, size) in [
+            (self.group_order_center_x, dimensions.width()),
+            (self.group_order_center_y, dimensions.height()),
+        ] {
+            if center.is_some_and(|center| center >= size.div_ceil(factor)) {
+                return Err(invalid(
+                    "JXL: group order center must lie inside the coded frame",
+                ));
+            }
         }
         Ok(())
     }
@@ -198,6 +475,95 @@ impl FrameSettings {
     pub fn photon_noise_iso(&self) -> Option<u32> {
         self.photon_noise_iso
     }
+
+    /// The group order setting.
+    #[must_use]
+    pub fn group_order(&self) -> GroupOrder {
+        self.group_order
+    }
+
+    /// The centre column of a centre-first group order, or `None` for the middle of the image.
+    #[must_use]
+    pub fn group_order_center_x(&self) -> Option<u32> {
+        self.group_order_center_x
+    }
+
+    /// The centre row of a centre-first group order, or `None` for the middle of the image.
+    #[must_use]
+    pub fn group_order_center_y(&self) -> Option<u32> {
+        self.group_order_center_y
+    }
+
+    /// The downsampling setting.
+    #[must_use]
+    pub fn resampling(&self) -> Resampling {
+        self.resampling
+    }
+
+    /// The adaptive noise setting.
+    #[must_use]
+    pub fn adaptive_noise(&self) -> Toggle {
+        self.adaptive_noise
+    }
+
+    /// The dots setting.
+    #[must_use]
+    pub fn dots(&self) -> Toggle {
+        self.dots
+    }
+
+    /// The patches setting.
+    #[must_use]
+    pub fn patches(&self) -> Toggle {
+        self.patches
+    }
+
+    /// The edge-preserving filter setting.
+    #[must_use]
+    pub fn edge_preserving_filter(&self) -> EdgePreservingFilter {
+        self.edge_preserving_filter
+    }
+
+    /// The gaborish setting.
+    #[must_use]
+    pub fn gaborish(&self) -> Toggle {
+        self.gaborish
+    }
+
+    /// The Modular reversible colour transform index, or `None` when left to libjxl.
+    #[must_use]
+    pub fn modular_color_space(&self) -> Option<u8> {
+        self.modular_color_space
+    }
+
+    /// The Modular group size setting.
+    #[must_use]
+    pub fn modular_group_size(&self) -> ModularGroupSize {
+        self.modular_group_size
+    }
+
+    /// The Modular predictor setting.
+    #[must_use]
+    pub fn modular_predictor(&self) -> ModularPredictor {
+        self.modular_predictor
+    }
+
+    /// The previous-channel count of Modular coding, or `None` when left to libjxl.
+    #[must_use]
+    pub fn modular_nb_prev_channels(&self) -> Option<u8> {
+        self.modular_nb_prev_channels
+    }
+
+    /// The MA-tree learning percentage, or `None` when left to libjxl.
+    #[must_use]
+    pub fn modular_ma_tree_learning_percent(&self) -> Option<f32> {
+        self.modular_ma_tree_learning_percent
+    }
+}
+
+/// The typed refusal of a setting that cannot be encoded as asked.
+fn invalid(message: &'static str) -> Error {
+    Error::invalid_input(env!("CARGO_PKG_NAME"), message)
 }
 
 #[cfg(test)]
@@ -215,6 +581,23 @@ mod tests {
         assert_eq!(fs.keep_invisible(), Toggle::EncoderDefault);
         assert_eq!(fs.brotli_effort(), None);
         assert_eq!(fs.photon_noise_iso(), None);
+        assert_eq!(fs.group_order(), GroupOrder::EncoderDefault);
+        assert_eq!(fs.group_order_center_x(), None);
+        assert_eq!(fs.group_order_center_y(), None);
+        assert_eq!(fs.resampling(), Resampling::EncoderDefault);
+        assert_eq!(fs.adaptive_noise(), Toggle::EncoderDefault);
+        assert_eq!(fs.dots(), Toggle::EncoderDefault);
+        assert_eq!(fs.patches(), Toggle::EncoderDefault);
+        assert_eq!(
+            fs.edge_preserving_filter(),
+            EdgePreservingFilter::EncoderDefault
+        );
+        assert_eq!(fs.gaborish(), Toggle::EncoderDefault);
+        assert_eq!(fs.modular_color_space(), None);
+        assert_eq!(fs.modular_group_size(), ModularGroupSize::EncoderDefault);
+        assert_eq!(fs.modular_predictor(), ModularPredictor::EncoderDefault);
+        assert_eq!(fs.modular_nb_prev_channels(), None);
+        assert_eq!(fs.modular_ma_tree_learning_percent(), None);
     }
 
     #[test]
@@ -259,15 +642,157 @@ mod tests {
         assert_ne!(fs, base);
     }
 
+    /// Each builder below against its field written directly, so a builder that writes another
+    /// field, or none, compares unequal.
     #[test]
-    fn frame_settings_validate_refuses_only_a_brotli_effort_above_eleven() {
+    fn tuning_builders_each_write_only_their_own_field() {
+        let base = FrameSettings::default();
+        macro_rules! assert_builds {
+            ($($builder:ident($value:expr) => $field:ident = $stored:expr;)*) => {$(
+                let fs = base.$builder($value);
+                assert_eq!(fs, FrameSettings { $field: $stored, ..base });
+                assert_eq!(fs.$field(), $stored);
+            )*};
+        }
+        assert_builds! {
+            with_group_order(GroupOrder::CenterFirst) => group_order = GroupOrder::CenterFirst;
+            with_group_order_center_x(7) => group_order_center_x = Some(7);
+            with_group_order_center_y(7) => group_order_center_y = Some(7);
+            with_resampling(Resampling::By4) => resampling = Resampling::By4;
+            with_adaptive_noise(Toggle::On) => adaptive_noise = Toggle::On;
+            with_dots(Toggle::On) => dots = Toggle::On;
+            with_patches(Toggle::On) => patches = Toggle::On;
+            with_edge_preserving_filter(EdgePreservingFilter::Level2)
+                => edge_preserving_filter = EdgePreservingFilter::Level2;
+            with_gaborish(Toggle::On) => gaborish = Toggle::On;
+            with_modular_color_space(6) => modular_color_space = Some(6);
+            with_modular_group_size(ModularGroupSize::Size512)
+                => modular_group_size = ModularGroupSize::Size512;
+            with_modular_predictor(ModularPredictor::Select)
+                => modular_predictor = ModularPredictor::Select;
+            with_modular_nb_prev_channels(3) => modular_nb_prev_channels = Some(3);
+            with_modular_ma_tree_learning_percent(12.5)
+                => modular_ma_tree_learning_percent = Some(12.5);
+        }
+    }
+
+    #[test]
+    fn validate_refuses_exactly_the_numbers_libjxl_s_setters_do() {
         let base = FrameSettings::default();
         assert!(base.validate().is_ok());
-        assert!(base.with_brotli_effort(0).validate().is_ok());
-        assert!(base.with_brotli_effort(11).validate().is_ok());
-        assert!(base.with_brotli_effort(12).validate().is_err());
-        assert!(base.with_brotli_effort(u8::MAX).validate().is_err());
-        // Every other field takes only values libjxl accepts.
-        assert!(base.with_photon_noise_iso(u32::MAX).validate().is_ok());
+        for (settings, accepted) in [
+            (base.with_brotli_effort(0), true),
+            (base.with_brotli_effort(11), true),
+            (base.with_brotli_effort(12), false),
+            (base.with_brotli_effort(u8::MAX), false),
+            (base.with_photon_noise_iso(u32::MAX), true),
+            (base.with_modular_color_space(0), true),
+            (base.with_modular_color_space(41), true),
+            (base.with_modular_color_space(42), false),
+            (base.with_modular_nb_prev_channels(0), true),
+            (base.with_modular_nb_prev_channels(11), true),
+            (base.with_modular_nb_prev_channels(12), false),
+            (base.with_modular_ma_tree_learning_percent(0.0), true),
+            (base.with_modular_ma_tree_learning_percent(100.0), true),
+            (base.with_modular_ma_tree_learning_percent(100.5), false),
+            (base.with_modular_ma_tree_learning_percent(-1.0), false),
+            (base.with_modular_ma_tree_learning_percent(f32::NAN), false),
+        ] {
+            assert_eq!(settings.validate().is_ok(), accepted, "{settings:?}");
+        }
+    }
+
+    /// `validate_for` on a 300×280 image: whether the settings pass and, if not, why.
+    fn refusal(
+        settings: FrameSettings,
+        lossless: bool,
+        lossless_alpha: bool,
+    ) -> Option<&'static str> {
+        let error = settings
+            .validate_for(lossless, lossless_alpha, Dimensions::new(300, 280).unwrap())
+            .err()?;
+        assert_eq!(error.kind(), gamut_core::ErrorKind::InvalidInput);
+        error.static_message()
+    }
+
+    #[test]
+    fn validate_for_refuses_downsampling_only_where_something_is_lossless() {
+        let base = FrameSettings::default();
+        for factor in [Resampling::By2, Resampling::By4, Resampling::By8] {
+            let fs = base.with_resampling(factor);
+            assert_eq!(
+                refusal(fs, true, false),
+                Some("JXL: lossless encoding cannot downsample")
+            );
+            assert_eq!(
+                refusal(fs, false, true),
+                Some("JXL: lossless alpha cannot be downsampled")
+            );
+            assert_eq!(refusal(fs, false, false), None);
+        }
+        for factor in [Resampling::EncoderDefault, Resampling::Off] {
+            assert_eq!(refusal(base.with_resampling(factor), true, true), None);
+        }
+    }
+
+    #[test]
+    fn validate_for_refuses_the_decoder_side_filters_only_on_a_lossless_frame() {
+        let base = FrameSettings::default();
+        for level in [
+            EdgePreservingFilter::Level1,
+            EdgePreservingFilter::Level2,
+            EdgePreservingFilter::Level3,
+        ] {
+            let fs = base.with_edge_preserving_filter(level);
+            assert_eq!(
+                refusal(fs, true, false),
+                Some("JXL: lossless encoding cannot use the edge-preserving filter")
+            );
+            assert_eq!(refusal(fs, false, true), None);
+        }
+        let blurred = base.with_gaborish(Toggle::On);
+        assert_eq!(
+            refusal(blurred, true, false),
+            Some("JXL: lossless encoding cannot use gaborish")
+        );
+        assert_eq!(refusal(blurred, false, true), None);
+        let off = base
+            .with_edge_preserving_filter(EdgePreservingFilter::Off)
+            .with_gaborish(Toggle::Off);
+        assert_eq!(refusal(off, true, false), None);
+    }
+
+    #[test]
+    fn validate_for_refuses_a_zero_learning_percentage_only_on_a_lossy_frame() {
+        let zero = FrameSettings::default().with_modular_ma_tree_learning_percent(0.0);
+        assert_eq!(
+            refusal(zero, false, false),
+            Some("JXL: lossy encoding needs an MA-tree learning percentage above 0")
+        );
+        assert_eq!(refusal(zero, true, false), None);
+        let some = FrameSettings::default().with_modular_ma_tree_learning_percent(1.0);
+        assert_eq!(refusal(some, false, false), None);
+    }
+
+    #[test]
+    fn validate_for_refuses_a_group_order_centre_outside_the_coded_frame() {
+        let outside = Some("JXL: group order center must lie inside the coded frame");
+        let base = FrameSettings::default();
+        let halved = base.with_resampling(Resampling::By2);
+        // The 300×280 image codes as 150×140 when halved.
+        for (fs, width, height) in [(base, 300, 280), (halved, 150, 140)] {
+            let corner = fs
+                .with_group_order_center_x(width - 1)
+                .with_group_order_center_y(height - 1);
+            assert_eq!(refusal(corner, false, false), None);
+            assert_eq!(
+                refusal(fs.with_group_order_center_x(width), false, false),
+                outside
+            );
+            assert_eq!(
+                refusal(fs.with_group_order_center_y(height), false, false),
+                outside
+            );
+        }
     }
 }

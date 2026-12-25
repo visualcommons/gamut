@@ -4,17 +4,19 @@
 //! setting is also shown to be observable — some value changes the stream — so the equality is not
 //! vacuous, and the all-default settings must match a direct encode that sets nothing. The direct
 //! side names each option by its literal `encode.h` id, so the comparison also pins
-//! gamut-jxl-sys's constants.
+//! gamut-jxl-sys's constants. The group-order, resampling, coding-tool and Modular-tuning settings
+//! (issue #1359) are also decoded, by the libjxl oracle and by the built-in decoder.
 //!
 //! The rate knobs beside the frame settings are held to libjxl here too: `Distance::from_quality`
 //! against `JxlEncoderDistanceFromQuality` (issue #1242).
 //!
-//! Cost: about 70 libjxl encodes of a 300×280 image at the default effort, a few seconds per run
-//! (1.7 s measured on a loaded 16-core host), paid by every gamut-jxl mutant.
+//! Cost: about 200 libjxl encodes of a 300×280 image at the default effort, a few seconds per run
+//! (2.1 s measured on a loaded 16-core host), paid by every gamut-jxl mutant.
 //!
-//! Encoder-only (no decoder involved); compiled wherever the libjxl encoder is.
+//! Compiled wherever the libjxl encoder and the built-in decoder both are.
 #![cfg(all(
     feature = "encode",
+    feature = "decode",
     any(not(target_arch = "wasm32"), target_os = "emscripten")
 ))]
 
@@ -24,10 +26,11 @@ use common::{
     DecodedSamples, DirectEncode, decode, encode_direct, encode_direct_rgb8, gen_u8,
     libjxl_distance_from_quality,
 };
-use gamut_core::{Dimensions, EncodeImage, ImageRef, Rgb8, Rgba8};
+use gamut_core::{DecodeImage, Dimensions, EncodeImage, ImageBuf, ImageRef, Rgb8, Rgba8};
 use gamut_jxl::{
-    AlphaDistance, DecodingSpeed, Distance, Effort, FrameSettings, JxlEncoder, ProgressiveDc,
-    Toggle,
+    AlphaDistance, DecodingSpeed, Distance, EdgePreservingFilter, Effort, FrameSettings,
+    GroupOrder, JxlDecoder, JxlEncoder, ModularGroupSize, ModularPredictor, ProgressiveDc,
+    Resampling, Toggle,
 };
 use gamut_jxl_sys::encode::JxlEncoderFrameSettingId as Id;
 
@@ -50,6 +53,34 @@ const PHOTON_NOISE: Id = Id(5);
 const KEEP_INVISIBLE: Id = Id(12);
 /// `JXL_ENC_FRAME_SETTING_BROTLI_EFFORT`.
 const BROTLI_EFFORT: Id = Id(32);
+/// `JXL_ENC_FRAME_SETTING_RESAMPLING`.
+const RESAMPLING: Id = Id(2);
+/// `JXL_ENC_FRAME_SETTING_NOISE`.
+const NOISE: Id = Id(6);
+/// `JXL_ENC_FRAME_SETTING_DOTS`.
+const DOTS: Id = Id(7);
+/// `JXL_ENC_FRAME_SETTING_PATCHES`.
+const PATCHES: Id = Id(8);
+/// `JXL_ENC_FRAME_SETTING_EPF`.
+const EPF: Id = Id(9);
+/// `JXL_ENC_FRAME_SETTING_GABORISH`.
+const GABORISH: Id = Id(10);
+/// `JXL_ENC_FRAME_SETTING_GROUP_ORDER`.
+const GROUP_ORDER: Id = Id(13);
+/// `JXL_ENC_FRAME_SETTING_GROUP_ORDER_CENTER_X`.
+const GROUP_ORDER_CENTER_X: Id = Id(14);
+/// `JXL_ENC_FRAME_SETTING_GROUP_ORDER_CENTER_Y`.
+const GROUP_ORDER_CENTER_Y: Id = Id(15);
+/// `JXL_ENC_FRAME_SETTING_MODULAR_COLOR_SPACE`.
+const MODULAR_COLOR_SPACE: Id = Id(25);
+/// `JXL_ENC_FRAME_SETTING_MODULAR_GROUP_SIZE`.
+const MODULAR_GROUP_SIZE: Id = Id(26);
+/// `JXL_ENC_FRAME_SETTING_MODULAR_PREDICTOR`.
+const MODULAR_PREDICTOR: Id = Id(27);
+/// `JXL_ENC_FRAME_SETTING_MODULAR_MA_TREE_LEARNING_PERCENT` (a float option).
+const MODULAR_MA_TREE_LEARNING_PERCENT: Id = Id(28);
+/// `JXL_ENC_FRAME_SETTING_MODULAR_NB_PREV_CHANNELS`.
+const MODULAR_NB_PREV_CHANNELS: Id = Id(29);
 
 /// Large enough to span several 256×256 groups and a non-trivial DC image, so progression has
 /// passes to split and the decoding-speed tiers have groups to resize.
@@ -472,4 +503,484 @@ fn distance_from_quality_equals_libjxl_s_mapping() {
     // At 100 libjxl answers its lossless sentinel, which the lossy `Distance` refuses.
     assert_eq!(libjxl_distance_from_quality(100.0), 0.0);
     assert!(Distance::from_quality(100.0).is_err());
+}
+
+/// An image every coding tool has something to do on, unlike [`pixels`], whose few colours a
+/// palette absorbs: three decorrelated channels of gradient and grain, a grid of isolated dark dots
+/// on a flat band, and a band of one repeated glyph.
+fn textured_pixels() -> Vec<u8> {
+    let mut state = 0x9E37_79B9u32;
+    let mut px = Vec::with_capacity((W * H * 3) as usize);
+    for y in 0..H {
+        for x in 0..W {
+            let dot = x % 16 == 7 && y % 16 == 7;
+            let glyph = x % 24 < 12 && y % 20 < 12 && ((x % 24) ^ (y % 20)) & 3 == 0;
+            for c in 0..3 {
+                state ^= state << 13;
+                state ^= state >> 17;
+                state ^= state << 5;
+                px.push(match y {
+                    0..140 => ([x * 2 / 3, y, (x + y) / 3][c] + 20 + state % 16) as u8,
+                    140..210 if dot => 10,
+                    210.. if glyph => 10,
+                    _ => 200,
+                });
+            }
+        }
+    }
+    px
+}
+
+/// Mid-grey under light grain, the one image here libjxl measures noise in: it takes the commonest
+/// patch difference as the noise level, and [`textured_pixels`]' flat bands make that zero.
+fn grainy_pixels() -> Vec<u8> {
+    let mut state = 0x9E37_79B9u32;
+    (0..W * H * 3)
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            (120 + state % 9) as u8
+        })
+        .collect()
+}
+
+/// One frame-settings value and the libjxl options a C client sets for it.
+struct Case {
+    settings: FrameSettings,
+    options: Vec<(Id, i64)>,
+    float_options: Vec<(Id, f32)>,
+}
+
+/// A [`Case`] of integer options.
+fn case(settings: FrameSettings, options: &[(Id, i64)]) -> Case {
+    Case {
+        settings,
+        options: options.to_vec(),
+        float_options: Vec::new(),
+    }
+}
+
+/// Encodes `px` with each case, requires gamut's stream to equal the direct one, and
+/// decodes it with the libjxl oracle and the built-in decoder: bit-exact when lossless, within the
+/// crate's 2-step agreement bound of each other when lossy. Returns the streams in case order.
+fn assert_cases_match_and_decode(px: &[u8], distance: Option<f32>, cases: &[Case]) -> Vec<Vec<u8>> {
+    let mut streams = Vec::new();
+    for case in cases {
+        let what = format!("{:?} at distance {distance:?}", case.settings);
+        let stream = gamut(px, distance, case.settings);
+        assert!(
+            stream
+                == direct_with(
+                    px,
+                    false,
+                    distance,
+                    None,
+                    &case.options,
+                    &case.float_options
+                ),
+            "diverged from the direct encode: {what}"
+        );
+        let DecodedSamples::U8(oracle) = decode(&stream).samples else {
+            panic!("an 8-bit stream decoded to 16-bit samples");
+        };
+        let ours: ImageBuf<Rgb8> = JxlDecoder::new().decode_image(&stream).unwrap();
+        if distance.is_none() {
+            assert!(oracle == px, "not lossless in libjxl: {what}");
+            assert!(
+                ours.as_samples() == px,
+                "not lossless in the built-in decoder: {what}"
+            );
+        } else {
+            assert_eq!(oracle.len(), px.len(), "{what}");
+            assert!(
+                oracle
+                    .iter()
+                    .zip(ours.as_samples())
+                    .all(|(a, b)| a.abs_diff(*b) <= 2),
+                "the decoders disagree: {what}"
+            );
+        }
+        streams.push(stream);
+    }
+    streams
+}
+
+/// Asserts every stream differs from the first, so no comparison above passed on a dropped setting.
+#[track_caller]
+fn assert_all_differ_from_the_first(streams: &[Vec<u8>]) {
+    for (i, stream) in streams.iter().enumerate().skip(1) {
+        assert!(*stream != streams[0], "case {i} did not change the stream");
+    }
+}
+
+#[test]
+fn group_order_and_its_centre_match_a_direct_encode() {
+    let base = FrameSettings::default();
+    let centred = base.with_group_order(GroupOrder::CenterFirst);
+    let streams = assert_cases_match_and_decode(
+        &textured_pixels(),
+        Some(1.0),
+        &[
+            case(
+                base.with_group_order(GroupOrder::Scanline),
+                &[(GROUP_ORDER, 0)],
+            ),
+            // The middle of the image, (150, 140), is in the first of the 256×256 groups: moving
+            // only the column, or only the row, starts from another one.
+            case(centred, &[(GROUP_ORDER, 1)]),
+            case(
+                centred.with_group_order_center_x(W - 1),
+                &[(GROUP_ORDER, 1), (GROUP_ORDER_CENTER_X, i64::from(W) - 1)],
+            ),
+            case(
+                centred.with_group_order_center_y(H - 1),
+                &[(GROUP_ORDER, 1), (GROUP_ORDER_CENTER_Y, i64::from(H) - 1)],
+            ),
+        ],
+    );
+    assert_all_differ_from_the_first(&streams);
+    assert!(streams[1] != streams[2] && streams[1] != streams[3] && streams[2] != streams[3]);
+}
+
+#[test]
+fn libjxl_counts_the_group_order_centre_in_the_downsampled_frame() {
+    // The premise of refusing a centre outside the *downsampled* frame: libjxl fails the encode for
+    // the first column gamut refuses and encodes the last one it accepts. The image is wide enough
+    // that the downsampled frame still has two groups, without which libjxl reads no centre.
+    let (width, height) = (600u32, 8u32);
+    let px = gen_u8(width, height, 3);
+    let options = |x| [(RESAMPLING, 2), (GROUP_ORDER, 1), (GROUP_ORDER_CENTER_X, x)];
+    let direct = |x| encode_direct_rgb8(width, height, &px, Some(1.0), 7, &options(x));
+    let gamut = |x| {
+        JxlEncoder::lossy(Distance::new(1.0).unwrap())
+            .with_frame_settings(
+                FrameSettings::default()
+                    .with_resampling(Resampling::By2)
+                    .with_group_order(GroupOrder::CenterFirst)
+                    .with_group_order_center_x(x),
+            )
+            .encode_to_vec(
+                ImageRef::<Rgb8>::new(&px, Dimensions::new(width, height).unwrap()).unwrap(),
+            )
+    };
+    assert!(gamut(299).unwrap() == direct(299));
+    assert_eq!(
+        gamut(300).unwrap_err().kind(),
+        gamut_core::ErrorKind::InvalidInput
+    );
+    assert!(std::panic::catch_unwind(|| direct(300)).is_err());
+}
+
+#[test]
+fn resampling_matches_a_direct_encode() {
+    let base = FrameSettings::default();
+    let streams = assert_cases_match_and_decode(
+        &textured_pixels(),
+        Some(1.0),
+        &[
+            case(base.with_resampling(Resampling::Off), &[(RESAMPLING, 1)]),
+            case(base.with_resampling(Resampling::By2), &[(RESAMPLING, 2)]),
+            case(base.with_resampling(Resampling::By4), &[(RESAMPLING, 4)]),
+            case(base.with_resampling(Resampling::By8), &[(RESAMPLING, 8)]),
+        ],
+    );
+    assert_all_differ_from_the_first(&streams);
+    // From distance 10 libjxl downsamples by itself, which `Off` turns off.
+    let streams = assert_cases_match_and_decode(
+        &textured_pixels(),
+        Some(12.0),
+        &[
+            case(base, &[]),
+            case(base.with_resampling(Resampling::Off), &[(RESAMPLING, 1)]),
+        ],
+    );
+    assert_all_differ_from_the_first(&streams);
+}
+
+/// The `Off` and `On` cases of a toggle built by `with` and sent as option `id`.
+fn off_on(id: Id, with: impl Fn(FrameSettings, Toggle) -> FrameSettings) -> [Case; 2] {
+    let base = FrameSettings::default();
+    [
+        case(with(base, Toggle::Off), &[(id, 0)]),
+        case(with(base, Toggle::On), &[(id, 1)]),
+    ]
+}
+
+#[test]
+fn adaptive_noise_matches_a_direct_encode() {
+    let px = grainy_pixels();
+    let cases = off_on(NOISE, FrameSettings::with_adaptive_noise);
+    assert_all_differ_from_the_first(&assert_cases_match_and_decode(&px, Some(1.0), &cases));
+    // libjxl adds noise to VarDCT frames only, so a lossless one stays lossless when asked for it.
+    assert_cases_match_and_decode(&px, None, &cases);
+}
+
+#[test]
+fn patches_match_a_direct_encode() {
+    let px = textured_pixels();
+    let cases = off_on(PATCHES, FrameSettings::with_patches);
+    for distance in MODES {
+        assert_all_differ_from_the_first(&assert_cases_match_and_decode(&px, distance, &cases));
+    }
+}
+
+#[test]
+fn dots_match_a_direct_encode() {
+    // libjxl looks for dots only where it found no patches, so those are off here, which in turn
+    // rules dots out of a VarDCT frame: only the lossless streams can differ.
+    let px = textured_pixels();
+    let patchless = FrameSettings::default().with_patches(Toggle::Off);
+    let cases = [
+        case(patchless.with_dots(Toggle::Off), &[(PATCHES, 0), (DOTS, 0)]),
+        case(patchless.with_dots(Toggle::On), &[(PATCHES, 0), (DOTS, 1)]),
+    ];
+    assert_all_differ_from_the_first(&assert_cases_match_and_decode(&px, None, &cases));
+    assert_cases_match_and_decode(&px, Some(1.0), &cases);
+}
+
+#[test]
+fn gaborish_matches_a_direct_encode() {
+    let cases = off_on(GABORISH, FrameSettings::with_gaborish);
+    let streams = assert_cases_match_and_decode(&textured_pixels(), Some(1.0), &cases);
+    assert_all_differ_from_the_first(&streams);
+}
+
+#[test]
+fn edge_preserving_filter_matches_a_direct_encode() {
+    let base = FrameSettings::default();
+    let streams = assert_cases_match_and_decode(
+        &textured_pixels(),
+        Some(1.0),
+        &[
+            case(
+                base.with_edge_preserving_filter(EdgePreservingFilter::Off),
+                &[(EPF, 0)],
+            ),
+            case(
+                base.with_edge_preserving_filter(EdgePreservingFilter::Level1),
+                &[(EPF, 1)],
+            ),
+            case(
+                base.with_edge_preserving_filter(EdgePreservingFilter::Level2),
+                &[(EPF, 2)],
+            ),
+            case(
+                base.with_edge_preserving_filter(EdgePreservingFilter::Level3),
+                &[(EPF, 3)],
+            ),
+        ],
+    );
+    assert_all_differ_from_the_first(&streams);
+}
+
+#[test]
+fn decoder_side_filters_are_refused_on_lossless_because_libjxl_decodes_them_inexact() {
+    // The premise, on libjxl's own streams: either filter makes a lossless frame decode inexact.
+    let px = pixels();
+    let image = || ImageRef::<Rgb8>::new(&px, Dimensions::new(W, H).unwrap()).unwrap();
+    let base = FrameSettings::default();
+    for (settings, option) in [
+        (
+            base.with_edge_preserving_filter(EdgePreservingFilter::Level3),
+            (EPF, 3),
+        ),
+        (base.with_gaborish(Toggle::On), (GABORISH, 1)),
+    ] {
+        let filtered = direct(&px, None, &[option]);
+        assert!(
+            decode(&filtered).samples != DecodedSamples::U8(px.clone()),
+            "{option:?} decoded exact"
+        );
+        let error = JxlEncoder::lossless()
+            .with_frame_settings(settings)
+            .encode_to_vec(image())
+            .unwrap_err();
+        assert_eq!(error.kind(), gamut_core::ErrorKind::InvalidInput);
+    }
+}
+
+#[test]
+fn downsampling_is_refused_under_lossless_alpha_only_where_there_is_alpha() {
+    let settings = FrameSettings::default().with_resampling(Resampling::By2);
+    let encoder = JxlEncoder::lossy(Distance::new(1.0).unwrap()).with_frame_settings(settings);
+    let dims = Dimensions::new(W, H).unwrap();
+    let rgba = rgba_pixels();
+    let rgba = || ImageRef::<Rgba8>::new(&rgba, dims).unwrap();
+    let lossless_alpha = encoder.clone().with_alpha_distance(AlphaDistance::LOSSLESS);
+    assert_eq!(
+        lossless_alpha.encode_to_vec(rgba()).unwrap_err().kind(),
+        gamut_core::ErrorKind::InvalidInput
+    );
+    let px = pixels();
+    let rgb = ImageRef::<Rgb8>::new(&px, dims).unwrap();
+    assert!(lossless_alpha.encode_to_vec(rgb).is_ok());
+    assert!(encoder.encode_to_vec(rgba()).is_ok());
+}
+
+#[test]
+fn modular_color_space_matches_a_direct_encode() {
+    let cases: Vec<Case> = [0u8, 1, 6, 41]
+        .map(|rct| {
+            case(
+                FrameSettings::default().with_modular_color_space(rct),
+                &[(MODULAR_COLOR_SPACE, i64::from(rct))],
+            )
+        })
+        .into();
+    assert_all_differ_from_the_first(&assert_cases_match_and_decode(
+        &textured_pixels(),
+        None,
+        &cases,
+    ));
+}
+
+#[test]
+fn modular_group_size_matches_a_direct_encode() {
+    // The 300×280 image fits one 512×512 group, so the two larger sizes differ only in the header.
+    let cases = [
+        ModularGroupSize::Size128,
+        ModularGroupSize::Size256,
+        ModularGroupSize::Size512,
+        ModularGroupSize::Size1024,
+    ]
+    .map(|size| {
+        let value = i64::from(size.option_value().unwrap());
+        case(
+            FrameSettings::default().with_modular_group_size(size),
+            &[(MODULAR_GROUP_SIZE, value)],
+        )
+    });
+    assert_all_differ_from_the_first(&assert_cases_match_and_decode(
+        &textured_pixels(),
+        None,
+        &cases,
+    ));
+}
+
+#[test]
+fn modular_predictor_matches_a_direct_encode() {
+    let cases = [
+        ModularPredictor::Zero,
+        ModularPredictor::Left,
+        ModularPredictor::Top,
+        ModularPredictor::Average0,
+        ModularPredictor::Select,
+        ModularPredictor::Gradient,
+        ModularPredictor::Weighted,
+        ModularPredictor::TopRight,
+        ModularPredictor::TopLeft,
+        ModularPredictor::LeftLeft,
+        ModularPredictor::Average1,
+        ModularPredictor::Average2,
+        ModularPredictor::Average3,
+        ModularPredictor::Average4,
+        ModularPredictor::Best,
+        ModularPredictor::Variable,
+    ]
+    .map(|predictor| {
+        let value = i64::from(predictor.option_value().unwrap());
+        case(
+            FrameSettings::default().with_modular_predictor(predictor),
+            &[(MODULAR_PREDICTOR, value)],
+        )
+    });
+    assert_all_differ_from_the_first(&assert_cases_match_and_decode(
+        &textured_pixels(),
+        None,
+        &cases,
+    ));
+}
+
+#[test]
+fn modular_nb_prev_channels_matches_a_direct_encode() {
+    let cases = [0u8, 2, 11].map(|channels| {
+        case(
+            FrameSettings::default().with_modular_nb_prev_channels(channels),
+            &[(MODULAR_NB_PREV_CHANNELS, i64::from(channels))],
+        )
+    });
+    assert_all_differ_from_the_first(&assert_cases_match_and_decode(
+        &textured_pixels(),
+        None,
+        &cases,
+    ));
+}
+
+#[test]
+fn modular_ma_tree_learning_percent_matches_a_direct_encode_through_the_float_setter() {
+    let cases = |percents: &[f32]| -> Vec<Case> {
+        percents
+            .iter()
+            .map(|&percent| Case {
+                settings: FrameSettings::default().with_modular_ma_tree_learning_percent(percent),
+                options: Vec::new(),
+                float_options: vec![(MODULAR_MA_TREE_LEARNING_PERCENT, percent)],
+            })
+            .collect()
+    };
+    let lossless =
+        assert_cases_match_and_decode(&textured_pixels(), None, &cases(&[0.0, 1.0, 100.0]));
+    assert_all_differ_from_the_first(&lossless);
+    let lossy = assert_cases_match_and_decode(&textured_pixels(), Some(1.0), &cases(&[1.0, 100.0]));
+    assert_all_differ_from_the_first(&lossy);
+}
+
+#[test]
+fn a_zero_learning_percentage_is_refused_on_lossy_because_libjxl_fails_on_it() {
+    // The premise: libjxl codes the patches of a VarDCT frame as lossy Modular data, which it
+    // cannot do without a learned tree, so whether a zero percentage encodes depends on the image.
+    let px = textured_pixels();
+    let direct = || {
+        let options = [(MODULAR_MA_TREE_LEARNING_PERCENT, 0.0)];
+        direct_with(&px, false, Some(1.0), None, &[], &options)
+    };
+    assert!(std::panic::catch_unwind(direct).is_err());
+    let image = ImageRef::<Rgb8>::new(&px, Dimensions::new(W, H).unwrap()).unwrap();
+    let error = JxlEncoder::lossy(Distance::new(1.0).unwrap())
+        .with_frame_settings(FrameSettings::default().with_modular_ma_tree_learning_percent(0.0))
+        .encode_to_vec(image)
+        .unwrap_err();
+    assert_eq!(error.kind(), gamut_core::ErrorKind::InvalidInput);
+}
+
+#[test]
+fn all_tuning_settings_together_match_a_direct_encode_setting_all_of_them() {
+    let settings = FrameSettings::default()
+        .with_group_order(GroupOrder::CenterFirst)
+        .with_group_order_center_x(W - 1)
+        .with_group_order_center_y(H - 1)
+        .with_resampling(Resampling::Off)
+        .with_adaptive_noise(Toggle::On)
+        .with_dots(Toggle::On)
+        .with_patches(Toggle::Off)
+        .with_edge_preserving_filter(EdgePreservingFilter::Off)
+        .with_gaborish(Toggle::Off)
+        .with_modular_color_space(6)
+        .with_modular_group_size(ModularGroupSize::Size128)
+        .with_modular_predictor(ModularPredictor::Gradient)
+        .with_modular_nb_prev_channels(2)
+        .with_modular_ma_tree_learning_percent(25.0);
+    let all = Case {
+        settings,
+        options: vec![
+            (GROUP_ORDER, 1),
+            (GROUP_ORDER_CENTER_X, i64::from(W) - 1),
+            (GROUP_ORDER_CENTER_Y, i64::from(H) - 1),
+            (RESAMPLING, 1),
+            (NOISE, 1),
+            (DOTS, 1),
+            (PATCHES, 0),
+            (EPF, 0),
+            (GABORISH, 0),
+            (MODULAR_COLOR_SPACE, 6),
+            (MODULAR_GROUP_SIZE, 0),
+            (MODULAR_PREDICTOR, 5),
+            (MODULAR_NB_PREV_CHANNELS, 2),
+        ],
+        float_options: vec![(MODULAR_MA_TREE_LEARNING_PERCENT, 25.0)],
+    };
+    for distance in MODES {
+        assert_cases_match_and_decode(&textured_pixels(), distance, std::slice::from_ref(&all));
+    }
 }
