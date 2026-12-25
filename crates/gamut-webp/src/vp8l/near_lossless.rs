@@ -14,17 +14,17 @@
 //! points, and the residuals do not shrink.
 //!
 //! The step is `2^bits`, except where the image is smooth: a pixel within 2 of its four neighbours
-//! in every channel stays exact, and at 2 bits one within 3 takes a step of 2. libwebp scales the
-//! step with the contrast over the whole range instead. At the stronger settings that raises the
-//! PSNR, but a gentler strength reaches the same PSNR in fewer bytes (`experiments/1369`).
+//! in every channel stays exact, and at 2 bits one within 3 takes a step of 2. libwebp halves the
+//! step until it is under the contrast instead, which costs photographs 11% more bytes at 3 bits for
+//! no gain in PSNR (`experiments/1369`).
 //!
 //! # Without it
 //!
 //! Every colour channel of the source is rounded to the nearest multiple of `2^bits`
 //! ([`apply`]), for the plans that run no predictor and for a pushed backend. Uniformly, not
 //! selectively: where only some pixels of a region snap to the grid, fewer of them repeat, and
-//! repeats are all such a plan can use. Here too, a gentler uniform strength beats leaving smooth
-//! pixels exact (`experiments/1369`).
+//! repeats are all such a plan can use. Leaving smooth pixels exact raises the PSNR, but at 4 bits the
+//! files are larger than uniform rounding's at 3, and further from the source (`experiments/1369`).
 //!
 //! The trade this makes is the one near-lossless always makes: a strong setting will band a smooth
 //! gradient. That is what the strength knob is for. And because a gentle setting can occasionally
