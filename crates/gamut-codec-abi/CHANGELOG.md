@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.0](https://github.com/visualcommons/gamut/compare/gamut-codec-abi-v0.1.2...gamut-codec-abi-v1.0.0) - 2026-12-25
+
+### Added
+
+- [**breaking**] finalize the codec public APIs and release six crates at 1.0.0
+- *(gamut-codec-abi)* [**breaking**] accept a struct_size prefix and carry CICP on ImageDesc
+
+### Other
+
+- *(gamut-heic)* [**breaking**] HEVC binding over gamut-heif with a HeifDecoder ([#1178](https://github.com/visualcommons/gamut/pull/1178))
+- correct per-crate prose that contradicts shipped code ([#1127](https://github.com/visualcommons/gamut/pull/1127))
+- *(gamut-codec-abi)* [**breaking**] own the backend registry, codec ids and pixel-format tags ([#1125](https://github.com/visualcommons/gamut/pull/1125))
+
 ## [0.1.2](https://github.com/visualcommons/gamut/compare/gamut-codec-abi-v0.1.1...gamut-codec-abi-v0.1.2) - 2026-10-12
 
 ### Other

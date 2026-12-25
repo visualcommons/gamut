@@ -7,6 +7,56 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.0.0](https://github.com/visualcommons/gamut/compare/gamut-exif-v2.0.0...gamut-exif-v3.0.0) - 2026-12-25
+
+### Added
+
+- *(gamut-exif)* read in-camera Pentax/Samsung/Ricoh MakerNotes from DNGPrivateData
+- *(gamut-exif)* decipher and type Nikon ShotInfo/ColorBalance/LensData records
+- *(gamut-ifd/gamut-exif)* audit the EXIF decoder against the #311 checklist
+- *(gamut-exif)* decode Sony type-1 (SONY DSC) MakerNote tags
+- *(gamut-exif)* read the MakerNote Adobe DNG Converter moves into DNGPrivateData
+- *(gamut-exif)* decode Minolta MakerNote tags through a typed view
+- *(gamut-exif)* decode Casio MakerNote tags through a typed view
+- *(gamut-exif)* decode Samsung MakerNote tags through a typed view
+- *(gamut-exif)* decode Sigma MakerNote tags through a typed view
+- *(gamut-exif)* decode Pentax and Ricoh MakerNote tags through a typed view
+- *(gamut-exif)* decode Panasonic MakerNote tags through a typed view
+- *(gamut-exif)* decode Olympus and OM System MakerNote tags into OlympusMakerNote
+- *(gamut-exif)* decode Nikon MakerNote tags into NikonMakerNote
+- *(gamut-exif)* decode Apple MakerNote tags into AppleMakerNote
+- *(gamut-ifd)* [**breaking**] non_exhaustive report structs, repr(u16) FieldType and libtiff extension compression codes
+- *(exif)* decode Fujifilm MakerNote tags into a read-only view ([#1039](https://github.com/visualcommons/gamut/pull/1039))
+- *(exif)* decode Sony MakerNote tags into a read-only view ([#1034](https://github.com/visualcommons/gamut/pull/1034))
+- *(exif)* add the Leica MakerNote dialects and decode their tags ([#1008](https://github.com/visualcommons/gamut/pull/1008))
+- *(exif)* decode Canon MakerNote tags into a read-only view ([#1000](https://github.com/visualcommons/gamut/pull/1000))
+- *(exif)* resolve the MakerNote dispatch layout per vendor ([#990](https://github.com/visualcommons/gamut/pull/990))
+- *(gamut-ifd)* shared tag registry for TIFF 6.0 and DNG tags ([#892](https://github.com/visualcommons/gamut/pull/892))
+
+### Fixed
+
+- *(gamut-exif)* [**breaking**] read GPS altitude by Exif edition and convert through geocoordinates 0.15
+- *(gamut-exif)* read Pentax AFPoint and ExposureCompensation in the shapes real bodies write
+- *(gamut-exif)* refuse thumbnail lengths, offsets and stream ends past 4 GiB instead of wrapping
+- *(gamut-ifd)* audit the IFD decoder against the #311 checklist
+- *(gamut-exif)* qualify the Value intra-doc link in the Nikon MakerNote docs
+
+### Other
+
+- *(gamut-exif)* say which features forward `describe`
+- update the DNG corpus statements for the Samsung GX10 file
+- *(gamut-exif)* check the in-camera SAMSUNG\0 MakerNote reader against a real GX10 DNG
+- *(gamut-exif)* check the in-camera DNGPrivateData MakerNote reader against real Pentax and Ricoh DNGs
+- *(gamut-exif)* resolve the Casio MakerNote Value intra-doc link
+- *(gamut-exif)* say a Samsung Preview pointer may be one LONG or IFD value
+- [**breaking**] unify color spelling, with_* setters and explicit enum repr
+- *(gamut-ifd)* [**breaking**] named-struct returns, one audited reader, core Segment, flat C2PA exports ([#1140](https://github.com/visualcommons/gamut/pull/1140))
+- *(gamut-exif)* [**breaking**] with_* setters, one error type, one path per item ([#1139](https://github.com/visualcommons/gamut/pull/1139))
+- *(gamut-ifd)* [**breaking**] own the shared TIFF/DNG audit types, extents and writer layout ([#1130](https://github.com/visualcommons/gamut/pull/1130))
+- correct per-crate prose that contradicts shipped code ([#1127](https://github.com/visualcommons/gamut/pull/1127))
+- *(gamut-core)* [**breaking**] opaque Error, private Dimensions fields, shared vocabulary ([#1126](https://github.com/visualcommons/gamut/pull/1126))
+- bring repository-wide docs in line with the shipped code ([#1114](https://github.com/visualcommons/gamut/pull/1114))
+
 ## [2.0.0](https://github.com/visualcommons/gamut/compare/gamut-exif-v1.0.0...gamut-exif-v2.0.0) - 2026-10-12
 
 ### Migration notes

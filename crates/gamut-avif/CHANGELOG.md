@@ -7,6 +7,66 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.0.0](https://github.com/visualcommons/gamut/compare/gamut-avif-v2.0.0...gamut-avif-v3.0.0) - 2026-12-25
+
+### Added
+
+- [**breaking**] finalize the codec public APIs and release six crates at 1.0.0
+- *(gamut-av1)* decode quantizer matrices
+- *(gamut-avif)* decode with gamut-av1 when no backend is pushed
+- *(gamut-heif)* [**breaking**] hand codestream backends the caller's decode limits
+- *(gamut-av1)* decode loop restoration and superres
+- *(gamut-av1)* decode 10/12-bit, 4:2:2 and monochrome stills with Av1Decoder::decode16
+- *(gamut-av1)* decode 128x128 superblocks, segmentation, delta_lf and lossless stills
+- *(gamut-av1)* decode the full intra tool set (TX_SET_INTRA_1, filter intra, palette)
+- *(gamut-av1)* decode stills with deblocking and CDEF on
+- *(gamut-heif/gamut-avif/gamut-heic)* [**breaking**] adopt gamut_core::DecodeLimits and move the item caps to DecodeOptions
+- *(gamut-av1)* reconstruct 8-bit 4:2:0 and 4:4:4 intra stills with the in-loop filters off
+- *(gamut-heif)* [**breaking**] add un-premultiply, ignore-transformations and narrow-to-8-bit decode options and expose them on AvifDecoder and HeifDecoder
+- *(gamut-avif)* [**breaking**] add a tiling knob, auto tiling and setters consistent with gamut-av1
+- *(gamut-av1)* [**breaking**] default to one tile like libaom and add Av1Color primaries/transfer setters
+- *(gamut-codec-abi)* [**breaking**] accept a struct_size prefix and carry CICP on ImageDesc
+- *(gamut-color, gamut-jpeg, gamut-webp, gamut-avif)* [**breaking**] upsample chroma like each reference decoder by default ([#1044](https://github.com/visualcommons/gamut/pull/1044))
+- *(gamut-metadata)* [**breaking**] wire the facade into png, webp, avif and tiff ([#866](https://github.com/visualcommons/gamut/pull/866))
+
+### Fixed
+
+- *(gamut-isobmff)* read a zero iloc extent_length as the rest of the referenced container
+- *(gamut-isobmff)* [**breaking**] bound the reader's allocations by the input and record the decoder security audit
+- iterate slices in needless_range_loop loops flagged by Clippy 1.100 ([#1170](https://github.com/visualcommons/gamut/pull/1170))
+- *(gamut-av1)* code every lossy block at the frame quantizer and loop-filter level ([#1045](https://github.com/visualcommons/gamut/pull/1045))
+
+### Other
+
+- correct and consolidate the root README and the png, avif, webp and deflate documents
+- *(gamut-av1)* share one set of intra predictors between encoder and decoder
+- *(gamut-avif)* say the subexp read of non-default Wiener taps is untested
+- *(gamut-avif)* audit the AVIF decoder against the #311 checklist
+- [**breaking**] unify color spelling, with_* setters and explicit enum repr
+- correct AVIF Rgba8 depth, deflate and jxl STATUS, and ffi DESIGN claims
+- *(gamut-avif)* [**breaking**] rename AbiAv1CodestreamEncoder to AbiAv1Encoder ([#1222](https://github.com/visualcommons/gamut/pull/1222))
+- *(gamut-avif)* [**breaking**] read OBUs through gamut-av1's ObuIter, delete obu.rs ([#1193](https://github.com/visualcommons/gamut/pull/1193))
+- reconcile AGENTS, README, crate READMEs and STATUS with the pre-freeze API ([#1190](https://github.com/visualcommons/gamut/pull/1190))
+- *(gamut-heic)* [**breaking**] HEVC binding over gamut-heif with a HeifDecoder ([#1178](https://github.com/visualcommons/gamut/pull/1178))
+- *(gamut-avif)* [**breaking**] AV1 binding over gamut-heif with an AvifDecoder ([#1174](https://github.com/visualcommons/gamut/pull/1174))
+- *(gamut-avif)* [**breaking**] adopt MetadataSink for encoder metadata ([#1154](https://github.com/visualcommons/gamut/pull/1154))
+- *(gamut-metadata)* [**breaking**] one MetadataSink for encoders, transparent errors, capability to the umbrella ([#1150](https://github.com/visualcommons/gamut/pull/1150))
+- *(gamut-av1)* [**breaking**] one config-driven still encode per depth and a typed header surface ([#1147](https://github.com/visualcommons/gamut/pull/1147))
+- *(gamut-icc)* [**breaking**] named tag table, repr'd header enums, core Cicp/Error, split builtin ([#1146](https://github.com/visualcommons/gamut/pull/1146))
+- *(gamut-color)* [**breaking**] type ChromaSubsampling::factors as Dimensions ([#1145](https://github.com/visualcommons/gamut/pull/1145))
+- *(gamut-isobmff)* [**breaking**] parse/to_bytes models, non_exhaustive structs, shared Cicp and Range<u64> ([#1142](https://github.com/visualcommons/gamut/pull/1142))
+- *(gamut-color)* [**breaking**] one chroma/CICP vocabulary, kernels to gamut-dsp, Color spelling ([#1135](https://github.com/visualcommons/gamut/pull/1135))
+- correct per-crate prose that contradicts shipped code ([#1127](https://github.com/visualcommons/gamut/pull/1127))
+- *(gamut-core)* [**breaking**] opaque Error, private Dimensions fields, shared vocabulary ([#1126](https://github.com/visualcommons/gamut/pull/1126))
+- *(gamut-codec-abi)* [**breaking**] own the backend registry, codec ids and pixel-format tags ([#1125](https://github.com/visualcommons/gamut/pull/1125))
+- pin encoder metadata-carrier precedence in jpeg, webp, avif and jxl ([#1122](https://github.com/visualcommons/gamut/pull/1122))
+- *(avif)* correct C2paBoxPosition's claim that a moov never reaches a parsed AVIF ([#1121](https://github.com/visualcommons/gamut/pull/1121))
+- *(gamut-avif,gamut-heic)* pin colr selection and RGBA conversion differences ([#1119](https://github.com/visualcommons/gamut/pull/1119))
+- *(c2pa)* pin the moov-then-store position and the disclaimer text ([#1118](https://github.com/visualcommons/gamut/pull/1118))
+- bring repository-wide docs in line with the shipped code ([#1114](https://github.com/visualcommons/gamut/pull/1114))
+- [**breaking**] strip placeholder crates gamut-av2, gamut-vvc and gamut-wasm to declarations only ([#1112](https://github.com/visualcommons/gamut/pull/1112))
+- *(gamut-avif)* mutation survey and its three survivors ([#894](https://github.com/visualcommons/gamut/pull/894))
+
 ### Added
 
 - *(gamut-avif)* `AvifEncoder::with_tiling(Tiling)` and `with_auto_tiling(bool)` (fields
