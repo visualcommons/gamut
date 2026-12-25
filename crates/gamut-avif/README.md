@@ -56,9 +56,9 @@ layout is a compile error. `Rgba8`/`Rgba16` split into a 4:4:4 colour item plus 
 auxiliary item** (`auxC`/`auxl`, with `prem` when `with_alpha_mode` declares the colour
 premultiplied — `AlphaMode::Premultiplied` for colour the caller already premultiplied,
 `AlphaMode::PremultiplyOnEncode` to have the encoder premultiply unassociated colour first, which is
-lossy in the colour channels even on the lossless path); `Gray8` is a single monochrome item rather than R=G=B replication. A file
-carrying a monochrome item signals only the general AVIF brands — the Advanced Profile brand `MA1A`
-requires every image item to be AV1 High Profile (AVIF v1.2.0 §8.3).
+lossy in the colour channels even on the lossless path); `Gray8` is a single monochrome item rather than R=G=B replication. A profile
+brand constrains every image item in the file and a monochrome item is AV1 Main Profile, so a 4:4:4
+colour item beside its alpha auxiliary signals only the general AVIF brands (AVIF v1.2.0 §8).
 
 The 16-bit inputs carry samples on `gamut-core`'s full 16-bit scale, while AV1 codes 8, 10 or 12.
 `with_bit_depth` picks the coded depth (10 or 12, default **12**) and the encoder narrows by
@@ -203,8 +203,8 @@ libavif + dav1d over the libavif conformance corpus (`tests/conformance.rs`).
 Everything beyond is dispositioned in [STATUS.md](STATUS.md), row by row against the relevant
 specs: **deferred, planned** features (subsampled chroma on the RGBA paths, the HDR
 metadata properties beyond CICP tagging and `clli`/`mdcv`, gain maps, layered/progressive images,
-the decode-side `gamut-codec-abi` adapter, …) all land semver-minor on the
-current major's surface, while image sequences/tracks and AV1 inter coding are **permanently out of scope** per
+the decode-side `gamut-codec-abi` adapter, …) land additively where they can and in a new major where
+they cannot, while image sequences/tracks and AV1 inter coding are **permanently out of scope** per
 the image-first workspace charter.
 
 ## License

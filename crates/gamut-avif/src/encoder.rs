@@ -1407,7 +1407,7 @@ impl AvifEncoder {
             ),
         ];
         // The ICC profile is a *second* `colr`, of a different `colour_type` — ISO/IEC 14496-12 §12.1.5
-        // allows one of each. It is appended after the four properties the v1 surface always writes, so
+        // allows one of each. It is appended after the four properties every colour item carries, so
         // an encoder with no profile keeps exactly the `ipco`/`ipma` indices it always had.
         if let Some(icc) = &self.icc {
             properties.push(Property::new(
@@ -1591,12 +1591,12 @@ fn irot_imir(orientation: Orientation) -> (u8, Option<u8>) {
 
 /// Encodes **monochrome** planes, always through the built-in `gamut-av1` encoder.
 ///
-/// The [`Av1CodestreamEncoder`] seam is deliberately skipped. Its v1 contract fixes 8-bit 4:4:4
-/// `seq_profile = 1` (see [`Av1CodestreamEncoder::encode_still`]), and
-/// [`supports`](Av1CodestreamEncoder::supports) is handed an [`Av1EncodeRequest`] that cannot express
-/// anything else — so a backend registered against that contract has no way to decline a
-/// monochrome job, and would be given single-plane input it never agreed to encode. Widening the
-/// request is the additive change that opens this path to backends (`STATUS.md`).
+/// The [`Av1CodestreamEncoder`] seam is deliberately skipped. Its contract is three planes
+/// (see [`Av1CodestreamEncoder::encode_still`]), and
+/// [`supports`](Av1CodestreamEncoder::supports) is handed an [`Av1EncodeRequest`], which carries the
+/// chroma format and the bit depth but cannot express monochrome — so a backend has no way to
+/// decline a monochrome job, and would be given single-plane input it never agreed to encode.
+/// Adding monochrome to the request opens this path to backends (`STATUS.md` section M).
 fn monochrome_still(planes: &Planar8, config: &Av1EncodeConfig) -> Result<EncodedStill> {
     encode_still(planes, config)
 }

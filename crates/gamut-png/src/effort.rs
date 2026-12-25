@@ -61,7 +61,7 @@ pub enum Effort {
     /// refinement budget and an eight-times-wider optimal-parse span.
     ///
     /// Slowest by a wide margin, and the margin is the filter search: on this crate's corpus the
-    /// step from `Small` costs **6.26x** and buys 3.6%, and on four of the nine rows it buys three
+    /// step from `Small` costs **6.26x** and buys 3.7%, and on four of the nine rows it buys three
     /// bytes or fewer. Intended for write-once assets where size dominates, and worth measuring on
     /// your own material rather than assuming — see `STATUS.md`.
     ///
@@ -119,7 +119,7 @@ pub(crate) struct EffortKnobs {
 /// that it keeps most of what is left: on a 2048x2048 gradient it takes −0.100% of the −0.106%
 /// unbounded reaches, and on a 4096x4096 photograph −0.028% of −0.044%. Doubling to 16 MiB buys
 /// a further 0.005% there and costs another 164.9 MiB, which is the trade this constant declines.
-/// `STATUS.md` carries the whole sweep, including the rows where a wider span costs bytes.
+/// `experiments/484/` carries the whole sweep, including the rows where a wider span costs bytes.
 ///
 /// Both ends of that — wider than the default, and finite — are what
 /// `the_smallest_rungs_parse_span_sits_between_the_default_and_no_bound_at_all` asserts. Neither is
@@ -159,7 +159,7 @@ impl Effort {
             // `None` was both the **largest** result (46 267 bytes against 17 530) and *slower*
             // than the fixed Paeth predictor — a dominated candidate, not a trade. `Fixed(Paeth)`
             // in turn dominates `MinSumAbs` here (smaller *and* faster), and beats a fixed `Up`
-            // on size; see `STATUS.md`.
+            // on size; see `experiments/484/`.
             Self::Fast => EffortKnobs {
                 level: Level::Fast,
                 deflate_passes: 0,

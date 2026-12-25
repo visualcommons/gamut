@@ -148,12 +148,12 @@ insert one after ours, so "last" describes files as this encoder wrote them; rea
 **Oracle.** libpng has no C2PA support and carries `caBX` as an unknown chunk — which is exactly
 the proof needed for framing: for the same payload it must produce the same length, type and CRC
 bytes as gamut, it must decode gamut's file pixel-exact with the chunk in place, and gamut must read
-the store from a libpng-written file. The behavioural oracle (`c2pa-rs`, against which a store's
-hash assertion can be checked over the excluded span) is issue #447.
+the store from a libpng-written file. The behavioural oracle is `c2pa-rs`, which checks a store's hash
+assertion over the excluded span in both directions (`tooling/c2pa-oracle/tests/png.rs`).
 
 **Not done, by design.** No JUMBF parsing, not even of the outer box length. No validation verdict
 of any kind. `gamut convert` does not carry a store across a re-encode (that is the facade's
-`C2paPolicy` law, and the CLI's own path is #448/#483).
+`C2paPolicy` law).
 
 ## Metadata preservation (issue #483)
 
@@ -323,19 +323,18 @@ never emits a `tIME` its own reader skips.
 `MetadataNotice`, as for the setters: the omission is decided at encode time. A palette-index
 background is carried only onto `encode_indexed8` with the source's palette. The `iTXt` language tag is checked for
 its character set, not for full BCP 47 well-formedness (subtag order, registry membership). `sPLT` and `hIST` are
-surfaced by neither read walk, so they are not carried either. `gamut convert` carries metadata
-only PNG→PNG; mapping a JPEG/WebP/JXL input's metadata into PNG chunks is a cross-format job of its
-own. The libpng oracle reads no chunk back and drops warnings, so preservation is pinned against
-gamut's own reader plus a decode the oracle accepts — #502, #571 and #572 are what would make it
-differential.
+surfaced by neither read walk, so they are not carried either.
+
+Preservation is pinned against gamut's own reader and against the chunks libpng reads back
+(`tests/preservation.rs`).
 
 ## Efficiency (issue #224)
 
 Correctness was settled long before efficiency was measured. This section is the measured state:
 what the encoder achieves, what it costs, and — per axis — what it does not do yet.
 
-Everything here is produced by `cargo bench -p gamut-png`. What is *gated* is narrower, and
-worth being precise about: `tests/size_contract.rs` asserts the size table -- every row including
+`cargo bench -p gamut-png` prints the size, per-heuristic and throughput figures; the other tables name
+their own source. What is *gated* is narrower: `tests/size_contract.rs` asserts the size table -- every row including
 `tiny_rgb8` and both `+clean` columns -- as a ratio against libpng-9 at 128×128, and pins
 `with_transparent_cleanup` never costing bytes on any row. The throughput and per-heuristic tables
 below are **reported, not gated**: timings cannot fail a build without making it flaky, which is
@@ -357,12 +356,6 @@ absolute times**.
 | `sprite_rgba8` | 262 144 | 4 181 | 3 512 | **2 232** | 3 889 | **−9.7%** | 0.429 |
 | `flat_rgba8` | 262 144 | 821 | 103 | 103 | 664 | **−84.5%** | 0.013 |
 | `tiny_rgb8` (16×16) | 768 | 136 | 119 | 119 | 138 | **−13.8%** | 3.719 |
-
-Regenerated for [#480], which added `MinTrialDeflate` to the brute-force set: it is what moved
-`gradient_rgb8` (from 1 562) and `sprite_rgba8` (from 3 729). The table had also drifted since it
-was last pasted: `photo_rgb8` moved from 19 570, and the trial never wins that row
-(`experiments/480/`). `palette64_rgba8`'s one- and two-byte moves (from 726 and 688) are on the
-reduced indexed image, which the experiment does not measure, so they are not attributed.
 
 gamut is smaller than libpng-9 on every row, though `noise_rgb8` is a 0.2% near-tie rather than a
 win: incompressible input leaves both encoders emitting stored blocks, so that row's budget is the
@@ -387,46 +380,17 @@ cannot say *which* heuristic earned the win. IDAT bytes at `Level::Best`, each h
 | `flat_rgba8` | **573** | **573** | 605 | 606 | MinSumAbs = Entropy |
 | `tiny_rgb8` | 79 | 79 | **62** | 63 | Bigrams |
 
-`Trial` is `FilterStrategy::MinTrialDeflate`, new with [#480]: per line, DEFLATE each candidate
-after the sixteen rows already emitted and keep the shortest (oxipng's `Brute`). The table was
-regenerated with it; the other columns had drifted by under 1% since they were last pasted.
+`Trial` is `FilterStrategy::MinTrialDeflate`: per line, DEFLATE each candidate after the sixteen rows
+already emitted and keep the shortest. The evidence for each verdict is in
+[`experiments/480`](../../experiments/480/RESULTS.md) (`mise run experiment 480`):
 
-**Bigrams wins two rows outright and ties Trial on a third; MinSumAbs wins one and ties Entropy on
-another; Trial wins two, by 21.0% and 5.1% over the best of the rest.** All three stay in the
-brute-force set: none dominates, and the margins run the wrong way to drop any. That matches oxipng
-keeping MinSum at `-o 0`/`-o 6` while its default preset leads with Bigrams. Trial is last in the
-set, so it changes a file only where it is strictly smaller than every older candidate.
-
-**Entropy is never the unique winner**, and that is a recorded negative result. It beats MinSumAbs
-on the photographic and palette rows but loses to Bigrams on both, and elsewhere it at best ties
-MinSumAbs.
-Since the brute-force set is resolved by taking the smallest, a candidate dominated everywhere
-costs a full filter pass and a full DEFLATE for nothing — so it is not in that set. It stays
-selectable: eight images is a corpus, not a proof.
-
-**Three more of oxipng's techniques were measured for [#480] and declined**, with the data,
-provenance and procedure in `experiments/480/` (`mise run experiment 480`):
-
-- **BigEnt is never the unique winner, a negative result.** BigEnt is the entropy of the
-  adjacent-byte-pair histogram. Over ten corpus rows it never comes in below the seven candidates
-  `BruteForce` already had. It ties on two rows and is 6.5–53% larger on the other seven
-  compressible ones. It would also score in floating point, like Entropy. It is not shipped, not
-  even as a selectable strategy.
-- **Two-tier trials are a negative result for `BruteForce`.** These rank the candidates at
-  `Level::Fast` or `Level::Default` and encode only the top one or two at `Best`. That is 6.4–6.7x
-  faster over the corpus, but `grey_as_rgb8` and `flat_rgba8` come out 6.5% and 5.8% larger at
-  every tier: the cheap ranking drops the `MinSumAbs` candidate that wins at `Best`. `BruteForce`
-  promises the smallest of its candidates, so this cannot replace it. As a separate speed/size
-  rung it would be a new knob, and that has not been proposed.
-- **`AtomicMin` pruning has nothing to prune today, a negative result.** It means a trial abandoning
-  itself once its output passes the best so far. `DeflateEncoder` runs the whole parse before it
-  encodes a block, so a trial cannot know it has lost until its work is done. A linear model of
-  output growth puts the ceiling at about **10%** of brute-force time. That is the most it could
-  buy even with a budget hook in `gamut-deflate`, and it is far less than two-tier.
-
-**Per-line trial deflate pays, so it ships** as `MinTrialDeflate`, at the setting the experiment's
-sweep chose (16 rows of context, `Level::Default`). It costs about 17% more `BruteForce` time over
-the corpus, measured on a loaded machine.
+- **MinSumAbs, Bigrams and Trial are in the brute-force set.** Each wins a row the others lose.
+- **Entropy is selectable but not in the set.** It is never the unique winner.
+- **BigEnt is not shipped.** It is never below the candidates `BruteForce` already had.
+- **Two-tier trials are not shipped.** They are 6.4–6.7x faster but lose bytes, and `BruteForce`
+  promises the smallest of its candidates.
+- **`AtomicMin` pruning is not shipped.** `gamut-deflate` cannot stop a parse early, and the most it
+  could save is about 10% of brute-force time.
 
 ### Throughput
 
@@ -445,14 +409,14 @@ byte) plus removing a sixth redundant filter pass per scanline.
 
 | # | Axis | State |
 | --- | --- | --- |
-| 1 | Filter selection | **done** — MinSumAbs, Entropy, Bigrams and per-line trial deflate (`MinTrialDeflate`), plus eight whole-image candidates each fully DEFLATEd. The trial is worth 21.0% and 5.1% on the two rows it wins (see above). BigEnt, two-tier trials and `AtomicMin` pruning were measured and declined as negative results ([#480], `experiments/480/`). A genetic search over filter choices is not built: an ECT author reports it "did not prove helpful". `FilterStrategy` became `#[non_exhaustive]` with this phase — a heuristic is a measurement result and the set grows with the corpus — which is a **breaking change** for any downstream exhaustive `match`: add a wildcard arm. |
-| 2 | DEFLATE quality | **good, ~2% behind zopfli**, and honestly documented in `gamut-deflate`. Two contained wins remain: an 8-byte-at-a-time match compare, and `parse_dp`'s single-distance relaxation. [#478], [#479] |
+| 1 | Filter selection | **done** — MinSumAbs, Entropy, Bigrams and per-line trial deflate (`MinTrialDeflate`), plus the whole-image candidates of `BRUTE_FORCE_STRATEGIES`, each fully DEFLATEd ([verdicts](#filter-heuristics-issue-480)). A genetic search over filter choices is not built: an ECT author reports it "did not prove helpful". |
+| 2 | DEFLATE quality | **good** — [`gamut-deflate`'s ratio table](../gamut-deflate/STATUS.md#ratio-measured-zlib-streams) has the gap to zopfli and what remains of it. |
 | 3 | Smallest lawful representation | **partial** — every reduction is implemented (grey, alpha-drop, ≤256 palette, 16→8, sub-byte, and a `tRNS` colour key for grey/truecolour) and the key is worth ~7–9% on a contiguous transparent region, *not* the 25% the raw-byte arithmetic suggests: the alpha plane it removes is usually the most compressible plane in the image. What is not done is the **selection**. `reduce::analyze8` still resolves *some* candidates on the raw estimate alone, and a raw estimate cannot see DEFLATE (below). Until the three-candidate race below it resolved all of them, and the eliminated runner-up was often the one that won the finished file: an opaque RGBA image with ≤256 colours kept an alpha channel that was 255 everywhere (349 bytes against 317), and a 16-bit image whose samples are all `k·257` kept all sixteen bits (220 against 172). The estimate now hands the best **chunk-free** candidate over beside the chunk-carrying one and `write_reduced_or_native` measures both, which closes that whole family — the chunk-free gates are mutually exclusive, so at most one such candidate ever exists. The remainder is the *pair* that both carry a chunk: where a palette and a `tRNS` colour key are both lawful, only the raw-smaller one is ever encoded. |
 | 4 | Palette optimization | **partial** — trailing-opaque `tRNS` trim, plus ordering: transparent entries first (so that trim cuts as far as §11.3.1.1 allows) then by luma. Worth −14.7% on the sprite row against +1.5% on `palette64`. A **caller-supplied** palette is now cleaned as well (see [Cleaning a caller's palette](#cleaning-a-callers-palette)), so a redundant caller palette costs what the tight caller palette costs. The derived palette is still not the same palette: it is reordered (transparent first, then luma), while a caller's keeps its order by default, so its `tRNS` length and index compression can differ. **Modified-Zeng ordering of the derived palette was measured and declined** ([#612], `experiments/612/`). It makes the indexed candidate smaller than luma on 8 of 13 palette inputs (−1.9% to −16.5%) and larger on 2 (up to +11.2%). That never reaches a finished file, though: wherever the two orders differ, the indexed candidate loses the race to a non-indexed encode, except on `sprite_rgba8 +clean`, where Zeng costs **+14 bytes (+1.27%)** at the head [#887] re-measured (+18 at #612's). No row improves, so luma stays. **A caller's palette can opt in** to modified-Zeng ordering ([#887]): `PngEncoder::with_palette_order(PaletteOrder::ModifiedZeng)`, off by default, applied after cleaning, with a transparent-first partition and fixed-point distance weights. Against the caller's first-seen order on the same inputs it measured **−6.75% in total**, −15.9% to +4.5% per input (5 wins, 5 ties, 3 losses). It counts consecutive pixels in raster order. Horizontal plus vertical neighbours measured −6.05% and horizontal alone −6.52%, so the width the caller path knows does not help (`experiments/612/RESULTS.md`). Unconfirmed on real palette art: the corpus is synthetic. |
-| 5 | Cleaning invisible data | **done** — `with_transparent_cleanup`, opt-in, on every alpha-carrying layout at 8 and 16 bits. It is the crate's **one lossy knob**: it rewrites stored samples no decoder renders, where every other reduction here is byte-exact, which is why it is off by default and separate from `with_auto_reduce`. Worth **40.1%** on the sprite row, and it is what makes a colour key reachable at all on a source whose invisible pixels carry different unseen colours. It is a *transform*, not a reduction, so it is **raced** rather than assumed: on `palette64_rgba8` cleaning measured −2.3% at 32×32, **+10.7% at 128×128** and −5.2% at 256×256, because zeroing invisible pixels that carry structure destroys bytes DEFLATE was compressing. `cleaned_or_plain` encodes both and keeps the smaller, so the knob can never cost bytes. A tie keeps the **plain** encoding: cleaning buys its rewritten samples with a size win, and where there is no win there is nothing to buy them with. |
+| 5 | Cleaning invisible data | **done** — `with_transparent_cleanup`, opt-in, on every alpha-carrying layout at 8 and 16 bits. It is the crate's **one lossy knob**: it rewrites stored samples no decoder renders, where every other reduction here is byte-exact, which is why it is off by default and separate from `with_auto_reduce`. Worth **36.4%** on the sprite row of the size table, and it is what makes a colour key reachable at all on a source whose invisible pixels carry different unseen colours. It is a *transform*, not a reduction, so it is **raced** rather than assumed: on `palette64_rgba8` cleaning measured −2.3% at 32×32, **+10.7% at 128×128** and −5.2% at 256×256, because zeroing invisible pixels that carry structure destroys bytes DEFLATE was compressing. `cleaned_or_plain` encodes both and keeps the smaller, so the knob can never cost bytes. A tie keeps the **plain** encoding: cleaning buys its rewritten samples with a size win, and where there is no win there is nothing to buy them with. |
 | 6 | Metadata hygiene | **preserve, never strip** — the encoder emits exactly what the caller set, and `gamut convert` carries a PNG input's metadata into a PNG output unless `--strip-metadata` asks otherwise (see [Metadata preservation](#metadata-preservation-issue-483)). Preserving costs bytes, and that is the trade this axis takes: a smaller file that silently lost a colour profile is not a better one. The one exception is shape, not policy: `bKGD` and `sBIT` are resolved against the header actually written (see [Chunks that follow the race](#the-cost-model-and-why-it-is-a-race)). [#483] |
 | 7 | Interlacing | **correctly none.** Adam7 costs 5–20%; out of scope by declaration. |
-| 8 | Effort / speed / determinism | **done** — output is byte-reproducible (no time, no randomness, and the one `HashMap` is never iterated). The five size/time knobs now compose into a four-rung `Effort` dial (see [The effort ladder](#the-effort-ladder-issue-484)), and `gamut-deflate`'s `with_optimal_parse_limit` is reachable from `PngEncoder` at last, so PNG callers are no longer stuck at 1 MiB spans. `BruteForce`'s eight candidates (seven before [#480] added `MinTrialDeflate`) run on the calling thread by default and up to `with_threads` at a time on `std::thread::scope` threads, with no new dependency, and serially where the platform cannot create threads (`wasm32`). They are joined in candidate order, so a tie still goes to the earlier strategy and the output stays byte-reproducible (see [The brute-force trials run concurrently](#the-brute-force-trials-run-concurrently-issue-624)). Parallelism was the axis's last named gap. It is paid for in memory, 2.7–5.0x the serial peak with all eight candidates, growing with image size times the threads, which is why `with_threads` caps it and defaults to one. [#484], [#624] |
+| 8 | Effort / speed / determinism | **done** — output is byte-reproducible (no time, no randomness, and the one `HashMap` is never iterated). The size/time knobs compose into an `Effort` dial (see [The effort ladder](#the-effort-ladder-issue-484)), and `BruteForce`'s candidates run up to `with_threads` at a time, paid for in memory (see [The brute-force trials run concurrently](#the-brute-force-trials-run-concurrently-issue-624)). [#484], [#624] |
 | 9 | Correctness / robustness | **covered** — 16-bit, odd dimensions, 1×1, CRC policy, malformed input. |
 
 ### The cost model, and why it is a race
@@ -462,7 +426,7 @@ one candidate's bytes are incompressible and the other's are not. A palette carr
 often `tRNS`) that DEFLATE cannot touch, while the pixels it replaces may compress by two orders of
 magnitude. Measured on `palette64_rgba8`, whose palette candidate carries a flat 224 bytes of
 `PLTE` + `tRNS` (192 + 8 payload, 24 framing) at every size — the fixture's colour count does not
-depend on its side:
+depend on its side (taken before [#480], so the 256 row is one byte above the size table's):
 
 | side | emitted | IDAT | PLTE+tRNS emitted | libpng-9 |
 | --- | --- | --- | --- | --- |
@@ -510,19 +474,10 @@ the two ways to skip a losing candidate, and neither is shipped: a cheap-level t
 and pruning has nothing to prune until `gamut-deflate` can stop early (see
 [Filter heuristics](#filter-heuristics-issue-480)).
 
-**An equal-raw-size runner-up is not raced — a measured negative result ([#514]).** `analyze8`
-names a chunk-free runner-up only when it stores *strictly* fewer raw bytes than the input layout.
-The objection was that `<=` would race a candidate that only looks equivalent before DEFLATE, as
-the palette once did. It does not hold at this site: of the three chunk-free sizes, grey
-(`⌊n·d/8⌋`, `d ≤ 8`) equals an `n·c`-byte input only at `c = 1, d = 8`, grey+alpha (`2n`) only at
-`c = 2`, and the alpha drop (`3n`, gated on `c = 4`) never. So a tie is always the input
-re-spelled — same colour type, same depth, same samples — and its encode is the unreduced
-candidate's twin, which the race already holds. Measured on every `size_contract` row plus six
-grey and grey+alpha inputs where a palette or colour key wins the estimate (the only layouts a tie
-can reach, and none of them a `size_contract` row): **every file is byte-identical** (same length
-and CRC-32), no row regresses and none improves, while each of the six reach rows pays one more
-whole `BruteForce` + `Level::Best` encode (race of 2 → 3). Kept as `<`. Data, provenance and
-`mise run experiment 514`: `experiments/514/`.
+**An equal-raw-size runner-up is not raced ([#514]).** `analyze8` names a chunk-free runner-up only
+when it stores *strictly* fewer raw bytes than the input layout. A tie is always the input re-spelled,
+so racing it costs one more whole encode for a byte-identical file
+([`experiments/514`](../../experiments/514/RESULTS.md)).
 
 **Chunks that follow the race.** `bKGD` and `sBIT` have a payload whose shape is the colour type, and
 the race decides the colour type after they were set. Both are resolved against the header actually
@@ -548,24 +503,12 @@ and depths: a `bKGD` sample is set at the input's depth and mapped exactly as th
 combination of them, so a caller wanting the smallest file had to know that it means `Level::Best`
 *and* `FilterStrategy::BruteForce` *and* auto-reduce. `Effort` is that knowledge, named.
 
-Measured over the nine-row efficiency corpus at 64x64 (32x32 for the 16-bit row). **The byte
-columns are exact, and `cargo test -p gamut-png --test effort -- --nocapture` prints them** — the
-size-ordering test encodes every row at every rung to make its assertion, so it publishes the
-matrix it already computed and this table can be regenerated by paste rather than by hand.
-
-**The millisecond columns are not produced by that command, and nothing in this repository
-reproduces them in one step.** They were taken by an ad-hoc harness in the test profile rather than
-by `cargo bench`, on one machine, with every arm warmed up and the minimum kept over three
-interleaved passes. They are not in `benches/encode.rs` because that suite runs at 256x256, where
-one `Effort::Smallest` row is eight whole-image DEFLATE passes over sixteen times these pixels —
-minutes per row, which is not a benchmark anyone would run. They were also taken when
-`BruteForce` had seven candidates; [#480] added an eighth and re-pasted only the byte columns, so
-the `Smallest` times are low by about one candidate's share. Read the
-ratios, not the absolute milliseconds — and read them as approximate: a first pass measured
-without warm-up put the same two ratios at 150x and 968x rather than 186x and 1147x, so the order
-of magnitude is the finding and the third digit is not. Every arm is the same pure-Rust binary and
-no reference codec is linked into this measurement, so nothing here depends on which native
-library the loader resolved.
+Measured over the nine-row efficiency corpus at 64x64 (32x32 for the 16-bit row).
+`cargo test -p gamut-png --test effort -- --nocapture` prints the byte columns. No command reproduces
+the millisecond columns: they come from an ad-hoc harness on one machine, taken when `BruteForce` had
+seven of its eight candidates, so the `Smallest` time is low by about one candidate's share. Read them
+as orders of magnitude. The method, the superseded runs and what chose each rung's settings are in
+[`experiments/484`](../../experiments/484/RESULTS.md).
 
 | rung | ms per corpus pass | relative | bytes | vs `Balanced` |
 | --- | ---: | ---: | ---: | ---: |
@@ -574,43 +517,17 @@ library the loader resolved.
 | `Small` | 546.7 | ~190x | 16 459 | **−2.9%** |
 | `Smallest` | 3 370.7 | ~1150x | 15 843 | **−6.5%** |
 
-The shape is the finding: **the ladder is steep in time and shallow in size.** `Small` costs
-roughly 190x `Balanced` to save 2.9%, and `Smallest` roughly 1150x to save 6.5%, because both
-cross into the zopfli-style optimal parse and `Smallest` additionally runs a full DEFLATE per
-brute-force candidate. That is the trade `Level::Best` has always carried; the dial does not
-change it, it makes it selectable and says what it costs.
+**The ladder is steep in time and shallow in size**, because `Small` and `Smallest` cross into the
+zopfli-style optimal parse and `Smallest` additionally runs a full DEFLATE per brute-force candidate.
+Verdicts:
 
-**What the `Small` to `Smallest` step actually buys time from** — measured by adding one knob at a
-time to `Small`, same method:
+- **`Small` to `Smallest` is the filter search**: 6.26x the time with seven candidates. The larger
+  refinement budget and the wider span cost nothing measurable at this size.
+- **`Fast` filters with a fixed Paeth.** Not filtering is a dominated candidate, larger and slower.
+- **`Smallest` parses in 8 MiB spans** and not without a bound. See
+  [the span](#the-optimal-parse-span-measured-where-it-is-live).
 
-| arm | ms per corpus pass | relative |
-| --- | ---: | ---: |
-| `Small` | 575.3 | 1x |
-| `Small` + `BruteForce` | 3 604.0 | **6.26x** |
-| `Small` + effort 15 | 574.0 | 1.00x |
-| `Small` + the top rung's parse span | 581.6 | 1.01x |
-| `Smallest` (all three) | 3 563.3 | 6.19x |
-
-**The whole step is the filter search.** Raising the refinement budget from 6 to 15 costs nothing
-measurable, because the passes stop early at a fixed point and this corpus reaches it well before
-six; and the parse span costs nothing *at this size* by construction, since the whole corpus
-filters to less than the 32 KiB window the span floor already covers, so every arm above parses
-each row as one span whatever the limit says — the parse-span row above was taken when the rung
-set an unbounded span and stands unchanged for the 8 MiB it sets now, because at this size the two
-are the same parse. So the 6.26x is
-the seven whole-image candidates of the time running one after another (eight since [#480]),
-which makes this table the direct
-case for [#624]: it is the one factor here that parallelism could reclaim. Both tables above were
-measured before #624, when the candidates ran one after another. What running them concurrently
-buys is measured under
-[The brute-force trials run concurrently](#the-brute-force-trials-run-concurrently-issue-624), not
-folded into these numbers.
-
-That inertness is also a warning about this whole section: **the parse span is the one rung knob
-that no number on this page observes.** Everything above is 64x64. What the knob does where it is
-live is measured separately, below.
-
-Per row:
+Bytes per row:
 
 | input | `Fast` | `Balanced` | `Small` | `Smallest` |
 | --- | ---: | ---: | ---: | ---: |
@@ -624,10 +541,6 @@ Per row:
 | `opaque256_rgba8` | 239 | 224 | 212 | **171** |
 | `demotable_rgb16` | **155** | 161 | 118 | **115** |
 
-Re-pasted for [#480]. The `Small` column moved too, and `Small` runs no brute-force search, so
-that much of the change is drift since the last paste rather than the eighth candidate; this table
-cannot separate the two on the `Smallest` column.
-
 **The ladder is ordered over the corpus, not per row**, and `demotable_rgb16` is the recorded
 counterexample: `Fast` emits 155 bytes there against `Balanced`'s 161. `Fast` fixes the Paeth
 predictor where `Balanced` runs the per-row `MinSumAbs` search, and a fixed predictor beats a
@@ -638,32 +551,8 @@ nothing fails) rather than pinning an accident of the corpus. `noise_rgb8` ties 
 rungs for the reason it ties everywhere: incompressible input leaves every setting emitting stored
 blocks.
 
-**And the top rung buys nothing at all on a third of the corpus.** The aggregate ordering is a
-promise about the total, and the total hides this: `Smallest` is byte-identical to `Small` on
-`grey_as_rgb8` (98) and `flat_rgba8` (86), ties with every other rung on `noise_rgb8`, and saves
-three bytes on `demotable_rgb16` — four of nine rows where 6.26x the time buys three bytes or
-fewer, and three where it buys none. `Smallest`'s 3.7% over `Small` is earned on the five rows
-that are left, and mostly on `photo_rgb8`. A rung is a bet on the material, not a guarantee about
-it: if your images look like the rows that tie, the rung above costs six times the time for
-nothing, and the only way to know is to measure your own corpus.
-
-**`Fast` filters with a fixed Paeth rather than not filtering at all**, which is the opposite of
-the obvious guess and was settled by measuring, not by argument. Over the same corpus, warmed up,
-minimum of five interleaved passes:
-
-| `Fast` candidate | relative time | bytes |
-| --- | ---: | ---: |
-| `FilterStrategy::None` | 1.21x | 46 267 |
-| `Fixed(Up)` | 0.94x | 18 064 |
-| `Fixed(Paeth)` | 1x | **17 530** |
-| `MinSumAbs` | 1.25x | 17 600 |
-
-Skipping the filter hands DEFLATE a stream so much larger that the compressor loses more time than
-the filter pass saves: `None` is both 2.6x the largest result *and* 21% slower than fixed Paeth —
-a dominated candidate, not a trade. `Fixed(Paeth)` likewise dominates `MinSumAbs` here, smaller
-*and* faster. Only `Fixed(Up)` is a genuine alternative, 6% quicker for 3% more bytes; Paeth takes
-the rung because the ladder already has three slower entries above it and the bottom rung's job is
-to cost almost nothing extra in size.
+**The top rung buys nothing on a third of the corpus**: three rows tie `Small`, and `demotable_rgb16`
+saves three bytes. A rung is a bet on the material, so measure your own.
 
 ### The brute-force trials run concurrently (issue #624)
 
@@ -678,38 +567,19 @@ the input (`encoded_size_is_deterministic`). Where the platform cannot create a 
 caller takes the candidates that thread would have. That is how `wasm32`, whose `std` refuses thread creation, runs all
 eight serially.
 
-`cargo bench -p gamut-png --bench encode -- brute_force_trials` measures it on `photo_rgb8` at
-256x256 and `Level::Best`, the level `Effort::Smallest` uses. `serial` is the pre-#624 work: the
-candidates encoded one after another through the public API, keeping the smallest.
-`brute_force` is the encoder's own race with a thread per candidate. Medians are over five one-shot samples, on a 16-thread
-x86-64 host that other jobs were also using. These timings, unlike the memory table below, were
-measured when the search had seven candidates, before [#480] added `MinTrialDeflate` as the eighth
-(the bench's `serial` arm now lists all eight). An eight-candidate run at `9e1553be` was taken
-while the host's load average stayed between 124 and 152 on its 16 threads. It measured `serial`
-at 1.2 min and `brute_force` at 16.99 s by median, 4.4x and 5.6x slower than the run below, so the
-4.2x between them describes how the host divided its CPU rather than what the threads buy. It is
-not used here, and re-measuring on a quiet host is [#944]:
+**It is 5.4x faster, measured with seven candidates.** That is a thread per candidate on `photo_rgb8` at
+256x256 and `Level::Best`, from `cargo bench -p gamut-png --bench encode -- brute_force_trials`, before
+[#480] added the eighth. The one eight-candidate run was taken on an overloaded host and is not used;
+re-measuring on a quiet one is [#944]. The runs are in
+[`experiments/624`](../../experiments/624/RESULTS.md). The wall time is the slowest single candidate, so
+a machine with fewer free cores than candidates gets proportionally less.
 
-| arm | median | mean | relative |
-| --- | ---: | ---: | ---: |
-| `serial` | 16.54 s | 17.82 s | 1x |
-| `brute_force` | 3.057 s | 3.128 s | **0.18x (5.4x faster)** |
-
-The ceiling is not the candidate count (7x as measured, 8x now). The wall time is now the slowest
-single candidate rather than the sum of all of them, and a machine with fewer free cores than
-candidates gets proportionally less. The effort-ladder tables above were measured
-before this change and are left as they were taken.
-
-**What it costs is memory.** Serially, one candidate's filtered image and optimal-parse buffers
-(up to 22 bytes per byte of span since #959 — 12 for the shortest-path table, up to 10 for its
-match cache — see [below](#the-optimal-parse-span-measured-where-it-is-live)) were
-alive at a time. Concurrently, as many are as `with_threads` allows, which is what bounds the peak. The
-table's concurrent column has all eight candidates at once, a thread each. Peak resident set for one
-`BruteForce` encode per process (`/usr/bin/time -v`, release build, `photo_rgb` at the given side,
-`Level::Best`, the `Effort::Smallest` 8 MiB span, refinement budget 1, auto-reduce off). `serial`
-encodes all eight candidates one after another through the public API, as the bench's `serial`
-arm does. The two arms emit the same bytes at every size. Measured at `5fbd78e2`, whose
-`gamut-png` and `gamut-deflate` are #959's (#971) unchanged, so every parse holds its match cache:
+**What it costs is memory.** Each live candidate holds a whole-image filtered copy
+(`filter::filter_image` in `compress_scanlines`) and its own optimal-parse buffers
+([below](#the-optimal-parse-span-measured-where-it-is-live)), and `with_threads` bounds how many are
+live. Peak resident set for one `BruteForce` encode per process (`/usr/bin/time -v`, release build,
+`photo_rgb` at the given side, `Level::Best`, the `Effort::Smallest` 8 MiB span, refinement budget 1,
+auto-reduce off; one shared 16-thread host). `concurrent` has all eight candidates at once:
 
 | image | serial | concurrent | ratio |
 | --- | ---: | ---: | ---: |
@@ -717,79 +587,24 @@ arm does. The two arms emit the same bytes at every size. Measured at `5fbd78e2`
 | 2048x2048 | 228.8 MiB | 1114.5 MiB | 4.9x |
 | 4096x4096 | 533.0 MiB | 1431.9 MiB | 2.7x |
 
-The serial peak does not depend on scheduling. Two runs at 1024 differed by 0.1% (84.2 / 84.1 MiB).
-The concurrent peak can, because it depends on which candidates' buffers are alive at the same
-moment, and these runs shared the host with other jobs (load averages 22–63 on 16 threads). Three
-concurrent runs at 1024 peaked at 424.0, 422.7 and 422.7 MiB, and two at 2048 at 1114.5 and
-1116.2 MiB — a far tighter spread than the 3.4–3.8x the pre-cache runs scattered over at 1024, on
-a host then under heavier load (124–152). Still read the column as typical rather than a bound:
-it is one host's schedule. Against the pre-cache figures this table replaces (77.3/294.6,
-211.7/690.3 and 517.2/1293.9 MiB, at `9e1553be`), the serial column rose by 3–9% and the
-concurrent one by 11–61%, which fits the cache being paid once per parse alive at the peak:
-serially that is one, concurrently up to eight. The ratio is measured, not derived. It is short of
-eight, and why was not investigated. This is the trade the maintainer's decision on #624 accepted for a rung
-5.4x faster (the seven-candidate timing above). It is **not** bounded by the span: the span
-bounds only each candidate's parse buffers, while each candidate also holds a whole-image
-filtered copy (`filter::filter_image` in `compress_scanlines`), so peak memory grows with image size
-times the number of concurrent candidates, as the table shows. The
-serial figure is what the default single thread costs.
+Read the concurrent column as typical rather than a bound: it depends on scheduling. The span does not
+bound it either, so peak memory grows with image size times the number of concurrent candidates. That
+is the trade the maintainer's decision on #624 accepted. The serial figure is what the default single
+thread costs.
 
 ### The optimal-parse span, measured where it is live
 
-Every number in the section above is 64x64, and at 64x64 this knob does nothing: the whole corpus
-filters to less than the 32 KiB window that is the span floor, so each row is one span whatever the
-limit says. A rung that set the span could therefore assert a direction nobody had observed. These
-are the measurements that observe it — `Level::Best`, one filter (`MinSumAbs`), auto-reduce on,
-the span the only thing varied, on the same generated corpus at sizes whose filtered stream
-exceeds the 1 MiB default.
+The ladder's corpus is too small for this knob to act on: every row there is one span whatever the
+limit says. Measured on larger images ([`experiments/484`](../../experiments/484/RESULTS.md)):
 
-**Whether a wider span saves bytes is a property of the picture, not a direction.** At 1024x1024,
-refinement budget 6, no bound against the 1 MiB default:
+- **Whether a wider span saves bytes is a property of the picture.** At 1024x1024, no bound against the
+  1 MiB default ranged from −0.75% on a grey ramp to +0.10% on a photograph.
+- **The win saturates.** On a 2048x2048 gradient, 8 MiB takes −0.100% of the −0.106% available.
+- **What it costs is memory.** `gamut-deflate`'s parse holds at most 22 bytes per byte of span, and the
+  span is the only thing bounding it. Measured, each extra byte of span cost 20.3 to 20.7 resident.
 
-| input | filtered stream | 1 MiB | no bound | change |
-| --- | ---: | ---: | ---: | ---: |
-| `grey_as_rgb8` | 1 049 600 | 2 272 | 2 255 | **−0.75%** |
-| `gradient_rgb8` | 3 146 752 | 21 905 | 21 866 | **−0.18%** |
-| `sprite_rgba8` | 4 195 328 | 25 775 | 25 743 | **−0.12%** |
-| `palette64_rgba8` | 1 049 600 | 3 729 | 3 726 | −0.08% |
-| `opaque256_rgba8` | 1 049 600 | 5 738 | 5 734 | −0.07% |
-| `flat_rgba8` | 132 096 | 222 | 222 | — one span already |
-| `noise_rgb8` | 3 146 752 | 3 147 636 | 3 147 636 | — stored blocks |
-| `photo_rgb8` | 3 146 752 | 314 121 | 314 436 | **+0.10%** |
-
-A wider span is a *different* cost model, not a better one: it refines one histogram over material
-the narrower spans were free to model separately, and on a photograph — the least homogeneous row
-here — that loses. Five rows win by under a percent, one loses by a tenth of one, two cannot move
-either way, and the spread is small in both directions.
-
-The photograph still loses at the rung's own settings, where the filter search gets a say in the
-result: one encode of the same 1024x1024 `photo_rgb8` at the whole `Effort::Smallest` rung emits
-284 991 bytes at the 1 MiB default and **285 022** at 8 MiB, 16 MiB and no bound alike — the three
-agree because that image's filtered stream is 3.1 MB, inside any of them. So the top rung's span
-costs this picture 31 bytes, and the rung takes it anyway on the strength of the five rows above
-that it saves more on. That is the honest shape of the knob: it is a bet, and this document is
-where the losing rows are written down.
-
-**And the win saturates.** At 2048x2048 the gradient's stream is 12 MiB, so the span choice is a
-real one:
-
-| span | spans over the stream | bytes | vs 1 MiB |
-| --- | ---: | ---: | ---: |
-| 1 MiB (default) | 13 | 73 663 | — |
-| 2 MiB | 7 | 73 619 | −0.060% |
-| 4 MiB | 4 | 73 603 | −0.081% |
-| **8 MiB** | 2 | 73 589 | **−0.100%** |
-| 16 MiB | 1 | 73 585 | −0.106% |
-| no bound | 1 | 73 585 | −0.106% |
-
-**What an unbounded span costs is memory, and it has no bound of its own.** `gamut-deflate`'s
-shortest-path parse allocates three span-length vectors per refinement pass — the cost row
-(`u64`), the chosen length and the chosen distance (`u16` each) — for 12 bytes per byte of span.
-Since #959 it also holds the span's match cache, capped at 10 bytes per byte of span, so the
-parse's working set is at most 22 bytes per byte of span, and the span is still the only thing
-bounding it. Peak resident set for one encode per process (`/usr/bin/time -v`, release build,
-`photo_rgb` at the given side, `Level::Best`, `MinSumAbs`, auto-reduce on, refinement budget 1),
-measured at `5fbd78e2`, whose `gamut-png` and `gamut-deflate` are #959's (#971) unchanged:
+Peak resident set for one encode per process (`/usr/bin/time -v`, release build, `photo_rgb` at the
+given side, `Level::Best`, `MinSumAbs`, auto-reduce on, refinement budget 1, one host):
 
 | image | filtered stream | 1 MiB | 8 MiB | 16 MiB | no bound |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -797,51 +612,15 @@ measured at `5fbd78e2`, whose `gamut-png` and `gamut-deflate` are #959's (#971) 
 | 2048x2048 | 12 584 960 | 56.8 MiB | 198.5 MiB | 284.5 MiB | 284.4 MiB |
 | 4096x4096 | 50 335 744 | 178.6 MiB | 290.9 MiB | 455.8 MiB | **1130.8 MiB** |
 
-That is the formula, measured. Against the 1 MiB column the extra resident set per extra byte of
-span is 20.3, 20.7 and 20.3 bytes across the three rows — up to 22 allocated, less resident
-because the two `u16` rows are zero-initialised and pages they never write are never faulted in,
-and because the match cache is filled only as far as the span's matches reach its cap. Before the
-match cache the same rows measured 12.3, 11.0 and 11.1 bytes (no bound: 46.5, 177.2 and
-701.8 MiB), so the cache costs about nine resident bytes per byte of span. That is more than
-`gamut-deflate`'s "about 16 to 19" bytes per byte of span suggests, and the two are not in
-conflict. A cached position costs `2 + 4r` bytes for its `r` runs, and that range is the 12-byte
-table plus the cache at the 0.6 to 1.1 runs per byte #959 counted on its own synthetic corpus (a
-noisy synthetic photograph, gradients, flat fills, periodic data). Row by row the cache costs
-8.0, 9.7 and 9.2 bytes (20.3 − 12.3, 20.7 − 11.0, 20.3 − 11.1), and solving each as `2 + 4r`
-gives `r` = 1.5, 1.9 and 1.8, so `photo_rgb`'s *filtered* stream carries about 1.5 to 1.9 runs
-per byte. That run count is inferred from the
-resident set, not counted. It is under the cache's cap of two runs per byte, consistent with the
-cache covering the whole span, and inside the 22-byte bound. The host these runs
-shared was under load (load averages 38–71 on 16 threads). A single stream's peak does not depend
-on scheduling — two runs at 1024 differed by 0.2% at the 1 MiB span (32.3 / 32.3 MiB) and 0.2%
-with no bound (72.8 / 73.0 MiB) — so the table is read as measured. Time is what load does move,
-so the timings below are the pre-cache run's and are not re-measured: they describe the encoder
-before #971 changed what each span's search costs. Time is not what scales: those twelve runs moved
-by under 2% and not monotonically
-(8.41 / 8.37 / 8.37 / 8.47 s, 34.65 / 34.08 / 33.92 / 33.95 s, 133.9 / 135.4 / 134.3 / 132.7 s),
-because the parse's work is linear in the input whatever the span. A wider span *can* still take
-more refinement passes to converge, so time is data-dependent rather than flat; memory is neither.
-`PngEncoder::with_optimal_parse_limit` says all of this at the setter;
-`DeflateEncoder::with_optimal_parse_limit`, where the allocation actually happens, still names only
-time, which is [#631].
+These are single-stream figures. `Effort::Smallest` runs `BruteForce`, whose peak is
+[above](#the-brute-force-trials-run-concurrently-issue-624) and is several times the 8 MiB column when
+the candidates run concurrently. Time hardly depends on the span, because the parse's work is linear in
+the input.
 
-These are single-stream figures: one filter strategy, one DEFLATE. `Effort::Smallest` runs
-`BruteForce`, whose eight candidates now parse concurrently, so the rung's own peak is several
-times the 8 MiB column;
-[The brute-force trials run concurrently](#the-brute-force-trials-run-concurrently-issue-624)
-measures it.
-
-**So `Effort::Smallest` takes a finite 8 MiB span and not an unbounded one.** At 8 MiB the span is
-the whole stream — byte-identical to no bound — for any image up to about 1670x1670 RGB or
-1448x1448 RGBA, which is where every win in the first table lives. Past that it keeps most of what
-is left (−0.100% of the −0.106% available on the 2048 gradient; −0.028% of −0.044% on a 4096
-photograph) for about a quarter of the memory (290.9 against 1130.8 MiB). Doubling to 16 MiB buys
-a further 0.005% at 4096x4096 and costs another 164.9 MiB, which is the trade the constant
-declines; the match cache made that trade dearer (it was 94 MiB without it), not cheaper, so the
-re-measurement argues for the same span. An encoder knob whose working set
-grows without bound in the image is not something to ship behind a rung named for size — and a
-caller who has measured that their material wants more can still say
-`with_optimal_parse_limit(usize::MAX)` after the rung, having read what it costs.
+**So `Effort::Smallest` takes a finite 8 MiB span.** Up to about 1670x1670 RGB or 1448x1448 RGBA that is
+the whole stream, and past it the span keeps most of the win for about a quarter of the memory. A
+caller who has measured that their material wants more can set
+`with_optimal_parse_limit(usize::MAX)` after the rung.
 
 **What the dial deliberately does not touch.** `with_transparent_cleanup` is in no rung. It is this
 crate's one lossy knob (axis 5), and a dial named for effort must not be what silently changes
@@ -883,8 +662,7 @@ It is silent and lossless, which is why it goes through no notice channel: a mer
 fail to come along, it arrived under another index, and a background's entry is kept rather than
 dropped or re-resolved. libpng resolving the file to the caller's exact RGBA is the test of that
 (`tests/oracle.rs`); the background's own chunk is asserted against §11.3.4.1's read rule —
-`PLTE[index]`, and `tRNS[index]` for its alpha — beside the encoder, because libpng surfaces the
-pixels but not `bKGD`.
+`PLTE[index]`, and `tRNS[index]` for its alpha — beside the encoder.
 
 Measured on a 64×64 four-colour picture handed a full 256-entry palette (4 colours repeated 64
 times, one of them transparent):
@@ -901,17 +679,12 @@ which this path did not previously apply. What is bought is rarely the `PLTE` by
 dropped entries also take the index stream from 8 bits per pixel to 2.
 
 [#437]: https://github.com/visualcommons/gamut/issues/437
-[#478]: https://github.com/visualcommons/gamut/issues/478
-[#479]: https://github.com/visualcommons/gamut/issues/479
 [#480]: https://github.com/visualcommons/gamut/issues/480
-[#481]: https://github.com/visualcommons/gamut/issues/481
-[#482]: https://github.com/visualcommons/gamut/issues/482
 [#483]: https://github.com/visualcommons/gamut/issues/483
 [#484]: https://github.com/visualcommons/gamut/issues/484
 [#501]: https://github.com/visualcommons/gamut/issues/501
 [#514]: https://github.com/visualcommons/gamut/issues/514
 [#612]: https://github.com/visualcommons/gamut/issues/612
 [#624]: https://github.com/visualcommons/gamut/issues/624
-[#631]: https://github.com/visualcommons/gamut/issues/631
 [#887]: https://github.com/visualcommons/gamut/issues/887
 [#944]: https://github.com/visualcommons/gamut/issues/944

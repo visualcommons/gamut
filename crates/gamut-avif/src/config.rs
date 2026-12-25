@@ -148,7 +148,7 @@ pub struct AvifConfig {
     /// The bitstream mode to encode.
     pub mode: AvifMode,
     /// Lossy quality factor, `0..=100`. Values above `100` behave as `100` (the encoder clamps
-    /// silently) — a frozen v1 contract.
+    /// silently), which the current major guarantees.
     pub quality: u8,
     /// Lossy quality factor for the **alpha auxiliary item**, `0..=100` on the same scale and
     /// through the same `base_q_idx` mapping as `quality`, or `None` to code alpha at `quality`.

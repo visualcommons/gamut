@@ -65,7 +65,7 @@ and tRNS expand to RGB(A), greyscale replicates into RGB, an opaque alpha channe
 sub-byte greys scale exactly to 8 bits and 8-bit samples to 16 by ×257 — and refuse lossy
 requests (16-bit files as 8-bit layouts, dropping alpha or transparency) with an
 `ErrorKind::Unsupported` error. Format-agnostic *lossy* pixel conversion is deliberately out of
-scope here and belongs in a shared gamut-core facility.
+scope here: it is `gamut_core::convert`'s, and `PngDecoder::with_convert_policy` opts into it.
 
 ### Every quality, effort and thread knob
 
@@ -104,10 +104,9 @@ cleaned losslessly, and optionally reordered by modified-Zeng adjacency with
 `PngEncoder::with_palette_order`), the five scanline filters,
 lossless reductions over every input layout (palette, grey, alpha drop, sub-byte grey packing,
 16→8 demotion), the standard colour/text ancillary chunks, and embedded metadata
-(eXIf/iCCP/iTXt, and the C2PA manifest store with a reserve-then-fill slot). Encoding effort is
-either five independent knobs or one `Effort` rung composing them — `Fast`, `Balanced`, `Small`,
-`Smallest` — measured in [STATUS.md](STATUS.md#the-effort-ladder-issue-484); the ladder is steep in
-time and shallow in size, so the rung is a real choice rather than a formality. Decoder scope:
+(eXIf/iCCP/iTXt, and the C2PA manifest store with a reserve-then-fill slot). What each `Effort` rung
+costs and buys is measured in [STATUS.md](STATUS.md#the-effort-ladder-issue-484). The ladder is steep
+in time and shallow in size, so choose the rung deliberately. Decoder scope:
 everything above plus Adam7 **decoding** and decode limits.
 Out of scope: Adam7 *encoding* and animation (APNG decodes as its default image).
 
@@ -120,10 +119,8 @@ decoders must read identically — no vendored image corpus. A hand-crafted malf
 pins the rejection policy. Output size is measured against libpng at zlib level 9 by
 `cargo bench -p gamut-png`, and **enforced** by `tests/size_contract.rs`, whose per-case budgets
 each carry a written justification — a regression in the crate's reason to exist fails the build.
-`STATUS.md` records the measured table; gamut is smaller than libpng-9 on every corpus entry, by
-4-85% wherever a reduction or a filter choice applies (4.1% on `sprite_rgba8` and 13.8% on the
-16×16 `tiny_rgb8`, 28.8-84.5% on the other five) and by 0.2% on the incompressible noise row,
-where there is nothing for either encoder to find.
+gamut is smaller than libpng-9 on every corpus entry; the measured table is in
+[STATUS.md](STATUS.md#output-size-vs-libpng-at-zlib-level-9).
 
 ## License
 

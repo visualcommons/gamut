@@ -60,12 +60,12 @@ pub const AV1_CODEC_ID: u32 = codec_id(*b"av01");
 ///
 /// Constructed by `gamut-avif` (never by a caller) and read through its getters, so the crate can
 /// grow the request without a breaking change. It carries the **already-derived**
-/// [`base_q_idx`](Self::base_q_idx): the `quality → base_q_idx` mapping is part of the frozen v1
-/// guarantee (see `STATUS.md`) and lives inside the encoder, so a backend never sees — and can
+/// [`base_q_idx`](Self::base_q_idx): the `quality → base_q_idx` mapping is part of what the
+/// current major guarantees (see `STATUS.md`) and lives inside the encoder, so a backend never sees — and can
 /// never reinterpret — the `0..=100` quality scale.
 ///
-/// `#[non_exhaustive]`, so the deferred pixel-format work (M2: 10/12-bit, 4:2:0/4:2:2, limited
-/// range) extends it additively.
+/// `#[non_exhaustive]`, so what the request does not express yet (`STATUS.md` section M lists it)
+/// can be added to it additively.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub struct Av1EncodeRequest {
@@ -89,7 +89,7 @@ pub struct Av1EncodeRequest {
 
 impl Av1EncodeRequest {
     /// Builds a request. Crate-internal: the `base_q_idx` must already have been derived through
-    /// the encoder's frozen quality mapping.
+    /// the encoder's own quality mapping.
     pub(crate) fn new(
         dimensions: Dimensions,
         base_q_idx: u8,
@@ -391,7 +391,7 @@ pub(crate) fn decode_software(
 }
 
 /// Rebuilds the [`EncodedStill`] — OBUs plus the sequence-header values the container stamps into
-/// `av1C`/`colr` — for a stream a backend produced, validating it against the v1 contract and the
+/// `av1C`/`colr` — for a stream a backend produced, validating it against the request and the
 /// AVIF still-image item constraints.
 ///
 /// # Errors
@@ -600,7 +600,7 @@ impl SeqHeaderParams {
 /// # The quantizer, not the quality
 ///
 /// [`EncodeConfig::quality`] is a `0..=100` scale, but `gamut-avif`'s `quality → base_q_idx`
-/// mapping is frozen and one-way: synthesizing a `0..=100` value back out of the derived
+/// mapping is fixed for the current major and one-way: synthesizing a `0..=100` value back out of the derived
 /// `base_q_idx` would invent a second, contradictory mapping. The adapter therefore leaves
 /// `quality` at `0` and passes the authoritative quantizer out-of-band, as the codec-specific
 /// [`EncodeConfig::extra`] blob, whose first byte is the AV1 `base_q_idx`. A backend registered
@@ -768,7 +768,7 @@ impl<E: Encoder> Av1CodestreamEncoder for AbiAv1Encoder<E> {
         let cfg = Self::config(&extra);
         // Per plane, not one luma stride for all three: `Planar8` carries its chroma geometry, and
         // `ImageDesc` has a stride slot per plane precisely so a subsampled buffer is expressible.
-        // At 4:4:4 — everything this crate encodes today — all three are the luma width.
+        // At 4:4:4 all three are the luma width.
         let extents = planes.plane_extents();
         let stride = |i: usize| extents[i].0 as usize;
         // Encode inputs are read-only per `ImageDesc`'s contract; the `*mut` is the ABI's single
@@ -776,7 +776,7 @@ impl<E: Encoder> Av1CodestreamEncoder for AbiAv1Encoder<E> {
         let plane_ptr = |i: usize| planes.planes()[i].as_ptr().cast_mut();
         let image = ImageDesc::new(
             // Three 8-bit planes in gamut's identity order (Y = G, U = B, V = R) — the planar
-            // form of `PixelFormat::Rgb8`, which is what the AVIF v1 surface encodes.
+            // form of `PixelFormat::Rgb8` — or Y/Cb/Cr through the matrix `with_colour` states.
             pixel_format::RGB8,
             planes.width(),
             planes.height(),
