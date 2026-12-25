@@ -93,7 +93,7 @@ serde = { version = "1", features = ["derive"] }
 geocoordinates = { version = "0.15.1", default-features = false }
 # MD5 for the ICC profile ID (ICC.1:2022 §7.2.18) — a content fingerprint mandated by the format,
 # not a security primitive. RustCrypto, pure-Rust, no_std-compatible.
-md-5 = { version = "0.10", default-features = false }
+md-5 = { version = "0.11", default-features = false }
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", default-features = false, features = ["env-filter", "fmt"] }
 bitflags = "2.6"
