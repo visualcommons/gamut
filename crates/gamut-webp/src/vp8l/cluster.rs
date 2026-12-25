@@ -69,15 +69,55 @@ fn n_log2_n(n: u32) -> u64 {
     u64::from(n) * u64::from(log)
 }
 
-/// The estimated bits to describe one channel's prefix code and to code its symbols with it.
+/// What the cost of coding one channel's symbols depends on.
+#[derive(Clone, Copy, Default)]
+struct Symbols {
+    sum: u32,
+    max: u32,
+    /// How many symbols occur.
+    used: u32,
+    /// The sum of [`n_log2_n`] over the counts.
+    weighted: u64,
+}
+
+impl Symbols {
+    /// Accounts for a symbol whose count rises from `old` to `new`.
+    fn raise(&mut self, old: u32, new: u32) {
+        self.sum += new - old;
+        self.max = self.max.max(new);
+        self.used += u32::from(old == 0);
+        self.weighted += n_log2_n(new) - n_log2_n(old);
+    }
+
+    /// The estimated bits the symbols take: their entropy, raised towards what whole-bit code
+    /// lengths can reach. The weights are libwebp's empirical ones (`BitsEntropyRefine` in
+    /// `src/enc/histogram_enc.c`).
+    fn cost(&self) -> u64 {
+        let sum = u64::from(self.sum);
+        let entropy = n_log2_n(self.sum) - self.weighted;
+        let weight = match self.used {
+            0 | 1 => return 0,
+            2 => return (99 * (sum << COST_BITS) + entropy) / 100,
+            3 => 950,
+            4 => 700,
+            _ => 627,
+        };
+        // A prefix code spends a bit on the most frequent symbol and at least two on the others.
+        let floor = (2 * sum - u64::from(self.max)) << COST_BITS;
+        entropy.max((weight * floor + (1000 - weight) * entropy) / 1000)
+    }
+}
+
+/// The price of a used symbol outside a run in a prefix code's description, in 1/1024 bit.
+const LONE_SYMBOL: u64 = 3360;
+
+/// The symbols of one channel, and the estimated bits to describe its prefix code.
 ///
-/// The symbols cost their entropy, raised towards what whole-bit code lengths can reach. The
-/// description costs a fixed part plus a price per run of equal counts, which stands for the
-/// run-length coded code lengths. The weights are libwebp's empirical ones (`BitsEntropyRefine` and
-/// `FinalHuffmanCost` in `src/enc/histogram_enc.c`).
-fn channel_cost(counts: impl Iterator<Item = u32>) -> u64 {
-    let (mut sum, mut max, mut used, mut saved) = (0u32, 0u32, 0u32, 0u64);
-    // Description price in 1/1024 bit: 57 bits of code-length code, less a bias of 9.1 bits.
+/// The description costs a fixed part plus a price per run of equal counts, which stands for the
+/// run-length coded code lengths. The prices are libwebp's empirical ones (`FinalHuffmanCost`).
+fn summarize(counts: impl Iterator<Item = u32>) -> (Symbols, u64) {
+    let mut symbols = Symbols::default();
+    // In 1/1024 bit: 57 bits of code-length code, less a bias of 9.1 bits.
     let mut description = 57 * 1024 - 9318;
     let mut run = |zero: bool, len: u64| {
         description += match (zero, len > 3) {
@@ -85,7 +125,7 @@ fn channel_cost(counts: impl Iterator<Item = u32>) -> u64 {
             (true, true) => 1600 + 240 * len,
             (true, false) => 1840 * len,
             (false, true) => 2640 + 720 * len,
-            (false, false) => 3360 * len,
+            (false, false) => LONE_SYMBOL * len,
         };
     };
     let (mut previous, mut len) = (0u32, 0u64);
@@ -96,60 +136,93 @@ fn channel_cost(counts: impl Iterator<Item = u32>) -> u64 {
         }
         len += 1;
         if count != 0 {
-            sum += count;
-            max = max.max(count);
-            used += 1;
-            saved += n_log2_n(count);
+            symbols.raise(0, count);
         }
     }
     run(previous == 0, len);
-
-    let entropy = n_log2_n(sum) - saved;
-    // A prefix code spends at least one bit on every symbol and two on all but the most frequent.
-    let floor = (2 * u64::from(sum) - u64::from(max)) << COST_BITS;
-    let symbols = match used {
-        0 | 1 => 0,
-        2 => (99 * (u64::from(sum) << COST_BITS) + entropy) / 100,
-        _ => {
-            let weight = match used {
-                3 => 950,
-                4 => 700,
-                _ => 627,
-            };
-            entropy.max((weight * floor + (1000 - weight) * entropy) / 1000)
-        }
-    };
-    symbols + (description << (COST_BITS - 10))
+    (symbols, description << (COST_BITS - 10))
 }
 
-/// The estimated cost of coding `a` and `b` with one group, or `None` once it reaches `limit`.
-///
-/// The extra bits of lengths and distances are left out: no grouping changes them.
-fn merged_cost(a: &Histograms, b: &Histograms, limit: u64) -> Option<u64> {
-    let mut cost = 0;
-    for (a, b) in a.channels().into_iter().zip(b.channels()) {
-        cost += channel_cost(a.iter().zip(b).map(|(a, b)| a + b));
-        if cost >= limit {
-            return None;
-        }
-    }
-    Some(cost)
+/// The estimated bits to describe one channel's prefix code and to code its symbols with it.
+fn channel_cost(counts: impl Iterator<Item = u32>) -> u64 {
+    let (symbols, description) = summarize(counts);
+    symbols.cost() + description
 }
 
 /// One prefix-code group in the making.
 struct Cluster {
     histograms: Histograms,
+    symbols: [Symbols; 5],
     cost: u64,
 }
 
 impl Cluster {
     fn new(histograms: Histograms) -> Self {
-        let cost = channel_costs(&histograms).iter().sum();
-        Self { histograms, cost }
+        let mut cost = 0;
+        let symbols = histograms.channels().map(|counts| {
+            let (symbols, description) = summarize(counts.iter().copied());
+            cost += symbols.cost() + description;
+            symbols
+        });
+        Self {
+            histograms,
+            symbols,
+            cost,
+        }
+    }
+
+    /// The bits one group saves over two for this cluster and `other`, or `None` if it saves none.
+    fn saving(&self, other: &Self) -> Option<u64> {
+        let apart = self.cost + other.cost;
+        let mut merged = 0;
+        for (a, b) in self
+            .histograms
+            .channels()
+            .into_iter()
+            .zip(other.histograms.channels())
+        {
+            merged += channel_cost(a.iter().zip(b).map(|(a, b)| a + b));
+            if merged >= apart {
+                return None;
+            }
+        }
+        Some(apart - merged)
+    }
+
+    /// The estimated bits that `block` adds to this cluster. The description is priced by the
+    /// symbols the block introduces, not by its runs: only the block's own symbols are visited.
+    fn added_cost(&self, block: &SparseBlock) -> i64 {
+        let channels = self.histograms.channels();
+        let mut added = 0;
+        for (channel, counts) in block.iter().enumerate() {
+            let before = self.symbols[channel];
+            let mut after = before;
+            for &(symbol, count) in counts {
+                let old = channels[channel][symbol];
+                after.raise(old, old + count);
+            }
+            let described = u64::from(after.used - before.used) * LONE_SYMBOL;
+            added += (after.cost() + (described << (COST_BITS - 10))) as i64;
+            added -= before.cost() as i64;
+        }
+        added
     }
 }
 
-/// The estimated cost of each channel of `histograms`.
+/// The symbols that occur in each channel of a block, with their counts.
+type SparseBlock = [Vec<(usize, u32)>; 5];
+
+/// The symbols of `histograms` that occur.
+fn sparse(histograms: &Histograms) -> SparseBlock {
+    histograms.channels().map(|counts| {
+        let counts = counts.iter().copied().enumerate();
+        counts.filter(|&(_, count)| count != 0).collect()
+    })
+}
+
+/// The estimated cost of each channel of `histograms`, in bitstream order.
+///
+/// The extra bits of lengths and distances are left out: no grouping changes them.
 fn channel_costs(histograms: &Histograms) -> [u64; 5] {
     histograms
         .channels()
@@ -164,13 +237,15 @@ pub(super) fn cluster(blocks: &[Histograms], cache_size: usize) -> Vec<u32> {
     let mut used: Vec<(usize, &Histograms)> = blocks.iter().enumerate().collect();
     used.retain(|(_, block)| !block.is_empty());
 
+    let sparse_blocks: Vec<SparseBlock> = used.iter().map(|(_, block)| sparse(block)).collect();
+
     let mut assignment = bin(&used);
     for _ in 0..ROUNDS {
         let mut clusters = pool(&used, &assignment, cache_size);
         merge(&mut clusters);
-        assignment = used
+        assignment = sparse_blocks
             .iter()
-            .map(|(_, block)| cheapest(&clusters, block))
+            .map(|block| cheapest(&clusters, block))
             .collect();
     }
 
@@ -222,31 +297,28 @@ fn pool(used: &[(usize, &Histograms)], assignment: &[usize], cache_size: usize) 
 
 /// The second step: merges the pair of clusters that saves the most bits, until none saves any.
 fn merge(clusters: &mut Vec<Cluster>) {
-    // `savings[b][a]`, for `a < b`: the bits merging the two saves and the cost of their union.
-    let saving = |a: &Cluster, b: &Cluster| {
-        let apart = a.cost + b.cost;
-        merged_cost(&a.histograms, &b.histograms, apart).map(|cost| (apart - cost, cost))
-    };
-    let mut savings: Vec<Vec<Option<(u64, u64)>>> = (0..clusters.len())
-        .map(|b| (0..b).map(|a| saving(&clusters[a], &clusters[b])).collect())
+    // `savings[b][a]`, for `a < b`: the bits merging the two saves, if any.
+    let mut savings: Vec<Vec<Option<u64>>> = (0..clusters.len())
+        .map(|b| (0..b).map(|a| clusters[a].saving(&clusters[b])).collect())
         .collect();
     loop {
-        let mut best: Option<(u64, u64, usize, usize)> = None;
+        let mut best: Option<(u64, usize, usize)> = None;
         for (b, row) in savings.iter().enumerate() {
             for (a, pair) in row.iter().enumerate() {
-                if let Some((saved, cost)) = *pair
+                if let Some(saved) = *pair
                     && best.is_none_or(|(most, ..)| saved > most)
                 {
-                    best = Some((saved, cost, a, b));
+                    best = Some((saved, a, b));
                 }
             }
         }
-        let Some((_, cost, a, b)) = best else {
+        let Some((_, a, b)) = best else {
             return;
         };
         let absorbed = clusters.remove(b);
-        clusters[a].histograms.merge(&absorbed.histograms);
-        clusters[a].cost = cost;
+        let mut union = clusters.remove(a).histograms;
+        union.merge(&absorbed.histograms);
+        clusters.insert(a, Cluster::new(union));
         savings.remove(b);
         for row in &mut savings[b..] {
             row.remove(b);
@@ -254,22 +326,19 @@ fn merge(clusters: &mut Vec<Cluster>) {
         for other in 0..clusters.len() {
             if other != a {
                 let (low, high) = (a.min(other), a.max(other));
-                savings[high][low] = saving(&clusters[low], &clusters[high]);
+                savings[high][low] = clusters[low].saving(&clusters[high]);
             }
         }
     }
 }
 
-/// The third step: the cluster that `block` adds the fewest bits to.
-fn cheapest(clusters: &[Cluster], block: &Histograms) -> usize {
-    let (mut best, mut fewest) = (0, u64::MAX);
-    for (index, cluster) in clusters.iter().enumerate() {
-        let limit = cluster.cost.saturating_add(fewest);
-        if let Some(cost) = merged_cost(&cluster.histograms, block, limit) {
-            (best, fewest) = (index, cost.saturating_sub(cluster.cost));
-        }
-    }
-    best
+/// The third step: the cluster that `block` adds the fewest bits to, the first of equals.
+fn cheapest(clusters: &[Cluster], block: &SparseBlock) -> usize {
+    let costs = clusters.iter().map(|cluster| cluster.added_cost(block));
+    costs
+        .enumerate()
+        .min_by_key(|&(_, added)| added)
+        .map_or(0, |(index, _)| index)
 }
 
 #[cfg(test)]
@@ -339,14 +408,15 @@ mod tests {
     #[test]
     fn a_merge_needs_a_saving() {
         // One population split in two saves a set of descriptions; two disjoint ones do not repay it.
-        let merged = |a: &Histograms, b: &Histograms| {
-            let apart = channel_costs(a).iter().chain(&channel_costs(b)).sum();
-            merged_cost(a, b, apart)
+        let merges = |a, b| {
+            let mut clusters = vec![Cluster::new(a), Cluster::new(b)];
+            merge(&mut clusters);
+            clusters.len() == 1
         };
         let low = || block((0..2560u32).map(|i| (i % 16) as u8));
         let high = || block((0..2560u32).map(|i| 200 + (i % 16) as u8));
-        assert!(merged(&low(), &low()).is_some());
-        assert!(merged(&low(), &high()).is_none());
+        assert!(merges(low(), low()));
+        assert!(!merges(low(), high()));
     }
 
     #[test]
@@ -386,7 +456,7 @@ mod tests {
             Cluster::new(block((0..4096).map(|i| 128 + (i % 16) as u8))),
             Cluster::new(block((0..4096).map(|i| (i % 16) as u8))),
         ];
-        assert_eq!(cheapest(&clusters, &block([3; 50])), 1);
-        assert_eq!(cheapest(&clusters, &block([130; 50])), 0);
+        assert_eq!(cheapest(&clusters, &sparse(&block([3; 50]))), 1);
+        assert_eq!(cheapest(&clusters, &sparse(&block([130; 50]))), 0);
     }
 }
