@@ -1,0 +1,49 @@
+# Version updates for the dependencies gamut ships and for its GitHub Actions.
+#
+# Git submodules are left out on purpose. Everything under `third_party/` is a test-only oracle that
+# reaches no published crate, and Dependabot follows a submodule's branch rather than its release
+# tags. Refresh one by hand when a test needs it.
+#
+# Dependabot reads only the manifests of workspace members, so the requirements of the crates the
+# root manifest excludes (`tooling/*`, `examples/icc-sandbox`) are not updated either. They are
+# development tools. That also keeps `tooling/jpegli-oracle` on `jpegxl-src` 0.11.4, the last
+# release containing jpegli.
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: build
+      include: scope
+    groups:
+      # One pull request for the routine updates. Major updates stay out of it, one pull request
+      # each. CI on a pull request runs no test suite: run `mise run test` before merging.
+      #
+      # `tooling/c2pa-oracle` and `examples/icc-sandbox` have lockfiles that name gamut crates, and
+      # CI reads them with `--locked`. Where an update changes a requirement of one of those crates,
+      # that job fails until this is run for each and committed:
+      #     cargo update --workspace --manifest-path <directory>/Cargo.toml
+      cargo:
+        patterns: ["*"]
+        update-types: [minor, patch]
+        # These need work by hand, so each gets its own pull request:
+        # - `jpegxl-src` carries libjxl. Its headers are transcribed by hand in `gamut-jxl-sys` and
+        #   a release can change what the encoder writes, so the pull request is only a reminder:
+        #   someone has to finish it.
+        # - `jxl` is the JPEG XL decoder and is updated against the same differential suite.
+        # - `geocoordinates` is part of `gamut-exif`'s public API, so an incompatible release of it
+        #   is a breaking change there.
+        exclude-patterns: [jpegxl-src, jxl, geocoordinates]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: ci
+      include: scope
+    groups:
+      actions:
+        patterns: ["*"]
