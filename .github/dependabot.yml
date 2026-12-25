@@ -1,0 +1,43 @@
+# Version updates for the dependencies gamut ships and for its GitHub Actions.
+#
+# Git submodules are left out on purpose. Everything under `third_party/` is a test-only oracle that
+# reaches no published crate, and Dependabot follows a submodule's branch rather than its release
+# tags. Refresh one by hand when a test needs it.
+#
+# The workspaces with a lockfile of their own (`tooling/c2pa-oracle`, `tooling/spec-clauses`,
+# `examples/icc-sandbox`) are development tools, so they are left out too.
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: build
+      include: scope
+    groups:
+      # One pull request for the routine updates. Major updates stay out of it, one pull request
+      # each. CI on a pull request runs no test suite: run `mise run test` before merging.
+      cargo:
+        patterns: ["*"]
+        update-types: [minor, patch]
+        # These need work by hand, so each gets its own pull request:
+        # - `jpegxl-src` carries libjxl. Its headers are transcribed by hand in `gamut-jxl-sys` and
+        #   a release can change what the encoder writes, so the pull request is only a reminder:
+        #   someone has to finish it. Where it also moves `tooling/jpegli-oracle`, undo that half:
+        #   0.11.4 is the last release containing jpegli.
+        # - `jxl` is the JPEG XL decoder and is updated against the same differential suite.
+        # - `geocoordinates` is part of `gamut-exif`'s public API, so an incompatible release of it
+        #   is a breaking change there.
+        exclude-patterns: [jpegxl-src, jxl, geocoordinates]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: ci
+      include: scope
+    groups:
+      actions:
+        patterns: ["*"]
