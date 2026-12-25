@@ -58,10 +58,10 @@ general H.273 §8.3 luma–chroma transform in both directions (`RgbToYcbcr` / `
 signal ranges, at every modeled bit depth — the AVIF lossy encode path and the AVIF/HEIC
 presentation path), the `f64` colour science for the sRGB, Display P3, Adobe RGB, BT.2020 and
 ProPhoto gamuts, and the CIELab / ΔE layer (issue #321: XYZ↔Lab↔LCh, xyY, the ICC PCS encodings,
-CIE76 and CIEDE2000 — the latter pinned to the Sharma 34-pair golden set, with lcms2 differential
-tests to follow in issue #322), the 4:2:2 / 4:2:0 [`Planar8`] geometries, the 10/12-bit
-[`Planar16`] planes, and monochrome (`Cs400`) grey/alpha planes in both buffers — all coded end to
-end by `gamut-avif`. `YCgCo` is modeled
+CIE76 and CIEDE2000 — the latter pinned to the Sharma 34-pair golden set; `tests/oracle_lab.rs`
+compares XYZ↔Lab, the 16-bit PCS encodings, CIE76 and CIEDE2000 with lcms2), the 4:2:2 / 4:2:0
+[`Planar8`] geometries, the 10/12-bit [`Planar16`] planes, and monochrome
+(`Cs400`) grey/alpha planes in both buffers — all coded end to end by `gamut-avif`. `YCgCo` is modeled
 without a conversion; the enums are `#[non_exhaustive]`, so extension is non-breaking. See the
 crate docs ("Implemented vs. modeled") for the precise split.
 

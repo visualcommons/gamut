@@ -241,8 +241,10 @@ Source: ICC.1:2022 Annex A and the legacy ICC.1:2001-04 §6.3.4, both vendored u
 codecs — PCSXYZ u1Fixed15 (`v·32768`, range `0 … 1 + 32767/32768`), 16-bit PCSLAB v4
 (`L·65535/100`, `(a|b + 128)·257`), the legacy 16-bit v2 with its `0xFF00` top-end scaling
 (`L·652.8`, `(a|b + 128)·256`), and 8-bit Lab — live in `crates/gamut-color/src/lab.rs`, with
-rounding and clamping replicating lcms2's `cmspcs.c` (floor of `v + 0.5`, saturating) so the
-planned lcms2 differential tests (issue #322) can demand exact agreement.
+rounding and clamping replicating lcms2's `cmspcs.c` (floor of `v + 0.5`, saturating).
+`crates/gamut-color/tests/oracle_lab.rs` demands exact agreement with lcms2 for the 16-bit
+codecs, except for encoder inputs next to a rounding boundary, where lcms2's fast floor can round
+differently; the 8-bit Lab codec has no lcms2 counterpart.
 
 ---
 

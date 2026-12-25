@@ -129,7 +129,7 @@ mod tests {
     use super::*;
 
     /// Hand-derived pins so the wrappers demonstrably reach the intended entry points (the heavy
-    /// differential sweeps live in `gamut-color/tests/lab_oracle.rs`).
+    /// differential sweeps live in `gamut-color/tests/oracle_lab.rs`).
     #[test]
     fn wrappers_reach_lcms_entry_points() {
         // v4 white: L=100 → 0xFFFF, a=b=0 → 0x8080. v2 white: L=100 → 0xFF00, a=b=0 → 0x8000.
