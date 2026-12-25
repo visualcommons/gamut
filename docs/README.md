@@ -12,6 +12,7 @@ Anything not listed here is descriptive, not binding.
 | [`benchmarking.md`](benchmarking.md) | Where a benchmark lives, what a size or ratio table must record, and where a measured number is kept. What CI does with benches, and what it deliberately does not. Whether a size claim is *enforced* is `testing.md`'s. |
 | [`inspect-exit-codes.md`](inspect-exit-codes.md) | What `gamut inspect` exits with and why: the gate each format is judged by, PNG's third outcome (intact but unread), the byte budgets the walk observes, and every reason its filter scan declines. What each walk *finds* is the format crate's contract. |
 | [`testing.md`](testing.md) | Where a test lives and what it may reach, which technique it uses, the per-crate authority table, and the contract by which one law drives both a pinned-seed property test and the fuzz tier. The scope and technique *rules* are `AGENTS.md`'s. |
+| [`dependencies.md`](dependencies.md) | How a dependency a downstream user can notice is versioned: feature names, pins, what an update means for the crates that use it, and how to update libjxl. |
 | [`security-audit.md`](security-audit.md) | The checklist a pre-release security review of a published crate works through, and each crate's recorded verdict. |
 
 `mise run check-docs-index` holds this table to the directory.
