@@ -571,7 +571,8 @@ eight serially.
 of 1.621 s against 8.303 s for the eight one after another. It comes from
 `cargo bench -p gamut-png --bench encode -- brute_force_trials`, on a 24-thread host whose load average
 stayed below 24 throughout. The runs are in
-[`experiments/624`](../../experiments/624/RESULTS.md). The wall time is the slowest single candidate, so a machine with fewer free cores than candidates gets proportionally less.
+[`experiments/624`](../../experiments/624/RESULTS.md). The wall time is the slowest single candidate, so
+a machine with fewer free cores than candidates gets proportionally less.
 
 **What it costs is memory.** Each live candidate holds a whole-image filtered copy
 (`filter::filter_image` in `compress_scanlines`) and its own optimal-parse buffers
