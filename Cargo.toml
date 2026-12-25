@@ -100,8 +100,8 @@ bitflags = "2.6"
 clap = { version = "4.5", features = ["derive"] }
 # XML reader for gamut-xmp's RDF/XML parser. Used only internally — gamut-xmp's public API (its
 # error type included) exposes no quick-xml types, so this stays an implementation detail that can
-# be bumped without a breaking change. Default features only (UTF-8; the namespace-resolving
-# `NsReader` is in core).
+# be bumped without a breaking change. Default features only (UTF-8); namespaces are
+# resolved by gamut-xmp itself.
 quick-xml = "0.43"
 # Decode-only: gamut-cli reads PNG/JPEG/PPM inputs; all encoding stays in gamut crates.
 # `default-features = false` drops image's own avif/webp decoders and rayon.

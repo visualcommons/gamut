@@ -125,12 +125,7 @@ fn start_element(scopes: &mut Scopes, e: &BytesStart) -> Result<Element> {
     let mut attrs = Vec::new();
     for attr in data {
         let (ans, alocal) = scopes.resolve(attr.key, false)?;
-        // XML normalizes attribute values (entities resolved, tab/CR/LF → space); XMP packets are
-        // XML 1.0 with no explicit declaration.
-        let value = attr
-            .normalized_value(quick_xml::XmlVersion::Implicit1_0)
-            .map_err(|err| XmpError::Xml(err.to_string()))?
-            .into_owned();
+        let value = attribute_value(&attr.value)?;
         attrs.push(Attr {
             ns: ans,
             local: alocal,
@@ -167,6 +162,29 @@ pub(crate) fn document_element_name(
     Ok((element.ns, element.local))
 }
 
+/// The value a raw attribute stands for: XML 1.0 §3.3.3 resolves its references and turns each tab
+/// and line end into a space.
+///
+/// `quick-xml`'s own `Attribute::normalized_value` also refuses a value past 10 MB that holds an
+/// entity reference, which is well-formed and which [`XmpWriter`](crate::XmpWriter) can write. That
+/// limit is against entities that grow when expanded. The predefined ones, the only ones resolved
+/// here, all shrink, so it is lifted.
+fn attribute_value(raw: &str) -> Result<String> {
+    quick_xml::escape::normalize_attribute_value(
+        raw,
+        1,
+        usize::MAX,
+        |byte| matches!(byte, b'\t' | b'\r' | b'\n' | b'&'),
+        |value, raw, at, space| {
+            value.push(space);
+            at + if raw[at..].starts_with("\r\n") { 2 } else { 1 }
+        },
+        quick_xml::escape::resolve_predefined_entity,
+    )
+    .map(|value| value.into_owned())
+    .map_err(|err| XmpError::Xml(err.to_string()))
+}
+
 /// Resolves a general/character entity reference (`&amp;`, `&#x41;`, …) to its text.
 fn resolve_entity(reference: &BytesRef) -> Result<String> {
     quick_xml::escape::unescape(&format!("&{};", &**reference))
@@ -188,4 +206,30 @@ fn push_text(stack: &mut [Element], text: &str) {
 /// Maps a `quick-xml` lexing error into an [`XmpError`] without exposing the `quick-xml` type.
 fn xml_error(err: quick_xml::Error) -> XmpError {
     XmpError::Xml(err.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_attribute_value_has_its_white_space_and_references_normalized() {
+        // XML 1.0 §2.11 makes `\r\n` one line end; a character reference to white space stays as it is.
+        for (raw, value) in [
+            ("a", "a"),
+            ("a\tb\nc\rd", "a b c d"),
+            ("a\r\nb\n\rc", "a b  c"),
+            ("&#x9;&#xA;&lt;&amp;&quot;", "\t\n<&\""),
+        ] {
+            assert_eq!(attribute_value(raw).as_deref(), Ok(value), "{raw:?}");
+        }
+        assert!(attribute_value("&undeclared;").is_err());
+    }
+
+    #[test]
+    fn an_attribute_value_may_be_longer_than_quick_xmls_expansion_limit() {
+        let long = "a".repeat(quick_xml::escape::DEFAULT_MAX_ENTITY_EXPANSION + 1);
+        let value = attribute_value(&format!("{long}&lt;")).unwrap();
+        assert!(value == format!("{long}<"));
+    }
 }

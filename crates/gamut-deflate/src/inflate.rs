@@ -164,6 +164,51 @@ mod tests {
         assert_corrupt(inflate_zlib(&stream, 16, ORIGIN)); // wrong Adler-32
     }
 
+    /// A zlib stream of no bytes: one dynamic block whose literal/length table holds only
+    /// end-of-block, with a code of `bits` bits, 1 or 2.
+    fn lone_end_of_block(bits: usize) -> Vec<u8> {
+        // Each field as RFC 1951 §3.2.7 orders it, written least significant bit first.
+        let mut fields = vec![(1, 1), (2, 2), (0, 5), (0, 5), (14, 4)];
+        // Code-length code: 1 bit for 18, 2 bits for 0 and for `bits`, in the RFC's order.
+        for symbol in [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1] {
+            let len = match symbol {
+                18 => 1,
+                0 => 2,
+                _ if symbol == bits => 2,
+                _ => 0,
+            };
+            fields.push((len, 3));
+        }
+        // 138 + 118 zero lengths, end-of-block's length, no distance code, then end-of-block.
+        fields.extend([
+            (0, 1),
+            (127, 7),
+            (0, 1),
+            (107, 7),
+            (3, 2),
+            (1, 2),
+            (0, bits),
+        ]);
+        let bit_string = fields
+            .iter()
+            .flat_map(|&(value, width)| (0..width).map(move |i| (value >> i & 1) as u8))
+            .collect::<Vec<_>>();
+        let mut stream = vec![0x78, 0x01];
+        stream.extend(
+            bit_string
+                .chunks(8)
+                .map(|byte| byte.iter().rev().fold(0, |acc, bit| acc << 1 | bit)),
+        );
+        stream.extend(1u32.to_be_bytes()); // the Adler-32 of nothing
+        stream
+    }
+
+    #[test]
+    fn a_lone_code_longer_than_one_bit_is_refused() {
+        assert_eq!(inflate_zlib(&lone_end_of_block(1), 16, ORIGIN).unwrap(), []);
+        assert_corrupt(inflate_zlib(&lone_end_of_block(2), 16, ORIGIN));
+    }
+
     /// The bounded-inflate law (`crate::invariants`), sampled here at a pinned seed and searched
     /// unbounded by the fuzz tier's `deflate_inflate_zlib` target.
     mod cap_law {

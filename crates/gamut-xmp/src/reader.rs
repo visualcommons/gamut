@@ -466,8 +466,8 @@ mod tests {
     }
 
     #[test]
-    fn an_attribute_without_a_name_is_refused() {
-        let packet = rdf("<dc:format =\"1\">x</dc:format>");
+    fn an_attribute_name_cannot_begin_with_an_equals_sign() {
+        let packet = rdf("<dc:format =x=\"1\">y</dc:format>");
         assert!(matches!(
             XmpMeta::parse(packet.as_bytes()),
             Err(XmpError::Xml(_))

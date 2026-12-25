@@ -151,7 +151,7 @@ const XML_DECLARATION: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n";
 ///
 /// Returns an [`XmpError`] if the prolog cannot be lexed, the document has no element at all, or the
 /// reader would refuse its start tag.
-/// [`XmpMeta::from_sidecar`] parses the body before calling this, so on that path neither happens.
+/// [`XmpMeta::from_sidecar`] parses the body before calling this, so on that path none of these happens.
 fn document_element_unless_xmpmeta(xml: &str) -> Result<Option<String>> {
     let mut reader = Reader::from_str(xml);
     loop {

@@ -18,8 +18,9 @@ placement, and array/struct nesting so output is stable, diffable, and round-tri
   resolves namespaces and checks attribute uniqueness itself (see the linear-cost decision below).
 - **What quick-xml 0.43 stops accepting (issue #1380).** Moving from 0.40 narrows the reader in two
   places, both input that XML 1.0 already excludes: a character reference to U+FFFE or U+FFFF, which
-  §2.2's `Char` leaves out, and a tag with a value but no attribute name (`<a ="1"/>`), which §3.1's
-  `Attribute` requires. Its own namespace resolver also became stricter, capping the bindings in
+  §2.2's `Char` leaves out, and an attribute whose name begins with `=` (`<a =x="1"/>`), which §2.3's
+  `Name` does not allow. It also limits an attribute value with an entity reference to 10 MB; gamut
+  lifts that (`reader/tree.rs`), since only the predefined entities are resolved and none grows. Its own namespace resolver also became stricter, capping the bindings in
   scope at 128. gamut does not use it: `from_sidecar` resolves its document element with the
   reader's scopes, so it accepts the declarations `parse` does.
 - **Encoding — UTF-8, no BOM.** Packets are read and written as UTF-8; a leading BOM is tolerated on
