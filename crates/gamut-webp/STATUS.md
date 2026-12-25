@@ -355,18 +355,18 @@ machine, so only its ratio means anything.
 
 | cwebp | gamut | photographs: bytes | CPU time | screenshots: bytes | CPU time |
 | --- | --- | ---: | ---: | ---: | ---: |
-| `-lossless -m 0` | `--webp-effort 0` | 0.986 | 3.1× | 0.697 | 5.8× |
-| `-lossless -m 1` | `--webp-effort 1` | 1.030 | 3.2× | 1.438 | 4.7× |
-| `-lossless -m 2` | `--webp-effort 2` | 1.041 | 4.3× | 1.434 | 8.0× |
-| `-lossless -m 3` | `--webp-effort 3` | 1.049 | 5.9× | 1.434 | 15.4× |
-| `-lossless -m 4` | `--webp-effort 4` | 1.044 | 9.2× | 1.426 | 22.0× |
-| `-lossless -m 5` | `--webp-effort 5` | 1.051 | 7.8× | 1.400 | 22.2× |
-| `-lossless -m 6` | `--webp-effort 6` | 1.048 | 11.4× | 1.312 | 32.6× |
-| `-lossless -z 9` | `--webp-lossless-preset 9` | 1.053 | 0.9× | 1.451 | 9.4× |
-| `-near_lossless 80` | `--webp-near-lossless 80` | 1.277 | 10.3× | 1.407 | 19.1× |
-| `-near_lossless 60` | `--webp-near-lossless 60` | 1.189 | 9.2× | 1.293 | 19.5× |
-| `-near_lossless 40` | `--webp-near-lossless 40` | 0.954 | 9.1× | 1.131 | 17.4× |
-| `-near_lossless 20` | `--webp-near-lossless 20` | 0.722 | 8.8× | 0.965 | 16.4× |
+| `-lossless -m 0` | `--webp-effort 0` | 0.986 | 3.5× | 0.697 | 7.2× |
+| `-lossless -m 1` | `--webp-effort 1` | 1.030 | 3.4× | 1.438 | 4.7× |
+| `-lossless -m 2` | `--webp-effort 2` | 1.041 | 4.8× | 1.434 | 9.3× |
+| `-lossless -m 3` | `--webp-effort 3` | 1.049 | 6.5× | 1.434 | 16.7× |
+| `-lossless -m 4` | `--webp-effort 4` | 1.044 | 10.3× | 1.426 | 24.1× |
+| `-lossless -m 5` | `--webp-effort 5` | 1.051 | 8.7× | 1.400 | 23.8× |
+| `-lossless -m 6` | `--webp-effort 6` | 1.048 | 12.7× | 1.312 | 37.0× |
+| `-lossless -z 9` | `--webp-lossless-preset 9` | 1.053 | 1.0× | 1.451 | 10.5× |
+| `-near_lossless 80` | `--webp-near-lossless 80` | 1.277 | 11.3× | 1.407 | 19.0× |
+| `-near_lossless 60` | `--webp-near-lossless 60` | 1.189 | 10.4× | 1.293 | 18.7× |
+| `-near_lossless 40` | `--webp-near-lossless 40` | 0.954 | 10.0× | 1.131 | 19.7× |
+| `-near_lossless 20` | `--webp-near-lossless 20` | 0.722 | 9.7× | 0.965 | 18.2× |
 
 - **Photographs: more than 3% larger from level 1 up (#1367).** libwebp clusters block histograms
   by cost, and gamut groups blocks by their most frequent green symbol.

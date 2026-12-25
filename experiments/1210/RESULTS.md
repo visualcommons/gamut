@@ -34,20 +34,20 @@ Total bytes and CPU time, gamut over cwebp. "Range" is the smallest and largest 
 
 | level | photographs: bytes | range | time | screenshots: bytes | range | time |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `m0` | 0.986 | 0.95–1.01 | 3.1× | 0.697 | 0.23–1.41 | 5.8× |
-| `m1` | 1.030 | 1.01–1.06 | 3.2× | 1.438 | 1.19–2.36 | 4.7× |
-| `m2` | 1.041 | 1.02–1.08 | 4.3× | 1.434 | 1.19–2.31 | 8.0× |
-| `m3` | 1.049 | 1.02–1.09 | 5.9× | 1.434 | 1.19–2.31 | 15.4× |
-| `m4` | 1.044 | 1.02–1.09 | 9.2× | 1.426 | 1.18–2.31 | 22.0× |
-| `m5` | 1.051 | 1.02–1.09 | 7.8× | 1.400 | 1.12–2.31 | 22.2× |
-| `m6` | 1.048 | 1.01–1.09 | 11.4× | 1.312 | 0.95–1.75 | 32.6× |
-| `z9` | 1.053 | 1.01–1.11 | 0.9× | 1.451 | 1.16–1.86 | 9.4× |
+| `m0` | 0.986 | 0.95–1.01 | 3.5× | 0.697 | 0.23–1.41 | 7.2× |
+| `m1` | 1.030 | 1.01–1.06 | 3.4× | 1.438 | 1.19–2.36 | 4.7× |
+| `m2` | 1.041 | 1.02–1.08 | 4.8× | 1.434 | 1.19–2.31 | 9.3× |
+| `m3` | 1.049 | 1.02–1.09 | 6.5× | 1.434 | 1.19–2.31 | 16.7× |
+| `m4` | 1.044 | 1.02–1.09 | 10.3× | 1.426 | 1.18–2.31 | 24.1× |
+| `m5` | 1.051 | 1.02–1.09 | 8.7× | 1.400 | 1.12–2.31 | 23.8× |
+| `m6` | 1.048 | 1.01–1.09 | 12.7× | 1.312 | 0.95–1.75 | 37.0× |
+| `z9` | 1.053 | 1.01–1.11 | 1.0× | 1.451 | 1.16–1.86 | 10.5× |
 
 - **Photographs.** gamut is more than 3% larger at every level but `m0`. Its size falls by 2.7% from
   `m0` to `m6`, cwebp's by 8.6%.
 - **Screenshots.** gamut is 31% to 45% larger at every level but `m0`, and up to 2.4 times as large on
   `terminal`. At `m0`, cwebp skips most of its search, and gamut is smaller on seven of the ten.
-- **Time.** gamut takes 3 to 33 times cwebp's CPU time at `m0` to `m6`. At `z9` on photographs the two
+- **Time.** gamut takes 3 to 37 times cwebp's CPU time at `m0` to `m6`. At `z9` on photographs the two
   take equally long.
 
 ## Which tools the gap comes from
