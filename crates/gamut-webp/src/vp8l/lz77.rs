@@ -10,6 +10,9 @@
 use gamut_core::{Error, Result};
 
 use crate::vp8l::bit_io::BitReader;
+use crate::vp8l::cluster::{COST_BITS, log2};
+use crate::vp8l::prefix::{NUM_LENGTH_CODES, NUM_LITERAL_CODES};
+use crate::vp8l::transform::{alpha, blue, green, red};
 
 /// Maximum LZ77 copy length (RFC 9649 §5.2.2): only the first 24 length prefix codes are meaningful.
 pub const MAX_COPY_LENGTH: u32 = 4096;
@@ -190,7 +193,7 @@ pub fn distance_code_to_pixel_distance(distance_code: u32, width: u32) -> u32 {
 /// cache codes.
 pub const MIN_MATCH: usize = 3;
 /// Hash-table width (number of chain heads is `1 << HASH_BITS`).
-const HASH_BITS: u32 = 14;
+const HASH_BITS: u32 = 18;
 
 /// Splits a length-or-distance `value` into `(prefix_code, num_extra_bits, extra_value)` — the exact
 /// inverse of [`read_lz77_value`] (RFC 9649 §5.2.2).
@@ -283,98 +286,296 @@ impl DistanceCodes {
     }
 }
 
-/// A hash-chain index over already-seen pixels for finding LZ77 backward references. Correctness
-/// does not depend on the hash quality — matches are verified by comparison — only compression does.
-pub struct BackwardRefs {
-    /// Most recent position for each hash bucket (`-1` = empty).
-    head: Vec<i32>,
-    /// Previous position sharing a position's hash bucket (the chain).
-    prev: Vec<i32>,
-    /// Maximum chain length walked per position — the search-depth knob the effort ladder sets.
-    max_chain: usize,
+/// The farthest backward distance a stream can carry. A distance with no neighbourhood code is coded
+/// as `distance + 120`, and `2^20` is the largest value the 40 distance prefix codes reach (RFC 9649
+/// §3.6.2).
+const MAX_DISTANCE: usize = (1 << 20) - DISTANCE_MAP_LEN as usize;
+
+/// A copy of `len` pixels from `dist` pixels back; `len` 0 stands for none.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Match {
+    /// How many pixels are copied, at most [`MAX_COPY_LENGTH`].
+    pub len: u32,
+    /// How far back the source starts, at most `2^20 - 120`.
+    pub dist: u32,
 }
 
-impl BackwardRefs {
-    /// Creates an index for an image of `num_pixels` pixels, walking at most `max_chain`
+/// The longest backward reference found at every pixel of an image.
+///
+/// Candidates come from hash chains over [`MIN_MATCH`] pixels, after the pixel to the left and the
+/// one above. Every position inside a flat run would share one bucket, and a bounded walk would end
+/// inside the nearest run, so there the key is the colour and how much of the run is left: the walk
+/// then visits runs that end alike, as in libwebp's `VP8LHashChainFill`. It holds 8 bytes per pixel.
+pub struct Matches(Vec<Match>);
+
+impl Matches {
+    /// Finds the matches of an image `width` pixels wide, trying at most `max_chain` chained
     /// candidates per position.
     #[must_use]
-    pub fn new(num_pixels: usize, max_chain: usize) -> Self {
-        Self {
-            head: vec![-1; 1usize << HASH_BITS],
-            prev: vec![-1; num_pixels],
-            max_chain,
+    pub fn new(pixels: &[u32], width: u32, max_chain: usize) -> Self {
+        let mut found = vec![Match::default(); pixels.len()];
+        let previous = chain(pixels);
+        let mut best = Match::default();
+        for pos in (0..pixels.len()).rev() {
+            // The copy found one pixel to the right often extends to this one, which then needs no
+            // search of its own.
+            let dist = best.dist as usize;
+            if best.len > 0 && pos >= dist && pixels[pos] == pixels[pos - dist] {
+                best.len = (best.len + 1).min(MAX_COPY_LENGTH);
+            } else {
+                best = longest(pixels, width as usize, &previous, max_chain, pos);
+            }
+            found[pos] = best;
         }
+        Self(found)
     }
 
-    /// Hashes the `MIN_MATCH`-pixel window at `pos` (caller guarantees the window is in bounds).
-    fn hash(pixels: &[u32], pos: usize) -> usize {
-        let a = u64::from(pixels[pos]);
-        let b = u64::from(pixels[pos + 1]);
-        let c = u64::from(pixels[pos + 2]);
-        let mix =
-            a.wrapping_mul(0x9E37_79B1) ^ b.wrapping_mul(0x85EB_CA77) ^ c.wrapping_mul(0xC2B2_AE3D);
-        ((mix >> (64 - HASH_BITS)) as usize) & ((1usize << HASH_BITS) - 1)
-    }
-
-    /// Records `pos` as a match candidate for future positions.
-    pub fn insert(&mut self, pixels: &[u32], pos: usize) {
-        if pos + MIN_MATCH > pixels.len() {
-            return;
-        }
-        let h = Self::hash(pixels, pos);
-        self.prev[pos] = self.head[h];
-        self.head[h] = pos as i32;
-    }
-
-    /// The farthest backward distance a stream can carry. A distance with no neighbourhood code is
-    /// coded as `distance + 120`, and `2^20` is the largest value the 40 distance prefix codes
-    /// reach (RFC 9649 §3.6.2).
-    const MAX_DISTANCE: usize = (1 << 20) - DISTANCE_MAP_LEN as usize;
-
-    /// Whether a stream can carry a copy from `distance` pixels back.
-    fn in_window(distance: usize) -> bool {
-        distance <= Self::MAX_DISTANCE
-    }
-
-    /// Finds the longest backward reference for the pixels starting at `pos`, or `None` if none
-    /// reaches [`MIN_MATCH`]. Returns `(length, distance)` with `1 <= distance <= pos` and
-    /// `distance` at most `2^20 - 120`.
+    /// The longest match found at `pos`, of length 0 if there is none.
     #[must_use]
-    pub fn find(&self, pixels: &[u32], pos: usize) -> Option<(u32, u32)> {
-        let n = pixels.len();
-        if pos + MIN_MATCH > n {
-            return None;
-        }
-        let max_len = (n - pos).min(MAX_COPY_LENGTH as usize);
-        let mut candidate = self.head[Self::hash(pixels, pos)];
-        let mut best_len = 0usize;
-        let mut best_dist = 0u32;
-        let mut chain = 0usize;
-        while candidate >= 0 && chain < self.max_chain {
-            let c = candidate as usize;
-            // The chain runs from newest to oldest, so every later candidate is farther still.
-            if !Self::in_window(pos - c) {
-                break;
-            }
-            let mut len = 0usize;
-            // Overlapping copies (source running into the destination) are valid for run-length.
-            while len < max_len && pixels[c + len] == pixels[pos + len] {
-                len += 1;
-            }
-            if len > best_len {
-                best_len = len;
-                best_dist = (pos - c) as u32;
-            }
-            candidate = self.prev[c];
-            chain += 1;
-        }
-        if best_len >= MIN_MATCH {
-            Some((best_len as u32, best_dist))
-        } else {
-            None
-        }
+    pub fn at(&self, pos: usize) -> Match {
+        self.0.get(pos).copied().unwrap_or_default()
     }
 }
+
+/// The end of a chain.
+const NO_POSITION: u32 = u32::MAX;
+
+/// For each position, the last one before it whose window has the same hash key.
+fn chain(pixels: &[u32]) -> Vec<u32> {
+    let mut head = vec![NO_POSITION; 1 << HASH_BITS];
+    let mut previous = vec![NO_POSITION; pixels.len()];
+    // How many pixels from the current one on have its colour, found by looking ahead once per run.
+    let mut run = 0usize;
+    for (pos, window) in pixels.windows(MIN_MATCH).enumerate() {
+        if run <= 1 {
+            run = pixels[pos..]
+                .iter()
+                .take_while(|&&p| p == window[0])
+                .count();
+        } else {
+            run -= 1;
+        }
+        let bucket = if run >= MIN_MATCH {
+            // The complement keeps a run's key apart from a window's, whose top bits are alpha.
+            hash([window[0], !(run as u32), 0])
+        } else {
+            hash([window[0], window[1], window[2]])
+        };
+        previous[pos] = core::mem::replace(&mut head[bucket], pos as u32);
+    }
+    previous
+}
+
+/// Hashes a window to [`HASH_BITS`] bits.
+fn hash([a, b, c]: [u32; 3]) -> usize {
+    let mixed = (u64::from(a) | u64::from(b) << 32).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    let mixed = (mixed ^ mixed >> 32 ^ u64::from(c)).wrapping_mul(0xD6E8_FEB8_6659_FD93);
+    (mixed >> (64 - HASH_BITS)) as usize
+}
+
+/// The longest match at `pos` among the pixel above, the pixel to the left and `max_chain` chained
+/// candidates, the first of equals, if it reaches [`MIN_MATCH`].
+fn longest(pixels: &[u32], width: usize, previous: &[u32], max_chain: usize, pos: usize) -> Match {
+    let target = &pixels[pos..];
+    let target = &target[..target.len().min(MAX_COPY_LENGTH as usize)];
+    let mut best = Match::default();
+    let mut consider = |dist: usize| {
+        let source = &pixels[pos - dist..];
+        let end = best.len as usize;
+        // A candidate that differs where the best one ends is no longer than it.
+        if end < target.len() && source[end] == target[end] {
+            let len = source
+                .iter()
+                .zip(target)
+                .take_while(|(a, b)| a == b)
+                .count();
+            if len > end {
+                best = Match {
+                    len: len as u32,
+                    dist: dist as u32,
+                };
+            }
+        }
+    };
+    for dist in [width, 1] {
+        if (1..=pos).contains(&dist) {
+            consider(dist);
+        }
+    }
+    let mut candidate = previous[pos];
+    for _ in 0..max_chain {
+        // The chain runs from newest to oldest, so every later candidate is farther still.
+        if candidate == NO_POSITION || pos - candidate as usize > MAX_DISTANCE {
+            break;
+        }
+        consider(pos - candidate as usize);
+        candidate = previous[candidate as usize];
+    }
+    if best.len as usize >= MIN_MATCH {
+        best
+    } else {
+        Match::default()
+    }
+}
+
+/// The estimated bits of each symbol in one prefix-code group, in [`COST_BITS`] fixed point. The
+/// costs of lengths and distances, by prefix code, include their extra bits.
+pub struct SymbolCosts([Vec<u32>; 5]);
+
+impl SymbolCosts {
+    /// Costs from how often the group's five channels, in bitstream order, used each symbol.
+    #[must_use]
+    pub fn new(channels: [&[u32]; 5]) -> Self {
+        let mut costs = channels.map(|counts| {
+            let total: u32 = counts.iter().sum();
+            let used = counts.iter().filter(|&&count| count > 0).count();
+            let whole = log2(total);
+            let cost = |&count: &u32| {
+                if used <= 1 && count > 0 || total == 0 {
+                    0
+                } else {
+                    whole - log2(count)
+                }
+            };
+            counts.iter().map(cost).collect::<Vec<u32>>()
+        });
+        for (code, cost) in costs[0][NUM_LITERAL_CODES..][..NUM_LENGTH_CODES]
+            .iter_mut()
+            .enumerate()
+        {
+            *cost += extra_bits(code as u32) << COST_BITS;
+        }
+        for (code, cost) in costs[4].iter_mut().enumerate() {
+            *cost += extra_bits(code as u32) << COST_BITS;
+        }
+        Self(costs)
+    }
+
+    /// The bits of a literal.
+    fn literal(&self, pixel: u32) -> u64 {
+        [green(pixel), red(pixel), blue(pixel), alpha(pixel)]
+            .iter()
+            .zip(&self.0)
+            .map(|(&sample, costs)| u64::from(costs[sample as usize]))
+            .sum()
+    }
+
+    /// The bits of a colour-cache hit.
+    fn cached(&self, slot: u16) -> u64 {
+        u64::from(self.0[0][NUM_LITERAL_CODES + NUM_LENGTH_CODES + slot as usize])
+    }
+
+    /// The bits of a copy's length.
+    fn length(&self, prefix: usize) -> u64 {
+        u64::from(self.0[0][NUM_LITERAL_CODES + prefix])
+    }
+
+    /// The bits of a copy's distance code.
+    fn distance(&self, code: u32) -> u64 {
+        u64::from(self.0[4][value_to_prefix(code).0 as usize])
+    }
+}
+
+/// How many of the nearest neighbours [`cheapest_copies`] offers at every pixel: the ones above and
+/// to the left, and the two diagonals above. Their codes are the cheapest a distance has.
+const NEIGHBOURS: usize = 4;
+
+/// How many raw bits follow a length or distance prefix code.
+fn extra_bits(prefix_code: u32) -> u32 {
+    prefix_code.saturating_sub(2) / 2
+}
+
+/// The copies of the cheapest parse of an image `width` pixels wide under `costs_at`, the symbol
+/// costs in force at each position: the copy to start at each position, of length 0 where a literal
+/// or a colour-cache hit is cheaper. `slots` holds the cache slot that hits at each position, if any.
+///
+/// The cost of the rest of the image is found from the last pixel back, trying at each position its
+/// longest match and [`NEIGHBOURS`]. Every length one prefix code covers costs the same, so only the
+/// longest of each is tried, as leaving fewer pixels is hardly ever dearer. This stands for libwebp's
+/// `VP8LBackwardReferencesTraceBackwards`.
+pub fn cheapest_copies<'a>(
+    pixels: &[u32],
+    width: u32,
+    matches: &Matches,
+    distances: &DistanceCodes,
+    slots: &[Option<u16>],
+    costs_at: impl Fn(usize) -> &'a SymbolCosts,
+) -> Vec<Match> {
+    const RING: usize = 2 * MAX_COPY_LENGTH as usize;
+    let mut chosen = vec![Match::default(); pixels.len()];
+    // The cost from each of the next `MAX_COPY_LENGTH` positions to the end.
+    let mut rest = vec![0u64; RING];
+    let near: [usize; NEIGHBOURS] = core::array::from_fn(|code| {
+        distance_code_to_pixel_distance(code as u32 + 1, width) as usize
+    });
+    // How long a copy from each neighbour's distance would be at the current position.
+    let mut near_len = [0u32; NEIGHBOURS];
+    for pos in (0..pixels.len()).rev() {
+        let costs = costs_at(pos);
+        let single = match slots[pos] {
+            Some(slot) => costs.cached(slot),
+            None => costs.literal(pixels[pos]),
+        };
+        let mut best = rest[(pos + 1) % RING] + single;
+        let mut choice = Match::default();
+        let mut candidates = [(u64::MAX, Match::default()); NEIGHBOURS + 1];
+        let mut offered = 0;
+        let mut offer = |found: Match| {
+            candidates[offered] = (costs.distance(distances.code(found.dist)), found);
+            offered += 1;
+        };
+        for (&dist, len) in near.iter().zip(&mut near_len) {
+            if pos >= dist && pixels[pos] == pixels[pos - dist] {
+                *len = (*len + 1).min(MAX_COPY_LENGTH);
+                offer(Match {
+                    len: *len,
+                    dist: dist as u32,
+                });
+            } else {
+                *len = 0;
+            }
+        }
+        let longest = matches.at(pos);
+        if longest.len > 0 {
+            offer(longest);
+        }
+        // With the cheapest distance first, a candidate only has to try the lengths past the ones
+        // before it.
+        let candidates = &mut candidates[..offered];
+        candidates.sort_unstable_by_key(|&(cost, _)| cost);
+        let mut covered = 0;
+        for &(cost, found) in candidates.iter() {
+            while covered < found.len {
+                let prefix = value_to_prefix(covered + 1).0 as usize;
+                let len = LONGEST[prefix].min(found.len);
+                let total = cost + costs.length(prefix) + rest[(pos + len as usize) % RING];
+                if total < best {
+                    best = total;
+                    choice = Match { len, ..found };
+                }
+                covered = len;
+            }
+        }
+        rest[pos % RING] = best;
+        chosen[pos] = choice;
+    }
+    chosen
+}
+
+/// The longest length each length prefix code covers.
+const LONGEST: [u32; NUM_LENGTH_CODES] = {
+    let mut longest = [0; NUM_LENGTH_CODES];
+    let mut code = 0;
+    while code < NUM_LENGTH_CODES as u32 {
+        longest[code as usize] = if code < 4 {
+            code + 1
+        } else {
+            (3 + (code & 1)) << ((code - 2) / 2)
+        };
+        code += 1;
+    }
+    longest
+};
 
 #[cfg(test)]
 mod tests {
@@ -537,33 +738,172 @@ mod tests {
         }
     }
 
-    #[test]
-    fn matcher_finds_repeated_run() {
-        // A repeated 8-pixel block: the matcher should find a backward reference at distance 8.
-        let block = [1u32, 2, 3, 4, 5, 6, 7, 8];
-        let mut pixels = block.to_vec();
-        pixels.extend_from_slice(&block);
-        let mut refs = BackwardRefs::new(pixels.len(), 32);
-        for p in 0..8 {
-            refs.insert(&pixels, p);
-        }
-        let (len, dist) = refs.find(&pixels, 8).expect("match");
-        assert_eq!(dist, 8);
-        assert_eq!(len, 8);
+    /// The match at `pos` of `pixels` as one row, under a chain of 4.
+    fn match_at(pixels: &[u32], pos: usize) -> (u32, u32) {
+        let found = Matches::new(pixels, pixels.len() as u32, 4).at(pos);
+        (found.len, found.dist)
     }
 
     #[test]
-    fn matcher_stops_at_the_farthest_codable_distance() {
+    fn a_repeated_block_matches_from_every_pixel_that_leaves_enough_of_it() {
+        let block = [1u32, 2, 3, 4, 5, 6, 7, 8];
+        let pixels = [block, block].concat();
+        assert_eq!(match_at(&pixels, 7), (0, 0));
+        assert_eq!(match_at(&pixels, 8), (8, 8));
+        assert_eq!(match_at(&pixels, 13), (3, 8));
+        // Two pixels are under the shortest match.
+        assert_eq!(match_at(&pixels, 14), (0, 0));
+        assert_eq!(match_at(&pixels, 16), (0, 0), "past the end");
+    }
+
+    #[test]
+    fn matches_stop_at_the_longest_copy_and_the_farthest_codable_distance() {
         // 2^20 - 120 is the last distance the 40 distance prefix codes (0..=39) reach (issue #1365).
         const LIMIT: usize = 1_048_456;
         assert_eq!(value_to_prefix(LIMIT as u32 + DISTANCE_MAP_LEN).0, 39);
         assert_eq!(value_to_prefix(LIMIT as u32 + 1 + DISTANCE_MAP_LEN).0, 40);
 
-        // Position 0 is the only candidate, and every window matches it.
-        let pixels = vec![0u32; LIMIT + 1 + MIN_MATCH];
-        let mut refs = BackwardRefs::new(pixels.len(), 32);
-        refs.insert(&pixels, 0);
-        assert_eq!(refs.find(&pixels, LIMIT), Some((4, LIMIT as u32)));
-        assert_eq!(refs.find(&pixels, LIMIT + 1), None);
+        let distinct = |gap: usize| {
+            let filler = (0..gap as u32 - 3).map(|i| 1000 + i);
+            let pixels: Vec<u32> = [1, 2, 3]
+                .into_iter()
+                .chain(filler)
+                .chain([1, 2, 3])
+                .collect();
+            // The buckets hold other windows too, so the chain has to be walked to its end.
+            let found = Matches::new(&pixels, 1, usize::MAX).at(gap);
+            (found.len, found.dist)
+        };
+        assert_eq!(distinct(LIMIT), (3, LIMIT as u32));
+        assert_eq!(distinct(LIMIT + 1), (0, 0));
+
+        let flat = vec![5u32; 6000];
+        assert_eq!(match_at(&flat, 1), (4096, 1));
+        assert_eq!(match_at(&flat, 1905), (4095, 1));
+    }
+
+    #[test]
+    fn the_pixel_above_is_a_candidate_past_the_chain() {
+        // Every row starts like the first, and only the row above goes on alike.
+        let row = |tail: u32| [1, 2, 3, tail, tail];
+        let mut pixels = row(50).to_vec();
+        pixels.extend(row(60));
+        pixels.extend(row(60));
+        let found = Matches::new(&pixels, 5, 0).at(10);
+        assert_eq!((found.len, found.dist), (5, 5));
+    }
+
+    #[test]
+    fn a_short_chain_reaches_past_flat_runs() {
+        // A glyph on a flat ground, then many longer runs of the ground, then the glyph again after
+        // as much of the ground as the first time.
+        let glyph = [[0; 20].as_slice(), &[7, 8, 9, 10]].concat();
+        let mut pixels = vec![99];
+        pixels.extend(&glyph);
+        for i in 0..50 {
+            pixels.push(100 + i);
+            pixels.extend([0; 40]);
+        }
+        pixels.push(98);
+        let pos = pixels.len();
+        pixels.extend(&glyph);
+        assert_eq!(match_at(&pixels, pos), (24, pos as u32 - 1));
+    }
+
+    #[test]
+    fn longest_lengths_end_their_prefix_codes() {
+        for (code, &longest) in LONGEST.iter().enumerate() {
+            assert_eq!(value_to_prefix(longest).0 as usize, code);
+            assert_eq!(value_to_prefix(longest + 1).0 as usize, code + 1);
+            assert_eq!(value_to_prefix(longest).1 as u32, extra_bits(code as u32));
+        }
+        assert_eq!(LONGEST[NUM_LENGTH_CODES - 1], MAX_COPY_LENGTH);
+    }
+
+    #[test]
+    fn symbol_costs_are_the_entropy_and_the_extra_bits() {
+        let one = 1u32 << COST_BITS;
+        let mut green = vec![0; NUM_LITERAL_CODES + NUM_LENGTH_CODES + 2];
+        green[3] = 4;
+        green[NUM_LITERAL_CODES + 6] = 2;
+        green[NUM_LITERAL_CODES + NUM_LENGTH_CODES + 1] = 2;
+        let (mut red, mut distance) = ([0; 256], [0; 40]);
+        red[9] = 4;
+        distance[0] = 1;
+        distance[10] = 1;
+        let costs = SymbolCosts::new([&green, &red, &[0; 256], &[0; 256], &distance]);
+        let bits = |cost: u64| cost / u64::from(one);
+        // One bit for green; a channel with one symbol or none is free.
+        assert_eq!(costs.literal(0x0009_0300), u64::from(one));
+        assert_eq!(bits(costs.literal(0x0009_0400)), 3, "an unseen green");
+        assert_eq!(bits(costs.literal(0x0008_0300)), 1 + 2, "an unseen red");
+        assert_eq!(bits(costs.cached(1)), 2);
+        assert_eq!(bits(costs.length(6)), 2 + 2);
+        assert_eq!(bits(costs.distance(1)), 1);
+        assert_eq!(bits(costs.distance(33)), 1 + 4);
+    }
+
+    /// Costs of `[literal, copy length code, distance code]` bits, the same for every symbol.
+    fn flat_costs([literal, length, distance]: [u32; 3]) -> SymbolCosts {
+        let one = 1 << COST_BITS;
+        let mut green = vec![literal * one; NUM_LITERAL_CODES];
+        green.extend([length * one; NUM_LENGTH_CODES]);
+        let other = || vec![0; NUM_LITERAL_CODES];
+        SymbolCosts([green, other(), other(), other(), vec![distance * one; 40]])
+    }
+
+    /// The copies `cheapest_copies` chooses under `costs`, as `(position, length, distance)`.
+    fn copies(pixels: &[u32], width: u32, costs: &SymbolCosts) -> Vec<(usize, u32, u32)> {
+        let matches = Matches::new(pixels, width, 32);
+        let distances = DistanceCodes::new(width);
+        let slots = vec![None; pixels.len()];
+        let chosen = cheapest_copies(pixels, width, &matches, &distances, &slots, |_| costs);
+        let mut out = Vec::new();
+        let mut pos = 0;
+        while pos < pixels.len() {
+            let Match { len, dist } = chosen[pos];
+            if len > 0 {
+                out.push((pos, len, dist));
+            }
+            pos += len.max(1) as usize;
+        }
+        out
+    }
+
+    #[test]
+    fn the_cheapest_parse_copies_only_where_that_saves_bits() {
+        let pixels = [1, 2, 3, 4, 90, 1, 2, 3, 4];
+        // Four literals cost 4 bits, and a copy 3 or 5.
+        let copy = vec![(5, 4, 5)];
+        assert_eq!(copies(&pixels, 9, &flat_costs([1, 1, 2])), copy);
+        assert_eq!(copies(&pixels, 9, &flat_costs([1, 2, 3])), []);
+    }
+
+    #[test]
+    fn the_cheapest_parse_ends_a_copy_where_the_next_one_starts() {
+        // Pixel 11 starts the longest match, 1..=6 from the start, but its length needs extra bits
+        // that a copy of 4 and the longer copy after it do not both pay.
+        let mut costs = flat_costs([20, 1, 1]);
+        costs.0[0][NUM_LITERAL_CODES + 4] = 60 << COST_BITS;
+        let pixels = [1, 2, 3, 4, 5, 6, 90, 5, 6, 7, 91, 1, 2, 3, 4, 5, 6, 7];
+        let found = copies(&pixels, 18, &costs);
+        assert_eq!(found, [(11, 4, 11), (15, 3, 8)]);
+    }
+
+    #[test]
+    fn the_cheapest_parse_tries_every_near_neighbour() {
+        // Two pixels are too short for a search, and only a neighbour offers them.
+        let costs = flat_costs([9, 1, 1]);
+        for (dx, dist) in [(0, 8), (1, 9), (-1, 7)] {
+            let mut pixels: Vec<u32> = (0..16).collect();
+            for x in 3..5 {
+                pixels[8 + x] = pixels[(x as i32 - dx) as usize];
+            }
+            assert_eq!(copies(&pixels, 8, &costs), [(11, 2, dist)]);
+        }
+        let mut pixels: Vec<u32> = (0..16).collect();
+        pixels[12] = 11;
+        pixels[13] = 11;
+        assert_eq!(copies(&pixels, 8, &costs), [(12, 2, 1)]);
     }
 }

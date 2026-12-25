@@ -16,6 +16,9 @@
 //!   reaches a transform chain suited to it instead of one that decorrelates channels it does not
 //!   have.
 //!
+//! Issue #1368 moved the lossless ones again, by the run-aware LZ77 match finder and the plans that
+//! drop the predictor or parse by estimated cost: RGB 182 → 136 bytes, RGBA 178 → 146.
+//!
 //! The lossy digests moved once too, when the VP8 effort ladder landed (issue #32): the default
 //! rung now derives the frame's coefficient probabilities from what it actually coded, measures the
 //! skip probability instead of guessing it from the quantizer, and quantizes with a dead zone.
@@ -117,7 +120,7 @@ fn assert_bytes(what: &str, bytes: &[u8], len: usize, digest: u64) {
 #[test]
 fn lossless_rgb_default_bytes_are_unchanged() {
     let file = encode_rgb(&WebpEncoder::lossless(), &rgb_fixture(24, 16), dims(24, 16));
-    assert_bytes("lossless rgb", &file, 182, 0x8e85_b274_9b43_e196);
+    assert_bytes("lossless rgb", &file, 136, 0x94c7_6948_608a_b568);
 }
 
 #[test]
@@ -127,7 +130,7 @@ fn lossless_rgba_default_bytes_are_unchanged() {
         &rgba_fixture(24, 16),
         dims(24, 16),
     );
-    assert_bytes("lossless rgba", &file, 178, 0xbc81_86a9_fd2e_b67b);
+    assert_bytes("lossless rgba", &file, 146, 0x0c47_c2f6_4e10_8d2b);
 }
 
 /// Lossless `quality` drives the VP8L search since issue #1240, and `75` at effort 4 is the
@@ -147,9 +150,9 @@ fn lossless_quality_75_at_effort_4_keeps_the_default_bytes() {
     ] {
         let enc = WebpEncoder::from_config(config);
         let rgb = encode_rgb(&enc, &rgb_fixture(24, 16), dims(24, 16));
-        assert_bytes(what, &rgb, 182, 0x8e85_b274_9b43_e196);
+        assert_bytes(what, &rgb, 136, 0x94c7_6948_608a_b568);
         let rgba = encode_rgba(&enc, &rgba_fixture(24, 16), dims(24, 16));
-        assert_bytes(what, &rgba, 178, 0xbc81_86a9_fd2e_b67b);
+        assert_bytes(what, &rgba, 146, 0x0c47_c2f6_4e10_8d2b);
     }
 }
 

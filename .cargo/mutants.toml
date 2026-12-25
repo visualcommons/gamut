@@ -345,18 +345,16 @@ exclude_re = [
     #   pick_cache_bits / assign_groups — the colour-cache size and the meta-Huffman block grouping
     #   (both deferred-optimization knobs, issue #31; any choice is faithfully signalled);
     '^crates/gamut-webp/src/vp8l/encoder\.rs:\d+:\d+: .* in pick_cache_bits$',
-    '^crates/gamut-webp/src/vp8l/encoder\.rs:813:5: replace pick_cache_bits -> u32 with .*$',
+    '^crates/gamut-webp/src/vp8l/encoder\.rs:805:5: replace pick_cache_bits -> u32 with .*$',
     #   (`assign_groups`' whole-body `-> Default::default()` has no entry: `GroupAssignment` has no
     #   `Default`, so that mutant does not build and scores unviable, not survived. The entry had
     #   been anchored above the body and matched nothing, #1162.)
     '^crates/gamut-webp/src/vp8l/encoder\.rs:\d+:\d+: .* in assign_groups$',
-    #   BackwardRefs::{hash,find,insert} — the LZ77 hash-chain matcher. Per its own contract
-    #   (lz77.rs): "Correctness does not depend on the hash quality — matches are verified by
-    #   comparison — only compression does." find() returns `1 <= distance <= pos` matches it verified.
-    '^crates/gamut-webp/src/vp8l/lz77\.rs:\d+:\d+: .* in BackwardRefs::hash$',
-    '^crates/gamut-webp/src/vp8l/lz77\.rs:311:9: replace BackwardRefs::hash -> usize with .*$',
-    '^crates/gamut-webp/src/vp8l/lz77\.rs:\d+:\d+: .* in BackwardRefs::find$',
-    '^crates/gamut-webp/src/vp8l/lz77\.rs:\d+:\d+: .* in BackwardRefs::insert$',
+    #   hash — the LZ77 match finder's hash. A copy is found by comparing pixels, so another hash only
+    #   changes which candidates the chain visits. (The finder's search and chain had entries on the
+    #   same claim. #1368 rewrote both with tests that see them, so they are back in the survey.)
+    '^crates/gamut-webp/src/vp8l/lz77\.rs:\d+:\d+: .* in hash$',
+    '^crates/gamut-webp/src/vp8l/lz77\.rs:371:5: replace hash -> usize with .*$',
     #   forward_color / forward_predictor / forward_color_indexing replaced wholesale — these apply the
     #   *optional* §4 transforms; skipping a transform (the `-> vec![]`/`-> ()` body) emits a valid
     #   untransformed stream. (Their per-pixel apply math is asymmetric with the inverse and IS caught
@@ -381,7 +379,7 @@ exclude_re = [
     # clamp entry: that function is `#[cfg(test)]` now and generates no mutants.)
     # distance_code_to_pixel_distance clamps `if x < 1 { 1 }`: at x == 1 both `<` and `<=` yield 1,
     # so `< -> <=` is unobservable.
-    '^crates/gamut-webp/src/vp8l/lz77\.rs:184:13: replace < with <= in distance_code_to_pixel_distance$',
+    '^crates/gamut-webp/src/vp8l/lz77\.rs:187:13: replace < with <= in distance_code_to_pixel_distance$',
     # predict: arm `0 => 0xff00_0000` is identical to the wildcard `_ => 0xff00_0000`, so deleting it
     # falls through to the same value.
     '^crates/gamut-webp/src/vp8l/transform\.rs:228:9: delete match arm 0 in predict$',
@@ -394,7 +392,7 @@ exclude_re = [
     '^crates/gamut-webp/src/vp8l/bit_io\.rs:45:19: replace \|\| with && in BitWriter::write_bits$',
     # GroupAssignment::group_at `if num_groups <= 1 || width == 0`: for a single group the function
     # returns 0 anyway (the only group), so skipping the early return via `&&` yields the same 0.
-    '^crates/gamut-webp/src/vp8l/encoder\.rs:572:33: replace \|\| with && in GroupAssignment::group_at$',
+    '^crates/gamut-webp/src/vp8l/encoder\.rs:605:33: replace \|\| with && in GroupAssignment::group_at$',
     # (The write_normal_prefix_code `len < CODE_LENGTH_CODES` entry is gone with the comparison; the
     # encode_block sign test and the encode_spatial `- 2` it duplicated are the walk_block and
     # encode_spatial entries further down.)
@@ -718,17 +716,9 @@ exclude_re = [
     # separates the two. The *predictor* transform's identical expression is NOT excluded: plans
     # emit it at 2, 3, 4, 5 and 6, and the effort byte-pins kill it there (the path-and-name anchor
     # this replaced matched it as well).
-    '^crates/gamut-webp/src/vp8l/encoder\.rs:288:37: replace - with / in encode_spatial$',
+    '^crates/gamut-webp/src/vp8l/encoder\.rs:290:37: replace - with / in encode_spatial$',
     # (The `single_group` grid-arithmetic entries are gone: since #1367 `cluster_groups` reads the
     # grid it lays out, so those mutants are observable and the clustering tests see them.)
-    # gamut-webp VP8L zero-length-match guard (encoder.rs `nonempty_match`) — the comparison
-    # defends the parse cursor against a length `BackwardRefs::find` never returns, so `>` and
-    # `>=` admit exactly the same candidates on every input. That is what makes the mutant
-    # equivalent, and also what makes the guard worth keeping: what it prevents is a
-    # non-terminating loop, which produces no output to check. Isolated in its own function so it
-    # cannot be confused with the observable `>` in the deferral probe, which the lazy-parse tests
-    # kill.
-    '^crates/gamut-webp/src/vp8l/encoder\.rs:807:38: replace > with >= in nonempty_match$',
     # gamut-deflate `Matcher::walk` (lz77.rs) — the improvement test `len > best_len` relaxed to
     # `>=`. Equivalent, because the prune in front of it already rules out `len == best_len`: a
     # candidate is measured only when `data[c + best_len] == data[pos + best_len]`, and
@@ -779,11 +769,8 @@ exclude_re = [
     # entry covers them. The `-=` siblings are deliberately NOT excluded: they underflow at `i == 0`
     # and panic, so they terminate and are caught.
     '^crates/gamut-webp/src/vp8l/decoder\.rs:(253:15|280:19|293:15): replace \+= with \*= in decode_image_data$',
-    # `tokenize` is the encoder's mirror of that loop: three `i += 1` in one `while i < n`, pinned
-    # the same way by `*= 1`. Its `-=` siblings terminate too -- they underflow and panic -- so they
-    # stay in the survey, and one of them is what caught this reasoning being checked rather than
-    # assumed.
-    '^crates/gamut-webp/src/vp8l/encoder\.rs:(761:15|772:19|788:15): replace \+= with \*= in tokenize$',
+    # (`tokenize`, the encoder's mirror of that loop, has no entry since #1368: it walks the pixels it
+    # codes, so no mutant of its cursor can keep it from ending.)
     # `BoolDecoder::get_tree_start` descends a tree until it reaches a leaf, which `i <= 0` marks.
     # That test is the descent's only exit, so reversing it keeps the loop going at every leaf --
     # confirmed by applying it against a 120s cap, which the suite exceeds rather than failing. It
