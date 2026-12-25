@@ -1,0 +1,22 @@
+diff --git a/crates/gamut-webp/src/vp8l/lz77.rs b/crates/gamut-webp/src/vp8l/lz77.rs
+--- a/crates/gamut-webp/src/vp8l/lz77.rs
++++ b/crates/gamut-webp/src/vp8l/lz77.rs
+@@ -191,6 +191,8 @@ pub fn distance_code_to_pixel_distance(distance_code: u32, width: u32) -> u32 {
+ pub const MIN_MATCH: usize = 3;
+ /// Hash-table width (number of chain heads is `1 << HASH_BITS`).
+ const HASH_BITS: u32 = 14;
++/// The farthest pixel distance the 40 distance prefix codes reach once offset by 120.
++const MAX_DISTANCE: usize = (1 << 20) - DISTANCE_MAP_LEN as usize;
+ 
+ /// Splits a length-or-distance `value` into `(prefix_code, num_extra_bits, extra_value)` — the exact
+ /// inverse of [`read_lz77_value`] (RFC 9649 §5.2.2).
+@@ -341,6 +343,9 @@ impl BackwardRefs {
+         let mut chain = 0usize;
+         while candidate >= 0 && chain < self.max_chain {
+             let c = candidate as usize;
++            if pos - c > MAX_DISTANCE {
++                break;
++            }
+             let mut len = 0usize;
+             // Overlapping copies (source running into the destination) are valid for run-length.
+             while len < max_len && pixels[c + len] == pixels[pos + len] {

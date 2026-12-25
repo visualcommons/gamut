@@ -37,6 +37,11 @@ gamut convert input.png output.webp --lossy --quality 80
 gamut convert input.png output.webp --webp-effort 6
 # --webp-near-lossless 0..=99 quantizes colour before lossless coding (omit or 100 = off).
 gamut convert input.png output.webp --webp-near-lossless 60
+# --webp-lossless-preset 0..=9 is cwebp's -z; --webp-lossless-quality alone sets its search budget.
+gamut convert input.png output.webp --webp-lossless-preset 9
+# Lossy: cwebp's -preset, with any knob overridden, or a byte budget (or --webp-target-psnr DB).
+gamut convert input.png output.webp --lossy --webp-preset photo --webp-filter-sharpness 0
+gamut convert input.png output.webp --lossy --webp-target-size 50000 --webp-passes 6
 
 # Encode JPEG XL: lossless by default, or lossy with --jxl-distance (~1.0 = visually lossless).
 # --jxl-effort 1..=10 tunes speed vs density; --jxl-container emits the ISO BMFF .jxl box format.
@@ -117,6 +122,18 @@ The sandbox exposes:
     container bytes.
   - **WebP** — lossless VP8L (default) or lossy VP8 via `--lossy --quality`, with transparency
     preserved; emits a simple file when fully opaque and an extended (`VP8X`/`ALPH`) file otherwise.
+    Every coding option in `WebpConfig` has a flag, and an omitted one keeps the encoder's default:
+    - both modes: `--webp-effort` (0–6, default 4), `--webp-transparent-colour` (preserve/clean) and
+      `--webp-threads` (`0` = every core);
+    - lossless: `--webp-lossless-preset` (0–9), `--webp-lossless-quality` (0–100) and
+      `--webp-near-lossless` (0–100);
+    - lossy: `--webp-preset` (default/picture/photo/drawing/icon/text), `--webp-segments` (1–4),
+      `--webp-sns-strength` (0–100), `--webp-filter-strength` (0–100), `--webp-filter-sharpness`
+      (0–7), `--webp-autofilter`, `--webp-sharp-yuv`, `--webp-target-size` or `--webp-target-psnr`
+      with `--webp-passes`, `--webp-alpha-quality` (0–100), `--webp-alpha-filter` (none/fast/best)
+      and `--webp-alpha-compression` (lossless/raw).
+
+    A flag the chosen mode does not read is ignored with a warning.
   - **JPEG XL** — lossless (default) or lossy via `--jxl-distance`, with `--jxl-effort` (1–10) and
     `--jxl-container` (ISO BMFF); transparency preserved. Encoded via libjxl; the `.jxl` input path
     decodes through the pure-Rust jxl-rs backend.
