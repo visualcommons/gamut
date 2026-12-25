@@ -3,8 +3,9 @@
 //! Tone mapping compresses a high-dynamic-range (HDR) signal into a range a target display or
 //! encoder can represent, trading absolute luminance for preserved relative contrast. This crate
 //! provides the *math primitives* to do that — a small set of built-in tone curves plus an
-//! extensible [`ToneCurve`] trait so consumers can supply their own — and deliberately stops
-//! there: it performs no colour-space conversion, gamut mapping, or pixel I/O.
+//! extensible [`ToneCurve`] trait so consumers can supply their own — and [`HdrToSdr`], which joins
+//! them to `gamut_color`'s transfer functions. It deliberately stops there: it performs no
+//! colour-space conversion, gamut mapping, or pixel I/O.
 //!
 //! # Items
 //!
@@ -29,6 +30,10 @@
 //!   plus a `Copy` record of every operator's parameters and the [`CurveToneMapper`] settings,
 //!   built by [`ToneParams::mapper`] into a mapper over [`BuiltinCurve`], which maps exactly as the
 //!   direct construction does ([`Bt2390::mapper`]'s Report options, for the EETF).
+//! - [`HdrToSdr`] — the assembled conversion of an encoded pixel: linearize a PQ or HLG signal, run
+//!   any [`ToneMapper`], re-encode for SDR, with the reference white and peaks stated explicitly.
+//!   The transfer functions are named by [`TransferCharacteristics`], re-exported from
+//!   `gamut_color`.
 //! - Per-operator parameter defaults: [`SDR_WHITE_NORMALIZED`], [`DEFAULT_REINHARD_WHITE`],
 //!   [`DEFAULT_HABLE_WHITE`] and [`DEFAULT_DRAGO_BIAS`]. (Absolute reference luminances in nits
 //!   live in [`gamut_core::luminance`].)
@@ -36,23 +41,26 @@
 //! # Inputs and the HDR-to-SDR pipeline
 //!
 //! Curves take a single non-negative *linear-light* value — a per-channel RGB component or a
-//! luminance. A full HDR-to-SDR conversion is three steps, of which this crate owns the middle one:
+//! luminance. A full HDR-to-SDR conversion is three steps, of which a curve is the middle one:
 //!
 //! 1. Linearize the source signal, identified by its transfer function (e.g. `Pq` or `Hlg` from
-//!    `gamut_color`'s `TransferCharacteristics`).
+//!    [`TransferCharacteristics`]).
 //! 2. Apply a [`ToneCurve`] from this crate to the linear values.
 //! 3. Re-encode through the target SDR transfer function (e.g. `Srgb`).
 //!
-//! Keeping the boundary here means a curve is just `f32 -> f32` and reusable outside any colour
+//! Keeping the boundary there means a curve is just `f32 -> f32` and reusable outside any colour
 //! pipeline. Where hue matters more than that simplicity, step 2 is a [`ToneMapper`] instead, which
 //! sees the whole RGB pixel.
+//!
+//! [`HdrToSdr`] runs the three steps over a `ToneMapper`, calling `gamut_color` for steps 1 and 3;
+//! its documentation states the units each step hands to the next.
 //!
 //! # Precision
 //!
 //! Curves compute in **`f32`**, and that is the one precision this crate offers. `gamut_color`'s
-//! transfer functions in steps 1 and 3 work in `f64`, so the caller narrows each linear value to
-//! `f32` (`value as f32`) on the way into [`ToneCurve::map`] and widens the result
-//! (`f64::from(mapped)`) on the way out. Narrowing costs at most half an `f32` ULP of the linear
+//! transfer functions in steps 1 and 3 work in `f64`, so a caller composing the steps (as
+//! [`HdrToSdr`] does) narrows each linear value to `f32` (`value as f32`) on the way into
+//! [`ToneCurve::map`] and widens the result (`f64::from(mapped)`) on the way out. Narrowing costs at most half an `f32` ULP of the linear
 //! value — about 6e-8 relative, far below any display or 16-bit code step — and every built-in
 //! curve is tested against an independent `f64` evaluation of its published formula to within
 //! `8 · f32::EPSILON` relative error across the whole `f32` input range at representative
@@ -89,6 +97,7 @@ mod constants;
 mod curve;
 mod mapper;
 mod operators;
+mod pipeline;
 mod selector;
 
 // Executable laws for the `ToneCurve` contract, shared by this crate's property tests and the
@@ -103,8 +112,12 @@ pub use constants::{
     DEFAULT_DRAGO_BIAS, DEFAULT_HABLE_WHITE, DEFAULT_REINHARD_WHITE, SDR_WHITE_NORMALIZED,
 };
 pub use curve::ToneCurve;
+// The foreign type `HdrToSdr`'s signatures name, so a caller needs no direct dependency on
+// gamut-color to spell it.
+pub use gamut_color::TransferCharacteristics;
 pub use mapper::{ApplyMode, CurveToneMapper, DEFAULT_DESAT, ToneMapper};
 pub use operators::{
     Aces, Bt2390, Bt2446a, Clamp, Drago, Exposure, Hable, Linear, Reinhard, ReinhardExtended,
 };
+pub use pipeline::HdrToSdr;
 pub use selector::{BuiltinCurve, ToneOperator, ToneParams};

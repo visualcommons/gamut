@@ -22,7 +22,9 @@ test-support = []
 
 [dependencies]
 gamut-core.workspace = true
-# ST 2084 PQ transfer functions the BT.2390 EETF round-trips through (`Bt2390`).
+# Transfer functions: the ST 2084 PQ pair the BT.2390 EETF round-trips through (`Bt2390`), the
+# BT.1886 EOTF (`Bt2446a`), and for `HdrToSdr` the PQ EOTF, the HLG inverse OETF, the SDR OETFs and
+# the CICP code points that select them (`TransferCharacteristics`, re-exported).
 gamut-color.workspace = true
 
 [dev-dependencies]
