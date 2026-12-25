@@ -65,6 +65,12 @@ multiple of `2^bits` (2, 4, 8 and 16 at the four strengths), and differs in wher
 - **Not recorded:** choosing each block's predictor by the quantized residual. In a trial on six
   photographs under `contrast`, it made files up to 0.4% larger.
 
+## Time
+
+An encode takes 1.04 to 1.05 times the CPU time it did before (`master@6d5a932a`), at each of the four
+strengths: about 33 seconds against 31.5 in all for every third Kodak photograph. Each image was coded
+by both in turn, one sample, on a loaded machine. `run.sh` does not repeat this.
+
 ## Reproducing
 
-`mise run experiment 1369` regenerates everything. No time was recorded.
+`mise run experiment 1369` regenerates everything but the time figures.
