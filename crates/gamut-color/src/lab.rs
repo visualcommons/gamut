@@ -14,8 +14,8 @@
 //! ICC.1:2022 Annex A and the legacy ICC.1:2001-04 §6.3.4 (vendored under
 //! `references/icc/`). Their rounding (floor of `v + 0.5`, saturating) and their input
 //! clamping replicate lcms2's `cmspcs.c` (`_cmsQuickSaturateWord`,
-//! `cmsFloat2LabEncoded[V2]`, `cmsFloat2XYZEncoded`), so the planned lcms2 differential
-//! tests (issue #322) can demand exact agreement.
+//! `cmsFloat2LabEncoded[V2]`, `cmsFloat2XYZEncoded`); `tests/oracle_lab.rs` holds the
+//! 16-bit codecs to lcms2 exactly, bar encoder inputs in its fast floor's rounding window.
 //!
 //! Colour difference: [`delta_e_76`] (CIE76, Euclidean) and [`delta_e_2000`] /
 //! [`delta_e_2000_weighted`] (CIEDE2000), the latter implemented per Sharma, Wu & Dalal
@@ -44,8 +44,8 @@ pub const CIE_KAPPA: f64 = 24389.0 / 27.0;
 /// `gamut_icc::XyzNumber::D50.to_f64()` bit-for-bit.
 ///
 /// lcms2 instead uses the rounded literals `0.9642` / `0.8249` (`cmsD50X/Y/Z` in
-/// `lcms2.h`); the difference is ≈ 3e-6 per component and the planned lcms2 differential
-/// tests (issue #322) absorb it at tolerance level.
+/// `lcms2.h`); the difference is ≈ 3e-6 per component. `tests/oracle_lab.rs` bounds
+/// its effect on [`xyz_to_lab`], and passes this white to lcms2 for the tight comparison.
 pub const D50_XYZ: [f64; 3] = [63190.0 / 65536.0, 1.0, 54061.0 / 65536.0];
 
 /// CIE standard illuminant **D65** as `[X, Y, Z]` at unit `Y`, derived from the CIE 1931
@@ -208,15 +208,15 @@ pub fn xyy_to_xyz(xyy: [f64; 3]) -> [f64; 3] {
 /// lcms2 `_cmsQuickSaturateWord`: `floor(d + 0.5)` saturated to `0..=65535`. This is the
 /// single rounding convention of every 16-bit PCS encoder here (round half up, not Rust's
 /// round-half-away — identical on the non-negative post-clamp domain, but written as the
-/// lcms2 expression so the issue #322 differential can demand exactness).
+/// lcms2 expression so `tests/oracle_lab.rs` can demand exactness).
 ///
 /// **One documented gap in that exactness.** lcms2's fast floor quantizes to 1/65536 before
 /// flooring, so it rounds up where a true floor stays down whenever `d + 0.5` lands within
 /// ~2⁻¹⁷ below an integer — an off-by-one in the last code. Nothing rules those inputs out:
 /// the window is a fixed fraction of every unit interval, so a sweep of arbitrary `f64`
-/// values lands in it at a rate of roughly 2⁻¹⁷ (the issue #322 differential measures about
+/// values lands in it at a rate of roughly 2⁻¹⁷ (the lcms2 differential measures about
 /// one point in six thousand and excludes them by name; see
-/// `gamut-color/tests/lab_oracle.rs`). Agreement with lcms2 is therefore exact *outside*
+/// `gamut-color/tests/oracle_lab.rs`). Agreement with lcms2 is therefore exact *outside*
 /// that window and one code off inside it. This crate keeps the true floor deliberately:
 /// it is the value the ICC encodings specify, and replicating a reference implementation's
 /// rounding artefact would be the wrong kind of fidelity.
@@ -368,9 +368,9 @@ pub fn decode_lab_v2_16(lab: [u16; 3]) -> [f64; 3] {
 /// saturation, which clamps to `[0, 100]` / `[−128, 127]` on its own.
 ///
 /// Note: this is the spec-direct 8-bit mapping. lcms2 has no direct float→8-bit Lab
-/// codec — its formatters widen 8-bit samples to 16-bit v2 by byte duplication — so the
-/// issue #322 differential compares this pair against the spec, not against an lcms2
-/// entry point.
+/// codec — its formatters widen 8-bit samples to 16-bit v2 by byte duplication — so
+/// `tests/oracle_lab.rs` leaves this pair out, and this module's unit tests check it against
+/// the spec instead.
 ///
 /// # Examples
 ///
