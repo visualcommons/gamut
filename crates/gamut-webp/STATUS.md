@@ -313,13 +313,14 @@ Owner: [`gamut-webp`](.) + [`gamut-cli`](../gamut-cli).
 | codestream backend registries (`WebpCodestreamDecoder`/`WebpCodestreamEncoder`, push order + built-in tails) | issue #275 | ✅ | M6 |
 | `gamut-codec-abi` adapters (`AbiWebpDecoder` / `AbiWebpEncoder`, big-endian `VP8_CODEC_ID` / `VP8L_CODEC_ID`) | issue #241 | ✅ | M6 |
 | `Vp8Planes`: the seam's VP8 raster, 4:2:0 by construction (`from_planes` builds it from samples; `TryFrom<Planar8>` refuses any other layout), carried by `DecodedWebp::Yuv420` / `WebpRasterRef::Yuv420`, whose `dimensions()` are therefore infallible (breaking: they returned `Result<Dimensions>`) | issue #1128 | ✅ | M6 |
-| `Effort` compression ladder (libwebp `method` `0..=6`) on both codestreams. Time, one machine: a lossless 256×256 gradient takes ~9 ms at rung 0, ~156 ms at the default rung 4 and ~290 ms at rung 6; a lossy 768×512 photograph takes about three times as long at rung 4 as at rung 3. The rate rung 4 saves is in the rate–distortion row below | issue #261 | ✅ | M4 |
+| `Effort` compression ladder (libwebp `method` `0..=6`) on both codestreams. Time, one machine: a lossless 256×256 gradient takes ~7 ms at rung 0, ~166 ms at the default rung 4 and ~291 ms at rung 6; a lossy 768×512 photograph takes about three times as long at rung 4 as at rung 3. The rate rung 4 saves is in the rate–distortion row below | issue #261 | ✅ | M4 |
 | decoder resource limits (`with_limits(DecodeLimits)`: the workspace default of 32768 per side and 16384² pixels, issue #1226; an opt-in byte budget at 4 B/px), checked on the `VP8 `/`VP8L` header before allocation and backend dispatch | issue #1025 | ✅ | M6 |
 | VP8L candidate-plan search: transform chain, palette order, cache size, grouping, LZ77 depth | issue #31 | ✅ | M4 |
+| VP8L histogram clustering (`vp8l/cluster.rs`): from effort 1 up, spatial plans without the colour transform group meta-blocks by estimated bit cost, as libwebp's `VP8LGetHistoImageSymbols` does. On Kodak it takes 4.6% off the default effort's files for about 1.3× its time ([`experiments/1367`](../../experiments/1367/RESULTS.md)). Palette plans keep the green-symbol signature | issue #1367 | ✅ | M4 |
 | VP8 two-pass entropy: derived coefficient probabilities + measured skip probability | issue #32 | ✅ | M4 |
 | VP8 dead-zone quantizer (issue #32's AC-only one; since issue #1284 libwebp's `kBiasMatrices` biases and `kFreqSharpening`, DC included, at effort 4 and up) | issue #1284 | ✅ | M4 |
 | lossy `quality` → base quantizer along libwebp's `QualityToCompression` curve, libwebp-differential at every `0..=100` (SNS off, one segment — `with_sns_strength(0)` since issue #1017) | issue #1204 | ✅ | M4 |
-| lossless `quality` (libwebp `quality` under `lossless = 1`): within each effort rung it caps each VP8L candidate's LZ77 chain depth and colour-cache distance from the heuristic, so size is non-increasing in quality as in effort; the default `75` is the pre-#1240 search byte for byte. gamut's candidates are its own, so a quality buys libwebp's kind of work, not its bytes. A lossy encode's `ALPH` plane stays at quality `75` rather than libwebp's `8 × method`, which would move the default transparent lossy bytes. CLI: `gamut convert --webp-lossless-quality` (`--quality` sets the lossy quality only) | issue #1240 | ✅ | M4 |
+| lossless `quality` (libwebp `quality` under `lossless = 1`): within each effort rung it caps each VP8L candidate's LZ77 chain depth and colour-cache distance from the heuristic, so size is non-increasing in quality as in effort; the default `75` searches every plan of a rung but the refinements only a higher quality reaches. gamut's candidates are its own, so a quality buys libwebp's kind of work, not its bytes. A lossy encode's `ALPH` plane stays at quality `75` rather than libwebp's `8 × method`, which would move the default transparent lossy bytes. CLI: `gamut convert --webp-lossless-quality` (`--quality` sets the lossy quality only) | issue #1240 | ✅ | M4 |
 | lossless presets (`LosslessPreset` `Z0..=Z9`, `WebpConfig::with_lossless_preset`): libwebp's `WebPConfigLosslessPreset` / `cwebp -z` effort + quality pairs, libwebp-differential in `tests/oracle.rs`, every level's encode decoded bit-exactly by libwebp. CLI: `gamut convert --webp-lossless-preset` | issue #1240 | ✅ | M4 |
 | lossy presets (`LossyPreset` `Default`/`Picture`/`Photo`/`Drawing`/`Icon`/`Text`, `WebpConfig::with_lossy_preset`): libwebp's `WebPConfigPreset` values for `sns_strength`, `filter_strength`, `filter_sharpness` and `segments`, libwebp-differential per preset and quality in `tests/oracle.rs`, where libwebp also decodes every preset's encode to gamut's pixels. Divergence: libwebp's photo preset also enables chroma dithering (`preprocessing` bit 1); gamut has no dithering setting. CLI: `--webp-preset` | issue #1208 | ✅ | M4 |
 | near-lossless preprocessing (`NearLossless`, host-side RGB quantization before VP8L) | issue #261 | ✅ | M4 |
@@ -349,32 +350,30 @@ Owner: [`gamut-webp`](.) + [`gamut-cli`](../gamut-cli).
 gamut's lossless and near-lossless files against `cwebp` 1.5.0's at the same level: total bytes over
 the 24 Kodak photographs and over the ten [gb82-sc](https://github.com/imazen/codec-corpus)
 screenshots (0.4 to 5.6 megapixels). Below 1 gamut is smaller. Regenerate with
-`mise run experiment 1210`; the exact commands, the per-image ratios, the PSNRs and the provenance are
-in [`experiments/1210`](../../experiments/1210/RESULTS.md). Time is one sample of CPU time on a shared
+`mise run experiment 1367`, whose [results](../../experiments/1367/RESULTS.md) hold the per-image
+ratios and the provenance; the exact commands and the comparison before #1367 are in
+[`experiments/1210`](../../experiments/1210/RESULTS.md). Time is one sample of CPU time on a shared
 machine, so only its ratio means anything.
 
 | cwebp | gamut | photographs: bytes | CPU time | screenshots: bytes | CPU time |
 | --- | --- | ---: | ---: | ---: | ---: |
-| `-lossless -m 0` | `--webp-effort 0` | 0.986 | 3.5× | 0.697 | 7.2× |
-| `-lossless -m 1` | `--webp-effort 1` | 1.030 | 3.4× | 1.438 | 4.7× |
-| `-lossless -m 2` | `--webp-effort 2` | 1.041 | 4.8× | 1.434 | 9.3× |
-| `-lossless -m 3` | `--webp-effort 3` | 1.049 | 6.5× | 1.434 | 16.7× |
-| `-lossless -m 4` | `--webp-effort 4` | 1.044 | 10.3× | 1.426 | 24.1× |
-| `-lossless -m 5` | `--webp-effort 5` | 1.051 | 8.7× | 1.400 | 23.8× |
-| `-lossless -m 6` | `--webp-effort 6` | 1.048 | 12.7× | 1.312 | 37.0× |
-| `-lossless -z 9` | `--webp-lossless-preset 9` | 1.053 | 1.0× | 1.451 | 10.5× |
-| `-near_lossless 80` | `--webp-near-lossless 80` | 1.277 | 11.3× | 1.407 | 19.0× |
-| `-near_lossless 60` | `--webp-near-lossless 60` | 1.189 | 10.4× | 1.293 | 18.7× |
-| `-near_lossless 40` | `--webp-near-lossless 40` | 0.954 | 10.0× | 1.131 | 19.7× |
-| `-near_lossless 20` | `--webp-near-lossless 20` | 0.722 | 9.7× | 0.965 | 18.2× |
+| `-lossless -m 0` | `--webp-effort 0` | 0.986 | 2.9× | 0.697 | 5.6× |
+| `-lossless -m 1` | `--webp-effort 1` | 0.993 | 4.1× | 1.353 | 5.2× |
+| `-lossless -m 2` | `--webp-effort 2` | 0.996 | 5.9× | 1.352 | 9.9× |
+| `-lossless -m 3` | `--webp-effort 3` | 1.001 | 7.9× | 1.350 | 16.7× |
+| `-lossless -m 4` | `--webp-effort 4` | 0.996 | 12.2× | 1.303 | 25.8× |
+| `-lossless -m 5` | `--webp-effort 5` | 1.004 | 10.8× | 1.268 | 27.3× |
+| `-lossless -m 6` | `--webp-effort 6` | 1.002 | 15.5× | 1.227 | 41.8× |
+| `-lossless -z 9` | `--webp-lossless-preset 9` | 1.007 | 1.2× | 1.357 | 11.6× |
+| `-near_lossless 80` | `--webp-near-lossless 80` | 1.154 | 14.0× | 1.243 | 23.0× |
+| `-near_lossless 60` | `--webp-near-lossless 60` | 1.056 | 12.5× | 1.142 | 22.9× |
+| `-near_lossless 40` | `--webp-near-lossless 40` | 0.882 | 12.0× | 0.997 | 22.5× |
+| `-near_lossless 20` | `--webp-near-lossless 20` | 0.681 | 11.6× | 0.876 | 21.0× |
 
-- **Photographs: more than 3% larger from level 1 up (#1367).** libwebp clusters block histograms
-  by cost, and gamut groups blocks by their most frequent green symbol.
-- **Screenshots: 31–45% larger from level 1 up (#1368).** Below effort 6 no candidate leaves out
+- **Photographs: within 0.8% at every level from 1 up.** They were 3 to 5% larger until block
+  histograms were clustered by cost (#1367).
+- **Screenshots: 23–36% larger from level 1 up (#1368).** Below effort 6 no candidate leaves out
   the predictor, and flat runs exhaust the LZ77 hash chains.
 - **Near-lossless: larger at strengths 80 and 60, at a lower PSNR (#1369).** libwebp quantizes
   the predictor's residual, and gamut the source before prediction. At 40 and 20 gamut's photographs
   are smaller but score 2 to 4 dB lower.
-- **Measured with a patch.** At the measured commit the encoder panicked on an image that repeats a
-  pattern more than 1,048,456 pixels back, which seven of the screenshots do. The patch only bounded
-  that distance, as the encoder itself now does (#1365).
