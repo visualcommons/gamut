@@ -47,6 +47,7 @@ tolerance-level, not bit-for-bit.
 | P12 | Issue #1128 — `Planar8`/`Planar16` hold their size as a `Dimensions` (every constructor already takes one, directly or through an `ImageRef`) and expose it through an infallible `dimensions()`, so a consumer such as gamut-webp never re-validates a size the buffer already proved non-zero | ✅ |
 | P13 | Issue #1246 — `cct::daylight_xy`: the CIE daylight locus (CIE 15:2004's cubic in `1/T` over 4000–25 000 K, and `y(x)`), the inverse direction of `cct_from_xy` for daylight whites. Little-CMS's `cmsWhitePointFromTemp`, which `gamut-cmm`'s incomplete-adaptation absolute intent needs to turn a mixed temperature back into a white | ✅ |
 | P14 | Issue #1017 — `ChromaDownsampling` (`#[repr(u8)]`, `Box = 0` default, `Sharp = 1`, append-only), taken by `Planar8::from_rgb8_bt601` (breaking: a third argument, mirroring `to_rgb8_bt601`'s `ChromaUpsampling`). `Sharp` is a port of libwebp 1.5.0's `sharpyuv` for 8-bit RGB to 8-bit 4:2:0 with its sRGB gamma tables, byte-equal to `WebPPictureSharpARGBToYUVA` in gamut-webp's oracle suite | ✅ |
+| P15 | Issue #1361 — `Planar8::from_rgba8_matrix_subsampled` / `Planar16::from_rgba16_matrix_subsampled`: the RGB constructors' 4:2:0 / 4:2:2 box filter over a four-sample stride (one shared `subsample_chroma`), so gamut-avif's RGBA paths honour its chroma setting | ✅ |
 
 ## API policies frozen at v1
 

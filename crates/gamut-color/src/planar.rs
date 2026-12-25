@@ -129,6 +129,46 @@ pub(crate) fn downsample_box<T: BoxSample>(
     out
 }
 
+/// Box-averages the chroma of three full-resolution `Y/Cb/Cr` planes down to `subsampling`, luma
+/// passing through — the step every `from_*_matrix_subsampled` constructor ends with, whatever its
+/// source stride and sample width. [`ChromaSubsampling::Cs444`] returns the planes as given.
+///
+/// # Errors
+///
+/// Returns an [`ErrorKind::Unsupported`](gamut_core::ErrorKind::Unsupported) error for
+/// [`ChromaSubsampling::Cs400`]: a monochrome encode drops chroma rather than averaging it.
+pub(crate) fn subsample_chroma<T: BoxSample>(
+    planes: [Vec<T>; 3],
+    dims: Dimensions,
+    subsampling: ChromaSubsampling,
+) -> Result<[Vec<T>; 3]> {
+    if subsampling == ChromaSubsampling::Cs400 {
+        return Err(Error::unsupported(
+            env!("CARGO_PKG_NAME"),
+            "monochrome has no chroma planes to subsample",
+        ));
+    }
+    if subsampling == ChromaSubsampling::Cs444 {
+        return Ok(planes);
+    }
+    let (width, height) = (dims.width(), dims.height());
+    let (cw, ch) = subsampling.chroma_dimensions(width, height);
+    let f = subsampling.factors();
+    let [y, u, v] = planes;
+    let chroma = |p: &[T]| {
+        downsample_box(
+            p,
+            width as usize,
+            height as usize,
+            cw as usize,
+            ch as usize,
+            f.width() as usize,
+            f.height() as usize,
+        )
+    };
+    Ok([y, chroma(&u), chroma(&v)])
+}
+
 /// Three full-resolution (4:4:4) 8-bit planes, each `width * height` samples, row-major.
 ///
 /// For identity matrix coefficients (CICP `mc = 0`) AV1 carries RGB directly with the plane order
@@ -141,7 +181,8 @@ pub(crate) fn downsample_box<T: BoxSample>(
 ///
 /// The buffer carries its [`ChromaSubsampling`], so the chroma planes need not be full resolution.
 /// The RGB constructors produce [`Cs444`](ChromaSubsampling::Cs444) except
-/// [`from_rgb8_matrix_subsampled`](Self::from_rgb8_matrix_subsampled) (the layout it is given) and
+/// [`from_rgb8_matrix_subsampled`](Self::from_rgb8_matrix_subsampled) and its RGBA twin
+/// [`from_rgba8_matrix_subsampled`](Self::from_rgba8_matrix_subsampled) (the layout each is given) and
 /// [`from_rgb8_bt601`](Self::from_rgb8_bt601) ([`Cs420`](ChromaSubsampling::Cs420)); the alpha and
 /// grayscale views produce [`Cs400`](ChromaSubsampling::Cs400), and buffers of any layout are
 /// built from planes with [`from_planes_subsampled`](Self::from_planes_subsampled). The *format* is stored rather than
@@ -355,26 +396,52 @@ impl Planar8 {
         matrix: RgbToYcbcr,
         subsampling: ChromaSubsampling,
     ) -> Result<Self> {
-        if subsampling == ChromaSubsampling::Cs400 {
-            return Err(Error::unsupported(
-                env!("CARGO_PKG_NAME"),
-                "monochrome has no chroma planes to subsample",
-            ));
-        }
         let full = Self::from_rgb8_matrix_view(img, matrix);
-        if subsampling == ChromaSubsampling::Cs444 {
-            return Ok(full);
-        }
-        let (width, height) = (full.width() as usize, full.height() as usize);
-        let (cw, ch) = subsampling.chroma_dimensions(full.width(), full.height());
-        let f = subsampling.factors();
-        let (sx, sy) = (f.width() as usize, f.height() as usize);
-        let [y, u, v] = full.planes;
-        let chroma = |p: &[u8]| downsample_box(p, width, height, cw as usize, ch as usize, sx, sy);
         Ok(Self {
             dims: full.dims,
             subsampling,
-            planes: [y, chroma(&u), chroma(&v)],
+            planes: subsample_chroma(full.planes, full.dims, subsampling)?,
+        })
+    }
+
+    /// Maps the colour channels of an interleaved RGBA image to `Y/Cb/Cr` planes through `matrix`,
+    /// ignoring alpha and box-averaging the chroma planes down to `subsampling` — the
+    /// [`Planar8::from_rgb8_matrix_subsampled`] of a four-channel source, and equal to it over the
+    /// same pixels without their alpha.
+    ///
+    /// Alpha takes no part in the average: a transparent pixel's colour weighs as much as an opaque
+    /// one's. Extract the alpha plane itself, at full resolution, with
+    /// [`from_rgba8_alpha_view`](Self::from_rgba8_alpha_view).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use gamut_color::{
+    ///     BitDepth, ChromaSubsampling, ColorRange, MatrixCoefficients, Planar8, RgbToYcbcr,
+    /// };
+    /// use gamut_core::{Dimensions, ImageRef, Rgba8};
+    ///
+    /// let m = RgbToYcbcr::new(MatrixCoefficients::Bt709, ColorRange::Full, BitDepth::Eight)?;
+    /// let rgba = [90, 90, 90, 0, 90, 90, 90, 255]; // two grey pixels, one of them transparent
+    /// let img = ImageRef::<Rgba8>::new(&rgba, Dimensions::new(2, 1)?)?;
+    /// let p = Planar8::from_rgba8_matrix_subsampled(img, m, ChromaSubsampling::Cs420)?;
+    /// assert_eq!(p.planes(), [&[90u8, 90][..], &[128][..], &[128][..]]);
+    /// # Ok::<(), gamut_core::Error>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// As [`from_rgb8_matrix_subsampled`](Self::from_rgb8_matrix_subsampled).
+    pub fn from_rgba8_matrix_subsampled(
+        img: ImageRef<'_, Rgba8>,
+        matrix: RgbToYcbcr,
+        subsampling: ChromaSubsampling,
+    ) -> Result<Self> {
+        let full = Self::from_rgba8_matrix_view(img, matrix);
+        Ok(Self {
+            dims: full.dims,
+            subsampling,
+            planes: subsample_chroma(full.planes, full.dims, subsampling)?,
         })
     }
 
@@ -1304,5 +1371,37 @@ mod tests {
                 "{subsampling:?}"
             );
         }
+    }
+
+    #[test]
+    fn rgba8_matrix_subsampled_is_the_rgb8_one_over_the_same_colour() {
+        // Odd on both axes, so the half-covering edge samples are reached through the RGBA stride
+        // too, and an alpha that differs from every colour sample, so reading it would show.
+        let rgb: Vec<u8> = (0..5 * 3 * 3u8).map(|i| i.wrapping_mul(53)).collect();
+        let (pixels, _) = rgb.as_chunks::<3>();
+        let rgba: Vec<u8> = (0u8..)
+            .zip(pixels)
+            .flat_map(|(i, &[r, g, b])| [r, g, b, i.wrapping_mul(17)])
+            .collect();
+        let size = Dimensions::new(5, 3).unwrap();
+        let rgb = ImageRef::<Rgb8>::new(&rgb, size).unwrap();
+        let rgba = ImageRef::<Rgba8>::new(&rgba, size).unwrap();
+        let m = RgbToYcbcr::new(
+            crate::MatrixCoefficients::Bt709,
+            ColorRange::Full,
+            crate::BitDepth::Eight,
+        )
+        .unwrap();
+        for chroma in [
+            ChromaSubsampling::Cs444,
+            ChromaSubsampling::Cs422,
+            ChromaSubsampling::Cs420,
+        ] {
+            let want = Planar8::from_rgb8_matrix_subsampled(rgb, m, chroma).unwrap();
+            let got = Planar8::from_rgba8_matrix_subsampled(rgba, m, chroma).unwrap();
+            assert_eq!(got.subsampling(), chroma);
+            assert_eq!(got.planes(), want.planes(), "{chroma:?}");
+        }
+        assert!(Planar8::from_rgba8_matrix_subsampled(rgba, m, ChromaSubsampling::Cs400).is_err());
     }
 }
