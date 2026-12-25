@@ -380,6 +380,20 @@ mod tests {
         );
     }
 
+    /// JPEG states a side in 16 bits: 65535 pixels code, and one more is the documented error.
+    #[test]
+    fn a_jpeg_preview_side_past_65535_is_rejected() {
+        let code = |width: u32| {
+            let rgb = vec![128; width as usize * 3];
+            jpeg_preview(Dimensions::new(width, 1).unwrap(), &rgb, 80)
+        };
+        assert!(code(65535).is_ok());
+        assert_eq!(
+            code(65536).unwrap_err().kind(),
+            gamut_core::ErrorKind::InvalidInput
+        );
+    }
+
     /// An 8×4 Bayer mosaic is 4×2 repeat tiles; a cap of 2 merges them two by two, so each
     /// preview pixel averages a 4×4 block of two tiles' worth of each colour. Distinct per-tile
     /// values pin the widened block's row and column indexing and the colour lookup modulo the
