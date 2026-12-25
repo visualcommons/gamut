@@ -91,9 +91,9 @@ on a hand-written golden bitstream.
   decodes inexactly: a centre outside the coded (downsampled) frame, a learning percentage of `0` on
   a lossy encoder, downsampling, an edge-preserving filter or gaborish on a lossless encoder, and
   downsampling an image whose alpha is `AlphaDistance::LOSSLESS`. The centre check counts the factor
-  of 2 libjxl picks by itself from distance 10. An image with lossless alpha is the one case where an
-  unset field is sent: `RESAMPLING` goes out as `1` there, so libjxl does not downsample the alpha
-  (issue #1370). One failure is left to libjxl's own error: it applies the centre to the frame of
+  of 2 libjxl picks by itself from distance 10. A lossy image with lossless alpha at distance 10 or more
+  is the one case where an unset field is sent: `RESAMPLING` goes out as `1`, so libjxl does not
+  downsample the alpha (issue #1370). One failure is left to libjxl's own error: it applies the centre to the frame of
   patches or dots it codes ahead of the image too, so a centre inside the image fails where that
   frame spans several groups and does not reach it. The frame's size depends on the image's content,
   so no check of the settings alone can tell; patches and dots `Off` avoids it. Progressive DC frames
