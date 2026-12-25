@@ -35,7 +35,7 @@ gamut convert input.png output.webp
 gamut convert input.png output.webp --lossy --quality 80
 # --webp-effort 0..=6 trades encode time for size (libwebp's method; default 4).
 gamut convert input.png output.webp --webp-effort 6
-# --webp-near-lossless 0..=99 quantizes colour before lossless coding (omit or 100 = off).
+# --webp-near-lossless 0..=99 quantizes colour for lossless coding (omit or 100 = off).
 gamut convert input.png output.webp --webp-near-lossless 60
 # --webp-lossless-preset 0..=9 is cwebp's -z; --webp-lossless-quality alone sets its search budget.
 gamut convert input.png output.webp --webp-lossless-preset 9

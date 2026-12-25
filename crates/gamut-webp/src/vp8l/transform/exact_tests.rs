@@ -25,7 +25,7 @@ fn exact_forward_predictor_keeps_transparent_colour() {
     let (w, h) = (6u32, 4u32);
     let orig = transparent_noise(6, 4);
     let mut work = orig.clone();
-    let (mut recon, sub) = forward_predictor(&mut work, w, h, 2, true);
+    let (mut recon, sub) = forward_predictor(&mut work, w, h, 2, true, None);
     inverse_predictor(&mut recon, w, h, 2, &sub);
     assert_eq!(recon, orig);
     assert_eq!(work, orig, "the working image is the source");
@@ -38,7 +38,7 @@ fn inexact_forward_predictor_rebuilds_its_working_image() {
     let (w, h) = (6u32, 4u32);
     let orig = transparent_noise(6, 4);
     let mut work = orig.clone();
-    let (mut recon, sub) = forward_predictor(&mut work, w, h, 2, false);
+    let (mut recon, sub) = forward_predictor(&mut work, w, h, 2, false, None);
     inverse_predictor(&mut recon, w, h, 2, &sub);
     assert_eq!(recon, work);
     let visible = |img: &[u32]| -> Vec<u32> {
@@ -54,6 +54,32 @@ fn inexact_forward_predictor_rebuilds_its_working_image() {
     assert_ne!(work, orig, "some transparent colour took its prediction");
 }
 
+/// A quantizer moves the image, and the decoder rebuilds what the forward pass left behind: each
+/// colour sample within half its step of the source, and alpha exact.
+#[test]
+fn a_quantized_forward_predictor_rebuilds_its_working_image() {
+    let (w, h) = (6u32, 4u32);
+    let orig = transparent_noise(6, 4);
+    // The odd pixels take a step of 16, and the even ones stay exact.
+    let steps: Vec<u8> = (0..orig.len()).map(|i| [1, 16][i % 2]).collect();
+    let quantizer = ResidualQuantizer {
+        steps: &steps,
+        subtract_green: false,
+    };
+    let mut work = orig.clone();
+    let (mut recon, sub) = forward_predictor(&mut work, w, h, 2, true, Some(quantizer));
+    inverse_predictor(&mut recon, w, h, 2, &sub);
+    assert_eq!(recon, work);
+    assert_ne!(work, orig, "the fixture must be quantized");
+    for (i, (&got, &source)) in work.iter().zip(&orig).enumerate() {
+        assert_eq!(alpha(got), alpha(source));
+        for channel in [red, green, blue] {
+            let error = channel(got).abs_diff(channel(source));
+            assert!(error <= steps[i] / 2, "pixel {i} moved {error}");
+        }
+    }
+}
+
 /// Under libwebp's own mode image, the residuals are libwebp's `VP8LResidualImage` output word for
 /// word, with `exact` off (colour residual zeroed under `alpha = 0`, the working rows updated) and
 /// on.
@@ -63,7 +89,7 @@ fn predict_residuals_match_libwebps_predictor() {
     let argb = transparent_noise(w, h);
     for exact in [false, true] {
         let lib = libwebp_oracle::libwebp_predictor_residuals(&argb, w as u32, h as u32, 2, exact);
-        let got = predict_residuals(&mut argb.clone(), w, h, lib.bits, &lib.modes, exact);
+        let got = predict_residuals(&mut argb.clone(), w, h, lib.bits, &lib.modes, exact, None);
         assert_eq!(got, lib.residuals, "exact = {exact}");
     }
 }

@@ -324,7 +324,7 @@ Owner: [`gamut-webp`](.) + [`gamut-cli`](../gamut-cli).
 | lossless `quality` (libwebp `quality` under `lossless = 1`): within each effort rung it caps each VP8L candidate's LZ77 chain depth and colour-cache distance from the heuristic, so size is non-increasing in quality as in effort; the default `75` searches every plan of a rung but the refinements only a higher quality reaches. gamut's candidates are its own, so a quality buys libwebp's kind of work, not its bytes. A lossy encode's `ALPH` plane stays at quality `75` rather than libwebp's `8 × method`, which would move the default transparent lossy bytes. CLI: `gamut convert --webp-lossless-quality` (`--quality` sets the lossy quality only) | issue #1240 | ✅ | M4 |
 | lossless presets (`LosslessPreset` `Z0..=Z9`, `WebpConfig::with_lossless_preset`): libwebp's `WebPConfigLosslessPreset` / `cwebp -z` effort + quality pairs, libwebp-differential in `tests/oracle.rs`, every level's encode decoded bit-exactly by libwebp. CLI: `gamut convert --webp-lossless-preset` | issue #1240 | ✅ | M4 |
 | lossy presets (`LossyPreset` `Default`/`Picture`/`Photo`/`Drawing`/`Icon`/`Text`, `WebpConfig::with_lossy_preset`): libwebp's `WebPConfigPreset` values for `sns_strength`, `filter_strength`, `filter_sharpness` and `segments`, libwebp-differential per preset and quality in `tests/oracle.rs`, where libwebp also decodes every preset's encode to gamut's pixels. Divergence: libwebp's photo preset also enables chroma dithering (`preprocessing` bit 1); gamut has no dithering setting. CLI: `--webp-preset` | issue #1208 | ✅ | M4 |
-| near-lossless preprocessing (`NearLossless`, host-side RGB quantization before VP8L) | issue #261 | ✅ | M4 |
+| near-lossless (`NearLossless`): the VP8L predictor's residual is rounded to multiples of `2^bits`, as libwebp's `NearLossless` does, and less in smooth areas; a plan without a predictor, and a pushed backend, code the image rounded to that grid. Divergences: alpha stays exact, and the smoothness rule is gamut's own ([`experiments/1369`](../../experiments/1369/RESULTS.md)) | issues #261, #1369 | ✅ | M4 |
 | lossy alpha quality (`WebpConfig::alpha_quality` / `with_alpha_quality`, libwebp `alpha_quality`): below `100` the `ALPH` plane is level-reduced by a port of libwebp's `QuantizeLevels` (`P = 1`) before filtering; byte-identical to libwebp's quantized plane (inline differential + `tests/oracle.rs`). CLI: `--webp-alpha-quality` | issue #1206 | ✅ | M4 |
 | premultiplied decode output (`WebpDecoder::with_premultiplied_output`, libwebp `MODE_rgbA`): an `Rgba8` decode is premultiplied by `gamut_core::convert::premultiply_alpha` (correctly rounded), byte-equal to the straight decode premultiplied (inline, VP8L and `ALPH` alpha); `Rgb8` unaffected. Divergence: libwebp's `MODE_rgbA` truncates its fixed-point product, so its colour can be one below gamut's. Off by default | issue #1241 | ✅ | M4 |
 | scaled decode (`WebpDecoder::with_scaled_size(ScaledSize)`, libwebp `use_scaling` / `scaled_width` / `scaled_height`, libvips `webpload` `scale`): a port of libwebp's `WebPRescaler` (`rescaler_utils.c` + `rescaler.c`: box-average shrink, bilinear expand, 32-bit fixed point) in `src/rescale.rs`. VP8 rescales Y, U, V and `ALPH` as separate planes, chroma straight from 4:2:0 (so `with_chroma_upsampling` does not apply), and skips the loop filter when both sides shrink below ¾, as libwebp does; VP8L premultiplies, rescales, and unpremultiplies in libwebp's 24-bit fixed point. `ScaledSize::exact` / `from_width` / `from_height` derive a missing side as libwebp's `WebPRescalerGetScaledDimensions` does (rounded up; sides over `i32::MAX / 2` refused). RGBA byte-identical to libwebp's scaled decode for lossless, lossy and `ALPH` files over shrinks, enlargements, mixed and aspect-derived targets (`tests/scaled.rs`, through `tooling/libwebp-oracle`'s `libwebp_decode_rgba_scaled`). `DecodeLimits` are checked against the **output** size before any frame-sized allocation and before any pushed backend is offered the job (inline test). Divergence: a pushed backend's planes are rescaled as returned, so its loop filter is not skipped (inline test). libwebp quirk kept for byte identity: a plane enlarged vertically with `x_add == 1` rescales to zeros (its `fy_scale = WEBP_RESCALER_FRAC(1, x_add)` truncates to `0`). `x_add` is 1 for a one-column plane kept at one column or widened to two. So a one-column image enlarged vertically to one or two columns zeroes every plane — a lossless image's whole ARGB, alpha included (transparent black, even when opaque), and a lossy image's Y, U, V and `ALPH` alike — and, wider than that, a lossy image one or two pixels wide whose one-column chroma plane is enlarged vertically to at most two chroma columns (an output at most four pixels wide) decodes its correct luma with `U = V = 0`: a wrong colour, not zeros. `tests/scaled.rs` covers each case against libwebp; upstream's, not filed here. Off by default; CLI exposure ☐ | issue #1212 | ✅ | M6 |
@@ -352,9 +352,11 @@ gamut's lossless and near-lossless files against `cwebp` 1.5.0's at the same lev
 the 24 Kodak photographs and over the ten [gb82-sc](https://github.com/imazen/codec-corpus)
 screenshots (0.4 to 5.6 megapixels). Below 1 gamut is smaller. Regenerate with
 `mise run experiment 1368`, whose [results](../../experiments/1368/RESULTS.md) hold the per-image
-ratios and the provenance; the exact commands and the comparison before #1367 are in
+ratios and the provenance; the near-lossless sizes are from
+[`experiments/1369`](../../experiments/1369/RESULTS.md) (`mise run experiment 1369`). The exact
+commands and the comparison before #1367 are in
 [`experiments/1210`](../../experiments/1210/RESULTS.md). Time is one sample of CPU time on a shared
-machine, so only its ratio means anything.
+machine, so only its ratio means anything. The near-lossless times are from before #1369.
 
 | cwebp | gamut | photographs: bytes | CPU time | screenshots: bytes | CPU time |
 | --- | --- | ---: | ---: | ---: | ---: |
@@ -366,16 +368,18 @@ machine, so only its ratio means anything.
 | `-lossless -m 5` | `--webp-effort 5` | 0.998 | 13.3× | 0.883 | 35.7× |
 | `-lossless -m 6` | `--webp-effort 6` | 0.997 | 19.0× | 0.877 | 51.8× |
 | `-lossless -z 9` | `--webp-lossless-preset 9` | 1.002 | 1.1× | 0.976 | 11.6× |
-| `-near_lossless 80` | `--webp-near-lossless 80` | 1.147 | 16.7× | 0.789 | 27.7× |
-| `-near_lossless 60` | `--webp-near-lossless 60` | 1.025 | 15.5× | 0.683 | 28.2× |
-| `-near_lossless 40` | `--webp-near-lossless 40` | 0.822 | 15.4× | 0.575 | 28.6× |
-| `-near_lossless 20` | `--webp-near-lossless 20` | 0.585 | 14.9× | 0.477 | 27.8× |
+| `-near_lossless 80` | `--webp-near-lossless 80` | 0.980 | 16.7× | 0.784 | 27.7× |
+| `-near_lossless 60` | `--webp-near-lossless 60` | 0.956 | 15.5× | 0.690 | 28.2× |
+| `-near_lossless 40` | `--webp-near-lossless 40` | 0.794 | 15.4× | 0.575 | 28.6× |
+| `-near_lossless 20` | `--webp-near-lossless 20` | 0.577 | 14.9× | 0.477 | 27.8× |
 
 - **Photographs: 1.5% smaller to 0.2% larger at every level.** They were 3 to 5% larger until block
   histograms were clustered by cost (#1367).
 - **Screenshots: 6 to 12% smaller at levels 1 to 6, and 2% smaller at `-z 9`.** They were 23 to 36%
   larger until the search gained plans without the predictor, a match finder that gets past flat runs
   and a parse by estimated cost (#1368).
-- **Near-lossless: photographs are larger at strengths 80 and 60, at a lower PSNR (#1369).** libwebp
-  quantizes the predictor's residual, and gamut the source before prediction. Elsewhere gamut's files
-  are smaller, but at a lower PSNR too: 2 to 4 dB for photographs at 40 and 20.
+- **Near-lossless: photographs are 2% smaller at strength 80 and 4% smaller at 60, at 0 and 0.3 dB less
+  PSNR.** They were 15% and 2% larger until the predictor's residual was quantized (#1369). At 40 and
+  20 they are 21% and 42% smaller, but at 2 and 4 dB less PSNR. The screenshots are 22 to 52% smaller,
+  at 8 to 12 dB less: they are mostly coded without the predictor, from pixels all rounded alike, where
+  cwebp leaves smooth areas exact. The largest error is the same everywhere.

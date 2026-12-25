@@ -295,7 +295,7 @@ fn effort_does_not_disturb_the_rgb_surface() {
     }
 }
 
-/// Encodes losslessly with near-lossless preprocessing at `strength`.
+/// Encodes losslessly with near-lossless `strength`.
 fn encode_near_lossless(strength: u8, px: &[u8], d: Dimensions) -> Vec<u8> {
     let mut out = Vec::new();
     WebpEncoder::lossless()
@@ -330,8 +330,7 @@ fn near_lossless_off_is_byte_identical_to_plain_lossless() {
 
 #[test]
 fn near_lossless_keeps_rgb_within_the_bound_and_alpha_exact() {
-    // The contract callers rely on. The stream itself is still bit-exact lossless — it just codes
-    // a quantized image — so what is checked is the distance from the *original*.
+    // The contract callers rely on, checked as the distance from the *original*.
     for (label, px, d) in corpus() {
         for strength in [0u8, 40, 60, 99] {
             let bound = gamut_webp::NearLossless::new(strength)
@@ -409,7 +408,7 @@ fn near_lossless_never_inflates_and_pays_at_strength() {
 
 #[test]
 fn near_lossless_is_ignored_by_the_lossy_path() {
-    // Near-lossless is a VP8L preprocessing step. The lossy path documents that it ignores the
+    // Near-lossless belongs to VP8L. The lossy path documents that it ignores the
     // knob, so pin that rather than leaving it to the reader's assumption.
     let (w, h) = (32u32, 24u32);
     let px = ramp_rgba(w, h);

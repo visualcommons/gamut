@@ -195,18 +195,18 @@ impl LosslessPreset {
     }
 }
 
-/// The strength of near-lossless preprocessing.
+/// The strength of near-lossless coding.
 ///
-/// Near-lossless is **not a bitstream mode**: the encoder still emits a conformant VP8L stream that
-/// decodes bit-exactly. What it changes is the *input* — every colour channel is rounded to a
-/// coarser grid first, so the spatial predictor's residuals collapse onto multiples of that grid
-/// and the entropy coder has a far smaller alphabet to carry.
+/// Near-lossless is **not a bitstream mode**: the encoder still emits a conformant VP8L stream.
+/// What it changes is the *image* that stream codes, by a bounded amount: the spatial predictor's
+/// residuals are rounded to multiples of a coarser step, or, where the encoder uses no predictor,
+/// every colour channel is. Either way the entropy coder has a far smaller alphabet to carry.
 ///
 /// The scale is libwebp's `near_lossless`, where `0` is maximum loss and larger values are gentler,
 /// so a caller migrating from `cwebp -near_lossless N` gets what they expect. libwebp's `100` —
 /// its "off" sentinel — is deliberately **rejected**: off is a distinct state
 /// ([`WebpConfig::near_lossless`] is `None`), not a point on the strength scale, so a stray value
-/// can never silently disable preprocessing the caller asked for, and an unset `0` can never
+/// can never silently disable what the caller asked for, and an unset `0` can never
 /// silently mean *maximum* loss. [`from_libwebp_strength`](Self::from_libwebp_strength) maps the
 /// raw libwebp value, sentinel included.
 ///
@@ -217,7 +217,7 @@ impl LosslessPreset {
 /// quantizes all four channels.
 ///
 /// Setting a strength can never make the file **larger**: the encoder codes the image both with and
-/// without preprocessing and keeps the smaller, so a gentle strength that would not have paid
+/// without the change and keeps the smaller, so a gentle strength that would not have paid
 /// simply falls back to the exact encoding.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct NearLossless(u8);
@@ -517,7 +517,7 @@ pub struct WebpConfig {
     /// a lossy one decodes differently, and levels 4 to 6 trade distortion for rate (see
     /// [`Effort`]).
     pub effort: Effort,
-    /// Near-lossless preprocessing strength, or `None` (the default) for off — bit-exact.
+    /// Near-lossless strength, or `None` (the default) for off — bit-exact.
     ///
     /// Applies to [`WebpMode::Lossless`] only, and is ignored for [`WebpMode::Lossy`].
     pub near_lossless: Option<NearLossless>,

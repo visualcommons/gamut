@@ -44,7 +44,7 @@
 //!   [`WebpConfig::with_lossy_preset`] sets the shaping and loop-filter knobs for a kind of image
 //!   from a [`LossyPreset`], libwebp's `WebPConfigPreset` table; there is no dithering setting, so
 //!   libwebp's dithering under its photo preset has no equivalent.
-//! - **Lossless** — reproduces the input exactly, unless [`NearLossless`] preprocessing is
+//! - **Lossless** — reproduces the input exactly, unless a [`NearLossless`] strength is
 //!   configured (see below); the quality value is the search budget there, not a fidelity dial.
 //!
 //! # Compression effort and near-lossless
@@ -75,8 +75,8 @@
 //! beside its colour — without changing a byte of the output. The default is one thread.
 //!
 //! [`WebpEncoder::with_near_lossless`] takes a [`NearLossless`] strength on libwebp's scale. It
-//! rounds the source's colour channels to a coarser grid **before** lossless coding, so the coded
-//! stream is still bit-exact — to that quantized image. Red, green and blue move by at most
+//! quantizes the residuals of the spatial predictor or, where the encoder uses none, the image's
+//! colour, so that they code smaller. Red, green and blue move by at most
 //! [`NearLossless::max_deviation`]; alpha is never touched. Turning it on can never make a file
 //! larger, because the encoder codes both ways and keeps the smaller.
 //!
@@ -171,8 +171,8 @@
 //!
 //! The effort hint rides the typed seam ([`WebpEncodeRequest::effort`]) but deliberately does not
 //! cross the codec ABI: it cannot change what a codestream decodes to, so a backend that ignores it
-//! is still correct. Near-lossless is applied host-side before dispatch, so a backend simply
-//! receives already-quantized pixels.
+//! is still correct. Near-lossless is applied host-side for a backend, which simply receives
+//! already-rounded pixels.
 #![forbid(unsafe_code)]
 
 // Compiles README.md's code blocks as doctests; exists only while rustdoc collects them.

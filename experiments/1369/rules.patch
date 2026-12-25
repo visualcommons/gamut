@@ -1,0 +1,54 @@
+diff --git a/crates/gamut-webp/src/vp8l/near_lossless.rs b/crates/gamut-webp/src/vp8l/near_lossless.rs
+index 0fce44af..6e95bcf9 100644
+--- a/crates/gamut-webp/src/vp8l/near_lossless.rs
++++ b/crates/gamut-webp/src/vp8l/near_lossless.rs
+@@ -64,10 +64,17 @@ impl Allowance {
+     /// The allowance of `argb` at the strength whose [`bits`](crate::NearLossless::bits) are given.
+     #[must_use]
+     pub(crate) fn new(argb: &[u32], dims: Dimensions, bits: u8) -> Self {
+-        Self {
+-            steps: steps(argb, dims.width() as usize, bits),
+-            rounded: apply(argb, bits),
+-        }
++        let steps = steps(argb, dims.width() as usize, bits);
++        // Experiment #1369: the step with or without a predictor, not only with one.
++        let rounded = if std::env::var("GAMUT_NEAR_LOSSLESS_RULE").as_deref() == Ok("contrast-all") {
++            argb.iter()
++                .zip(&steps)
++                .map(|(&pixel, step)| quantize_pixel(pixel, step.ilog2() as u8))
++                .collect()
++        } else {
++            apply(argb, bits)
++        };
++        Self { steps, rounded }
+     }
+ }
+ 
+@@ -126,6 +133,8 @@ fn quantize_sample(value: u8, pred: u8, step: u8) -> u8 {
+ /// The step of every pixel of `argb`, `width` pixels to a row: `2^bits`, or less where the pixel is
+ /// close to the four around it (see the module docs).
+ fn steps(argb: &[u32], width: usize, bits: u8) -> Vec<u8> {
++    // Experiment #1369: the rules `rules.py` names.
++    let rule = std::env::var("GAMUT_NEAR_LOSSLESS_RULE").unwrap_or_default();
+     let step = |(index, &pixel): (usize, &u32)| {
+         let column = index % width;
+         let neighbours = [
+@@ -135,10 +144,14 @@ fn steps(argb: &[u32], width: usize, bits: u8) -> Vec<u8> {
+             argb.get(index + width).copied(),
+         ];
+         let distances = neighbours.into_iter().flatten().map(|n| distance(pixel, n));
+-        match distances.max() {
+-            None | Some(0..=2) => 1,
+-            Some(3) if bits == 2 => 2,
+-            Some(_) => 1 << bits,
++        match (rule.as_str(), distances.max().unwrap_or(0)) {
++            ("uniform", _) => 1 << bits,
++            (_, 0..=2) => 1,
++            ("three", 3) => 2,
++            ("contrast" | "contrast-all", detail) => {
++                (1..=bits).rev().map(|b| 1 << b).find(|&step| step < detail).unwrap_or(1)
++            }
++            _ => 1 << bits,
+         }
+     };
+     argb.iter().enumerate().map(step).collect()
