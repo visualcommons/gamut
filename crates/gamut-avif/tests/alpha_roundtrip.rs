@@ -221,12 +221,95 @@ fn has_alpha_auxiliary(avif: &[u8]) -> bool {
     img.alpha_auxiliary_of(img.primary_item().id()).is_some()
 }
 
+/// Asserts that `rgba` codes its colour item as the exact AV1 stream `rgb` — the same pixels
+/// without their alpha — codes, at `want` chroma, beside a full-resolution alpha auxiliary, and
+/// that libavif reads that chroma format back.
+fn assert_colour_is_the_rgb_encodes(rgba: &[u8], rgb: &[u8], want: ChromaSubsampling) {
+    let label = format!("{want:?}");
+    let container = AvifContainer::parse(rgba).expect("parses");
+    let img = container.image();
+    let colour = img.primary_item();
+    let alpha = img.alpha_auxiliary_of(colour.id()).expect("alpha");
+    assert_eq!(chroma(&container, &colour), want, "{label}");
+    assert_eq!(alpha.dimensions(), Some(dims()), "{label}");
+
+    let from_rgb = AvifContainer::parse(rgb).expect("parses");
+    assert_eq!(
+        colour.as_isobmff_item().payload,
+        from_rgb.image().primary_item().as_isobmff_item().payload,
+        "{label}"
+    );
+
+    // `avifPixelFormat`: 1 = 4:4:4, 2 = 4:2:2, 3 = 4:2:0.
+    let format = match want {
+        ChromaSubsampling::Cs420 => 3,
+        ChromaSubsampling::Cs422 => 2,
+        _ => 1,
+    };
+    let decoded = libavif_oracle::decode_avif(rgba).expect("libavif decodes");
+    assert_eq!(decoded.yuv_format, format, "{label}");
+    assert!(libavif_oracle::introspect(rgba).unwrap().alpha_present);
+}
+
+#[test]
+fn rgba8_colour_is_coded_at_the_chosen_chroma() {
+    let px = source_rgba();
+    let rgb = colour_of(&px);
+    let rgb = ImageRef::<Rgb8>::new(&rgb, dims()).unwrap();
+    for (encoder, want) in chroma_choices(AvifEncoder::lossy(60)) {
+        assert_colour_is_the_rgb_encodes(
+            &encode_rgba(&encoder),
+            &encoder.encode_to_vec(rgb).expect("encode RGB"),
+            want,
+        );
+    }
+}
+
+#[test]
+fn rgba16_colour_is_coded_at_the_chosen_chroma() {
+    let px: Vec<u16> = source_rgba()
+        .iter()
+        .map(|&s| u16::from(s) * 0x101)
+        .collect();
+    let rgb = colour_of(&px);
+    let rgba = ImageRef::<Rgba16>::new(&px, dims()).unwrap();
+    let rgb = ImageRef::<Rgb16>::new(&rgb, dims()).unwrap();
+    for (encoder, want) in chroma_choices(AvifEncoder::lossy(60)) {
+        assert_colour_is_the_rgb_encodes(
+            &encoder.encode_to_vec(rgba).expect("encode RGBA"),
+            &encoder.encode_to_vec(rgb).expect("encode RGB"),
+            want,
+        );
+    }
+}
+
+/// `lossy` at each chroma it can be asked for, beside the layout it then codes: the default
+/// first, which is 4:2:0.
+fn chroma_choices(lossy: AvifEncoder) -> [(AvifEncoder, ChromaSubsampling); 4] {
+    let with = |chroma| (lossy.clone().with_chroma(chroma), chroma);
+    [
+        (lossy.clone(), ChromaSubsampling::Cs420),
+        with(ChromaSubsampling::Cs420),
+        with(ChromaSubsampling::Cs422),
+        with(ChromaSubsampling::Cs444),
+    ]
+}
+
+#[test]
+fn lossless_rgba_ignores_the_chroma_setting() {
+    let lossless = AvifEncoder::lossless();
+    assert_eq!(
+        encode_rgba(&lossless.clone().with_chroma(ChromaSubsampling::Cs420)),
+        encode_rgba(&lossless)
+    );
+}
+
 #[test]
 fn an_opaque_rgba8_is_coded_as_its_rgb8() {
     let px = opaque_rgba();
     let rgb = colour_of(&px);
-    // Lossy too, so the RGB path's 4:2:0 — which the RGBA path does not honour — is reached; and
-    // a premultiplying mode, which on opaque pixels changes nothing and so declares nothing.
+    // Lossy too, so the YCbCr path is reached; and a premultiplying mode, which on opaque pixels
+    // changes nothing and so declares nothing.
     for encoder in [
         AvifEncoder::new(),
         AvifEncoder::lossy(60),
@@ -309,12 +392,14 @@ fn grayscale_is_one_monochrome_item() {
 fn a_monochrome_item_costs_the_advanced_profile_brand() {
     // AVIF v1.2.0 §8.2 and §8.3 both constrain "all AV1 Image Items", not just the primary, and
     // each names one AV1 profile: Main for `MA1B`, High for `MA1A`. A monochrome item is Main
-    // (profile 0), which decides all three cases below.
+    // (profile 0), which decides the cases below.
     //
     // - `rgb`: one 4:4:4 High item — `MA1A`.
     // - `rgba`: a 4:4:4 High colour item *beside* a monochrome Main alpha auxiliary. The file is
     //   High and Main at once, so it fits neither profile and §8.1 blesses signalling only the
     //   general brands. This is the case the alpha auxiliary introduces.
+    // - `rgba420`: the lossy default. 4:2:0 is Main too, so colour and alpha agree and the file
+    //   earns `MA1B`.
     // - `gray`: a single monochrome item, uniformly Main — so `MA1B`, which §8.2 constrains on the
     //   AV1 profile and level alone (its other requirements are self-containment, which this
     //   writer satisfies, and four `should`s about sequences and tracks that a still cannot reach).
@@ -325,6 +410,7 @@ fn a_monochrome_item_costs_the_advanced_profile_brand() {
     for (name, avif, advanced, baseline) in [
         ("rgb", colour_only, true, false),
         ("rgba", encode_rgba(&AvifEncoder::new()), false, false),
+        ("rgba420", encode_rgba(&AvifEncoder::lossy(60)), false, true),
         ("gray", encode_gray(&AvifEncoder::new()), false, true),
     ] {
         let container = AvifContainer::parse(&avif).expect("parses");

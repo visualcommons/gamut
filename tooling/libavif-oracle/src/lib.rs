@@ -226,6 +226,8 @@ pub struct AvifStructure {
     /// The `clap` box values `[widthN, widthD, heightN, heightD, horizOffN, horizOffD, vertOffN,
     /// vertOffD]`, when the transform is present.
     pub clap: Option<[u32; 8]>,
+    /// The `pasp` box values `[hSpacing, vSpacing]`, when the property is present.
+    pub pasp: Option<[u32; 2]>,
     /// The ICC profile payload (empty if none).
     pub icc: Vec<u8>,
     /// The Exif payload as stored (empty if none). libavif strips the 4-byte
@@ -298,6 +300,8 @@ unsafe fn introspect_inner(avif: &[u8]) -> Result<AvifStructure, String> {
                     clap.vertOffN,
                     clap.vertOffD,
                 ]),
+                pasp: (flags & sys::AVIF_TRANSFORM_PASP != 0)
+                    .then_some([image.pasp.hSpacing, image.pasp.vSpacing]),
                 icc: rw_data(&image.icc),
                 exif: rw_data(&image.exif),
                 xmp: rw_data(&image.xmp),

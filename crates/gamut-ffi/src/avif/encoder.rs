@@ -1104,7 +1104,6 @@ mod tests {
                     e.with_chroma(ChromaSubsampling::Cs400)
                 }),
             ],
-            // RGB, not RGBA: the RGBA path codes 4:4:4 whatever the chroma knob says.
             Layout::Rgb8,
         );
     }

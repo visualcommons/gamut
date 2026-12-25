@@ -108,8 +108,8 @@ pub(crate) struct ConvertArgs {
     #[arg(long = "avif-depth", value_enum)]
     avif_depth: Option<AvifDepth>,
     /// AVIF chroma subsampling for lossy colour: `444` (none), `422`, or `420` (the default).
-    /// Lossless AVIF and the `identity` matrix always keep 4:4:4, and input with alpha is coded
-    /// 4:4:4 whatever is set here. Ignored for other output formats.
+    /// Lossless AVIF and the `identity` matrix always keep 4:4:4. Applies to input with alpha
+    /// too, whose alpha plane keeps full resolution. Ignored for other output formats.
     #[arg(long = "avif-chroma", value_enum)]
     avif_chroma: Option<AvifChroma>,
     /// Lossy quality, 0–100 (higher is better but larger). Used with WebP `--lossy`, lossy AVIF,

@@ -45,25 +45,27 @@ let dims = Dimensions::new(width, height).expect("non-zero dimensions");
 let image = ImageRef::<Rgb8>::new(&rgb, dims).expect("buffer length matches dimensions");
 
 // Lossless by default. `AvifEncoder::lossy(quality)` (0..=100) trades fidelity for a smaller
-// file; `with_orientation` adds the display-orientation transforms.
+// file; `with_orientation` adds the display-orientation transforms, `with_clean_aperture` a crop,
+// `with_pixel_aspect_ratio` a pixel shape and `with_thumbnail` a preview you have already scaled.
 let avif = AvifEncoder::new().encode_to_vec(image).expect("encode");
 std::fs::write("out.avif", &avif).unwrap();
 ```
 
 `AvifEncoder` implements [`gamut_core::EncodeImage`] for `Rgb8`, `Rgba8`, `Gray8`, `Rgb16` and
 `Rgba16`, so the input is a typed [`gamut_core::ImageRef`] and handing it an unsupported pixel
-layout is a compile error. `Rgba8`/`Rgba16` split into a 4:4:4 colour item plus a monochrome **alpha
-auxiliary item** (`auxC`/`auxl`, with `prem` when `with_alpha_mode` declares the colour
+layout is a compile error. `Rgba8`/`Rgba16` split into a colour item, coded as the RGB inputs are, plus a
+full-resolution monochrome **alpha auxiliary item** (`auxC`/`auxl`, with `prem` when `with_alpha_mode` declares the colour
 premultiplied — `AlphaMode::Premultiplied` for colour the caller already premultiplied,
 `AlphaMode::PremultiplyOnEncode` to have the encoder premultiply unassociated colour first, which is
 lossy in the colour channels even on the lossless path); `Gray8` is a single monochrome item rather than R=G=B replication. A profile
 brand constrains every image item in the file and a monochrome item is AV1 Main Profile, so a 4:4:4
-colour item beside its alpha auxiliary signals only the general AVIF brands (AVIF v1.2.0 §8).
+colour item beside its alpha auxiliary signals only the general AVIF brands (AVIF v1.2.0 §8), while
+the lossy default's 4:2:0 one is Main too and keeps `MA1B`.
 
 The 16-bit inputs carry samples on `gamut-core`'s full 16-bit scale, while AV1 codes 8, 10 or 12.
 `with_bit_depth` picks the coded depth (10 or 12, default **12**) and the encoder narrows by
 **truncation**, so a lossless encode is bit-exact *at the coded depth*, not to the 16-bit input.
-`with_chroma` reaches the `Rgb16` path too, so a high-bit-depth item can be 4:2:2 or 4:2:0 — the
+`with_chroma` reaches every RGB and RGBA path, so a high-bit-depth item can be 4:2:2 or 4:2:0 — the
 chroma is averaged *after* narrowing, with the same box filter the 8-bit path uses. As on that path
 the identity matrix stays 4:4:4 (AV1 §6.4.2), and `AvifEncoder::lossy` defaults to 4:2:0.
 The 8-bit inputs code at 8 bits unless `with_bit_depth` asks for 10 or 12; they are then widened
@@ -103,7 +105,8 @@ Decoding: gamut-avif is the AV1 binding over [`gamut-heif`](../gamut-heif), the 
 shares with `gamut-heic`. `AvifDecoder::new()` implements `DecodeImage` for `Rgb8`, `Rgb16`,
 `Rgba8` and `Rgba16` (the RGB pair refuses real transparency unless `with_convert_policy` says how
 to lose it) and offers `decode_planar`, decoding each coded item with `gamut-av1` — or, after
-`with_backend(..)`, handing its `Av1Config` + OBU payload to your `Av1CodestreamDecoder` — and
+`with_backend(..)`, handing its `Av1Config` + OBU payload to your `Av1CodestreamDecoder` (a
+`gamut-codec-abi` C decoder through `AbiAv1Decoder`) — and
 reassembling the result with colour conversion, alpha merge, and
 the `clap`/`irot`/`imir` transforms. `AvifContainer::parse` gives the byte-accounting view and the
 role-typed `HeifImage` (primary item, alpha/depth auxiliaries, thumbnails, Exif/XMP,
@@ -201,9 +204,9 @@ colour, libavif's bilinear chroma upsampling by default (nearest-neighbour throu
 libavif + dav1d over the libavif conformance corpus (`tests/conformance.rs`).
 
 Everything beyond is dispositioned in [STATUS.md](STATUS.md), row by row against the relevant
-specs: **deferred, planned** features (subsampled chroma on the RGBA paths, the HDR
+specs: **deferred, planned** features (the HDR
 metadata properties beyond CICP tagging and `clli`/`mdcv`, gain maps, layered/progressive images,
-the decode-side `gamut-codec-abi` adapter, …) land additively where they can and in a new major where
+…) land additively where they can and in a new major where
 they cannot, while image sequences/tracks and AV1 inter coding are **permanently out of scope** per
 the image-first workspace charter.
 

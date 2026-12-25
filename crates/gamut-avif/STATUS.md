@@ -21,8 +21,7 @@ formats, M3 alpha and auxiliary items, M4 colour and metadata, M5 container tran
 **Implemented.** Lossless (decoded output bit-exact to the input, at the coded depth) and
 lossy AV1 intra encoding at 8/10/12-bit, from `Rgb8`/`Rgba8`/`Gray8`/`Rgb16`/`Rgba16` — identity
 matrix at 4:4:4 for lossless, **BT.709 YCbCr at 4:2:0 by default** for lossy, with
-BT.601/BT.2020-NCL, studio range and 4:4:4 / 4:2:2 selectable (the `Rgb8`/`Rgb16` paths; the
-`Rgba8`/`Rgba16` paths are 4:4:4 — see the ☐ rows below) — wrapped as a conformant MIAF/AVIF `av01` item
+BT.601/BT.2020-NCL, studio range and 4:4:4 / 4:2:2 selectable for RGB and RGBA alike — wrapped as a conformant MIAF/AVIF `av01` item
 (plus a monochrome alpha auxiliary when the input carries one) — brands `avif`/`mif1`/`miaf` plus
 the profile brand every coded item earns together (`MA1B` when all are AV1 Main, `MA1A` when all
 are High, neither for a mixed or 4:2:2 file), the AVIF §9.1.1 minimum box set, cross-box
@@ -36,6 +35,12 @@ AV1 bitstream is cross-checked against `libaom` (the AV1 reference codec) and `d
 `gamut-av1`. Evidence per section: A and K rows are pinned by this crate's parse-back unit tests,
 doctests, and the `libavif` round-trip/remux integration tests; B–H rows are owned by `gamut-av1`
 and evidenced by its `libaom`/`dav1d` differential suite; J rows by `gamut-color`'s tests.
+
+**Presentation (issue #1361).** `with_pixel_aspect_ratio`, `with_clean_aperture` and
+`with_thumbnail` write `pasp`, `clap` and a `thmb`-linked item. All three are off by default, and an
+encoder without them writes the bytes it wrote before. They live on `AvifEncoder` and not on
+`AvifConfig`; no binding or CLI flag reaches them yet. libavif reads the `clap` and `pasp` back and
+ignores the thumbnail, so gamut's own reader is what checks that item.
 
 **Typed metadata (issue #510).** `AvifDecoder::metadata` returns the primary item's `Exif`
 item (through `gamut_isobmff::Item::exif_tiff_stream`, the lens `gamut-heic` shares, which applies
@@ -90,12 +95,11 @@ decision (**#577**): a length floor would be the only content judgement the C2PA
 
 **Deferred (planned).** Every ☐ row below, in these groups:
 
-- **Pixel formats:** subsampled chroma on the `Rgba8`/`Rgba16` paths, which need a 4-stride
-  downsampler; depth auxiliary items.
+- **Pixel formats:** depth auxiliary items.
 - **HDR:** the surface beyond CICP tagging and `mdcv`/`clli` (`cclv`/`amve`/`reve`/`ndwt`, film
   grain); `tmap` tone-map (gain-map) derived items; `sato` sample transforms (bit depths beyond
   12).
-- **Container:** derivations (`grid`, thumbnails, `idat`, `iloc` v1/v2 emission, `pasp`/`clap`);
+- **Container:** derivations (`grid`, `idat`, `iloc` v1/v2 emission);
   layered/progressive still images (`a1op`/`a1lx`/`lsel`, multi-operating-point sequence header);
   `cmin`/`cmex` camera matrices; `altr`/`ster` entity groups.
 - **Encoder:** rate control.
@@ -148,13 +152,13 @@ adding it needs no container change.
 | `pixi` pixel information (one entry per coded plane, at the stream's own depth: 3×8/10/12, or 1× monochrome) | 23008-12 | ✅ | M0/M3 |
 | `colr` type `nclx` (CICP code points) | AVIF §2.2; AV1-ISOBMFF §2.3.4 | ✅ | M0 |
 | `colr` type `rICC`/`prof` (ICC profile) | 23008-12 | ✅ (`prof` written by `AvifEncoder::with_icc_profile`; both read) | M4 |
-| `pasp` pixel aspect ratio | 14496-12 | ☐ | M5 |
-| `clap` clean aperture | 23008-12 | ☐ | M5 |
+| `pasp` pixel aspect ratio | 14496-12 | ✅ (#1361; `AvifEncoder::with_pixel_aspect_ratio`, non-essential, on the primary and its thumbnail; a zero spacing is refused; read by `HeifItem::pixel_aspect_ratio`) | M5 |
+| `clap` clean aperture | 23008-12 | ✅ (#1361; `AvifEncoder::with_clean_aperture`, essential, ahead of `irot`/`imir` as MIAF §7.3.6.7 orders them; only a whole-pixel crop inside the image is accepted; colour item only, as `irot`/`imir` are; applied on decode) | M5 |
 | `irot` rotation / `imir` mirror | 23008-12 | ✅ (essential transform properties; `AvifEncoder::with_orientation(gamut_core::Orientation)`, written in libavif's EXIF-orientation forms, #1085) | M5 |
 | `auxC` aux-type property + `auxl` item ref (alpha plane) | 23008-12; AVIF §4.1 | ✅ (written for `Rgba8`, essential, hidden item, no `colr`; all read) | M3 |
 | depth auxiliary image item (`urn:…:auxiliary:depth`) | AVIF §4.1 | ☐ | M3 |
 | `prem` premultiplied-alpha association | AVIF §4 | ✅ (`AvifEncoder::with_alpha_mode`: `AlphaMode::Premultiplied` declares caller-premultiplied colour, `PremultiplyOnEncode` premultiplies unassociated colour first; `CleanOnEncode` cleans the colour hidden under transparency on the lossy path) | M3 |
-| `iref` (`auxl`/`dimg`/`thmb`/`cdsc`) | 23008-12 | ✅ (`cdsc`/`auxl`/`prem` emitted; all read) | M3/M5 |
+| `iref` (`auxl`/`dimg`/`thmb`/`cdsc`) | 23008-12 | ✅ (`cdsc`/`auxl`/`prem`/`thmb` emitted; all read) | M3/M5 |
 | `grid` derived item + `dimg` refs (tiled mosaic) | 23008-12; MIAF | ☐ | M5 |
 | `tmap` tone-map derived item (gain maps) + `altr` grouping with the base item | AVIF §4.2.2 | ☐ | D |
 | `sato` sample-transform derived item (bit-depth extension beyond 12) | AVIF §4.2.3, App. A | ☐ | D |
@@ -163,7 +167,7 @@ adding it needs no container change.
 | `cclv`/`amve`/`reve`/`ndwt` HDR item properties (carried opaque by `gamut-isobmff` until typed) | AVIF §9.1.2 | ☐ | M4 |
 | `cmin`/`cmex` camera intrinsic/extrinsic matrices | AVIF §9.1.2 (HEIF) | ☐ | D |
 | `idat` inline item data | 14496-12 | ☐ | M5 |
-| `thmb` thumbnail item | 23008-12 | ☐ | M5 |
+| `thmb` thumbnail item | 23008-12 | ✅ (#1361; `AvifEncoder::with_thumbnail` codes a caller-supplied `Rgb8` picture as the `Rgb8` path would, through the same backends; the last item id; carries the primary's ICC profile, `pasp` and orientation; scaling is the caller's, one thumbnail per file) | M5 |
 | Exif / XMP metadata items + `cdsc` ref | AVIF §9.1.2; 23008-12 | ✅ (`AvifEncoder::with_exif`/`with_xmp`) | M4 |
 | C2PA `ContentProvenanceBox`: top-level `uuid` (user type `D8FEC3D6-…-C481`) after `ftyp`, `box_purpose` `manifest`, zero merkle offset, a reserved zero slot or a caller-computed store; slot range via `encode_with_report` | C2PA 2.4 §A.5.1, §A.5.3 | ✅ (#444; `AvifEncoder::with_c2pa_reserved`/`with_c2pa`) | D |
 | `a1op` operating-point sel / `a1lx` layered index / `lsel` layer sel (layered/progressive stills) | AVIF §2.3 | ☐ | D |
@@ -333,7 +337,7 @@ copy, which is what a decoder does for an independently decodable tile.
 | `Rgb16`/`Rgba16` input → 10/12-bit AVIF (`with_bit_depth`) | gamut-color/avif | ✅ (#399; `Planar16::from_rgb16_*_view`/`from_rgba16_*_view`) | M2 |
 | `Rgb8`/`Rgba8`/`Gray8` input → 10/12-bit AVIF (`with_bit_depth`; widened by bit replication through `gamut_core::convert` before colour conversion, so lossless narrows back exactly; unset keeps 8) | gamut-avif | ✅ (#659, #687; `Gray8` builds its one plane with `Planar16::from_gray8_view`, defined as the same bit-replicating widening composed with `Planar16::from_gray16_view` but without the transient `Gray16` copy) | M3 |
 | Raw-plane input (`AvifEncoder::encode_raw_planes` / `encode_raw_planes_to_vec` over a `RawPlanes` view: borrowed `Planar8` or 10/12-bit `Planar16` colour planes at any 4:4:4/4:2:2/4:2:0 sampling, an optional same-size, same-depth `Cs400` alpha plane, and the declared CICP matrix + range; coded **as given** — no conversion — with `colr nclx`/`av1C`/`pixi` from the declaration, `with_matrix`/`with_range`/`with_chroma`/`with_bit_depth` ignored; plane lengths are `Planar8`/`Planar16`'s check, alpha size/shape/depth and a single colour plane are `RawPlanes`' `InvalidInput`; lossless needs 4:4:4, `PremultiplyOnEncode` with alpha is `Unsupported`, an alpha plane is kept even when opaque) | gamut-avif | ✅ (#660; libavif decodes lossless 8/10/12-bit planes bit-exact and lossy 4:2:0/4:2:2 planes to `gamut-av1`'s reconstruction, dav1d the alpha auxiliary bit-exact; a monochrome raw path and CLI/ffi/uniffi exposure ☐) | M3 |
-| Subsampled chroma on the `Rgba8`/`Rgba16` paths (`with_chroma` is honoured for `Rgb8`/`Rgb16`, but an RGBA colour item is always 4:4:4 — neither `Planar8` nor `Planar16` has a 4-stride downsampler) | — | ☐ | M3 |
+| Subsampled chroma on the `Rgba8`/`Rgba16` paths (`with_chroma` applies as it does to `Rgb8`/`Rgb16`, the 4:2:0 lossy default included, and the colour item is the RGB encode's stream; the alpha auxiliary keeps full resolution) | gamut-color/avif | ✅ (#1361; `Planar8::from_rgba8_matrix_subsampled`/`Planar16::from_rgba16_matrix_subsampled`; libavif decodes every layout) | M3 |
 | Subsampled chroma at 10/12-bit (`with_chroma` reaches the `Rgb16` path; `Planar16::from_rgb16_matrix_subsampled` shares `Planar8`'s box filter, so the two cannot drift) | — | ✅ (#399) | M3 |
 | 10/12/16-bit & float HDR input buffers | gamut-color | ✅ (`Planar16`; 16-bit input narrows to a 10/12-bit coded depth — float HDR ☐) | M2/M4 |
 | quality config (`lossy(quality)` or `with_quality(quality)`, 0..=100 → `base_q_idx`; `with_mode(AvifMode)` flips the mode alone, leaving matrix and chroma where they are); speed / rate control | gamut-avif/av1 | ✅ (quality, #1233 setters; rate control deferred) | M1 |
@@ -343,7 +347,7 @@ copy, which is what a decoder does for an independently decodable tile.
 | separate alpha quality (`AvifEncoder::with_alpha_quality(Option<u8>)` / `AvifConfig::alpha_quality`; same 0..=100 → `base_q_idx` mapping, `None` follows `quality` — and since #1233 resets it to that — ignored when lossless) | gamut-avif/av1 | ✅ (#656, #1233; CLI `--avif-alpha-quality`, ffi `gamut_avif_encoder_set_alpha_quality`, and uniffi) | M3 |
 | AVIF container decode + codestream handoff (`AvifContainer`/`AvifDecoder`/`Av1` over `gamut-heif`, `Av1CodestreamDecoder`) | gamut-avif §L | ✅ | D |
 | AV1 **encode** backend seam (`Av1CodestreamEncoder`/`Av1EncodeRequest`/`with_backend`/`AbiAv1Encoder`) | gamut-avif §M | ✅ | D |
-| AV1 **decode** backend registry (`AvifDecoder::with_backend` over `Av1CodestreamDecoder`) | gamut-avif §M | ✅ (#1085; the `gamut-codec-abi` adapter is ☐) | D |
+| AV1 **decode** backend registry (`AvifDecoder::with_backend` over `Av1CodestreamDecoder`) | gamut-avif §M | ✅ (#1085; the `gamut-codec-abi` adapter is `AbiAv1Decoder`, #1361) | D |
 | `gamut_core::DecodeImage` (AVIF → pixels with **no** external decoder: `gamut-av1`'s pure-Rust `Av1Decoder` is the tail of `AvifDecoder`'s registry; a tool section N leaves ☐ is refused by name) | gamut-avif | ✅ (#1298) | D |
 | AVIF encode in the CLI (`gamut convert`), the C API and the UniFFI bindings; container parse in the latter two | gamut-cli, gamut-ffi, gamut-uniffi | ✅ (#666, #1301) | D |
 | AVIF decode to pixels in the CLI (`gamut convert` input) and the C API | gamut-cli, gamut-ffi | ☐ (#242) | D |
@@ -420,10 +424,7 @@ offsets, the shape every gamut container reports a C2PA region in and the one `g
 Limit (3) is stated by the field docs; the bespoke `C2paByteRange` that enforced it by type (#780)
 is gone, so a caller indexing a file with one converts the bounds to `usize` itself.
 
-**Deferred for the decode surface:** the `gamut-codec-abi` adapter around
-`Av1CodestreamDecoder` — section M reserves its name and shape; the registry itself ships
-(`AvifDecoder::with_backend`, #1085); ICC application on the
-RGBA path, plus the matrix coefficients outside the modeled Kr/Kb set — YCgCo (8) and the
+**Deferred for the decode surface:** ICC application on the RGBA path, plus the matrix coefficients outside the modeled Kr/Kb set — YCgCo (8) and the
 chromaticity-derived points (12/13/14), which the 10-bit corpus file uses — and coded depths CICP
 does not model (9/11/13…), all explicitly refused rather than approximated (planar delivers them
 today); `tmap`/`sato` derived-item decode; and a shared byte-accounting
@@ -454,22 +455,17 @@ propagating its error rather than being silently re-encoded.
 | Byte-identical output with no pushed backend (the seam changes no byte) | (crate API) | ✅ | #274 |
 | Typed decode trait `Av1CodestreamDecoder` (`supports` + `decode_still` → `DecodedFrame`; `decode_still` is handed the caller's `DecodeLimits`) | (crate API) | ✅ | #250, #1085, #1312 |
 | Decode registry `AvifDecoder::with_backend` | #241 | ✅ | #1085 |
-| `AbiAv1Decoder` adapter over `gamut_codec_abi::Decoder` | #241 | ☐ | D |
+| `AbiAv1Decoder` adapter over `gamut_codec_abi::Decoder` (codec id `av01`; the `av1C` record as `extradata`, `Av1Config::full_stream`'s self-contained temporal unit as the codestream; adapter-allocated native-endian `u16` planes laid out by the item's sequence header, held to the caller's `DecodeLimits` and the adapter's own before they are allocated; a late `UNSUPPORTED` or any other non-OK status is terminal) | #241 | ✅ (`tests/abi_decoder.rs`, over dav1d) | #1361 |
 | Backend selection beyond first-supporter (cost/priority hints, per-request negotiation) | — | ☐ | D |
 | Colour on `Av1EncodeRequest` (`colour()`), validated against the returned stream's `color_config()` | AV1 §5.5.2 | ✅ (#335) | M2 |
 | Chroma on `Av1EncodeRequest` (`chroma()`), validated against the returned stream's `seq_profile` | AV1-ISOBMFF §2.3.4 | ✅ | M2 |
 | Bit depth on `Av1EncodeRequest` (`bit_depth()`), validated the same way, + the defaulted `Av1CodestreamEncoder::encode_still16`, whose default refuses an accepted job as a terminal error (#1085: `supports` is the only fall-through, so an 8-bit backend declines 10/12-bit requests there) | — | ✅ (#399) | M2 |
 | Monochrome on `Av1EncodeRequest` (so a backend can encode, or decline, an alpha auxiliary or a `Gray8` primary — today those go straight to the `gamut-av1` tail, since a backend written against the three-plane contract cannot decline what the request cannot express) | — | ☐ | M3 |
 
-**Reserved: the decode-side `gamut-codec-abi` adapter.** The registry ships (#1085):
-`AvifDecoder::with_backend` keeps `Av1CodestreamDecoder` backends in a `gamut_codec_abi::Registry`,
-tried in the order they were added, `supports` the only fall-through. What remains is its C door,
-mirroring section M's encode side, whose name is reserved here rather than shipped as unused
-surface:
-
-```text
-pub struct AbiAv1Decoder<D: gamut_codec_abi::Decoder>;  // StreamConfig(av01) + ImageDesc
-```
+**The decode side.** `AvifDecoder::with_backend` keeps `Av1CodestreamDecoder` backends in a
+`gamut_codec_abi::Registry` (#1085), tried in the order they were added, `supports` the only
+fall-through. `AbiAv1Decoder` (#1361) is its C door, mirroring the encode side. `gamut-ffi` does
+not expose it yet: the C API decodes no AVIF pixels (#242).
 
 Behind every pushed backend, `gamut-av1`'s pure-Rust `Av1Decoder`
 (section N) is the implicit tail (#1298), exactly as `gamut-av1` is on the encode side.

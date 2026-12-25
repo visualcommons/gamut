@@ -121,7 +121,8 @@
 //! with [`gamut_av1`] by default, and [`AvifEncoder::with_backend`] adds
 //! [`Av1CodestreamEncoder`] backends that are tried ahead of it in the order they were added
 //! (`gamut-av1` is the implicit tail). [`AbiAv1Encoder`] bridges the shared
-//! [`gamut_codec_abi`] seam — and hence any C/`-sys` encoder — onto that trait. An encoder with no
+//! [`gamut_codec_abi`] seam — and hence any C/`-sys` encoder — onto that trait, as
+//! [`AbiAv1Decoder`] does for a decoder and [`Av1CodestreamDecoder`]. An encoder with no
 //! backend is byte-for-byte the encoder this crate has always been. Both directions share the
 //! workspace's registry contract: `supports` returning `false` is the only fall-through, and a
 //! backend that accepts a job and then fails returns its error unchanged.
@@ -176,7 +177,9 @@
 //! libavif's size-picked one ([`AvifEncoder::with_tiling`] over `gamut-av1`'s [`Tiling`] /
 //! [`AvifEncoder::with_auto_tiling`]), that a thread budget ([`AvifEncoder::with_threads`])
 //! codes in parallel without changing a byte; `irot`/`imir` display
-//! orientation ([`AvifEncoder::with_orientation`]); the **colour and metadata surface** — CICP primaries and transfer
+//! orientation ([`AvifEncoder::with_orientation`]), a `clap` crop and a `pasp` pixel aspect ratio
+//! ([`AvifEncoder::with_clean_aperture`] / [`AvifEncoder::with_pixel_aspect_ratio`]), and a
+//! **thumbnail** item ([`AvifEncoder::with_thumbnail`]); the **colour and metadata surface** — CICP primaries and transfer
 //! ([`AvifEncoder::with_primaries`] / [`AvifEncoder::with_transfer`]), HDR `clli` / `mdcv`
 //! metadata ([`AvifEncoder::with_content_light_level`] /
 //! [`AvifEncoder::with_mastering_display`]), an embedded ICC profile
@@ -194,9 +197,7 @@
 //!
 //! **Deferred, planned** (tracked row-by-row against the specs in `STATUS.md`, whose disposition
 //! ledger is the authority): the HDR surface beyond CICP tagging and `clli`/`mdcv` (the
-//! `cclv`/`amve`/`reve`/`ndwt` properties and film grain), `grid` / `tmap` (gain-map) / `sato` derivations and the remaining
-//! container transforms on the encode side, layered/progressive still images, rate control, and a
-//! `gamut-codec-abi` adapter for the decode seam. The built-in decoder, `gamut_av1::Av1Decoder`,
+//! `cclv`/`amve`/`reve`/`ndwt` properties and film grain), `grid` / `tmap` (gain-map) / `sato` derivations on the encode side, layered/progressive still images, and rate control. The built-in decoder, `gamut_av1::Av1Decoder`,
 //! reconstructs 8-, 10- and 12-bit 4:2:0, 4:2:2, 4:4:4 and monochrome intra stills with every
 //! in-loop filter they signal, and refuses the rest — intra block copy and film
 //! grain among it — with a typed error naming the tool (`STATUS.md` §N); a pushed backend decodes
@@ -229,7 +230,8 @@ pub mod invariants;
 
 pub use av1c::Av1Config;
 pub use backend::{
-    AV1_CODEC_ID, AbiAv1Encoder, Av1CodestreamDecoder, Av1CodestreamEncoder, Av1EncodeRequest,
+    AV1_CODEC_ID, AbiAv1Decoder, AbiAv1Encoder, Av1CodestreamDecoder, Av1CodestreamEncoder,
+    Av1EncodeRequest,
 };
 pub use config::{AlphaMode, AvifConfig, AvifMode, OpaqueAlpha};
 pub use container::AvifContainer;
@@ -250,11 +252,11 @@ pub use gamut_heif::{
     C2PA_NOT_VALIDATED, C2paBoxPosition, C2paMerkleBox, C2paPresence, C2paStoreSummary,
     C2paSummary, C2paUnreadBox, DecodeOptions, DecodedFrame, HeifImage, HeifItem, ItemKind,
 };
-// The C2PA `ContentProvenanceBox` framing, the HDR property values and the segment walk are
-// `gamut-isobmff`'s.
+// The C2PA `ContentProvenanceBox` framing, the HDR and presentation property values and the segment
+// walk are `gamut-isobmff`'s.
 pub use gamut_isobmff::{
-    C2PA_UUID, C2paBoxPurpose, C2paSlot, C2paUnreadReason, ContentLightLevel, MasteringDisplay,
-    Segment, SegmentKind, UnknownBox, UnknownBoxLocation,
+    C2PA_UUID, C2paBoxPurpose, C2paSlot, C2paUnreadReason, CleanAperture, ContentLightLevel,
+    MasteringDisplay, PixelAspectRatio, Segment, SegmentKind, UnknownBox, UnknownBoxLocation,
 };
 // The facade types named in the `metadata`-feature signatures, and the two traits a caller needs
 // in scope: `MetadataSink` for `AvifEncoder::with_metadata`, and `TypedMetadata` to parse the
