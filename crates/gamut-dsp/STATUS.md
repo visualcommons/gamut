@@ -76,10 +76,6 @@ would not.
 
 ## Deferred / tracked follow-ups (all additive — none blocks v1)
 
-- **JPEG-in-TIFF consumer** — the `jpeg` module ships (see the surface table) and `gamut-jpeg`
-  consumes it; what is deferred is `gamut-tiff`'s JPEG-in-TIFF compression, a consumer outside
-  this crate. `gamut-tiff` does not declare a dsp edge today; it adds one, or reaches the kernels
-  through `gamut-jpeg`, when that compression lands.
 - **Fast fixed-point `jpeg` forward DCT** — the inverse landed as `inverse_dct8x8_int` (issue #896)
   beside the reference pair, which keeps its exact output (see the settled decision above); a
   fast forward kernel for the encoder is not planned yet, and would land the same way.

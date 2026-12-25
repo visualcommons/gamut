@@ -14,7 +14,8 @@ mapping into the same spine.
 **Oracle:** differential vs **libtiff** (dev-only FFI; `tooling/libtiff-oracle` +
 `third_party/libtiff`). Lossless paths must agree **pixel-for-pixel** both directions (TIFF
 permits many valid byte layouts, so the gate is pixel-exact, not byte-exact); JPEG-in-TIFF is
-lossy → MAE/PSNR tolerance.
+lossy, so there the two decoders must agree exactly on every file either writes, and the loss
+against the source is held to a stated bound.
 
 ## Phases
 
@@ -25,21 +26,21 @@ lossy → MAE/PSNR tolerance.
 | P3  | §3–4,6  | **Keystone** — uncompressed grayscale + RGB via strips; `Encoder`/`Decoder` | ✅ done |
 | P4  | —       | libtiff oracle + pixel-exact both-direction differential gate | ✅ done |
 | P5  | §9      | PackBits compression (8-bit gray/RGB) | ✅ done |
-| P5b | §3      | Bilevel (1-bit) + FillOrder (4-bit gray deferred to P13) | ✅ done |
+| P5b | §3, §4  | Bilevel (1-bit) + FillOrder; 4-bit grayscale both ways (#1362) | ✅ done |
 | P6  | §5      | Palette-color (ColorMap, 8-bit indices) | ✅ done |
 | P7  | §7–8    | CLI `convert → .tiff` (uncompressed/PackBits RGB) | ✅ done |
 | P8  | §10     | Modified Huffman (Compression=2) | ✅ done |
 | P9  | §13     | LZW (Compression=5) | ✅ done |
 | P10 | §14     | Differencing predictor (Predictor=2) | ✅ done |
-| P11 | §11     | CCITT Group 4 / T.6 fax (Compression=4); G3-2D deferred | ✅ done |
+| P11 | §11     | CCITT Group 4 / T.6 fax (Compression=4); Group 3 / T.4 (Compression=3), 1-D and 2-D (#1362) | ✅ done |
 | P12 | §15     | Tiled images (8-bit; None/PackBits/LZW) | ✅ done |
-| P13 | §18     | RGBA (ExtraSamples alpha); planar / float deferred (16-bit: P21) | ✅ done |
+| P13 | §8, §18 | RGBA (ExtraSamples alpha); `PlanarConfiguration = 2` (#1362); float deferred (16-bit: P21) | ✅ done |
 | P14 | —       | Typed presentation delegated to `gamut_core::convert` (issue #268): lossless by default, `TiffDecoder::with_convert_policy` opts into alpha dropping, luma reduction and 16→8 narrowing | ✅ done |
 | P14 | §16     | CMYK (Separated, 8-bit) | ✅ done |
 | P15 | §21     | YCbCr | ⏳ deferred |
 | P16 | §20,23  | RGB colorimetry + CIE L\*a\*b\* | ⏳ deferred |
 | P17 | §12     | Multi-page documents (halftone hints deferred) | ✅ done |
-| P18 | §22     | JPEG-in-TIFF (Compression=7) — deferrable tail | ⏳ deferred |
+| P18 | TIFF Technical Note 2 (replaces §22) | JPEG-in-TIFF (Compression=7), both ways over `gamut-jpeg` (#1362) | ✅ done |
 | P19 | —       | Finalization: decoder robustness corpus + docs | ✅ done |
 | P20 | Adobe Photoshop TIFF Technical Note 3 | Deflate/zlib (`Compression=8`, legacy `32946` read alias), strips/tiles + Predictor 2 | ✅ done |
 | P21 | §19     | 16-bit samples (decode + encode, strips/tiles, Predictor 2, both byte orders), `SampleFormat` policy, `TiffInfo` probe | ✅ done |
@@ -169,20 +170,46 @@ value span rather than reporting an unknown private tag and an unaccounted trail
 `tests/c2pa.rs`, `tests/metadata.rs`, and libtiff decoding a store-carrying file pixel-exact
 (`tests/oracle_metadata.rs`).
 
+**New-style JPEG, planes, Group 3 and 4-bit grey (#1362, semver-minor).** Default output is
+byte-identical to before; each is opted into by `with_compression`, a builder method or
+`encode_gray4`.
+
+- **New-style JPEG-in-TIFF** (`Compression = 7`, TIFF Technical Note 2). Decode reads 8-bit strips
+  and tiles, chunky or planar, with tables in `JPEGTables` or in each stream. The page's
+  photometric interpretation states the components' colour space and the streams' own markers are
+  ignored, as in libtiff: chunky YCbCr becomes RGB by the full-range BT.601 transform, the
+  subsampling is the frame header's, and everything else is taken as coded. `YCbCrCoefficients` and
+  `ReferenceBlackWhite` are not applied, again as libtiff's JPEG codec does. A stream must match its
+  strip or tile; only the last strip may be taller, and is cropped. Planar YCbCr, 12-bit JPEG,
+  palette indices and a predictor are typed `Unsupported`. Encode writes `Gray8` as grey and `Rgb8`
+  as YCbCr (`with_jpeg_quality`, `with_jpeg_subsampling`; 4:4:0 has no `YCbCrSubSampling`), and any
+  8-bit layout as grey planes, with shared tables and strips of whole 16-row MCUs. Evidence
+  (`tests/jpeg.rs`): over the libjpeg-turbo both sides are checked against, gamut and libtiff
+  decode every file either one writes to identical samples, and gamut's quality-90 output is within
+  6 levels of a smooth source.
+- **`PlanarConfiguration = 2`.** Every multi-component layout, 8- and 16-bit, strips and tiles, any
+  byte-oriented compression and the predictor, which runs within a plane
+  (`with_separate_planes`). Pixel-exact both ways against libtiff (`tests/planar.rs`).
+- **CCITT Group 3 (T.4).** Decode follows `T4Options`: one- or two-dimensional rows, with or without
+  byte-aligned End-of-Line codes. A missing End-of-Line is an error where libtiff would resynchronise
+  with a warning. Encode writes two-dimensional rows at K = 2. Pixel-exact both ways
+  (`tests/group3.rs`).
+- **4-bit grayscale.** Decoded to `Gray8` by ×17, `WhiteIsZero` inverted; written by
+  `TiffEncoder::encode_gray4`, which refuses a sample that is no multiple of 17 rather than round
+  it. Pixel-exact both ways (`tests/gray4.rs`).
+
 **Deferred (planned, additive).** Each plugs into the existing strip/tile pipeline and libtiff
 oracle the way every codec above did:
 
-- **YCbCr (§21, P15)** and **CIE L\*a\*b\* / RGB colorimetry (§20, §23, P16)** — need colour-space
+- **YCbCr (§21, P15)** as a stored colour space of its own (as JPEG's internal one it is read and
+  written, P18) and **CIE L\*a\*b\* / RGB colorimetry (§20, §23, P16)** — need colour-space
   conversions in `gamut-color` matched bit-close to libtiff's integer math (cf. the WebP
   full-vs-limited-range trap), plus chroma subsampling for YCbCr.
-- **New-style JPEG-in-TIFF (§22 as redefined by TIFF Technical Note 2, `Compression = 7`, P18)** —
-  the DCT codec itself now exists in the workspace (`gamut-jpeg`, issue #28); the remaining work
-  is the TN2 `JPEGTables`/strip wiring and a `libjpeg`-enabled libtiff oracle build.
-- **Smaller deferrals:** CCITT Group 3 2-D / T.4 EOL framing (Group 3 1-D = the Modified Huffman of
-  P8); `PlanarConfiguration = 2`; IEEE-float and 32-bit samples (§19) with the TN floating-point
+- **Smaller deferrals:** `FillOrder = 2`; T.4 uncompressed mode (`T4Options` bit 1); chunky JPEG
+  *encode* of alpha and CMYK samples (separate planes carry them); IEEE-float and 32-bit samples (§19) with the TN floating-point
   predictor 3 — `gamut-core`'s `Sample` is sealed to `u8`/`u16`, so float decode needs a core-level
   pixel type first, and until then these are refused with a typed error rather than approximated;
-  4-bit grayscale; 16-bit palette (`ColorMap` indices stay 8-bit); `Cmyk16`
+  4-bit palette, tiles and predictor; 16-bit palette (`ColorMap` indices stay 8-bit); `Cmyk16`
   presentation (no such `gamut-core` pixel type — a 16-bit CMYK page decodes through `Cmyk8` by
   narrowing, or `Rgb16` with the fourth sample dropped); halftone hints (§17); document-storage
   metadata tags (§12 beyond `PageNumber`); the facade EXIF model's thumbnail (the 1st IFD, which a
@@ -203,8 +230,9 @@ round-trips through `deconstruct`; neither encode nor decode will be implemented
 decision, issue #187).
 
 **Permanently out of scope.** Pluggable codestream backends (the codestream-generation IoC seam
-of #241): TIFF's compression schemes (None/PackBits/LZW/CCITT/Deflate) have no hardware
-acceleration, so — unlike the hardware-accelerated formats that gain a backend seam
+of #241): TIFF's compression schemes (None/PackBits/LZW/CCITT/Deflate, and JPEG, whose shared
+tables and container-stated colour space the JPEG backend seam does not carry) get no hardware
+acceleration here, so — unlike the hardware-accelerated formats that gain a backend seam
 (PNG/JPEG/WebP/AVIF/HEIC/JXL) — gamut's own software implementation is always used and no
 pluggable codestream backend is exposed. See AGENTS.md's convention on exposing the codestream
 (maintainer decision, #241).
@@ -354,7 +382,8 @@ The API was frozen after a full-surface review; the additions and breaks:
   on-disk type codes must be representable); `Anomaly`'s `detail` strings are human-readable
   diagnostics whose wording is not contractual.
 - **Dormant dependencies dropped** — `gamut-color` and `gamut-dsp` were declared but unused; they
-  return additively with the colour-space and JPEG-in-TIFF work above.
+  return additively with the colour-space work above. JPEG-in-TIFF needed neither: it reaches the
+  DCT through `gamut-jpeg`.
 
 ## The v1 guarantee
 

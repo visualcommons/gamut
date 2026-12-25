@@ -15,7 +15,8 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 
 use gamut_core::{
-    DecodeImage, Dimensions, EncodeImage, ErrorKind, Gray8, ImageBuf, ImageRef, Rgb8, Rgb16,
+    Bilevel, DecodeImage, Dimensions, EncodeImage, ErrorKind, Gray8, ImageBuf, ImageRef, Rgb8,
+    Rgb16,
 };
 use gamut_tiff::{
     Compression, DecodeLimits, Ifd, Predictor, TiffDecoder, TiffEncoder, TiffMetadata, Value,
@@ -325,10 +326,35 @@ fn specific_malformed_inputs_are_refused_as_invalid_input() {
     }
 }
 
+/// One file per decode path whose blocks are more than packed bytes: LZW, the 16-bit predictor,
+/// JPEG streams sharing `JPEGTables` (chunky YCbCr in strips, and planes in tiles) and Group 3.
+fn valid_pages() -> Vec<Vec<u8>> {
+    let dims = Dimensions::new(12, 9).unwrap();
+    let rgb: Vec<u8> = (0..12 * 9 * 3).map(|i| (i * 7) as u8).collect();
+    let bits: Vec<u8> = (0..12 * 9)
+        .map(|i| if i % 5 < 2 { 0 } else { 255 })
+        .collect();
+    let rgb = ImageRef::<Rgb8>::new(&rgb, dims).unwrap();
+    let jpeg = TiffEncoder::new().with_compression(Compression::Jpeg);
+    vec![
+        valid_lzw_tiff(),
+        valid_rgb16_tiff(),
+        jpeg.encode_to_vec(rgb).expect("encode"),
+        jpeg.with_separate_planes(true)
+            .with_tiling(16, 16)
+            .encode_to_vec(rgb)
+            .expect("encode"),
+        TiffEncoder::new()
+            .with_compression(Compression::CcittGroup3Fax)
+            .encode_to_vec(ImageRef::<Bilevel>::new(&bits, dims).unwrap())
+            .expect("encode"),
+    ]
+}
+
 #[test]
 fn truncations_do_not_panic() {
     let dec = budgeted();
-    for valid in [valid_lzw_tiff(), valid_rgb16_tiff()] {
+    for valid in valid_pages() {
         for len in 0..=valid.len() {
             let _ = dec.decode_page(&valid[..len], 0);
         }
@@ -338,7 +364,7 @@ fn truncations_do_not_panic() {
 #[test]
 fn byte_flip_fuzz_does_not_panic() {
     let dec = budgeted();
-    for valid in [valid_lzw_tiff(), valid_rgb16_tiff()] {
+    for valid in valid_pages() {
         byte_flip_fuzz(&valid, |data| {
             let _ = dec.decode_page(data, 0);
         });

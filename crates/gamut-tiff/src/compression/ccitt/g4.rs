@@ -13,11 +13,11 @@ use gamut_core::{Error, Result};
 use super::{BitReader, decode_run, encode_run};
 
 /// The two End-of-Line codes that form an End-of-Facsimile-Block.
-const EOL: u32 = 0b0000_0000_0001;
+pub(super) const EOL: u32 = 0b0000_0000_0001;
 
 /// Positions of the changing elements of a packed row (where the colour differs from the pixel to
 /// the left; the imaginary pixel before column 0 is white).
-fn changing_elements(row: &[u8], width: usize) -> Vec<usize> {
+pub(super) fn changing_elements(row: &[u8], width: usize) -> Vec<usize> {
     let mut t = Vec::new();
     let mut prev = 0u8;
     for x in 0..width {
@@ -95,7 +95,12 @@ fn put_vertical(out: &mut BitWriter, d: isize) {
 /// `cod.len() + refr.len() + 1` steps. The loop is bounded by that count rather than only by
 /// `a0 < width`, so a mutant that stalls `a0` — a constant `coding_changes`/`reference_changes`,
 /// or a relaxed bound — runs out of steps and emits a wrong row instead of hanging (#585).
-fn encode_row(out: &mut BitWriter, cod: &[usize], refr: &[usize], width: usize) -> Result<()> {
+pub(super) fn encode_row(
+    out: &mut BitWriter,
+    cod: &[usize],
+    refr: &[usize],
+    width: usize,
+) -> Result<()> {
     // `None` is the imaginary position just before column 0 where every row starts.
     let mut a0: Option<usize> = None;
     let mut a0_color = 0u8;
@@ -232,7 +237,7 @@ fn horizontal_ends(start: usize, run1: usize, run2: usize, width: usize) -> (usi
 
 /// Two-dimensionally decodes one row into `dst`, returning its changing elements (the next
 /// reference line).
-fn decode_row(
+pub(super) fn decode_row(
     r: &mut BitReader,
     refr: &[usize],
     width: usize,

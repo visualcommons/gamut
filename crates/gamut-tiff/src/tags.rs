@@ -36,6 +36,9 @@ pub const X_RESOLUTION: u16 = 282;
 pub const Y_RESOLUTION: u16 = 283;
 /// `PlanarConfiguration` (284) — chunky (1) or planar (2) component storage.
 pub const PLANAR_CONFIGURATION: u16 = 284;
+/// `T4Options` (292) — how Group 3 fax data is coded: bit 0 two-dimensional, bit 1 uncompressed
+/// mode, bit 2 byte-aligned End-of-Line codes.
+pub const T4_OPTIONS: u16 = 292;
 /// `ResolutionUnit` (296) — the unit for `XResolution`/`YResolution`.
 pub const RESOLUTION_UNIT: u16 = 296;
 /// `Predictor` (317) — the prediction scheme applied before compression.
@@ -56,6 +59,13 @@ pub const TILE_OFFSETS: u16 = 324;
 pub const TILE_BYTE_COUNTS: u16 = 325;
 /// `SubIFDs` (330) — offsets of child image IFDs (reduced-resolution / page / mask subfiles).
 pub const SUB_IFDS: u16 = gamut_ifd::tags::SUB_IFDS;
+/// `JPEGTables` (347) — the quantization and Huffman tables shared by a JPEG page's strips or
+/// tiles, as an abbreviated table-specification stream (TIFF Technical Note 2).
+pub const JPEG_TABLES: u16 = 347;
+/// `YCbCrSubSampling` (530) — the horizontal and vertical chroma subsampling factors.
+pub const YCBCR_SUBSAMPLING: u16 = 530;
+/// `ReferenceBlackWhite` (532) — the coded values of each component's black and white points.
+pub const REFERENCE_BLACK_WHITE: u16 = 532;
 /// `XMP` (700) — an XMP metadata packet, stored as a byte array.
 pub const XMP: u16 = 700;
 /// `Copyright` (33432) — the copyright notice.
@@ -115,6 +125,7 @@ pub fn is_known_tag(tag: u16) -> bool {
             // Pointer and metadata tags from specifications the registry does not carry, each
             // read or written by this crate.
             SUB_IFDS
+                | JPEG_TABLES
                 | XMP
                 | IPTC_NAA
                 | EXIF_IFD
@@ -132,7 +143,6 @@ pub fn is_known_tag(tag: u16) -> bool {
                 | 344 // XClipPathUnits
                 | 345 // YClipPathUnits
                 | 346 // Indexed
-                | 347 // JPEGTables
                 | 351 // OPIProxy
         )
 }
@@ -161,6 +171,7 @@ mod tests {
             X_RESOLUTION,
             Y_RESOLUTION,
             PLANAR_CONFIGURATION,
+            T4_OPTIONS,
             RESOLUTION_UNIT,
             PREDICTOR,
             EXTRA_SAMPLES,
@@ -171,6 +182,9 @@ mod tests {
             TILE_OFFSETS,
             TILE_BYTE_COUNTS,
             SUB_IFDS,
+            JPEG_TABLES,
+            YCBCR_SUBSAMPLING,
+            REFERENCE_BLACK_WHITE,
             XMP,
             COPYRIGHT,
             IMAGE_DESCRIPTION,
@@ -204,7 +218,7 @@ mod tests {
     fn each_later_extension_tag_is_known() {
         // One assertion per alternative: the gate deletes whole match arms, never one
         // alternative of an or-pattern, so only these can tell a dropped number.
-        for tag in [326, 327, 328, 343, 344, 345, 346, 347, 351] {
+        for tag in [326, 327, 328, 343, 344, 345, 346, 351] {
             assert!(is_known_tag(tag), "tag {tag} should be known");
         }
     }
