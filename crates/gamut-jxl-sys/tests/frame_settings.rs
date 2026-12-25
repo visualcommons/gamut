@@ -7,9 +7,8 @@
 //! `MODULAR_PREDICTOR`, and `PHOTON_NOISE` as the one float option accepting ISO-scale values, but
 //! only places the others in a class they share: the tri-states, the `-1..=2` options, the
 //! resampling factors, the `-1..=3` options, the group-order centre coordinates, the `-1..=11`
-//! options and the percentages. The members of a class that gamut-jxl sends (all but
-//! `JPEG_RECON_LFS`, which nothing sends yet) are told apart by gamut-jxl's `tests/`, whose direct
-//! libjxl encodes name each option by its literal `encode.h` id.
+//! options and the percentages. The members of a class are told apart by gamut-jxl's `tests/`, whose
+//! direct libjxl encodes name each option by its literal `encode.h` id.
 //!
 //! The two frame-free entry points beside the options, `JxlEncoderSetExtraChannelDistance` and
 //! `JxlEncoderDistanceFromQuality`, are pinned here by the values libjxl documents for them, so a

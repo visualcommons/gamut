@@ -508,6 +508,17 @@ pub(crate) fn recompress(cfg: &JxlEncoder, jpeg: &[u8], out: &mut Vec<u8>) -> Re
         )
     })?;
 
+    // Smooth no DC. Unset, libjxl marks a 4:4:4 JPEG's DC for smoothing, which its decoders before
+    // 0.13.0 also apply when they reconstruct the JPEG, silently giving back different bytes.
+    // SAFETY: `frame_settings` is valid; JPEG_RECON_LFS takes -1..=1, and 0 is off.
+    enc.check(unsafe {
+        sys_enc::JxlEncoderFrameSettingsSetOption(
+            frame_settings,
+            sys_enc::JxlEncoderFrameSettingId::JPEG_RECON_LFS,
+            0,
+        )
+    })?;
+
     // BROTLI_EFFORT is the one frame setting that shapes this path — it compresses the `jbrd`
     // reconstruction data — so it is forwarded here when set; the others do not apply.
     if let Some(brotli_effort) = cfg.frame_settings().brotli_effort() {

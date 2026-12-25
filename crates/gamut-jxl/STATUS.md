@@ -34,7 +34,9 @@ on a hand-written golden bitstream.
   codestream via `AddJPEGFrame` + `StoreJPEGMetadata`; the original `.jpg` is reconstructible
   **bit-for-bit** (proven against the libjxl oracle) and the stream still decodes as ordinary
   pixels. Output is always container-framed (the `jbrd` box requires it); only `Effort` and the
-  `FrameSettings` Brotli effort apply.
+  `FrameSettings` Brotli effort apply. gamut sends `JPEG_RECON_LFS = 0` (issue #1376): libjxl 0.13.0
+  marks a 4:4:4 JPEG's DC for smoothing by default, and older libjxl decoders then reconstruct
+  different bytes.
 - **Effort dial.** `Effort` `Lightning..=Glacier`, mapping libjxl effort `1..=10` (default
   `Squirrel` = 7); `repr(u8)` with the level as discriminant, `#[non_exhaustive]`, and `const`
   `level` / `from_level` (issue #1080). Level 11 ("tectonic plate") is expert-gated and out of scope.

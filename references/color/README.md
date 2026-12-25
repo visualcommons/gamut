@@ -261,8 +261,8 @@ Defaults: `µ_L = 5.0`, `µ_C = 8.0`, `µ_alpha = 5.0`.
 
 Sources: the pre-ISO Committee Draft `references/jxl/1908.03565.pdf` (defines the XYB space and
 the normative inverse), and the **frozen** reference-implementation constants of **libjxl
-0.12.0** — the exact version this workspace pins as its JXL oracle (`references/jxl/README.md`) —
-vendored verbatim (BSD-3-Clause, header retained) as `references/jxl/opsin_params.h`.
+0.12.0** — unchanged in the version this workspace pins as its JXL oracle
+(`references/jxl/README.md`) — vendored verbatim (BSD-3-Clause, header retained) as `references/jxl/opsin_params.h`.
 Implemented by `gamut-color`'s `xyb` module; consumed by `gamut-jpeg`'s XYB colour mode and its
 embedded ICC profile (regenerated and byte-pinned by `crates/gamut/tests/xyb_icc.rs`).
 
