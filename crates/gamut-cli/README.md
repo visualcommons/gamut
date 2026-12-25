@@ -122,7 +122,7 @@ The sandbox exposes:
     container bytes.
   - **WebP** — lossless VP8L (default) or lossy VP8 via `--lossy --quality`, with transparency
     preserved; emits a simple file when fully opaque and an extended (`VP8X`/`ALPH`) file otherwise.
-    Every encoder option of `gamut-webp` has a flag, and an omitted one keeps the encoder's default:
+    Every coding option in `WebpConfig` has a flag, and an omitted one keeps the encoder's default:
     - both modes: `--webp-effort` (0–6, default 4), `--webp-transparent-colour` (preserve/clean) and
       `--webp-threads` (`0` = every core);
     - lossless: `--webp-lossless-preset` (0–9), `--webp-lossless-quality` (0–100) and

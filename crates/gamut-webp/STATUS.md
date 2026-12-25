@@ -73,6 +73,7 @@ container-completeness only). **Milestone (M)** is indicative sequencing, not a 
 The numbering of the two parts mirrors the two reference families: **Part 1** (sections A–F) is the
 WebP container + VP8L lossless surface from `references/webp/`; **Part 2** (sections G–N) is the VP8
 lossy-intra surface from `references/vp8/`. Section O is the cross-cutting API / oracle / tooling.
+Section P is the measured lossless size against libwebp.
 
 ---
 
@@ -340,3 +341,40 @@ Owner: [`gamut-webp`](.) + [`gamut-cli`](../gamut-cli).
 | VP8L transparent-pixel residual zeroing: when `Exact` resolves to clean for a lossless encode, the built-in VP8L predictor also codes a zero RGB residual for every `alpha = 0` pixel and writes the predicted colour back into its working image, a port of libwebp's `exact = 0` `GetResidual` / `CopyImageWithPrediction` (`predictor_enc.c`), so the transparent colour decodes as the prediction rather than black. Residuals word-for-word equal to libwebp's `VP8LResidualImage` under libwebp's own mode image (inline differential through `tooling/libwebp-oracle`'s `libwebp_predictor_residuals`); visible pixels bit-exact in gamut's and libwebp's decoders, and the noisy transparent fixture no larger than the host-side clear alone (`tests/oracle_exact.rs`, split out of `tests/oracle.rs` by concern for the file-length gate). Divergences: mode selection still scores the source's full residual (scoring the cut one made that fixture larger); a palette plan runs no predictor, and a pushed backend gets only the host-side clear. The lossless default (`Exact::ByMode` → preserve) is unchanged | issue #1282 | ✅ | M4 |
 | C API: codestream backend registration (`gamut_webp_decoder_push_backend` / `gamut_webp_encoder_push_backend`) | gamut-ffi | ✅ (#280) | M6 |
 | C API: encode and decode entry points | gamut-ffi | ☐ (#242) | future |
+
+---
+
+## P. Lossless size against libwebp (issue #1210)
+
+gamut's lossless and near-lossless files against `cwebp` 1.5.0's at the same level: total bytes over
+the 24 Kodak photographs and over the ten [gb82-sc](https://github.com/imazen/codec-corpus)
+screenshots (0.4 to 5.6 megapixels). Below 1 gamut is smaller. Regenerate with
+`mise run experiment 1210`; the exact commands, the per-image ratios, the PSNRs and the provenance are
+in [`experiments/1210`](../../experiments/1210/RESULTS.md). Time is one sample of CPU time on a shared
+machine, so only its ratio means anything.
+
+| cwebp | gamut | photographs: bytes | CPU time | screenshots: bytes | CPU time |
+| --- | --- | ---: | ---: | ---: | ---: |
+| `-lossless -m 0` | `--webp-effort 0` | 0.986 | 3.1× | 0.697 | 5.8× |
+| `-lossless -m 1` | `--webp-effort 1` | 1.030 | 3.2× | 1.438 | 4.7× |
+| `-lossless -m 2` | `--webp-effort 2` | 1.041 | 4.3× | 1.434 | 8.0× |
+| `-lossless -m 3` | `--webp-effort 3` | 1.049 | 5.9× | 1.434 | 15.4× |
+| `-lossless -m 4` | `--webp-effort 4` | 1.044 | 9.2× | 1.426 | 22.0× |
+| `-lossless -m 5` | `--webp-effort 5` | 1.051 | 7.8× | 1.400 | 22.2× |
+| `-lossless -m 6` | `--webp-effort 6` | 1.048 | 11.4× | 1.312 | 32.6× |
+| `-lossless -z 9` | `--webp-lossless-preset 9` | 1.053 | 0.9× | 1.451 | 9.4× |
+| `-near_lossless 80` | `--webp-near-lossless 80` | 1.277 | 10.3× | 1.407 | 19.1× |
+| `-near_lossless 60` | `--webp-near-lossless 60` | 1.189 | 9.2× | 1.293 | 19.5× |
+| `-near_lossless 40` | `--webp-near-lossless 40` | 0.954 | 9.1× | 1.131 | 17.4× |
+| `-near_lossless 20` | `--webp-near-lossless 20` | 0.722 | 8.8× | 0.965 | 16.4× |
+
+- **Photographs: more than 3% larger from level 1 up (#1367).** libwebp clusters block histograms
+  by cost, and gamut groups blocks by their most frequent green symbol.
+- **Screenshots: 31–45% larger from level 1 up (#1368).** Below effort 6 no candidate leaves out
+  the predictor, and flat runs exhaust the LZ77 hash chains.
+- **Near-lossless: larger at strengths 80 and 60, at a lower PSNR (#1369).** libwebp quantizes
+  the predictor's residual, and gamut the source before prediction. At 40 and 20 gamut's photographs
+  are smaller but score 2 to 4 dB lower.
+- **Measured with a patch.** The encoder panics on an image over about one megapixel that repeats a
+  pattern more than 1,048,456 pixels back (#1365), which seven of the screenshots do. The patch only
+  bounds that distance.
