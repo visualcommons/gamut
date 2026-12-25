@@ -875,10 +875,11 @@ impl TiffEncoder {
         let row_bytes = plane_layout.stored_row_bytes;
 
         // Partition rows into strips of roughly 8 KB (TIFF 6.0 §7), then apply the strip codec. A
-        // JPEG strip is coded in rows of blocks 8 or 16 lines tall, so it takes whole ones.
+        // JPEG strip is coded in rows of blocks 8 or 16 lines tall, so it takes whole ones, and at
+        // least one however wide the row.
         let mut rows_per_strip = 8192 / row_bytes.max(1);
         if writer.is_jpeg() {
-            rows_per_strip = rows_per_strip.next_multiple_of(16);
+            rows_per_strip = rows_per_strip.max(16).next_multiple_of(16);
         }
         let rows_per_strip = rows_per_strip.clamp(1, dims.height() as usize);
         let mut strips: Vec<Vec<u8>> = Vec::new();

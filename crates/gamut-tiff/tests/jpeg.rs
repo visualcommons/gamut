@@ -202,6 +202,27 @@ fn quality_and_strip_rows_are_as_configured() {
     ));
 }
 
+/// A row past the 8 KB strip target still gets strips of whole MCU rows, not one stream per row:
+/// chunky RGB, RGB planes and grey.
+#[test]
+fn rows_wider_than_the_strip_target_keep_whole_mcu_strips() {
+    let encoder = TiffEncoder::new()
+        .with_compression(Compression::Jpeg)
+        .with_jpeg_quality(90);
+    let planes = encoder.clone().with_separate_planes(true);
+    let rows_per_strip = |tiff: gamut_core::Result<Vec<u8>>| {
+        gamut_ifd::read(&tiff.unwrap()).unwrap().ifds[0].get_u32(tags::ROWS_PER_STRIP)
+    };
+    let (w, h) = (8200, 40);
+    let source = vec![128; (w * h * 3) as usize];
+    let rgb = image::<Rgb8>(&source, w, h);
+    let grey = image::<Gray8>(&source[..(w * h) as usize], w, h);
+    assert_eq!(rows_per_strip(encoder.encode_to_vec(rgb)), Some(16));
+    assert_eq!(rows_per_strip(planes.encode_to_vec(rgb)), Some(16));
+    assert_eq!(rows_per_strip(encoder.encode_to_vec(grey)), Some(16));
+    assert_written::<Rgb8>(&encoder, w, h, YCBCR, 6);
+}
+
 #[test]
 fn layouts_jpeg_cannot_code_are_refused() {
     let encoder = TiffEncoder::new().with_compression(Compression::Jpeg);
