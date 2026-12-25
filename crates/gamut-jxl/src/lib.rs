@@ -19,8 +19,8 @@
 //! validated [`Distance`] — tune it with the chainable builders ([`JxlEncoder::with_effort`],
 //! [`JxlEncoder::with_modular`] to pin the VarDCT/Modular coding tool,
 //! [`JxlEncoder::with_frame_settings`] for libjxl's progression, decoding-speed, invisible-pixel,
-//! Brotli, photon-noise, group-order, resampling, Modular-tuning and coding-tool settings, [`JxlEncoder::with_alpha_distance`] to code alpha at its own
-//! [`AlphaDistance`],
+//! Brotli, photon-noise, group-order, resampling, Modular-tuning and coding-tool settings,
+//! [`JxlEncoder::with_alpha_distance`] to code alpha at its own [`AlphaDistance`],
 //! [`JxlEncoder::with_container`], [`JxlEncoder::with_color`] for sRGB/linear/PQ/HLG signalling or
 //! [`JxlEncoder::with_icc_profile`] for an embedded profile, [`JxlEncoder::with_orientation`], and
 //! [`JxlEncoder::with_exif`] / [`JxlEncoder::with_xmp`] for container metadata boxes), then encode

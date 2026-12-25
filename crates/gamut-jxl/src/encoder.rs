@@ -246,8 +246,9 @@ impl JxlEncoder {
     /// libjxl encoder forwards a set field to libjxl's matching frame setting unchanged — the same
     /// stream a libjxl C-API client gets by setting that option (pinned byte for byte by the crate's
     /// tests for 8-bit RGB, lossless and lossy). A value libjxl would fail on, or one that breaks
-    /// the lossless promise, is a typed error instead; each builder states its own. Pushed backends see the settings through [`JxlEncodeRequest::frame_settings`]; the
-    /// codec-abi adapter declines any set field.
+    /// the lossless promise, is a typed error instead; each builder states its own. Pushed backends
+    /// see the settings through [`JxlEncodeRequest::frame_settings`]; the codec-abi adapter declines
+    /// any set field.
     #[must_use]
     pub fn with_frame_settings(mut self, frame_settings: FrameSettings) -> Self {
         self.frame_settings = frame_settings;

@@ -153,8 +153,10 @@ let stream = JxlEncoder::lossy(Distance::new(1.0).expect("valid distance"))
 - `with_modular_color_space`, `with_modular_group_size`, `with_modular_predictor`,
   `with_modular_nb_prev_channels`, `with_modular_ma_tree_learning_percent`: tune Modular coding.
 
-A combination that would fail in libjxl or break losslessness is a typed error. Alpha can be coded at its own distance — losslessly under lossy colour,
-for instance — with `with_alpha_distance` (`cjxl -a`):
+A combination that would fail in libjxl or break losslessness is a typed error.
+
+Alpha can be coded at its own distance — losslessly under lossy colour, for instance — with
+`with_alpha_distance` (`cjxl -a`):
 
 ```rust
 use gamut_core::{Dimensions, EncodeImage, ImageRef, Rgba8};
