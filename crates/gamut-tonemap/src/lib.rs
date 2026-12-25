@@ -32,6 +32,8 @@
 //!   direct construction does ([`Bt2390::mapper`]'s Report options, for the EETF).
 //! - [`HdrToSdr`] — the assembled conversion of an encoded pixel: linearize a PQ or HLG signal, run
 //!   any [`ToneMapper`], re-encode for SDR, with the reference white and peaks stated explicitly.
+//!   The transfer functions are named by [`TransferCharacteristics`], re-exported from
+//!   `gamut_color`.
 //! - Per-operator parameter defaults: [`SDR_WHITE_NORMALIZED`], [`DEFAULT_REINHARD_WHITE`],
 //!   [`DEFAULT_HABLE_WHITE`] and [`DEFAULT_DRAGO_BIAS`]. (Absolute reference luminances in nits
 //!   live in [`gamut_core::luminance`].)
@@ -42,7 +44,7 @@
 //! luminance. A full HDR-to-SDR conversion is three steps, of which a curve is the middle one:
 //!
 //! 1. Linearize the source signal, identified by its transfer function (e.g. `Pq` or `Hlg` from
-//!    `gamut_color`'s `TransferCharacteristics`).
+//!    [`TransferCharacteristics`]).
 //! 2. Apply a [`ToneCurve`] from this crate to the linear values.
 //! 3. Re-encode through the target SDR transfer function (e.g. `Srgb`).
 //!
@@ -110,6 +112,9 @@ pub use constants::{
     DEFAULT_DRAGO_BIAS, DEFAULT_HABLE_WHITE, DEFAULT_REINHARD_WHITE, SDR_WHITE_NORMALIZED,
 };
 pub use curve::ToneCurve;
+// The foreign type `HdrToSdr`'s signatures name, so a caller needs no direct dependency on
+// gamut-color to spell it.
+pub use gamut_color::TransferCharacteristics;
 pub use mapper::{ApplyMode, CurveToneMapper, DEFAULT_DESAT, ToneMapper};
 pub use operators::{
     Aces, Bt2390, Bt2446a, Clamp, Drago, Exposure, Hable, Linear, Reinhard, ReinhardExtended,

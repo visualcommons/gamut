@@ -35,10 +35,11 @@ constructible operator across the full f32 input range.
 | `ToneOperator` (#1103) | `Linear = 0`, `Clamp = 1`, `Exposure = 2`, `Reinhard = 3`, `ReinhardExtended = 4`, `Aces = 5`, `Hable = 6`, `Drago = 7`, `Bt2390 = 8` (#1308) | `#[non_exhaustive]`, `#[repr(u8)]`; discriminants permanent (C ABI), new operators append |
 | `ToneParams` (#1103) | `new(operator, parameter, source_peak)` + infallible `with_bias` / `with_target_white` / `with_source_black` / `with_target_black` (#1308) / `with_target_peak` / `with_mode` / `with_desat` / `with_luma_weights`; by-value accessors; `curve()` / `mapper()` validate and build (`gamut_core::Result`) | private fields; `Debug + Clone + Copy + PartialEq` |
 | `BuiltinCurve` (#1103) | one variant per built-in operator, holding it; `ToneCurve` by forwarding; `operator()` | `#[non_exhaustive]`; `Debug + Clone + Copy + PartialEq` |
-| `HdrToSdr<M: ToneMapper>` (#1360) | `new(source, mapper)` + `with_target` / `with_reference_white` / `with_output_white` / `with_hlg_peak` (validated, `gamut_core::Result`); `convert_rgb` / `convert_rgb_slice` over encoded `f32` signal; accessors (`mapper()` by reference, `source` / `target` / `signal_peak` / `reference_white` / `output_white` by value) | private fields; `Debug + Clone + Copy` where `M` is; names `gamut_color`'s `TransferCharacteristics` |
+| `HdrToSdr<M: ToneMapper>` (#1360) | `new(source, mapper)` + `with_target` / `with_reference_white` / `with_output_white` / `with_hlg_peak` (validated, `gamut_core::Result`); `convert_rgb` / `convert_rgb_slice` over encoded `f32` signal; accessors (`mapper()` by reference, `source` / `target` / `signal_peak` / `reference_white` / `output_white` by value) | private fields; `Debug + Clone + Copy` where `M` is |
+| `TransferCharacteristics` (#1360) | `gamut_color`'s CICP enum, re-exported because `HdrToSdr`'s signatures name it | owned by `gamut-color`, a public dependency |
 
 Every item is public only at the crate root (the modules are private), so each has exactly one
-path. All operators are `Debug + Clone + Copy + PartialEq`. Adding
+path in this crate. All operators are `Debug + Clone + Copy + PartialEq`. Adding
 operators, trait impls, or provided trait methods stays backward-compatible; removing or reshaping
 any of the above would not.
 

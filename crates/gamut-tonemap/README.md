@@ -50,9 +50,10 @@ output keeps the source's primaries.
 The whole conversion, from encoded HDR to encoded SDR:
 
 ```rust
-use gamut_color::cicp::TransferCharacteristics;
 use gamut_core::luminance::BT2020_LUMA_WEIGHTS;
-use gamut_tonemap::{ApplyMode, Bt2390, CurveToneMapper, Hable, HdrToSdr};
+use gamut_tonemap::{
+    ApplyMode, Bt2390, CurveToneMapper, Hable, HdrToSdr, TransferCharacteristics,
+};
 
 // The mapper's 1.0 is 100 cd/m² by default, so a 1000 cd/m² master peaks at 10.
 let hable = CurveToneMapper::new(Hable::default(), 10.0)?.with_luma_weights(BT2020_LUMA_WEIGHTS)?;

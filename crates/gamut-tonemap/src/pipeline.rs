@@ -60,9 +60,8 @@ const DEFAULT_HLG_PEAK_NITS: f32 = 1000.0;
 /// # Example
 ///
 /// ```
-/// use gamut_color::cicp::TransferCharacteristics;
 /// use gamut_core::luminance::BT2020_LUMA_WEIGHTS;
-/// use gamut_tonemap::{CurveToneMapper, Hable, HdrToSdr};
+/// use gamut_tonemap::{CurveToneMapper, Hable, HdrToSdr, TransferCharacteristics};
 ///
 /// // A 1000 cd/m² BT.2020 PQ master: its peak is 10 × the 100 cd/m² reference white.
 /// let mapper =
@@ -220,8 +219,12 @@ impl<M: ToneMapper> HdrToSdr<M> {
     /// Convert one encoded HDR `[r, g, b]` pixel to its encoded SDR value.
     ///
     /// Input channels are full-range signal values; one outside `[0, 1]` is clamped to it. The
-    /// output is in `[0, 1]`. Neither step hides a NaN: one in the input, or one a caller's own
-    /// mapper returns, reaches the output.
+    /// output is in `[0, 1]`.
+    ///
+    /// The linearize and encode steps keep a NaN: one in the input reaches the mapper, and one the
+    /// mapper returns reaches the output. What the mapper makes of a NaN is up to the mapper
+    /// ([`ToneMapper`] leaves it operator-defined), and this crate's own can turn one into an
+    /// ordinary value, so do not rely on the output to reveal a NaN in the input.
     #[must_use]
     pub fn convert_rgb(&self, rgb: [f32; 3]) -> [f32; 3] {
         let (unit, white) = (
@@ -406,6 +409,34 @@ mod tests {
             .and_then(|c| c.with_target(TransferCharacteristics::Linear))
             .expect("valid");
         assert_eq!(convert.convert_rgb([0.5; 3]), [0.0, 1.0, 1.0]);
+    }
+
+    /// Which channels are NaN.
+    fn nans(rgb: [f32; 3]) -> [bool; 3] {
+        rgb.map(f32::is_nan)
+    }
+
+    #[test]
+    fn linearizing_keeps_a_nan_in_its_channel() {
+        for source in [TransferCharacteristics::Pq, TransferCharacteristics::Hlg] {
+            let sdr = from(source).convert_rgb([f32::NAN, 0.5, 0.5]);
+            assert_eq!(nans(sdr), [true, false, false], "{source:?}");
+        }
+    }
+
+    #[test]
+    fn encoding_keeps_a_nan_the_mapper_returns() {
+        for target in [
+            TransferCharacteristics::Srgb,
+            TransferCharacteristics::Bt709,
+            TransferCharacteristics::Linear,
+        ] {
+            let convert = HdrToSdr::new(TransferCharacteristics::Pq, Fixed([0.5, f32::NAN, 0.5]))
+                .and_then(|c| c.with_target(target))
+                .expect("valid");
+            let sdr = convert.convert_rgb([0.5; 3]);
+            assert_eq!(nans(sdr), [false, true, false], "{target:?}");
+        }
     }
 
     #[test]
