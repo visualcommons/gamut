@@ -6,7 +6,9 @@
 #   raw/measurements.csv  -- one row per image x setting x encoder: bytes, CPU ms, PSNR, max error
 #   raw/ratios.csv        -- gamut's bytes over cwebp's, per image and setting
 #   raw/summary.csv       -- those ratios per setting over each corpus set
-#   run.json              -- provenance: git SHA, rustc, C compiler, lockfile hash, CPU, load
+#   raw/ablation.csv      -- cwebp's bytes with one tool at a time switched off (ablation.sh)
+#   raw/candidates.csv    -- gamut's bytes with candidates added to its search (ablation.sh)
+#   run.json              -- provenance: git SHA, patch and lockfile hashes, compilers, CPU, load
 #
 # corpus.tsv lists the images with their URLs and SHA-256s: the 24 Kodak photographs, and the ten
 # screenshots of the CC0 gb82-sc set. None is vendored: a missing one is downloaded into target/,
@@ -69,6 +71,7 @@ mkdir -p "$work/raw"
 python3 "$exp/measure.py" --corpus "$exp/corpus.tsv" --work "$work" --out "$work/raw" \
   --gamut "$work/gamut" --cwebp "$work/libwebp/cwebp" --dwebp "$work/libwebp/dwebp" \
   --jobs "$jobs"
+EXPERIMENT_JOBS=$jobs "$exp/ablation.sh"
 
 # The SHA names what was built, so a commit landing mid-run would make it name something else.
 [ "$(git rev-parse HEAD)" = "$head_start" ] || {
@@ -86,6 +89,8 @@ cat >"$exp/run.json" <<EOF
   "issue": 1210,
   "git_sha": "$head_start",
   "window_patch_sha256": "$(sha "$exp/window.patch")",
+  "ablation_patch_sha256": "$(sha "$exp/ablation.patch")",
+  "plans_patch_sha256": "$(sha "$exp/plans.patch")",
   "cwebp": "$cwebp_version, built from the source libwebp-sys2 0.2.0 bundles",
   "cc": $(json_str "$("$cc_id" --version | head -1)"),
   "rustc": $(json_str "$(rustc -vV | tr '\n' ';')"),

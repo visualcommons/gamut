@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Experiment #1210, second half: which libwebp tools its lossless advantage over gamut comes from.
 #
-# Records two files, one row per corpus image x variant, at cwebp's `-lossless -m 4` and gamut's
-# matching default:
+# Writes two files into target/experiments/1210/raw/, one row per corpus image x variant, at cwebp's
+# `-lossless -m 4` and gamut's matching default:
 #   raw/ablation.csv  -- cwebp 1.5.0 rebuilt with ablation.patch, which switches one tool at a time
 #                        to what gamut-webp does instead:
 #     clustering -- one prefix-code group for the image, instead of clustering block histograms
@@ -11,7 +11,8 @@
 #   raw/candidates.csv -- gamut rebuilt with plans.patch, which adds candidates to its search:
 #     no-predictor -- four plans with neither the predictor nor the colour transform
 #     deep         -- LZ77 chains 64 times as long; only on the screenshots under 2 MP, for time
-# Run it after run.sh, which fetches the corpus, builds dwebp and converts the images.
+# run.sh calls it last, once the corpus is fetched and converted and dwebp is built, and records its
+# output with the provenance. Run alone after that, it leaves the recorded files as they are.
 set -euo pipefail
 
 cd "$(git rev-parse --show-toplevel)"
@@ -68,10 +69,8 @@ export -f encode
       printf '%s\0%s\0' "$pnm" "$tool"
     done
   done | xargs -0 -n 2 -P "$jobs" bash -euo pipefail -c 'encode "$@"' _ | LC_ALL=C sort
-} >"$work/ablation.csv"
-sed -i 's/clustering,cost-parse,predictor/all/' "$work/ablation.csv"
-mkdir -p "$exp/raw"
-cp "$work/ablation.csv" "$exp/raw/"
+} >"$work/raw/ablation.csv"
+sed -i 's/clustering,cost-parse,predictor/all/' "$work/raw/ablation.csv"
 
 # The same for one image x set of extra gamut candidates.
 candidates() {
@@ -97,9 +96,8 @@ export -f candidates
       printf '%s\0%s\0' "$work/screen/$name".p[pa]m no-predictor+deep
     done
   } | xargs -0 -n 2 -P "$jobs" bash -euo pipefail -c 'candidates "$@"' _ | LC_ALL=C sort
-} >"$work/candidates.csv"
-cp "$work/candidates.csv" "$exp/raw/"
+} >"$work/raw/candidates.csv"
 
 awk -F, 'NR > 1 { b[$1 "," $3] += $4 }
   END { for (k in b) { split(k, p, ","); printf "%-7s %-11s %10d %+.1f%%\n", p[1], p[2], b[k],
-        100 * (b[k] / b[p[1] ",none"] - 1) } }' "$exp/raw/ablation.csv" | sort
+        100 * (b[k] / b[p[1] ",none"] - 1) } }' "$work/raw/ablation.csv" | sort

@@ -7,9 +7,9 @@ is 28% larger on photographs at strength 80, at no better a PSNR (#1369).
 
 ## Method
 
-`mise run experiment 1210` runs the commands below on each image and level, one thread each.
-`raw/measurements.csv` has every size and time, `raw/ratios.csv` every per-image ratio, and
-`run.json` the provenance.
+`mise run experiment 1210` runs the commands below on each image and level, one thread each, and then
+`ablation.sh`. `raw/measurements.csv` has every size and time, `raw/ratios.csv` every per-image ratio,
+and `run.json` the provenance, with the hash of each patch.
 
 | setting | gamut | cwebp 1.5.0 |
 | --- | --- | --- |
