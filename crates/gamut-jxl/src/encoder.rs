@@ -100,7 +100,7 @@ pub struct JxlEncoder {
     effort: Effort,
     /// Which coding tool (VarDCT or Modular) the encoder is told to use, if either.
     modular: ModularMode,
-    /// The per-frame libjxl setting overrides, each unsent until set.
+    /// The per-frame libjxl setting overrides; see [`JxlEncoder::with_frame_settings`].
     frame_settings: FrameSettings,
     /// Codestream vs. ISO BMFF container framing.
     container: Container,

@@ -64,8 +64,8 @@ pub enum Resampling {
 }
 
 impl Resampling {
-    /// The downsampling factor this variant sends (`1`, `2`, `4` or `8`), or `None` for
-    /// [`Resampling::EncoderDefault`], which sends nothing.
+    /// The downsampling factor this variant stands for (`1`, `2`, `4` or `8`), or `None` for
+    /// [`Resampling::EncoderDefault`], which has none of its own.
     #[must_use]
     pub fn option_value(self) -> Option<i32> {
         match self {

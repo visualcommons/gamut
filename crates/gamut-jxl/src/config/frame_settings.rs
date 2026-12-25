@@ -1,4 +1,5 @@
-//! [`FrameSettings`]: libjxl's per-frame encoder settings, each unsent until the caller sets it.
+//! [`FrameSettings`]: libjxl's per-frame encoder settings, each unsent until the caller sets it,
+//! except as [`FrameSettings::with_resampling`] states.
 
 use gamut_core::{Dimensions, Error, Result};
 

@@ -122,7 +122,8 @@ assert_eq!(decoded.dimensions(), dims);
 ```
 
 Request a progressive stream, or trade density for decode speed, through libjxl's own frame
-settings — each one stays unsent (libjxl's default) unless set:
+settings — each one stays unsent (libjxl's default) unless set, except resampling under lossless
+alpha (below):
 
 ```rust
 use gamut_core::{Dimensions, EncodeImage, ImageRef, Rgb8};
