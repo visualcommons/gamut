@@ -144,8 +144,22 @@ let stream = JxlEncoder::lossy(Distance::new(1.0).expect("valid distance"))
 
 `FrameSettings` also carries `with_keep_invisible` (`KEEP_INVISIBLE`), `with_brotli_effort`
 (`BROTLI_EFFORT`, which shapes `recompress_jpeg`'s reconstruction data) and `with_photon_noise_iso`
-(`PHOTON_NOISE`, lossy only). Alpha can be coded at its own distance — losslessly under lossy colour,
-for instance — with `with_alpha_distance` (`cjxl -a`):
+(`PHOTON_NOISE`, lossy only). The rest of its settings shape the stream more finely:
+
+- `with_group_order`, `with_group_order_center_x` and `_y`: which part of the image comes first.
+- `with_resampling`: downsample before compression and upsample in the decoder (lossy only).
+- `with_adaptive_noise`, `with_dots`, `with_patches`, `with_edge_preserving_filter`,
+  `with_gaborish`: turn a coding tool on or off. The last two are lossy only.
+- `with_modular_color_space`, `with_modular_group_size`, `with_modular_predictor`,
+  `with_modular_nb_prev_channels`, `with_modular_ma_tree_learning_percent`: tune Modular coding.
+
+A combination that would break losslessness is a typed error, and so is one that would fail in
+libjxl, except that a group-order centre inside the image can still fail there with progressive DC,
+patches or dots (see `with_group_order_center_x`).
+
+Alpha can be coded at its own distance — losslessly under lossy colour, for instance — with
+`with_alpha_distance` (`cjxl -a`). From colour distance 10, where libjxl downsamples by default,
+lossless alpha also needs `Resampling::Off`:
 
 ```rust
 use gamut_core::{Dimensions, EncodeImage, ImageRef, Rgba8};

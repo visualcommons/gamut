@@ -202,6 +202,10 @@ impl JxlEncoder {
     /// precision for size independently of colour. Layouts without alpha have no channel to apply
     /// it to, so there it changes nothing.
     ///
+    /// libjxl downsamples alpha along with the colour, by default at a [`Distance`] of `10` or more,
+    /// which cannot keep it bit-exact. Lossless alpha at such a distance is therefore rejected when
+    /// encoding unless [`FrameSettings::with_resampling`] is [`Resampling::Off`](crate::Resampling::Off).
+    ///
     /// On a **lossless** encoder only [`AlphaDistance::LOSSLESS`] agrees with the mode: libjxl codes
     /// every channel of a lossless frame losslessly whatever this says, so a positive alpha
     /// distance there is a contradiction, rejected when encoding rather than silently ignored (as
@@ -237,16 +241,18 @@ impl JxlEncoder {
         self
     }
 
-    /// Sets libjxl's per-frame [`FrameSettings`] (progression, decoding speed, invisible pixels,
-    /// Brotli effort and photon noise). Returns the updated encoder for chaining.
+    /// Sets libjxl's per-frame [`FrameSettings`] (progression, decoding speed, group order,
+    /// resampling, coding tools, Modular tuning and the rest). Returns the updated encoder for
+    /// chaining.
     ///
     /// Each field left at its encoder-default value stays **unsent**, so
     /// `FrameSettings::default()` encodes exactly as an encoder that never called this. The built-in
-    /// libjxl encoder forwards a set field to libjxl's matching frame setting unchanged, with no
-    /// validation or reconciliation of its own — the same stream a libjxl C-API client gets by
-    /// setting that option (pinned byte for byte by the crate's tests for 8-bit RGB, lossless and
-    /// lossy). Pushed backends see the settings through [`JxlEncodeRequest::frame_settings`]; the
-    /// codec-abi adapter declines any set field.
+    /// libjxl encoder forwards a set field to libjxl's matching frame setting unchanged — the same
+    /// stream a libjxl C-API client gets by setting that option (pinned byte for byte by the crate's
+    /// tests for 8-bit RGB, lossless and lossy). A value libjxl would fail on, or one that breaks
+    /// the lossless promise, is a typed error instead; each builder states its own. Pushed backends
+    /// see the settings through [`JxlEncodeRequest::frame_settings`]; the codec-abi adapter declines
+    /// any set field.
     #[must_use]
     pub fn with_frame_settings(mut self, frame_settings: FrameSettings) -> Self {
         self.frame_settings = frame_settings;
@@ -551,6 +557,11 @@ impl JxlEncoder {
         self.validate_alpha_distance()?;
         self.validate_photon_noise()?;
         self.frame_settings.validate()?;
+        self.frame_settings.validate_for(
+            self.distance(),
+            image.has_alpha() && self.alpha_distance.is_some_and(AlphaDistance::is_lossless),
+            image.dimensions(),
+        )?;
         if !self.uses_container_features() {
             let request = self.encode_request(image)?;
             if let Some(codestream) =
@@ -605,7 +616,8 @@ impl JxlEncoder {
     /// # Errors
     ///
     /// Returns an [`ErrorKind::InvalidInput`](gamut_core::ErrorKind::InvalidInput) error on an
-    /// empty or malformed JPEG codestream or a Brotli effort above `11`, and an
+    /// empty or malformed JPEG codestream or a [`FrameSettings`] number outside libjxl's range (a
+    /// Brotli effort above `11`, say), and an
     /// [`ErrorKind::Unsupported`](gamut_core::ErrorKind::Unsupported) error if the JPEG uses features whose reconstruction metadata
     /// libjxl cannot represent — or if the built-in encoder is not compiled into this build, since
     /// jbrd recompression is **never** delegated to a pushed backend (the reconstruction metadata is
@@ -999,6 +1011,8 @@ mod tests {
             JxlEncoder::lossless()
                 .with_frame_settings(FrameSettings::default().with_photon_noise_iso(100)),
             JxlEncoder::new().with_frame_settings(FrameSettings::default().with_brotli_effort(12)),
+            JxlEncoder::lossless()
+                .with_frame_settings(FrameSettings::default().with_gaborish(Toggle::On)),
         ] {
             let backend = FixedBackend::new(vec![0xFF, 0x0A, 0x55]);
             let (supports, _) = backend.counters();

@@ -351,7 +351,10 @@ mod tests {
 
     use super::*;
     use crate::backend::{JxlFraming, JxlSamples};
-    use crate::config::{AlphaDistance, DecodingSpeed, Distance, Effort, ProgressiveDc, Toggle};
+    use crate::config::{
+        AlphaDistance, DecodingSpeed, Distance, EdgePreservingFilter, Effort, GroupOrder,
+        ModularGroupSize, ModularPredictor, ProgressiveDc, Resampling, Toggle,
+    };
 
     /// A request with the given distance and otherwise ABI-conveyable settings.
     fn request(distance: Option<Distance>) -> JxlEncodeRequest<'static> {
@@ -467,6 +470,20 @@ mod tests {
             base.with_keep_invisible(Toggle::Off),
             base.with_brotli_effort(0),
             base.with_photon_noise_iso(0),
+            base.with_group_order(GroupOrder::Scanline),
+            base.with_group_order_center_x(0),
+            base.with_group_order_center_y(0),
+            base.with_resampling(Resampling::Off),
+            base.with_adaptive_noise(Toggle::Off),
+            base.with_dots(Toggle::Off),
+            base.with_patches(Toggle::Off),
+            base.with_edge_preserving_filter(EdgePreservingFilter::Off),
+            base.with_gaborish(Toggle::Off),
+            base.with_modular_color_space(0),
+            base.with_modular_group_size(ModularGroupSize::Size128),
+            base.with_modular_predictor(ModularPredictor::Zero),
+            base.with_modular_nb_prev_channels(0),
+            base.with_modular_ma_tree_learning_percent(0.0),
         ] {
             assert!(
                 !is_conveyable(&JxlEncodeRequest::new(

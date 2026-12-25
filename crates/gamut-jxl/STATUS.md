@@ -79,13 +79,29 @@ on a hand-written golden bitstream.
   `tests/frame_settings.rs`. Brotli effort only shapes the `jbrd` data of `recompress_jpeg`, the one
   path besides the pixel encode that forwards it. A non-zero photon-noise ISO on a lossless encoder is
   refused: libjxl signals the noise in a lossless frame too, so the decode would not be bit-exact.
+- **Group order, resampling, coding tools and Modular tuning (issue #1359).** `FrameSettings` also
+  carries `GROUP_ORDER` (`GroupOrder`) with its centre coordinates, `RESAMPLING` (`Resampling`),
+  `NOISE` / `DOTS` / `PATCHES` / `GABORISH` (`Toggle`s), `EPF` (`EdgePreservingFilter`),
+  `MODULAR_COLOR_SPACE` (`0..=41`), `MODULAR_GROUP_SIZE` (`ModularGroupSize`), `MODULAR_PREDICTOR`
+  (`ModularPredictor`), `MODULAR_NB_PREV_CHANNELS` (`0..=11`) and the float-valued
+  `MODULAR_MA_TREE_LEARNING_PERCENT` (`0.0..=100.0`), each unsent until set. A number outside its
+  range is a typed `InvalidInput` when encoding, and so are the combinations libjxl fails on or
+  decodes inexactly: a centre outside the coded (downsampled) frame, a learning percentage of `0` on
+  a lossy encoder, downsampling, an edge-preserving filter or gaborish on a lossless encoder, and
+  downsampling an image whose alpha is `AlphaDistance::LOSSLESS`. The centre and alpha checks count
+  the factor of 2 libjxl picks by itself from distance 10, so lossless alpha needs `Resampling::Off`
+  there. One failure is left to libjxl's own error: it applies the centre to the smaller frames it
+  codes ahead of the image too, so a centre inside the image fails where a progressive DC frame, or a
+  frame of patches or dots, spans several groups and does not reach it. The patch frame's size
+  depends on the image's content, so no check of the settings alone can tell; `ProgressiveDc::Off`
+  with patches and dots `Off` avoids it.
 - **Alpha distance (issue #1242).** `JxlEncoder::with_alpha_distance(AlphaDistance)` codes alpha at
   its own distance (`JxlEncoderSetExtraChannelDistance`, `cjxl -a`). `AlphaDistance` spans
   `[0.0, 25.0]`, so `AlphaDistance::LOSSLESS` keeps alpha bit-exact under a lossy colour `Distance`
-  (decoded with exact alpha by the libjxl oracle). A lossy alpha distance on a lossless encoder is a
-  typed `InvalidInput`, because libjxl's lossless frame would override it. A layout without alpha
-  ignores the setting. Pushed backends see it as `JxlEncodeRequest::alpha_distance`, and the
-  codec-abi adapter declines any set value.
+  (decoded with exact alpha by the libjxl oracle), given `Resampling::Off` from distance 10. A lossy
+  alpha distance on a lossless encoder is a typed `InvalidInput`, because libjxl's lossless frame
+  would override it. A layout without alpha ignores the setting. Pushed backends see it as
+  `JxlEncodeRequest::alpha_distance`, and the codec-abi adapter declines any set value.
 - **Pixel layouts.** 8- and 16-bit **Gray / GrayAlpha / RGB / RGBA** (eight `EncodeImage` /
   `DecodeImage` impls); 16-bit samples handed to libjxl as native-endian bytes.
 - **Container framing.** Bare codestream (default, signature `FF 0A`) and the ISO BMFF `.jxl`
@@ -191,12 +207,11 @@ unlocks it.
 - **Premultiplied (associated) alpha decode.** Rejected today; unlocks with an un-premultiply step in
   `convert` (deliberately deferred: an integer un-premultiply is an approximate inverse — alpha = 0
   is unrecoverable — so it belongs behind an explicit opt-in, not a silent default).
-- **Frame settings beyond those above.** Group order
-  (`GROUP_ORDER` and its centre coordinates), resampling, the modular *tuning* knobs
-  (`MODULAR_COLOR_SPACE`, `MODULAR_GROUP_SIZE`, `MODULAR_PREDICTOR`, `MODULAR_NB_PREV_CHANNELS`,
-  and the float-valued `MODULAR_MA_TREE_LEARNING_PERCENT`, whose setter
-  `JxlEncoderFrameSettingsSetFloatOption` is now declared) and the coding-tool toggles (adaptive
-  noise, dots, patches, EPF, gaborish) are not exposed. Each unlocks with its `gamut-jxl-sys` enumerant plus a
+- **Frame settings beyond those above.** The palette settings (`CHANNEL_COLORS_GLOBAL_PERCENT`,
+  `CHANNEL_COLORS_GROUP_PERCENT`, `PALETTE_COLORS`, `LOSSY_PALETTE`), `EXTRA_CHANNEL_RESAMPLING`,
+  `ALREADY_DOWNSAMPLED`, `COLOR_TRANSFORM`, the JPEG-recompression settings other than
+  `BROTLI_EFFORT`, the buffering and output modes, and the two heuristics switches are not exposed.
+  Each unlocks with its `gamut-jxl-sys` enumerant plus a
   field on `FrameSettings` (issue #1018), which the codec-abi adapter then declines automatically,
   since it compares the settings as a whole.
 - **Extra channels beyond alpha.** Depth, thermal, spot, and other extra channels are ignored on
@@ -327,12 +342,14 @@ says so. The upstream issues' own open/closed state has not been re-read since 2
   jxl-rs *and* the oracle, and a forced-Modular lossy stream must still clear the PSNR floor.
   Conversely `ModularMode::Auto` must be **byte-identical** to an encoder that never named the knob
   — the guard that keeps the option unsent — and lossless + forced VarDCT must be the typed refusal.
-- **Progression and decoding speed — byte-identical to direct libjxl.** `tests/frame_settings.rs`
-  encodes every value of every `FrameSettings` field, lossless and lossy, and requires gamut's
-  stream to equal byte for byte the one a plain libjxl C-API client produces with the same frame
-  setting; each setting is also shown to change the stream (so the equality cannot pass on a
-  dropped option), all fields set at once must match too, and the all-default settings must match
-  a direct encode that sets nothing. `gamut-jxl-sys`'s own `tests/frame_settings.rs` pins each
+- **Frame settings — byte-identical to direct libjxl.** `tests/frame_settings.rs` encodes the
+  values of every `FrameSettings` field (every variant of an enum, and the ends of a numeric range),
+  and requires gamut's stream to equal byte for byte the one a plain libjxl C-API client produces
+  with the same frame setting. Each setting is also shown to change the stream (so the equality
+  cannot pass on a dropped option), fields set together must match too, and the all-default settings
+  must match a direct encode that sets nothing. The group-order, resampling, coding-tool and
+  Modular-tuning streams are also decoded by the libjxl oracle and the built-in decoder: bit-exact
+  when lossless, within 2 steps of each other when lossy. `gamut-jxl-sys`'s own `tests/frame_settings.rs` pins each
   declared option id to the value range libjxl validates for it.
 - **jbrd — bit-exact reconstruction.** The vendored baseline-JPEG fixture recompresses and the
   libjxl oracle reconstructs the **original JPEG bytes exactly**; the stream's pixels also decode
