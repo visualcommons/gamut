@@ -370,6 +370,9 @@ automated by release-plz from conventional-commit history — write conventional
 routine changes. `mise run versions` lists every crate's current version; `mise run bump
 <crate> <level>` is a manual escape hatch.
 
+How third-party dependencies are pinned, and what updating one means for a crate's version, is
+[`docs/dependencies.md`](docs/dependencies.md)'s.
+
 Merging the release pull request is the only act that publishes. `.github/workflows/release.yml`
 opens or refreshes that pull request once `master`'s head has passed CI, and publishes only on the
 push that merges it; `tooling/release-gate/run.sh` answers both questions and `mise run
