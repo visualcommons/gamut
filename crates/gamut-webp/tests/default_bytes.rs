@@ -130,8 +130,8 @@ fn lossless_rgba_default_bytes_are_unchanged() {
     assert_bytes("lossless rgba", &file, 178, 0xbc81_86a9_fd2e_b67b);
 }
 
-/// Lossless `quality` drives the VP8L search since issue #1240, and its default `75` at effort 4 is
-/// the search the encoder ran before, so the same pins hold when both are spelled out — directly
+/// Lossless `quality` drives the VP8L search since issue #1240, and `75` at effort 4 is the
+/// default configuration, so the same pins hold when both are spelled out — directly
 /// or as `cwebp -z 6`, the preset with that pair.
 #[test]
 fn lossless_quality_75_at_effort_4_keeps_the_default_bytes() {

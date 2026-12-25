@@ -1,0 +1,15 @@
+{
+  "issue": 1367,
+  "git_sha": "1b948b53d85f3a8d36f620d2550a517077c97d21",
+  "candidates_patch_sha256": "0e57b604d3121ddfbe243b42074dbdf9ef514cebef7cab93c7183ad1bb7ba929",
+  "cargo_lock_sha256": "2550f3ec23263d7c5cc04c09d9a1cce08b6efb63f6650aa085d199c86c1661b9",
+  "corpus_tsv_sha256": "25d1b4d306be8e6487f7649a3c31bb9ebb43468250a199a3c5aa5131a5d95a35",
+  "cwebp": "1.5.0, built by experiments/1210/run.sh",
+  "rustc": "rustc 1.100.1 (20ddd0171 2026-11-25);binary: rustc;commit-hash: 20ddd01716a87c0fcf06ae4752d85a4abc15bcdf;commit-date: 2026-11-25;host: x86_64-unknown-linux-gnu;release: 1.100.1;LLVM version: 23.1.5;",
+  "seeds": "none: encodes are deterministic",
+  "jobs": 8,
+  "cpu_model": "AMD Ryzen 9 7900X 12-Core Processor",
+  "cpu_cores": 24,
+  "load_average_start": "11.15 13.13 13.09",
+  "load_average_end": "4.64 11.89 13.36"
+}

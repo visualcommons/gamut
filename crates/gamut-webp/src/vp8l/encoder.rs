@@ -1,15 +1,11 @@
 //! VP8L image-data encoder.
 //!
-//! Produces a conformant, bit-exact-lossless VP8L bitstream. The encoder applies the forward
-//! transforms (subtract-green, then the spatial predictor, then the color transform), emitting each
-//! transform and its sub-resolution data, and then codes the residual image as literal ARGB pixels
-//! under a single prefix-code group. The remaining density features (color indexing, LZ77 backward
-//! references, the color cache, and multi-group entropy images) layer on in later commits of the
-//! issue-#22 series.
+//! Produces a conformant, bit-exact-lossless VP8L bitstream: [`encode`] codes the image under every
+//! candidate plan and keeps the shortest. A plan applies its forward transforms, emitting each with
+//! its sub-resolution data, then codes the residual image as literals, LZ77 backward references and
+//! colour-cache hits under one or more prefix-code groups.
 //!
-//! Compression *quality* (optimal transform/mode choice, LZ77 parsing, entropy clustering) is
-//! deferred to issue #31; this code only needs to emit a valid stream that round-trips. Each
-//! channel's prefix code is built from the true histogram via
+//! Each channel's prefix code is built from the true histogram via
 //! [`build_length_limited_lengths`] and written
 //! with the normal code-length code. Single-symbol codes (e.g. a solid color, or the unused distance
 //! code) consume no bits, exactly as the decoder expects.
@@ -21,6 +17,7 @@ use gamut_core::{Dimensions, Error, Result};
 use crate::config::Effort;
 use crate::parallel::for_each_in_order;
 use crate::vp8l::bit_io::BitWriter;
+use crate::vp8l::cluster::cluster;
 use crate::vp8l::color_cache::{ColorCache, MAX_CACHE_BITS};
 use crate::vp8l::div_round_up;
 use crate::vp8l::header::Vp8lHeader;
@@ -52,11 +49,15 @@ const LENGTH_CODE_BASE: usize = NUM_LITERAL_CODES;
 const CACHE_CODE_BASE: usize = NUM_LITERAL_CODES + NUM_LENGTH_CODES;
 
 /// Cap on prefix-code groups; beyond this the encoder falls back to a single group rather than pay
-/// the per-group overhead (a naive bound — smarter clustering is deferred to issue #31).
+/// the per-group overhead. [`Grouping::Clustered`] weighs that overhead instead.
 const MAX_GROUPS: u32 = 256;
 
+/// Most meta-blocks [`cluster_groups`] keeps a histogram for: the bound libwebp's
+/// `MAX_HUFF_IMAGE_SIZE` sets. A histogram takes up to 12.5 kB, so they stay within 33 MB.
+const MAX_CLUSTERED_BLOCKS: u32 = 2600;
+
 /// One coding decision for the entropy-coded pixel stream.
-enum Token {
+pub(super) enum Token {
     /// A literal ARGB pixel (green, red, blue, alpha symbols).
     Literal(u32),
     /// An LZ77 backward reference: copy `len` pixels from `dist` pixels back.
@@ -360,7 +361,7 @@ fn write_transform_tag(w: &mut BitWriter, transform_type: u8) {
 }
 
 /// Per-channel histograms used to build one prefix-code group.
-struct Histograms {
+pub(super) struct Histograms {
     green: Vec<u32>,
     red: Vec<u32>,
     blue: Vec<u32>,
@@ -369,7 +370,7 @@ struct Histograms {
 }
 
 impl Histograms {
-    fn new(cache_size: usize) -> Self {
+    pub(super) fn new(cache_size: usize) -> Self {
         Self {
             green: vec![0; green_alphabet_size(cache_size)],
             red: vec![0; NUM_LITERAL_CODES],
@@ -380,7 +381,7 @@ impl Histograms {
     }
 
     /// Accumulates a token's symbols.
-    fn add(&mut self, token: &Token, distances: &DistanceCodes) {
+    pub(super) fn add(&mut self, token: &Token, distances: &DistanceCodes) {
         match *token {
             Token::Literal(p) => {
                 self.green[green(p) as usize] += 1;
@@ -394,6 +395,37 @@ impl Histograms {
                 self.distance[value_to_prefix(dist_code).0 as usize] += 1;
             }
             Token::CacheIndex(idx) => self.green[CACHE_CODE_BASE + idx as usize] += 1,
+        }
+    }
+
+    /// The five channels in bitstream order.
+    pub(super) fn channels(&self) -> [&[u32]; 5] {
+        [
+            &self.green,
+            &self.red,
+            &self.blue,
+            &self.alpha,
+            &self.distance,
+        ]
+    }
+
+    /// Whether no token was added: every token has a green symbol.
+    pub(super) fn is_empty(&self) -> bool {
+        self.green.iter().all(|&count| count == 0)
+    }
+
+    /// Adds `other`'s counts.
+    pub(super) fn merge(&mut self, other: &Self) {
+        for (into, from) in [
+            (&mut self.green, &other.green),
+            (&mut self.red, &other.red),
+            (&mut self.blue, &other.blue),
+            (&mut self.alpha, &other.alpha),
+            (&mut self.distance, &other.distance),
+        ] {
+            for (into, from) in into.iter_mut().zip(from) {
+                *into += from;
+            }
         }
     }
 
@@ -488,7 +520,14 @@ fn write_main_image(w: &mut BitWriter, pixels: &[u32], width: u32, plan: &Vp8lPl
     let distances = DistanceCodes::new(width);
     let tokens = tokenize(pixels, cache_bits, &plan.lz77);
     let height = (pixels.len() as u32).checked_div(width).unwrap_or(0);
-    let groups = assign_groups(&tokens, width, height, &plan.grouping);
+    let groups = assign_groups(
+        &tokens,
+        width,
+        height,
+        &plan.grouping,
+        cache_size,
+        &distances,
+    );
 
     if groups.num_groups > 1 {
         w.write_bits(1, 1); // Meta prefix codes present.
@@ -533,10 +572,15 @@ impl GroupAssignment {
         if self.num_groups <= 1 || width == 0 {
             return 0;
         }
+        let block = self.block_at(pos, width);
+        self.block_group.get(block).copied().unwrap_or(0) as usize
+    }
+
+    /// The index of the meta-block containing pixel index `pos`.
+    fn block_at(&self, pos: usize, width: u32) -> usize {
         let x = pos as u32 % width;
         let y = pos as u32 / width;
-        let block = (y >> self.prefix_bits) * self.grid_width + (x >> self.prefix_bits);
-        self.block_group.get(block as usize).copied().unwrap_or(0) as usize
+        ((y >> self.prefix_bits) * self.grid_width + (x >> self.prefix_bits)) as usize
     }
 
     /// Builds the entropy image: one pixel per meta-block with the group id in the green channel.
@@ -562,14 +606,47 @@ fn single_group(prefix_bits: u32, width: u32, height: u32) -> GroupAssignment {
     }
 }
 
-/// Assigns meta-blocks to groups by a cheap signature (each block's most frequent green symbol).
+/// Assigns meta-blocks to groups by estimated bit cost ([`cluster`]), in blocks of
+/// `1 << prefix_bits` pixels or the smallest larger size that leaves at most
+/// [`MAX_CLUSTERED_BLOCKS`].
+fn cluster_groups(
+    tokens: &[Token],
+    width: u32,
+    height: u32,
+    mut prefix_bits: u32,
+    cache_size: usize,
+    distances: &DistanceCodes,
+) -> GroupAssignment {
+    let blocks = |bits| div_round_up(width, 1u32 << bits) * div_round_up(height, 1u32 << bits);
+    while blocks(prefix_bits) > MAX_CLUSTERED_BLOCKS {
+        prefix_bits += 1;
+    }
+    let mut assignment = single_group(prefix_bits, width, height);
+    let mut histograms: Vec<Histograms> = (0..assignment.block_group.len())
+        .map(|_| Histograms::new(cache_size))
+        .collect();
+    let mut pos = 0usize;
+    for token in tokens {
+        histograms[assignment.block_at(pos, width)].add(token, distances);
+        pos += token.pixel_count();
+    }
+    assignment.block_group = cluster(&histograms, cache_size);
+    assignment.num_groups = assignment.block_group.iter().max().map_or(1, |g| g + 1);
+    assignment
+}
+
+/// Assigns meta-blocks to groups as `grouping` says: all to one, by estimated cost
+/// ([`cluster_groups`]), or by a cheap signature, each block's most frequent green symbol.
+///
 /// Distinct signatures become distinct groups; if every block matches, a single group is used (no
-/// entropy-image overhead). Smarter, cost-aware clustering is deferred to issue #31.
+/// entropy-image overhead).
 fn assign_groups(
     tokens: &[Token],
     width: u32,
     height: u32,
     grouping: &Grouping,
+    cache_size: usize,
+    distances: &DistanceCodes,
 ) -> GroupAssignment {
     use std::collections::HashMap;
     let prefix_bits = match *grouping {
@@ -577,6 +654,9 @@ fn assign_groups(
         // is the cheaper choice whenever the image has no strong statistical regions.
         Grouping::Single => return single_group(DEFAULT_PREFIX_BITS, width, height),
         Grouping::Signature { prefix_bits } => prefix_bits,
+        Grouping::Clustered { prefix_bits } => {
+            return cluster_groups(tokens, width, height, prefix_bits, cache_size, distances);
+        }
     };
     let grid_width = div_round_up(width, 1 << prefix_bits);
     let grid_height = div_round_up(height, 1 << prefix_bits);
@@ -1129,6 +1209,8 @@ mod tests {
             bundled_width,
             bundled.len() as u32 / bundled_width,
             &plan.grouping,
+            0,
+            &DistanceCodes::new(bundled_width),
         );
         assert!(
             assignment.num_groups >= 2,
@@ -1146,8 +1228,61 @@ mod tests {
             .map(|_| Token::Literal(make_argb(0xff, 0, 7, 0)))
             .collect();
         let spine = enumerate(Effort::default(), DEFAULT_QUALITY)[0];
-        let assignment = assign_groups(&tokens, 32, 32, &spine.grouping);
+        let assignment =
+            assign_groups(&tokens, 32, 32, &spine.grouping, 0, &DistanceCodes::new(32));
         assert_eq!(assignment.num_groups, 1);
+    }
+
+    /// A noisy image whose left half is dark and right half bright, so its blocks need two codes.
+    fn two_populations(w: u32, h: u32) -> Vec<u32> {
+        let mut state = 1u32;
+        (0..w * h)
+            .map(|i| {
+                state = state.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+                let noise = (state >> 27) as u8;
+                let level = if i % w < w / 2 { noise } else { 200 + noise };
+                make_argb(0xff, level, level ^ 5, level ^ 9)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_clustered_plan_codes_several_groups_and_round_trips() {
+        let (w, h) = (128u32, 96u32);
+        let img = two_populations(w, h);
+        let mut plan = enumerate(Effort::default(), DEFAULT_QUALITY)[0];
+        plan.structure = Structure::Spatial {
+            subtract_green: false,
+            predictor: None,
+            color: None,
+        };
+        plan.grouping = Grouping::Clustered { prefix_bits: 4 };
+        let mut bw = BitWriter::new();
+        let dims = Dimensions::new(w, h).unwrap();
+        Vp8lHeader::from_dimensions(dims, false)
+            .unwrap()
+            .write(&mut bw);
+        assert!(write_image_body(&mut bw, &img, dims, &plan, None, true));
+        let (_, pixels) = decode(&bw.finish()).expect("decode");
+        assert_eq!(pixels, img);
+
+        let tokens = tokenize(&img, 0, &plan.lz77);
+        let distances = DistanceCodes::new(w);
+        let groups = assign_groups(&tokens, w, h, &plan.grouping, 0, &distances);
+        assert_eq!((groups.prefix_bits, groups.num_groups), (4, 2));
+        let row: Vec<u32> = [[0; 4], [1; 4]].concat();
+        assert_eq!(groups.block_group, row.repeat(6));
+    }
+
+    #[test]
+    fn clustered_blocks_grow_until_their_histograms_fit_the_bound() {
+        // 52 × 50 blocks of 4 pixels are exactly the bound; one more row of them is over it.
+        let bits = |w, h| {
+            let distances = DistanceCodes::new(w);
+            cluster_groups(&[], w, h, 2, 0, &distances).prefix_bits
+        };
+        assert_eq!(bits(208, 200), 2);
+        assert_eq!(bits(208, 201), 3);
     }
 
     #[test]
@@ -1172,7 +1307,7 @@ mod tests {
             })
             .collect();
         let spine = enumerate(Effort::default(), DEFAULT_QUALITY)[0];
-        let assignment = assign_groups(&tokens, w, h, &spine.grouping);
+        let assignment = assign_groups(&tokens, w, h, &spine.grouping, 0, &DistanceCodes::new(w));
         assert_eq!(
             assignment.num_groups, 1,
             "tied signatures must resolve to the lower green symbol"

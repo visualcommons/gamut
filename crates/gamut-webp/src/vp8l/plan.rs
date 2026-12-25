@@ -33,9 +33,9 @@
 //! Filtering never reorders, so the guarantee carries over to both axes at once. At a fixed
 //! quality, rung `e - 1`'s list is still a prefix of rung `e`'s; at a fixed effort, the list at
 //! quality `q - 1` is a subsequence of the list at `q`. Output size is therefore non-increasing in
-//! effort *and* in quality. Every plan the ladder held before quality reached it has a floor of at
+//! effort *and* in quality. Every plan [`added_at`] lists has a floor of at
 //! most [`DEFAULT_QUALITY`], and the plans quality adds above it sit at the end of their rung with
-//! floors above it, so at the default quality every rung enumerates exactly its historical list.
+//! floors above it, so at the default quality every rung enumerates exactly what [`added_at`] lists.
 
 use crate::config::{DEFAULT_QUALITY, Effort};
 
@@ -107,6 +107,11 @@ pub(crate) enum Grouping {
         /// Block-size exponent for the entropy image.
         prefix_bits: u32,
     },
+    /// Group meta-blocks whose histograms are cheaper to code together, by estimated bit cost.
+    Clustered {
+        /// Block-size exponent for the entropy image, raised for an image with too many blocks.
+        prefix_bits: u32,
+    },
 }
 
 /// The LZ77 match-finder's search budget.
@@ -146,7 +151,7 @@ const SPINE: Vp8lPlan = Vp8lPlan {
 
 /// Hard ceiling on the number of candidates each rung may enumerate at quality `100`, so encode
 /// cost cannot grow silently as the ladder fills in.
-pub(crate) const MAX_PLANS: [usize; 7] = [3, 8, 14, 21, 29, 39, 50];
+pub(crate) const MAX_PLANS: [usize; 7] = [3, 9, 16, 24, 34, 46, 60];
 
 /// The full spatial chain at the default block size — the shape `Structure::Auto` falls back to.
 const FULL_SPATIAL: Structure = Structure::Spatial {
@@ -187,9 +192,9 @@ pub(crate) fn enumerate(effort: Effort, quality: u8) -> Vec<Vp8lPlan> {
 /// The floors rise with how far each knob departs from the spine's cheap default. An LZ77 parse
 /// that is lazy, or walks deeper chains, costs encode time on every candidate it touches; a cache
 /// size away from the heuristic is a guess whose odds fall with its distance. The thresholds are
-/// set so that every plan the ladder held before quality reached it (issue #1240) sits at or below
-/// [`DEFAULT_QUALITY`] — the default's bytes do not move — and the plans quality alone adds
-/// (chains past 128, cache deltas past 2) sit above it.
+/// set so that every plan [`added_at`] lists sits at or below [`DEFAULT_QUALITY`], so the default
+/// races all of them, and the plans quality alone adds (chains past 128, cache deltas past 2) sit
+/// above it (issue #1240).
 #[must_use]
 pub(crate) fn min_quality(plan: &Vp8lPlan) -> u8 {
     let lz77 = match (plan.lz77.lazy, plan.lz77.max_chain) {
@@ -222,6 +227,25 @@ const fn with_lazy_chain(plan: Vp8lPlan, max_chain: usize) -> Vp8lPlan {
 /// A plan that differs from the spine only in its structure.
 const fn with_structure(structure: Structure) -> Vp8lPlan {
     Vp8lPlan { structure, ..SPINE }
+}
+
+/// A spatial plan without the colour transform whose blocks are grouped by estimated cost.
+///
+/// The colour transform is left out because its coefficients minimise the residuals' magnitude, not
+/// their entropy: on the 24 Kodak photographs, dropping it makes a clustered file 2% smaller (issue
+/// #1367).
+const fn clustered(subtract_green: bool, predictor: u8) -> Vp8lPlan {
+    Vp8lPlan {
+        structure: Structure::Spatial {
+            subtract_green,
+            predictor: Some(predictor),
+            color: None,
+        },
+        grouping: Grouping::Clustered {
+            prefix_bits: DEFAULT_PREFIX_BITS,
+        },
+        ..SPINE
+    }
 }
 
 /// The plans only a quality above [`DEFAULT_QUALITY`] reaches, appended to rung `level` after
@@ -302,6 +326,13 @@ fn refined_at(level: u8) -> Vec<Vp8lPlan> {
                 },
                 256,
             ),
+            with_lazy_chain(
+                Vp8lPlan {
+                    cache: CacheBits::AutoDelta(1),
+                    ..clustered(true, 4)
+                },
+                256,
+            ),
         ],
         _ => Vec::new(),
     }
@@ -310,6 +341,40 @@ fn refined_at(level: u8) -> Vec<Vp8lPlan> {
 /// The plans rung `level` adds on top of rung `level - 1`, at every quality their
 /// [`min_quality`] reaches.
 fn added_at(level: u8) -> Vec<Vp8lPlan> {
+    let mut plans = searched_at(level);
+    plans.extend(clustered_at(level));
+    plans
+}
+
+/// The [`clustered`] plans of rung `level` (issue #1367), after its others so that an image they do
+/// not help keeps its bytes.
+///
+/// They are picked from the candidates `experiments/1367` measures, for the bytes each saves beside
+/// the plans before it.
+fn clustered_at(level: u8) -> Vec<Vp8lPlan> {
+    let cached = |plan, cache, max_chain| with_lazy_chain(Vp8lPlan { cache, ..plan }, max_chain);
+    match level {
+        1 => vec![clustered(true, 4)],
+        2 => vec![clustered(true, 2)],
+        3 => vec![cached(clustered(true, 4), CacheBits::AutoDelta(1), 16)],
+        4 => vec![
+            cached(clustered(true, 6), CacheBits::Auto, 64),
+            cached(clustered(true, 2), CacheBits::Off, 16),
+        ],
+        5 => vec![
+            cached(clustered(true, 2), CacheBits::AutoDelta(1), 16),
+            cached(clustered(true, 4), CacheBits::AutoDelta(1), 128),
+        ],
+        6 => vec![
+            cached(clustered(true, 6), CacheBits::AutoDelta(1), 128),
+            cached(clustered(false, 4), CacheBits::Auto, 64),
+        ],
+        _ => Vec::new(),
+    }
+}
+
+/// The plans of rung `level` that code the image in one group or group blocks by signature.
+fn searched_at(level: u8) -> Vec<Vp8lPlan> {
     match level {
         // Race the two paths against each other. `Auto` always takes the palette when one exists,
         // which is not always the denser choice; and the colour transform is pure overhead on
@@ -603,23 +668,22 @@ mod tests {
     }
 
     #[test]
-    fn the_default_quality_enumerates_each_rungs_historical_list() {
-        // At quality 75 every rung offers exactly the candidates it raced before quality reached
-        // the search (issue #1240), so the default bytes cannot move: none of the plans quality
-        // adds is reachable, and none of the historical plans is filtered out.
+    fn the_default_quality_enumerates_every_plan_but_the_refinements() {
+        // At quality 75 every rung offers exactly what `added_at` lists (issue #1240): none of the
+        // plans a higher quality adds is reachable, and none of the listed ones is filtered out.
         for level in 0..=6u8 {
-            let mut historical = vec![SPINE];
+            let mut listed = vec![SPINE];
             for rung in 1..=level {
-                historical.extend(added_at(rung));
+                listed.extend(added_at(rung));
             }
             assert_eq!(
                 enumerate(effort(level), DEFAULT_QUALITY),
-                historical,
+                listed,
                 "rung {level}"
             );
             assert_eq!(
                 enumerate(effort(level), 100).len(),
-                historical.len() + (0..=level).map(|r| refined_at(r).len()).sum::<usize>(),
+                listed.len() + (0..=level).map(|r| refined_at(r).len()).sum::<usize>(),
                 "rung {level}: quality 100 must reach every refinement"
             );
         }
@@ -636,7 +700,7 @@ mod tests {
                 enumerate(p.effort(), p.quality()).len()
             })
             .collect();
-        assert_eq!(counts, [1, 4, 8, 9, 13, 17, 19, 25, 34, 50]);
+        assert_eq!(counts, [1, 5, 10, 11, 16, 21, 24, 30, 41, 60]);
     }
 
     #[test]
@@ -755,7 +819,9 @@ mod tests {
     fn entropy_image_block_sizes_stay_within_the_spec_field() {
         // Same 3-bit `bits - 2` field for the meta-prefix image.
         for plan in enumerate(Effort::Slowest, 100) {
-            if let Grouping::Signature { prefix_bits } = plan.grouping {
+            if let Grouping::Signature { prefix_bits } | Grouping::Clustered { prefix_bits } =
+                plan.grouping
+            {
                 assert!(
                     (2..=9).contains(&prefix_bits),
                     "prefix-bits {prefix_bits} is outside the 3-bit field"

@@ -85,8 +85,8 @@ impl Effort {
 }
 
 /// The default [`WebpConfig::quality`], `75` — libwebp's `WebPConfigInit` default. In lossless mode
-/// it is the search budget the VP8L encoder ran at before `quality` reached it (issue #1240), and
-/// the budget a lossy encode's `ALPH` plane is still searched at.
+/// it is the search budget that reaches every candidate of an effort level but the refinements only
+/// a higher quality adds, and it is the budget a lossy encode's `ALPH` plane is searched at.
 pub(crate) const DEFAULT_QUALITY: u8 = 75;
 
 /// A lossless compression preset — libwebp's `WebPConfigLosslessPreset` levels, `cwebp -z 0..=9`.
@@ -497,9 +497,9 @@ pub struct WebpConfig {
     /// candidate encodings — deeper LZ77 hash chains and more colour-cache sizes — and keeps the
     /// smallest. Every candidate offered at a quality is offered at every higher one, so output
     /// size is **non-increasing in quality** as it is in effort, by construction; the decoded
-    /// pixels never change. The default `75` is the search the encoder ran before quality reached
-    /// it, byte for byte; below it candidates drop out (at `0` an effort level keeps only its
-    /// transform, palette and grouping candidates), above it more join (at `90` and at `100`).
+    /// pixels never change. The default `75` races every candidate of the effort level but the
+    /// refinements a higher quality adds; below it candidates drop out (at `0` an effort level keeps
+    /// only the cheapest-searched ones), above it the refinements join (at `90` and at `100`).
     /// gamut's candidates are its own, so a quality buys the same *kind* of work it buys libwebp,
     /// not the same bytes.
     ///
