@@ -947,22 +947,13 @@ fn rgba_presentation_prefers_nclx_over_icc_in_either_order() {
 }
 
 #[test]
-fn first_colour_accessor_and_icc_only_fallback_are_unchanged() {
+fn first_colour_accessor_returns_the_icc_colr_ahead_of_an_nclx_one() {
     let dual = coded_item(1, 3, 8, 33, 3, 2, vec![icc(b"first"), colr(0, true)]);
     let bytes = file(1, vec![dual]);
     let container = HeifContainer::parse(&bytes).unwrap();
     assert!(matches!(
         container.image().item(1).unwrap().colour(),
         Some(ColourInformation::UnrestrictedIcc(profile)) if profile == b"first"
-    ));
-
-    let icc_only = coded_item(1, 3, 8, 33, 3, 2, vec![icc(b"only")]);
-    let bytes = file(1, vec![icc_only]);
-    let container = HeifContainer::parse(&bytes).unwrap();
-    assert!(container.image().planar(1, &mut Mock::default()).is_ok());
-    assert!(matches!(
-        container.image().rgba8(1, &mut Mock::default()),
-        Err(error) if error.kind() == ErrorKind::Unsupported
     ));
 }
 
@@ -1963,6 +1954,65 @@ fn colr_less_colour_item_presents_as_bt601_limited() {
     assert_eq!(colr_less, of(vec![colr(6, false)]));
     assert_ne!(colr_less, of(vec![colr(6, true)]));
     assert_ne!(colr_less, of(vec![colr(1, false)]));
+}
+
+/// A backend reporting BT.709 at full range as the colour its codestream signals.
+#[derive(Default)]
+struct ReportsBt709Full(Mock);
+
+impl HevcCodestreamDecoder for ReportsBt709Full {
+    fn supports(&mut self, config: &HevcConfig) -> bool {
+        self.0.supports(config)
+    }
+
+    fn decode_still(
+        &mut self,
+        config: &HevcConfig,
+        payload: &[u8],
+        limits: DecodeLimits,
+    ) -> Result<DecodedFrame> {
+        let frame = self.0.decode_still(config, payload, limits)?;
+        Ok(frame.with_colour(Cicp {
+            color_primaries: 1,
+            transfer_characteristics: 1,
+            matrix_coefficients: 1,
+            full_range: true,
+        }))
+    }
+}
+
+#[test]
+fn icc_only_colr_presents_with_the_reported_colour_else_as_bt601_limited() {
+    // On a coded item, and on the source of an `iden` and the tile of a `grid`.
+    let coded = |id, colr| coded_item(id, 1, 8, 70, 4, 4, vec![colr]);
+    let below = |top: Item, colr| vec![top, coded(2, colr).with_hidden(true)];
+    let iden = || base_item(1, *b"iden").with_references(vec![dimg(&[2])]);
+    let grid = || grid_item(1, 1, 1, 4, 4, &[2]);
+    let files = |colr: fn() -> Property| {
+        [
+            vec![coded(1, colr())],
+            below(iden(), colr()),
+            below(grid(), colr()),
+        ]
+        .map(|items| file(1, items))
+    };
+    let unreported = |bytes: &[u8]| {
+        let container = HeifContainer::parse(bytes).unwrap();
+        let rgba = container.image().rgba8(1, &mut Mock::default()).unwrap();
+        rgba.into_samples()
+    };
+    let icc_only = files(|| icc(b"only"));
+    for (icc_only, nclx) in icc_only.iter().zip(files(|| colr(6, false))) {
+        assert_eq!(unreported(icc_only), unreported(&nclx));
+    }
+    for (icc_only, nclx) in icc_only.iter().zip(files(|| colr(1, true))) {
+        let container = HeifContainer::parse(icc_only).unwrap();
+        let reported = container
+            .image()
+            .rgba8(1, &mut ReportsBt709Full::default())
+            .unwrap();
+        assert_eq!(reported.into_samples(), unreported(&nclx));
+    }
 }
 
 #[test]

@@ -95,13 +95,16 @@ impl HeifImage {
     /// **Colour policy.** Shared with [`decode_item_rgba16`](Self::decode_item_rgba16); this
     /// surface additionally presents **8-bit coded frames only**. The matrix and range come from
     /// the item's [`presentation_colour`](HeifItem::presentation_colour) — its `nclx` `colr`
-    /// wherever it sits beside an ICC one. An item with no `colr` at all takes that of the item
-    /// whose samples it presents (for an `iden` its source, for a `grid` its first tile), followed
-    /// down to the first that has one, as libheif has it. With none on the way the colour is the
-    /// one the backend reported on the decoded frame ([`DecodedFrame::colour`]) and, where it
-    /// reported none, [`C::signalled_colour`](Codestream::signalled_colour) of the coded item
-    /// reached. One colour converts every tile of a `grid`. A `colr` that is ICC-only, inherited
-    /// or not, is refused here; the planar surface still delivers the samples.
+    /// wherever it sits beside an ICC one. An item with no `nclx` takes that of the item whose
+    /// samples it presents (for an `iden` its source, for a `grid` its first tile), followed down
+    /// to the first that has one, as libheif has it. With none on the way the colour is the one the
+    /// backend reported on the decoded frame ([`DecodedFrame::colour`]) and, where it reported
+    /// none, [`C::signalled_colour`](Codestream::signalled_colour) of the coded item reached. One
+    /// colour converts every tile of a `grid`.
+    ///
+    /// An ICC profile states neither matrix nor range, so an ICC-only `colr` counts as none here.
+    /// The samples are not converted through the profile: they stay in the colour space it
+    /// describes, and [`icc_profile`](HeifItem::icc_profile) returns it.
     ///
     /// - **Matrix 0 (identity / GBR)** — requires 4:4:4; samples are mapped directly
     ///   (`R=Cr, G=Y, B=Cb`) with no range expansion.
@@ -266,7 +269,8 @@ impl Relations {
 /// What the items a presentation has come through settle for the item it reaches.
 #[derive(Clone, Copy)]
 struct Outer {
-    /// The colour of the nearest item above that carries a `colr`, or of a `grid`'s first tile.
+    /// The colour of the nearest item above that carries an `nclx` `colr`, or of a `grid`'s first
+    /// tile.
     colour: Option<(u16, ColorRange)>,
     /// Whether an item above carries an alpha auxiliary, which replaces any found below.
     alpha: bool,
@@ -571,10 +575,7 @@ impl<'a, C: Codestream> Walk<'a, C> {
         relations: &Relations,
     ) -> Result<Layer<T>> {
         let item = self.renderable(id)?;
-        let colour = match (outer.colour, item.presentation_colour()) {
-            (None, Some(colr)) => Some(Self::colr(colr)?),
-            (settled, _) => settled,
-        };
+        let colour = outer.colour.or_else(|| nclx_colour(item));
         let own_alpha = relations.alphas.get(&id).filter(|_| !outer.alpha);
         let inner = Outer {
             colour,
@@ -835,20 +836,9 @@ impl<'a, C: Codestream> Walk<'a, C> {
         Ok((canvas, ow, oh))
     }
 
-    /// The matrix coefficients and range a `colr` presents with.
-    fn colr(colr: &ColourInformation) -> Result<(u16, ColorRange)> {
-        match colr {
-            ColourInformation::Nclx(nclx) => Ok(matrix_and_range(*nclx)),
-            _ => Err(Self::unsupported(
-                "HEIF: ICC-profile colr is not supported on the RGBA surface (use the planar \
-                 surface)",
-            )),
-        }
-    }
-
     /// The matrix coefficients and range the RGBA surfaces de-matrix item `id`'s decoded `frame`
-    /// with: the `colr` of the first item to carry one on the way from `id` down to the coded item
-    /// whose samples it presents, else the colour the backend reported on the frame
+    /// with: the `nclx` `colr` of the first item to carry one on the way from `id` down to the
+    /// coded item whose samples it presents, else the colour the backend reported on the frame
     /// ([`DecodedFrame::colour`]), else the colour that coded item's codestream signals. The way
     /// down goes through a `grid`'s **first** tile (the one libheif takes an absent `colr` from,
     /// and libavif an absent signal) and an `iden`'s sole source.
@@ -862,8 +852,8 @@ impl<'a, C: Codestream> Walk<'a, C> {
             let Some(item) = self.image.item(id) else {
                 break;
             };
-            if let Some(colr) = item.presentation_colour() {
-                return Self::colr(colr);
+            if let Some(colour) = nclx_colour(item) {
+                return Ok(colour);
             }
             match (item.kind(), item.derivation_target_ids()) {
                 (ItemKind::Grid | ItemKind::Identity, [first, ..]) => id = *first,
@@ -879,6 +869,15 @@ impl<'a, C: Codestream> Walk<'a, C> {
             .ok_or_else(|| Self::invalid("HEIF: item id names no item"))?;
         let (config, payload) = Self::config(item)?;
         C::signalled_colour(&config, payload).map(matrix_and_range)
+    }
+}
+
+/// The matrix coefficients and range `item`'s own `nclx` `colr` states, if it carries one. An ICC
+/// profile states neither, so an ICC-only `colr` is as good as none.
+fn nclx_colour(item: HeifItem<'_>) -> Option<(u16, ColorRange)> {
+    match item.presentation_colour() {
+        Some(ColourInformation::Nclx(nclx)) => Some(matrix_and_range(*nclx)),
+        _ => None,
     }
 }
 
@@ -1526,6 +1525,11 @@ mod tests {
         }))
     }
 
+    /// An ICC `colr` of type `prof`.
+    fn prof() -> PropertyKind {
+        PropertyKind::Colour(ColourInformation::UnrestrictedIcc(vec![1, 2]))
+    }
+
     /// What [`pixel`] presents as under identity (GBR) and under full-range BT.601.
     const AS_IDENTITY: [u8; 4] = [10, 0, 0, 255];
 
@@ -1629,26 +1633,30 @@ mod tests {
 
     #[test]
     fn an_nclx_colr_wins_over_the_signal_and_over_an_icc_colr_in_either_order() {
-        let icc = || PropertyKind::Colour(ColourInformation::UnrestrictedIcc(vec![1, 2]));
-        let nclx_first = with(with(pixel(1, 0), nclx(6)), icc());
-        let icc_first = with(with(pixel(1, 0), icc()), nclx(6));
+        let nclx_first = with(with(pixel(1, 0), nclx(6)), prof());
+        let icc_first = with(with(pixel(1, 0), prof()), nclx(6));
         for item in [nclx_first, icc_first] {
             assert_eq!(
                 rgba8(&image(vec![item]), 1).unwrap().as_samples(),
                 as_bt601()
             );
         }
-        // An ICC-only colr is refused rather than presented under the signal.
-        assert_eq!(
-            refusal(rgba8(&image(vec![with(pixel(1, 0), icc())]), 1)),
-            (
-                ErrorKind::Unsupported,
-                Some(
-                    "HEIF: ICC-profile colr is not supported on the RGBA surface (use the planar \
-                     surface)"
-                )
-            )
-        );
+    }
+
+    #[test]
+    fn an_icc_only_colr_presents_as_no_colr_does() {
+        let ricc = PropertyKind::Colour(ColourInformation::RestrictedIcc(vec![1, 2]));
+        for icc in [prof(), ricc] {
+            // Under the codestream's signal, whichever it is.
+            for (matrix, expected) in [(0, AS_IDENTITY.to_vec()), (6, as_bt601())] {
+                let item = with(pixel(1, matrix), icc.clone());
+                assert_eq!(rgba8(&image(vec![item]), 1).unwrap().as_samples(), expected);
+            }
+            // The backend's report still wins over that signal.
+            let item = with(pixel(1, 6), icc);
+            let reported = rgba8_reporting(&image(vec![item]), 1, REPORTS_IDENTITY).unwrap();
+            assert_eq!(reported.as_samples(), AS_IDENTITY);
+        }
     }
 
     /// An alpha auxiliary of `master` coded under `config`.
@@ -2011,16 +2019,26 @@ mod tests {
     }
 
     #[test]
-    fn an_icc_only_colr_below_a_derived_item_is_refused_as_on_the_item_itself() {
-        let icc = || PropertyKind::Colour(ColourInformation::UnrestrictedIcc(vec![1, 2]));
-        for top in [iden(1, 2), grid(1, (1, 1), (1, 1), &[2])] {
-            let source = || with(pixel(2, 0), icc());
-            let direct = refusal(rgba8(&image(vec![source()]), 2));
-            let below = image(vec![top.clone(), source()]);
-            assert_eq!(refusal(rgba8(&below, 1)), direct);
-            // An `nclx` above it settles the colour.
-            let settled = vec![with(top, nclx(6)), source()];
-            assert_eq!(presented(settled, DecodeOptions::default()).1, as_bt601());
+    fn an_icc_only_colr_on_or_below_a_derived_item_settles_no_colour() {
+        // A transformed tile sends a `grid` through the layered walk, an untransformed one through
+        // the planar walk; a half turn leaves the one pixel where it was.
+        for turns in [None, Some(2)] {
+            let source = |matrix| match turns {
+                Some(turns) => turned(pixel(2, matrix), turns),
+                None => pixel(2, matrix),
+            };
+            for top in [iden(1, 2), grid(1, (1, 1), (1, 1), &[2])] {
+                let shown =
+                    |top: Item, source| presented(vec![top, source], DecodeOptions::default()).1;
+                // Below: the coded item's signal presents, unless an `nclx` above settles it.
+                let below = || with(source(0), prof());
+                assert_eq!(shown(top.clone(), below()), AS_IDENTITY);
+                assert_eq!(shown(with(top.clone(), nclx(6)), below()), as_bt601());
+                // On the derived item itself: the `nclx` below presents, else the signal.
+                let own = || with(top.clone(), prof());
+                assert_eq!(shown(own(), with(source(0), nclx(6))), as_bt601());
+                assert_eq!(shown(own(), source(0)), AS_IDENTITY);
+            }
         }
     }
 
