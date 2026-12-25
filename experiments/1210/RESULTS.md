@@ -25,8 +25,9 @@ and `run.json` the provenance, with the hash of each patch.
   near-lossless settings leave it out, because under it cwebp codes a predicted image exactly.
 - **Checking.** libwebp's `dwebp` decodes every file. Every lossless one matched its input.
 - **Time** is the CPU time of one whole process on a shared machine, one sample. Read it as a ratio.
-- **The encoder is patched.** Without `window.patch`, gamut panics on seven of the ten screenshots
-  (issue #1365). The patch bounds the LZ77 distance.
+- **The encoder was patched.** At the commit `run.json` names, gamut panicked on seven of the ten
+  screenshots (issue #1365), so this run applied `window.patch`, a bound on the LZ77 distance. The
+  encoder now has that bound, and the patch is gone.
 
 ## Lossless
 

@@ -375,6 +375,6 @@ machine, so only its ratio means anything.
 - **Near-lossless: larger at strengths 80 and 60, at a lower PSNR (#1369).** libwebp quantizes
   the predictor's residual, and gamut the source before prediction. At 40 and 20 gamut's photographs
   are smaller but score 2 to 4 dB lower.
-- **Measured with a patch.** The encoder panics on an image over about one megapixel that repeats a
-  pattern more than 1,048,456 pixels back (#1365), which seven of the screenshots do. The patch only
-  bounds that distance.
+- **Measured with a patch.** At the measured commit the encoder panicked on an image that repeats a
+  pattern more than 1,048,456 pixels back, which seven of the screenshots do. The patch only bounded
+  that distance, as the encoder itself now does (#1365).

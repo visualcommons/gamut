@@ -41,14 +41,8 @@ while IFS=$'\t' read -r set name hash url; do
   echo "$hash  $file" | sha256sum --quiet -c -
 done <"$exp/corpus.tsv"
 
-# Without window.patch the encoder panics on seven of the screenshots (issue #1365). The patch bounds
-# the LZ77 distance and moves no byte of a file the unpatched encoder can write.
-git apply "$exp/window.patch"
-trap 'git apply -R "$exp/window.patch"' EXIT
 cargo build --release --quiet -p gamut-cli
 cp target/release/gamut "$work/gamut"
-git apply -R "$exp/window.patch"
-trap - EXIT
 manifest=$(cargo metadata --format-version 1 --all-features --locked |
   python3 -c 'import json, sys
 print(next(p["manifest_path"] for p in json.load(sys.stdin)["packages"]
@@ -88,7 +82,6 @@ cat >"$exp/run.json" <<EOF
 {
   "issue": 1210,
   "git_sha": "$head_start",
-  "window_patch_sha256": "$(sha "$exp/window.patch")",
   "ablation_patch_sha256": "$(sha "$exp/ablation.patch")",
   "plans_patch_sha256": "$(sha "$exp/plans.patch")",
   "cwebp": "$cwebp_version, built from the source libwebp-sys2 0.2.0 bundles",
