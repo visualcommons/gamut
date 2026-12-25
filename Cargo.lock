@@ -1066,7 +1066,7 @@ name = "gamut-jxl-sys"
 version = "0.2.0"
 dependencies = [
  "cmake",
- "jpegxl-src 0.12.0",
+ "jpegxl-src 0.13.0",
 ]
 
 [[package]]
@@ -1345,9 +1345,9 @@ dependencies = [
 
 [[package]]
 name = "jpegxl-src"
-version = "0.12.0"
+version = "0.13.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "06f56a51e36f688517deebb0b7c10a11c598476936838938495c93764696180a"
+checksum = "fd1f5e5beddf52828c072887b7c10e0beea1651d39534e9e95f82710fd259ee7"
 dependencies = [
  "cmake",
 ]

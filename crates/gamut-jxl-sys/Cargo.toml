@@ -35,7 +35,7 @@ oracle = []
 # declaration (the tests/version.rs pin fails loudly otherwise). Requires Rust 1.92, which is the
 # workspace MSRV (the MSRV was raised to 1.92 for exactly this and the jxl decoder crate). See
 # README.md for the licensing notice and the GAMUT_JXL_SYS_SKIP_NATIVE escape hatch.
-jpegxl-src = "=0.12.0"
+jpegxl-src = "=0.13.0"
 # Drives the wasm32-unknown-emscripten libjxl build directly (jpegxl-src's build() is native-only:
 # it hardcodes the host C++ runtime link and cannot disable the wasm pthread flags). Already a
 # transitive dependency of jpegxl-src, so this adds no new code to the build graph. The cmake crate
