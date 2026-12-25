@@ -13,14 +13,15 @@ Part of the [gamut](../../README.md) workspace, this crate exists to provide ton
   from Report ITU-R BT.2408-8 Annex 5; BT.2446 Method A from Report ITU-R BT.2446-1 §4.1),
   transcribed in
   [`references/tonemap`](../../references/tonemap/README.md), not wrapped from a C library.
-- **Layered on shared crates.** Built on [`gamut-core`](../gamut-core) and designed to slot between
-  [`gamut-color`](../gamut-color)'s transfer-function handling and an SDR encoder; the BT.2390
-  EETF uses `gamut-color`'s PQ transfer functions directly, and BT.2446 Method A its BT.1886
-  EOTF.
+- **Layered on shared crates.** Built on [`gamut-core`](../gamut-core) and on
+  [`gamut-color`](../gamut-color)'s transfer functions, which are called and never restated here:
+  the BT.2390 EETF uses the PQ pair, BT.2446 Method A the BT.1886 EOTF, and `HdrToSdr` the PQ and
+  HLG linearization and the SDR re-encoding.
 
 ## Use cases
 
-- **HDR-to-SDR conversion** before encoding to an SDR-only target.
+- **HDR-to-SDR conversion** before encoding to an SDR-only target, from PQ or HLG signal to SDR
+  signal in one call.
 - **Display adaptation** — mapping mastered content to a display's peak luminance.
 - **Custom operators** — define a curve once, as a closure or a type, and reuse it across a pipeline.
 - **Hue-preserving mapping** — drive a curve from a pixel's luminance or brightest channel, with
@@ -35,12 +36,43 @@ Tone curves operate on **non-negative linear-light** values. The end-to-end HDR�
 2. Apply a `ToneCurve` from this crate to the linear values.
 3. Re-encode through the target SDR transfer function (e.g. `Srgb`).
 
-This crate owns step 2 only; linearization and re-encoding live in [`gamut-color`](../gamut-color).
-Keeping the boundary here means a curve is just `f32 -> f32` and reusable outside any colour pipeline.
+`HdrToSdr` runs all three steps. The transfer functions of steps 1 and 3 live in
+[`gamut-color`](../gamut-color), and curves and mappers know only step 2. Keeping that boundary means
+a curve is just `f32 -> f32` and reusable outside any colour pipeline.
 Where a scalar curve per channel would shift hue, step 2 is a `ToneMapper` over the whole pixel
 instead.
 
+Colour-space conversion, gamut mapping and white-point adaptation are not part of any step: the
+output keeps the source's primaries.
+
 ## Usage
+
+The whole conversion, from encoded HDR to encoded SDR:
+
+```rust
+use gamut_color::cicp::TransferCharacteristics;
+use gamut_core::luminance::BT2020_LUMA_WEIGHTS;
+use gamut_tonemap::{ApplyMode, Bt2390, CurveToneMapper, Hable, HdrToSdr};
+
+// The mapper's 1.0 is 100 cd/m² by default, so a 1000 cd/m² master peaks at 10.
+let hable = CurveToneMapper::new(Hable::default(), 10.0)?.with_luma_weights(BT2020_LUMA_WEIGHTS)?;
+let to_srgb = HdrToSdr::new(TransferCharacteristics::Pq, hable)?;
+let mut pixels = [[0.6_f32, 0.5, 0.4], [0.75, 0.75, 0.75]];
+to_srgb.convert_rgb_slice(&mut pixels);
+assert!(pixels.iter().flatten().all(|c| (0.0..=1.0).contains(c)));
+
+// An operator over cd/m² says so: 1.0 in is 1 cd/m², and 100 cd/m² out is SDR white.
+let eetf = Bt2390::new(1000.0, 100.0)?.mapper(ApplyMode::MaxRgb)?;
+let absolute = HdrToSdr::new(TransferCharacteristics::Pq, eetf)?
+    .with_reference_white(1.0)?
+    .with_output_white(100.0)?;
+let sdr = absolute.convert_rgb([0.6, 0.5, 0.4]);
+assert!(sdr[0] > sdr[1] && sdr[1] > sdr[2]);
+# Ok::<(), gamut_core::Error>(())
+```
+
+An HLG source is linearized to scene light at a chosen peak (`with_hlg_peak`, 1000 cd/m² by
+default); BT.2100's display OOTF is not applied. The parts are usable on their own:
 
 ```rust
 use gamut_tonemap::{Aces, ReinhardExtended, ToneCurve};
@@ -130,18 +162,18 @@ BT.2390 EETF `Bt2390` (#1254) — plus their parameter-default constants; the RG
 `ApplyMode` and `DEFAULT_DESAT` (#1236), and BT.2446 Method A, `Bt2446a`, as a direct
 `ToneMapper` (#1255); and the plain-data `ToneOperator` selector with
 `ToneParams` and `BuiltinCurve` (#1103), which selects every curve above, `Bt2390` included
-(#1308). Every item is at the crate root, its one public path.
+(#1308); and `HdrToSdr`, the linearize, map and re-encode conversion over any `ToneMapper` (#1360).
+Every item is at the crate root, its one public path.
 Each is implemented clean-slate from the primary source documented in
 [`references/tonemap`](../../references/tonemap/README.md); `CurveToneMapper`'s desaturation and
 max-RGB application transcribe ffmpeg's `tonemap` filter and are held to it by a golden test.
 Reachable through the umbrella crate's `tonemap` feature. The v1 surface is **frozen** (issue
-#188), and the `ToneMapper` additions extend it without changing it; see [STATUS.md](STATUS.md)
+#188), and the later additions extend it without changing it; see [STATUS.md](STATUS.md)
 for the surface table and settled design decisions.
 
 ## Deferred
 
-Planned but not yet implemented: a turnkey HDR→SDR helper pairing curves with `gamut-color` transfer
-functions and curve-composition combinators. See [STATUS.md](STATUS.md).
+Not implemented: curve-composition combinators, other filmic fits, and the HLG display OOTF. See [STATUS.md](STATUS.md).
 
 ## License
 
