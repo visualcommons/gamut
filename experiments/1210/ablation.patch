@@ -1,0 +1,99 @@
+--- a/src/enc/backward_references_enc.c
++++ b/src/enc/backward_references_enc.c
+@@ -22,6 +22,14 @@
+ #include "src/utils/color_cache_utils.h"
+ #include "src/utils/utils.h"
+ #include "src/webp/encode.h"
++#include <stdlib.h>
++#include <string.h>
++
++// Experiment #1210: whether the environment variable WEBP_ABLATE names `tool`.
++static int Ablated(const char* const tool) {
++  const char* const tools = getenv("WEBP_ABLATE");
++  return tools != NULL && strstr(tools, tool) != NULL;
++}
+ 
+ #define MIN_BLOCK_SIZE 256  // minimum block size for backward references
+ 
+@@ -998,7 +1006,7 @@
+     if (i == 1 && !do_no_cache) continue;
+     if ((lz77_types_best[i] == kLZ77Standard ||
+          lz77_types_best[i] == kLZ77Box) &&
+-        quality >= 25) {
++        quality >= 25 && !Ablated("cost-parse")) {
+       const VP8LHashChain* const hash_chain_tmp =
+           (lz77_types_best[i] == kLZ77Standard) ? hash_chain : &hash_chain_box;
+       const int cache_bits = (i == 1) ? 0 : *cache_bits_best;
+--- a/src/enc/histogram_enc.c
++++ b/src/enc/histogram_enc.c
+@@ -21,6 +21,13 @@
+ #include "src/enc/histogram_enc.h"
+ #include "src/enc/vp8i_enc.h"
+ #include "src/utils/utils.h"
++#include <stdlib.h>
++
++// Experiment #1210: whether the environment variable WEBP_ABLATE names `tool`.
++static int Ablated(const char* const tool) {
++  const char* const tools = getenv("WEBP_ABLATE");
++  return tools != NULL && strstr(tools, tool) != NULL;
++}
+ 
+ // Number of partitions for the three dominant (literal, red and blue) symbol
+ // costs.
+@@ -1268,6 +1275,7 @@
+ 
+   // Find the optimal map from original histograms to the final ones.
+   RemoveEmptyHistograms(image_histo);
++  if (Ablated("clustering")) image_histo->size = 1;
+   HistogramRemap(orig_histo, image_histo, histogram_symbols);
+ 
+   if (!WebPReportProgress(pic, *percent + percent_range, percent)) {
+--- a/src/enc/predictor_enc.c
++++ b/src/enc/predictor_enc.c
+@@ -27,6 +27,24 @@
+ #include "src/webp/format_constants.h"
+ #include "src/webp/types.h"
+ 
++// Experiment #1210: whether the environment variable WEBP_ABLATE names `tool`.
++static int Ablated(const char* const tool) {
++  const char* const tools = getenv("WEBP_ABLATE");
++  return tools != NULL && strstr(tools, tool) != NULL;
++}
++
++// The criterion gamut-webp picks a predictor by: the summed magnitude of the
++// residuals, each taken as a signed byte, over the four channels.
++static int64_t SumOfMagnitudes(const uint32_t* const histo_argb) {
++  int64_t sum = 0;
++  int i;
++  for (i = 0; i < 4 * 256; ++i) {
++    const int value = i & 255;
++    sum += (int64_t)histo_argb[i] * (value < 128 ? value : 256 - value);
++  }
++  return sum;
++}
++
+ #define HISTO_SIZE (4 * 256)
+ static const int64_t kSpatialPredictorBias = 15ll << LOG_2_PRECISION_BITS;
+ static const int kPredLowEffort = 11;
+@@ -349,6 +367,7 @@
+   const int above_mode =
+       (tile_y > 0) ? (modes[(tile_y - 1) * tiles_per_row + tile_x] >> 8) & 0xff
+                    : 0xff;
++  const int by_magnitude = Ablated("predictor");
+   int mode;
+   int64_t best_diff = WEBP_INT64_MAX;
+   uint32_t best_mode = 0;
+@@ -357,8 +376,11 @@
+   for (mode = 0; mode < kNumPredModes; ++mode) {
+     const uint32_t* const histo_argb =
+         GetHistoArgbConst(all_argb, subsampling_index, mode);
+-    const int64_t cur_diff = PredictionCostSpatialHistogram(
+-        accumulated_argb, histo_argb, mode, left_mode, above_mode);
++    const int64_t cur_diff =
++        by_magnitude ? SumOfMagnitudes(histo_argb)
++                     : PredictionCostSpatialHistogram(accumulated_argb,
++                                                      histo_argb, mode,
++                                                      left_mode, above_mode);
+ 
+     if (cur_diff < best_diff) {
+       best_histo = histo_argb;

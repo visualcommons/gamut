@@ -1,0 +1,35 @@
+diff --git a/crates/gamut-webp/src/vp8l/plan.rs b/crates/gamut-webp/src/vp8l/plan.rs
+--- a/crates/gamut-webp/src/vp8l/plan.rs
++++ b/crates/gamut-webp/src/vp8l/plan.rs
+@@ -172,6 +172,31 @@ pub(crate) fn enumerate(effort: Effort, quality: u8) -> Vec<Vp8lPlan> {
+                 .filter(|plan| min_quality(plan) <= quality),
+         );
+     }
++    // Experiment #1210: extra candidates, chosen by the environment variable GAMUT_PLANS.
++    let extra = std::env::var("GAMUT_PLANS").unwrap_or_default();
++    if extra.contains("no-predictor") {
++        for subtract_green in [true, false] {
++            for grouping in [Grouping::Single, SPINE.grouping] {
++                let structure = Structure::Spatial {
++                    subtract_green,
++                    predictor: None,
++                    color: None,
++                };
++                plans.push(Vp8lPlan {
++                    grouping,
++                    ..with_lazy_chain(with_structure(structure), 64)
++                });
++            }
++        }
++    }
++    if extra.contains("deep") {
++        for plan in &mut plans {
++            plan.lz77.max_chain *= 64;
++        }
++    }
++    if !extra.is_empty() {
++        return plans;
++    }
+     debug_assert!(
+         plans.len() <= MAX_PLANS[effort.level() as usize],
+         "effort {} enumerated {} plans, over its ceiling",

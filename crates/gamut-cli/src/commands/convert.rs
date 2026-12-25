@@ -1,6 +1,7 @@
 //! `gamut convert` — decode an image and re-encode it with a gamut codec.
 
 mod carry;
+mod webp;
 
 use std::io::Write;
 use std::num::NonZeroUsize;
@@ -20,9 +21,10 @@ use gamut::jxl::{
 use gamut::metadata::{EncodedMetadata, MetadataSink};
 use gamut::png::{Effort as PngEffort, PngEncoder, PngMetadata};
 use gamut::tiff::{Compression as TiffCompression, TiffEncoder};
-use gamut::webp::{Effort as WebpEffort, NearLossless as WebpNearLossless, WebpEncoder};
+use gamut::webp::{WebpEncoder, WebpMode};
 
 use self::carry::{Samples, carry, report_tiff_notices, utf8_xmp};
+use self::webp::WebpArgs;
 use crate::error::CliError;
 use crate::input::{
     Interleaved, NativeImage, STDIO, decode_bytes, decode_native, read_input, read_metadata,
@@ -114,15 +116,8 @@ pub(crate) struct ConvertArgs {
     /// and JPEG (which is always lossy).
     #[arg(long, default_value_t = 75)]
     quality: u8,
-    /// WebP encoder effort, 0 (fastest) to 6 (densest); libwebp's default method is 4. Applies to
-    /// both lossless and lossy WebP. Ignored for other output formats.
-    #[arg(long, default_value_t = 4, value_parser = clap::value_parser!(u8).range(0..=6))]
-    webp_effort: u8,
-    /// WebP near-lossless preprocessing on libwebp's scale: 0 (most loss) to 99, or 100 / omitted
-    /// for off. Quantizes the source in textured regions before *lossless* coding, leaving alpha
-    /// exact. Ignored with `--lossy` and for other output formats.
-    #[arg(long, value_parser = clap::value_parser!(u8).range(0..=100))]
-    webp_near_lossless: Option<u8>,
+    #[command(flatten)]
+    webp: WebpArgs,
     /// JPEG chroma subsampling for colour input: `444` (none), `422` (halve horizontally), `420`
     /// (halve both, the default), or `440` (halve vertically). Ignored for other output formats and
     /// for grayscale.
@@ -765,22 +760,16 @@ fn encode(
                 bytes = rgba.len(),
                 "decoded input"
             );
-            // The clap `0..=6` range guarantees `from_level` returns `Some`; fall back to the
-            // default effort rather than unwrap so the path stays panic-free.
-            let effort = WebpEffort::from_level(args.webp_effort).unwrap_or_default();
-            // `100` is libwebp's "off" sentinel, so it maps to `None` alongside an absent flag —
-            // the strength type refuses to represent "off" as a magic value.
-            let near_lossless = args
-                .webp_near_lossless
-                .and_then(WebpNearLossless::from_libwebp_strength);
-            if args.lossy && near_lossless.is_some() {
-                tracing::warn!("--webp-near-lossless applies to lossless WebP only; ignoring");
-            }
-            let mut encoder = if args.lossy {
-                WebpEncoder::lossy(args.quality)
+            let config = args.webp.config(args.lossy, args.quality);
+            let reads = if config.mode == WebpMode::Lossy {
+                "lossless"
             } else {
-                WebpEncoder::lossless()
+                "lossy"
             };
+            for flag in args.webp.ignored(config.mode) {
+                tracing::warn!("{flag} applies to {reads} WebP only; ignoring");
+            }
+            let mut encoder = WebpEncoder::from_config(config);
             let carried = carry_into(Some(Samples::Colour), dims);
             if let Some(icc) = &carried.icc {
                 encoder = encoder.with_icc_profile(icc);
@@ -791,10 +780,7 @@ fn encode(
             if let Some(xmp) = &carried.xmp {
                 encoder = encoder.with_xmp(xmp);
             }
-            encoder
-                .with_effort(effort)
-                .with_near_lossless(near_lossless)
-                .encode_image(ImageRef::<Rgba8>::new(&rgba, dims)?, &mut out)?;
+            encoder.encode_image(ImageRef::<Rgba8>::new(&rgba, dims)?, &mut out)?;
             (rgba.len(), dims)
         }
         OutputFormat::Tiff => {
@@ -1045,6 +1031,12 @@ fn encode(
     })
 }
 
+/// The thread budget a `--*-threads` flag names: `0` is "every core", the machine's parallelism.
+fn thread_count(threads: usize) -> NonZeroUsize {
+    NonZeroUsize::new(threads)
+        .unwrap_or_else(|| std::thread::available_parallelism().unwrap_or(NonZeroUsize::MIN))
+}
+
 /// The AVIF encoder the `--avif-*` flags (and the deprecated `--qindex`) describe, before the
 /// input's metadata is attached.
 ///
@@ -1069,12 +1061,9 @@ fn avif_encoder(args: &ConvertArgs) -> AvifEncoder {
         .nth(usize::from(args.avif_speed))
         .copied()
         .unwrap_or_default();
-    // `0` is "every core": the machine's parallelism, as the encoder's thread type takes it.
-    let threads = NonZeroUsize::new(args.avif_threads)
-        .unwrap_or_else(|| std::thread::available_parallelism().unwrap_or(NonZeroUsize::MIN));
     encoder = encoder
         .with_effort(effort)
-        .with_threads(threads)
+        .with_threads(thread_count(args.avif_threads))
         .with_auto_tiling(args.avif_auto_tiling)
         // Unset follows the colour quality, as the encoder's own `None` does.
         .with_alpha_quality(args.avif_alpha_quality);
