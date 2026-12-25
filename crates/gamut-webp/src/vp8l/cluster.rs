@@ -24,7 +24,7 @@ const BINS_PER_CHANNEL: u64 = 6;
 const ROUNDS: usize = 2;
 
 /// Fraction bits of a cost: costs are in 1/65536 of a bit.
-const COST_BITS: u32 = 16;
+pub(super) const COST_BITS: u32 = 16;
 
 /// `log2(n)` for `n` in `0..=LOG2_TABLE_MAX`, in [`COST_BITS`] fixed point; the entry for 0 is 0.
 static LOG2_TABLE: [u32; LOG2_TABLE_MAX + 1] = log2_table();
@@ -55,18 +55,21 @@ const fn log2_table() -> [u32; LOG2_TABLE_MAX + 1] {
     table
 }
 
-/// `n · log2(n)` in fixed point, interpolating [`LOG2_TABLE`] above its end.
+/// `log2(n)` in fixed point, 0 for 0, interpolating [`LOG2_TABLE`] above its end.
+pub(super) fn log2(n: u32) -> u32 {
+    if n as usize <= LOG2_TABLE_MAX {
+        return LOG2_TABLE[n as usize];
+    }
+    let shift = n.ilog2() - (LOG2_TABLE_MAX.ilog2() - 1);
+    let index = (n >> shift) as usize;
+    let (low, high) = (LOG2_TABLE[index], LOG2_TABLE[index + 1]);
+    let rest = u64::from(n) - ((index as u64) << shift);
+    low + (shift << COST_BITS) + ((u64::from(high - low) * rest) >> shift) as u32
+}
+
+/// `n · log2(n)` in fixed point.
 fn n_log2_n(n: u32) -> u64 {
-    let log = if n as usize <= LOG2_TABLE_MAX {
-        LOG2_TABLE[n as usize]
-    } else {
-        let shift = n.ilog2() - (LOG2_TABLE_MAX.ilog2() - 1);
-        let index = (n >> shift) as usize;
-        let (low, high) = (LOG2_TABLE[index], LOG2_TABLE[index + 1]);
-        let rest = u64::from(n) - ((index as u64) << shift);
-        low + (shift << COST_BITS) + ((u64::from(high - low) * rest) >> shift) as u32
-    };
-    u64::from(n) * u64::from(log)
+    u64::from(n) * u64::from(log2(n))
 }
 
 /// What the cost of coding one channel's symbols depends on.

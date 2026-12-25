@@ -21,10 +21,11 @@ use crate::vp8l::cluster::cluster;
 use crate::vp8l::color_cache::{ColorCache, MAX_CACHE_BITS};
 use crate::vp8l::div_round_up;
 use crate::vp8l::header::Vp8lHeader;
-use crate::vp8l::lz77::{BackwardRefs, DistanceCodes, value_to_prefix};
+use crate::vp8l::lz77::{
+    DistanceCodes, Match, Matches, SymbolCosts, cheapest_copies, value_to_prefix,
+};
 use crate::vp8l::plan::{
-    CacheBits, DEFAULT_PREFIX_BITS, Grouping, Lz77Params, PaletteOrder, Structure, Vp8lPlan,
-    enumerate,
+    CacheBits, DEFAULT_PREFIX_BITS, Grouping, PaletteOrder, Structure, Vp8lPlan, enumerate,
 };
 use crate::vp8l::prefix::{
     MAX_CODE_LENGTH, NUM_DISTANCE_CODES, NUM_LENGTH_CODES, NUM_LITERAL_CODES, PrefixEncoder,
@@ -518,16 +519,35 @@ fn write_main_image(w: &mut BitWriter, pixels: &[u32], width: u32, plan: &Vp8lPl
     }
 
     let distances = DistanceCodes::new(width);
-    let tokens = tokenize(pixels, cache_bits, &plan.lz77);
+    let slots = cache_slots(pixels, cache_bits);
+    let matches = Matches::new(pixels, width, plan.lz77.max_chain);
+    let mut tokens = tokenize(pixels, &slots, |pos| {
+        greedy_copy(&matches, plan.lz77.lazy, pos)
+    });
     let height = (pixels.len() as u32).checked_div(width).unwrap_or(0);
-    let groups = assign_groups(
-        &tokens,
-        width,
-        height,
-        &plan.grouping,
-        cache_size,
-        &distances,
-    );
+    let group = |tokens: &[Token]| {
+        assign_groups(
+            tokens,
+            width,
+            height,
+            &plan.grouping,
+            cache_size,
+            &distances,
+        )
+    };
+    let mut groups = group(&tokens);
+    for _ in 0..plan.lz77.passes {
+        let costs: Vec<SymbolCosts> =
+            group_histograms(&tokens, &groups, width, cache_size, &distances)
+                .iter()
+                .map(|histograms| SymbolCosts::new(histograms.channels()))
+                .collect();
+        let copies = cheapest_copies(pixels, width, &matches, &distances, &slots, |pos| {
+            &costs[groups.group_at(pos, width)]
+        });
+        tokens = tokenize(pixels, &slots, |pos| copies[pos]);
+        groups = group(&tokens);
+    }
 
     if groups.num_groups > 1 {
         w.write_bits(1, 1); // Meta prefix codes present.
@@ -539,14 +559,7 @@ fn write_main_image(w: &mut BitWriter, pixels: &[u32], width: u32, plan: &Vp8lPl
 
     // Histogram tokens into their groups (a copy's symbols use its start-position group), build a
     // code group each, emit the descriptions, then replay the tokens.
-    let mut histograms: Vec<Histograms> = (0..groups.num_groups)
-        .map(|_| Histograms::new(cache_size))
-        .collect();
-    let mut pos = 0usize;
-    for token in &tokens {
-        histograms[groups.group_at(pos, width)].add(token, &distances);
-        pos += token.pixel_count();
-    }
+    let histograms = group_histograms(&tokens, &groups, width, cache_size, &distances);
     let code_groups: Vec<CodeGroup> = histograms.iter().map(Histograms::build).collect();
     for group in &code_groups {
         group.write_descriptions(w);
@@ -556,6 +569,25 @@ fn write_main_image(w: &mut BitWriter, pixels: &[u32], width: u32, plan: &Vp8lPl
         code_groups[groups.group_at(pos, width)].write_token(w, token, &distances);
         pos += token.pixel_count();
     }
+}
+
+/// The symbols of each group's tokens; a copy's count in the group of the pixel it starts at.
+fn group_histograms(
+    tokens: &[Token],
+    groups: &GroupAssignment,
+    width: u32,
+    cache_size: usize,
+    distances: &DistanceCodes,
+) -> Vec<Histograms> {
+    let mut histograms: Vec<Histograms> = (0..groups.num_groups)
+        .map(|_| Histograms::new(cache_size))
+        .collect();
+    let mut pos = 0usize;
+    for token in tokens {
+        histograms[groups.group_at(pos, width)].add(token, distances);
+        pos += token.pixel_count();
+    }
+    histograms
 }
 
 /// The assignment of image meta-blocks to prefix-code groups.
@@ -713,98 +745,57 @@ fn assign_groups(
     }
 }
 
-/// Tokenizes `pixels` into literals, LZ77 copies, and color-cache hits, simulating the cache exactly
-/// as the decoder will reconstruct it (every produced pixel is inserted, in stream order).
+/// The colour-cache slot that hits at each position, if any.
 ///
-/// The base policy is greedy with the preference copy > cache > literal. With
-/// [`Lz77Params::lazy`] set, a match is deferred whenever emitting a literal at this position lets
-/// a **strictly longer** match start at the next one — the classic lazy-matching trade, which
-/// pays whenever a short match would otherwise swallow the start of a long run.
-fn tokenize(pixels: &[u32], cache_bits: u32, lz77: &Lz77Params) -> Vec<Token> {
-    let n = pixels.len();
-    let mut tokens = Vec::new();
-    let mut refs = BackwardRefs::new(n, lz77.max_chain);
-    // No `cache_bits > 0` guard: `ColorCache::new` already rejects anything outside
-    // `MIN_CACHE_BITS..=MAX_CACHE_BITS`, and `MIN_CACHE_BITS` is 1, so zero yields `None` through
-    // `.ok()` exactly as the guard's `else` did. The guard reproduced a rejection the constructor
-    // already makes, which left `> 0` with an unkillable `>= 0` twin (#110).
-    let mut cache = ColorCache::new(cache_bits).ok();
-
-    let mut i = 0;
-    while i < n {
-        // Lazy matching probes the next position against the chain as it stands, without first
-        // indexing this one. Indexing `i` here would either have to be undone (the chain is a
-        // singly-linked list, so it cannot be) or repeated when the copy branch runs, and a double
-        // insert makes `prev[i] == i`, which loops forever in `find`. The cost of not indexing `i`
-        // is only that a distance-1 match from `i + 1` is invisible to the probe, which merely
-        // makes the encoder slightly less eager to defer — never incorrect.
-        let candidate = nonempty_match(refs.find(pixels, i));
-        let defer = lz77.lazy
-            && candidate.is_some_and(|(len, _)| {
-                refs.find(pixels, i + 1)
-                    .is_some_and(|(next_len, _)| next_len > len)
-            });
-        if defer {
-            let pixel = pixels[i];
-            let hit_slot = cache.as_ref().and_then(|c| {
-                let slot = c.slot(pixel);
-                (c.lookup(slot as u32) == pixel).then_some(slot)
-            });
-            match hit_slot {
-                Some(slot) => tokens.push(Token::CacheIndex(slot as u16)),
-                None => tokens.push(Token::Literal(pixel)),
-            }
-            if let Some(c) = cache.as_mut() {
-                c.insert(pixel);
-            }
-            refs.insert(pixels, i);
-            i += 1;
-            continue;
-        }
-        if let Some((len, dist)) = candidate {
-            tokens.push(Token::Copy { len, dist });
-            let end = i + len as usize;
-            while i < end {
-                refs.insert(pixels, i);
-                if let Some(c) = cache.as_mut() {
-                    c.insert(pixels[i]);
-                }
-                i += 1;
-            }
-        } else {
-            let pixel = pixels[i];
-            let hit_slot = cache.as_ref().and_then(|c| {
-                let slot = c.slot(pixel);
-                (c.lookup(slot as u32) == pixel).then_some(slot)
-            });
-            match hit_slot {
-                Some(slot) => tokens.push(Token::CacheIndex(slot as u16)),
-                None => tokens.push(Token::Literal(pixel)),
-            }
-            if let Some(c) = cache.as_mut() {
-                c.insert(pixel);
-            }
-            refs.insert(pixels, i);
-            i += 1;
-        }
-    }
-    tokens
+/// The decoder inserts every pixel it produces, however it was coded, so the cache's state at a
+/// position does not depend on the parse.
+fn cache_slots(pixels: &[u32], cache_bits: u32) -> Vec<Option<u16>> {
+    // `ColorCache::new` rejects 0 bits, which stands for no cache.
+    let Ok(mut cache) = ColorCache::new(cache_bits) else {
+        return vec![None; pixels.len()];
+    };
+    let hit = |&pixel: &u32| {
+        let slot = cache.slot(pixel) as u16;
+        let hit = cache.lookup(u32::from(slot)) == pixel;
+        cache.insert(pixel);
+        hit.then_some(slot)
+    };
+    pixels.iter().map(hit).collect()
 }
 
-/// Drops a zero-length match, so the parse loop always advances.
-///
-/// `BackwardRefs::find` never reports one — every match it returns spans at least a pixel — but
-/// the copy branch advances the cursor by exactly `len`, so a zero would leave it where it was
-/// and the loop would append a token per iteration until the allocator gave out. That is a hang
-/// rather than a wrong answer, and it takes the machine with it, which is worth a comparison per
-/// pixel to rule out.
-///
-/// Split into its own function so the guard can be named where it needs to be: the comparison is
-/// unobservable while `find` keeps its side of the contract, so mutation testing will always
-/// report it as surviving, and the exclusion that says so must not also cover the observable
-/// `>` in the deferral probe beside it.
-fn nonempty_match(candidate: Option<(u32, u32)>) -> Option<(u32, u32)> {
-    candidate.filter(|&(len, _)| len > 0)
+/// The shortest copy the greedy parse takes. It knows no costs, and a shorter copy from far back
+/// often takes more bits than the literals it replaces.
+const MIN_GREEDY_COPY: u32 = 5;
+
+/// The copy the greedy parse starts at `pos`, of length 0 for none: the longest match, unless `lazy`
+/// and a literal here lets a longer one start at the next pixel.
+fn greedy_copy(matches: &Matches, lazy: bool, pos: usize) -> Match {
+    let found = matches.at(pos);
+    if found.len < MIN_GREEDY_COPY || (lazy && matches.at(pos + 1).len > found.len) {
+        return Match::default();
+    }
+    found
+}
+
+/// Codes `pixels` as the copies `copy_at` starts at each position reached, and as colour-cache hits
+/// and literals where it starts none.
+fn tokenize(pixels: &[u32], slots: &[Option<u16>], copy_at: impl Fn(usize) -> Match) -> Vec<Token> {
+    let mut tokens = Vec::new();
+    // The first position the tokens so far leave uncoded.
+    let mut next = 0;
+    for (pos, (&pixel, &slot)) in pixels.iter().zip(slots).enumerate() {
+        if pos < next {
+            continue;
+        }
+        let token = match (copy_at(pos), slot) {
+            (Match { len: 0, .. }, Some(slot)) => Token::CacheIndex(slot),
+            (Match { len: 0, .. }, None) => Token::Literal(pixel),
+            (Match { len, dist }, _) => Token::Copy { len, dist },
+        };
+        next = pos + token.pixel_count();
+        tokens.push(token);
+    }
+    tokens
 }
 
 /// Chooses a color-cache size for an image of `num_pixels` pixels: off for tiny images, otherwise
@@ -853,6 +844,7 @@ mod tests {
     use super::*;
     use crate::config::DEFAULT_QUALITY;
     use crate::vp8l::decoder::decode;
+    use crate::vp8l::plan::Lz77Params;
     use crate::vp8l::transform::make_argb;
 
     fn round_trip(argb: &[u32], width: u32, height: u32) {
@@ -871,130 +863,108 @@ mod tests {
         assert_eq!(pixels, argb, "round-trip mismatch at {width}x{height}");
     }
 
-    /// Lazy matching, exercised directly rather than through a plan that happens to win.
-    ///
-    /// The parse plans race against every other plan for the whole image, so whether the lazy ones
-    /// ever come out ahead depends on the fixture — which makes the deferral rule itself easy to
-    /// leave untested. Here it is driven straight: a pixel run laid out so the greedy parse finds
-    /// a short match at `i` while a longer one starts at `i + 1`. Greedy takes the short match;
-    /// lazy emits the pixel at `i` on its own and takes the long one.
+    /// The tokens of the greedy parse of `pixels`, as one row, without a colour cache.
+    fn greedy_shape(pixels: &[u32], lazy: bool) -> Vec<(u32, u32)> {
+        let matches = Matches::new(pixels, pixels.len() as u32, 32);
+        let slots = cache_slots(pixels, 0);
+        tokenize(pixels, &slots, |pos| greedy_copy(&matches, lazy, pos))
+            .iter()
+            .map(|token| match *token {
+                Token::Copy { len, dist } => (len, dist),
+                Token::Literal(_) => (0, 0),
+                Token::CacheIndex(_) => panic!("no cache"),
+            })
+            .collect()
+    }
+
+    const LITERAL: (u32, u32) = (0, 0);
+
     #[test]
-    fn lazy_matching_defers_to_the_longer_match_one_pixel_later() {
-        // Laid out so position `i` has a *short* match and `i + 1` a longer one:
-        //
-        //   [a b c] X [b c d e f g h i] Y [a b c d e f g h i]
-        //                                  ^ greedy matches "a b c" (3); lazy sees that the next
-        //                                    position starts "b c d e f g h i" (8) and defers.
-        let px_of = |k: u32| 0xff00_0000 | (k * 0x0001_3579);
-        let (a, b, c) = (px_of(1), px_of(2), px_of(3));
-        let tail: Vec<u32> = (4..10).map(px_of).collect(); // d e f g h i
-        let (x, y) = (px_of(90), px_of(91));
-        let mut px: Vec<u32> = vec![a, b, c, x, b, c];
-        px.extend_from_slice(&tail); // ... b c d e f g h i
-        px.push(y);
-        px.extend_from_slice(&[a, b, c]);
-        px.extend_from_slice(&tail); // a b c d e f g h i
-        let greedy = tokenize(
-            &px,
-            0,
-            &Lz77Params {
-                max_chain: 32,
-                lazy: false,
-            },
-        );
-        let lazy = tokenize(
-            &px,
-            0,
-            &Lz77Params {
-                max_chain: 32,
-                lazy: true,
-            },
-        );
-        // Both parses must reproduce the pixels exactly — the property that makes either legal.
-        for tokens in [&greedy, &lazy] {
-            let coded: usize = tokens.iter().map(Token::pixel_count).sum();
-            assert_eq!(coded, px.len(), "a parse must cover every pixel");
-        }
-        // And the deferral rule must be live: with the same chain depth, turning it on changes
-        // which tokens come out. A probe that looked at `i` instead of `i + 1`, or compared the
-        // lengths the other way round, would leave the two parses identical.
-        //
-        // `Token` carries no `PartialEq` in production, so the comparison is over a test-local
-        // projection rather than a derive added for a test's benefit.
-        fn shape(tokens: &[Token]) -> Vec<(u8, u32, u32)> {
-            tokens
-                .iter()
-                .map(|t| match *t {
-                    Token::Literal(p) => (0, p, 0),
-                    Token::Copy { len, dist } => (1, len, dist),
-                    Token::CacheIndex(slot) => (2, u32::from(slot), 0),
-                })
-                .collect()
-        }
-        // The last two tokens are the whole point: greedy takes the three-pixel match and then
-        // whatever is left; lazy spends one token on `a` and takes the eight-pixel match. Pinning
-        // them is what fixes *which* position is probed and *which* way the lengths compare — a
-        // probe at `i` or `i - 1`, or a reversed or non-strict comparison, moves one of these.
-        let tail = |t: &[Token]| shape(t)[t.len() - 2..].to_vec();
-        assert_eq!(
-            tail(&greedy),
-            vec![(1, 3, 13), (1, 6, 10)],
-            "greedy must take the short match first"
-        );
-        assert_eq!(
-            tail(&lazy),
-            vec![(0, a, 0), (1, 8, 10)],
-            "lazy must defer `a` and take the long match"
-        );
+    fn a_lazy_parse_defers_to_a_strictly_longer_match_one_pixel_later() {
+        // At the last 1, `1 2 3 4 5` matches the start, and `2 3 .. 8` from the next pixel matches
+        // more.
+        let mut px = vec![1, 2, 3, 4, 5, 90, 2, 3, 4, 5, 6, 7, 8, 91];
+        px.extend([1, 2, 3, 4, 5, 6, 7, 8]);
+        let first = 14;
+        assert_eq!(greedy_shape(&px, false).split_off(first)[0], (5, 14));
+        let lazy = greedy_shape(&px, true).split_off(first);
+        assert_eq!(lazy[..2], [LITERAL, (7, 9)]);
 
-        // With a cache the deferred pixel is a hit rather than a literal — `a` was coded at the
-        // start of the run — which is the only path through the cache probe inside the deferral.
-        let cached = tokenize(
-            &px,
-            10,
-            &Lz77Params {
-                max_chain: 32,
-                lazy: true,
-            },
-        );
-        let cached_tail = tail(&cached);
-        assert_eq!(
-            cached_tail[0].0, 2,
-            "the deferred pixel must be coded as a cache hit, not a literal"
-        );
-        assert_eq!(cached_tail[1], (1, 8, 10), "the long match still follows");
+        // An equally long match one pixel later is not worth a literal.
+        let mut px = vec![1, 2, 3, 4, 5, 90, 2, 3, 4, 5, 6, 91];
+        px.extend([1, 2, 3, 4, 5, 6]);
+        assert_eq!(greedy_shape(&px, true), greedy_shape(&px, false));
+    }
 
-        // Deferring costs a token, so it only pays for a *strictly* longer match. Laid out so both
-        // positions match exactly three pixels, the lazy parse must come out identical to the
-        // greedy one — the only input that separates a strict comparison from a permissive one.
-        let d = px_of(4);
-        let mut tie: Vec<u32> = vec![a, b, c, x, b, c, d, y];
-        tie.extend_from_slice(&[a, b, c, d]);
-        let tie_greedy = tokenize(
-            &tie,
-            0,
-            &Lz77Params {
-                max_chain: 32,
-                lazy: false,
-            },
-        );
-        let tie_lazy = tokenize(
-            &tie,
-            0,
-            &Lz77Params {
-                max_chain: 32,
-                lazy: true,
-            },
-        );
-        assert_eq!(
-            shape(&tie_greedy),
-            shape(&tie_lazy),
-            "an equally long match one pixel later is not worth a deferral"
-        );
-        assert!(
-            shape(&tie_greedy).iter().any(|t| t.0 == 1),
-            "the fixture must actually produce a match to defer or not"
-        );
+    #[test]
+    fn the_greedy_parse_leaves_copies_under_five_pixels_as_literals() {
+        let repeated = |len| {
+            let mut px: Vec<u32> = (0..len).collect();
+            px.push(90);
+            px.extend(0..len);
+            greedy_shape(&px, false).pop()
+        };
+        assert_eq!(repeated(4), Some(LITERAL));
+        assert_eq!(repeated(5), Some((5, 6)));
+    }
+
+    #[test]
+    fn a_cache_slot_hits_where_the_pixel_was_the_last_one_in_it() {
+        let hits = |bits| -> Vec<bool> {
+            let slots = cache_slots(&[7, 7, 8, 7], bits);
+            slots.iter().map(Option::is_some).collect()
+        };
+        // 7 and 8 share the only bit's slot, and not the slots of ten.
+        assert_eq!(hits(10), [false, true, false, true]);
+        assert_eq!(hits(0), [false; 4]);
+        let cache = ColorCache::new(10).unwrap();
+        assert_eq!(cache_slots(&[7, 7], 10)[1], Some(cache.slot(7) as u16));
+    }
+
+    #[test]
+    fn a_cost_model_pass_shrinks_a_parse_and_round_trips() {
+        // Rows that repeat an earlier row with a few pixels changed: the greedy parse takes the
+        // longest copy, not the cheapest.
+        let (w, h) = (96u32, 64u32);
+        let mut state = 7u32;
+        let mut next = || {
+            state = state.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            state >> 16
+        };
+        let mut img: Vec<u32> = Vec::new();
+        for y in 0..h {
+            for _ in 0..w {
+                let noise = next();
+                let up = (1 + noise % 7) * w;
+                let pixel = if y < 8 || noise.is_multiple_of(5) {
+                    make_argb(0xff, (noise >> 3) as u8 & 0x1f, 0, (noise >> 9) as u8 & 7)
+                } else {
+                    img[img.len() - up as usize]
+                };
+                img.push(pixel);
+            }
+        }
+        let dims = Dimensions::new(w, h).unwrap();
+        let mut plan = enumerate(Effort::default(), DEFAULT_QUALITY)[0];
+        plan.structure = Structure::Spatial {
+            subtract_green: false,
+            predictor: None,
+            color: None,
+        };
+        let size = |passes| {
+            let mut plan = plan;
+            plan.lz77.passes = passes;
+            let mut bw = BitWriter::new();
+            Vp8lHeader::from_dimensions(dims, false)
+                .unwrap()
+                .write(&mut bw);
+            assert!(write_image_body(&mut bw, &img, dims, &plan, None, true));
+            let bytes = bw.finish();
+            assert_eq!(decode(&bytes).expect("decode").1, img, "{passes} passes");
+            bytes.len()
+        };
+        let sizes = [0, 1, 2].map(size);
+        assert!(sizes.is_sorted_by(|a, b| a > b), "{sizes:?}");
     }
 
     /// The cache-size deltas, exercised directly. Whether an `AutoDelta` plan wins an image is a
@@ -1081,6 +1051,7 @@ mod tests {
                 lz77: Lz77Params {
                     max_chain: 32,
                     lazy: false,
+                    passes: 0,
                 },
             };
             let mut bw = BitWriter::new();
@@ -1203,7 +1174,8 @@ mod tests {
         let detected = build_palette(&img).expect("few-color image has a palette");
         let (bundled, bundled_width) = forward_color_indexing(&img, w, h, &detected);
         let plan = enumerate(Effort::default(), DEFAULT_QUALITY)[0];
-        let tokens = tokenize(&bundled, pick_cache_bits(bundled.len()), &plan.lz77);
+        let slots = cache_slots(&bundled, pick_cache_bits(bundled.len()));
+        let tokens = tokenize(&bundled, &slots, |_| Match::default());
         let assignment = assign_groups(
             &tokens,
             bundled_width,
@@ -1266,7 +1238,7 @@ mod tests {
         let (_, pixels) = decode(&bw.finish()).expect("decode");
         assert_eq!(pixels, img);
 
-        let tokens = tokenize(&img, 0, &plan.lz77);
+        let tokens = tokenize(&img, &cache_slots(&img, 0), |_| Match::default());
         let distances = DistanceCodes::new(w);
         let groups = assign_groups(&tokens, w, h, &plan.grouping, 0, &distances);
         assert_eq!((groups.prefix_bits, groups.num_groups), (4, 2));

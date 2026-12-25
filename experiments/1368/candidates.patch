@@ -1,0 +1,38 @@
+diff --git a/crates/gamut-webp/src/vp8l/plan.rs b/crates/gamut-webp/src/vp8l/plan.rs
+index 02faa7c7..12559f18 100644
+--- a/crates/gamut-webp/src/vp8l/plan.rs
++++ b/crates/gamut-webp/src/vp8l/plan.rs
+@@ -181,6 +181,33 @@ pub(crate) fn enumerate(effort: Effort, quality: u8) -> Vec<Vp8lPlan> {
+                 .filter(|plan| min_quality(plan) <= quality),
+         );
+     }
++    // Experiment #1368: one candidate beside the spine, given by the environment variable
++    // GAMUT_CANDIDATE as `green/predictor/cache/max-chain/passes`. `green` is whether to subtract it,
++    // or a palette order, `first` or `ascending`. A predictor of 0 and a cache of `off` mean none.
++    if let Ok(candidate) = std::env::var("GAMUT_CANDIDATE") {
++        let fields: Vec<&str> = candidate.split('/').collect();
++        let number = |i: usize| fields[i].parse::<usize>().expect("a number");
++        let structure = match fields[0] {
++            "first" => Structure::Palette {
++                order: PaletteOrder::FirstSeen,
++            },
++            "ascending" => Structure::Palette {
++                order: PaletteOrder::Ascending,
++            },
++            green => Structure::Spatial {
++                subtract_green: green == "1",
++                predictor: Some(number(1) as u8).filter(|&bits| bits > 0),
++                color: None,
++            },
++        };
++        let cache = match fields[2] {
++            "off" => CacheBits::Off,
++            "0" => CacheBits::Auto,
++            delta => CacheBits::AutoDelta(delta.parse().expect("a delta")),
++        };
++        let plan = searching(clustered(structure), cache, number(3), number(4) as u8);
++        plans = vec![SPINE, plan];
++    }
+     debug_assert!(
+         plans.len() <= MAX_PLANS[effort.level() as usize],
+         "effort {} enumerated {} plans, over its ceiling",

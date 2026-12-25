@@ -66,7 +66,7 @@
 //! default) libwebp's rate–distortion mode decision, and at rung 6 trellis quantization.
 //!
 //! Effort buys size with time. Measured on a 256×256 gradient: lossless takes ~7 ms at rung 0,
-//! ~166 ms at the default rung 4 and ~291 ms at rung 6; lossy, on a 768×512
+//! ~197 ms at the default rung 4 and ~390 ms at rung 6; lossy, on a 768×512
 //! photograph, takes about three times as long at rung 4 as at rung 3. Rungs 0–2 are the escape
 //! hatch when encode time matters more than bytes.
 //!

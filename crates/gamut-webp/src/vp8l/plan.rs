@@ -26,9 +26,9 @@
 //! libwebp drives its lossless search with two dials, `method` and `quality`; `cwebp -z N` sets
 //! both. Here effort picks *which kinds* of candidate a rung races (transform chains, palette
 //! orders, groupings), and quality caps *how far each candidate searches*: every plan has a
-//! [`min_quality`], derived from its two search-depth knobs — the LZ77 hash-chain depth and how
-//! far its colour-cache size strays from the heuristic — and [`enumerate`] keeps only the plans
-//! whose floor the requested quality reaches.
+//! [`min_quality`], derived from its search-depth knobs — how deep its LZ77 parse goes and how far
+//! its colour-cache size strays from the heuristic — and [`enumerate`] keeps only the plans whose
+//! floor the requested quality reaches.
 //!
 //! Filtering never reorders, so the guarantee carries over to both axes at once. At a fixed
 //! quality, rung `e - 1`'s list is still a prefix of rung `e`'s; at a fixed effort, the list at
@@ -119,8 +119,11 @@ pub(crate) enum Grouping {
 pub(crate) struct Lz77Params {
     /// Maximum hash-chain length walked per position.
     pub max_chain: usize,
-    /// Whether to defer a match when the next position starts a longer one (lazy matching).
+    /// Whether the greedy parse defers a match when the next position starts a longer one (lazy matching).
     pub lazy: bool,
+    /// How many times to parse again for the fewest estimated bits, each time by the symbol costs
+    /// of the parse before.
+    pub passes: u8,
 }
 
 /// One complete VP8L encoding configuration.
@@ -146,12 +149,13 @@ const SPINE: Vp8lPlan = Vp8lPlan {
     lz77: Lz77Params {
         max_chain: 32,
         lazy: false,
+        passes: 0,
     },
 };
 
 /// Hard ceiling on the number of candidates each rung may enumerate at quality `100`, so encode
 /// cost cannot grow silently as the ladder fills in.
-pub(crate) const MAX_PLANS: [usize; 7] = [3, 9, 16, 24, 34, 46, 60];
+pub(crate) const MAX_PLANS: [usize; 7] = [3, 11, 18, 26, 38, 52, 68];
 
 /// The full spatial chain at the default block size — the shape `Structure::Auto` falls back to.
 const FULL_SPATIAL: Structure = Structure::Spatial {
@@ -186,17 +190,21 @@ pub(crate) fn enumerate(effort: Effort, quality: u8) -> Vec<Vp8lPlan> {
     plans
 }
 
-/// The lowest lossless quality at which `plan` is offered: the higher of its LZ77 floor and its
-/// colour-cache floor.
+/// The lowest lossless quality at which `plan` is offered: the highest of the floors of its LZ77
+/// search, its cost-model parses and its colour cache.
 ///
 /// The floors rise with how far each knob departs from the spine's cheap default. An LZ77 parse
-/// that is lazy, or walks deeper chains, costs encode time on every candidate it touches; a cache
+/// that is lazy, walks deeper chains or repeats the cost-model parse costs encode time; a cache
 /// size away from the heuristic is a guess whose odds fall with its distance. The thresholds are
 /// set so that every plan [`added_at`] lists sits at or below [`DEFAULT_QUALITY`], so the default
 /// races all of them, and the plans quality alone adds (chains past 128, cache deltas past 2) sit
 /// above it (issue #1240).
 #[must_use]
 pub(crate) fn min_quality(plan: &Vp8lPlan) -> u8 {
+    let passes = match plan.lz77.passes {
+        0 | 1 => 0,
+        _ => DEFAULT_QUALITY,
+    };
     let lz77 = match (plan.lz77.lazy, plan.lz77.max_chain) {
         (false, ..=32) => 0,
         (_, ..=16) => 25,
@@ -210,7 +218,7 @@ pub(crate) fn min_quality(plan: &Vp8lPlan) -> u8 {
         CacheBits::AutoDelta(delta) if delta.unsigned_abs() <= 2 => 50,
         CacheBits::AutoDelta(_) => 90,
     };
-    lz77.max(cache)
+    lz77.max(passes).max(cache)
 }
 
 /// `plan` with its LZ77 search made lazy at `max_chain`.
@@ -219,6 +227,7 @@ const fn with_lazy_chain(plan: Vp8lPlan, max_chain: usize) -> Vp8lPlan {
         lz77: Lz77Params {
             max_chain,
             lazy: true,
+            passes: 0,
         },
         ..plan
     }
@@ -229,24 +238,52 @@ const fn with_structure(structure: Structure) -> Vp8lPlan {
     Vp8lPlan { structure, ..SPINE }
 }
 
-/// A spatial plan without the colour transform whose blocks are grouped by estimated cost.
-///
-/// The colour transform is left out because its coefficients minimise the residuals' magnitude, not
-/// their entropy: on the 24 Kodak photographs, dropping it makes a clustered file 2% smaller (issue
-/// #1367).
-const fn clustered(subtract_green: bool, predictor: u8) -> Vp8lPlan {
-    Vp8lPlan {
-        structure: Structure::Spatial {
-            subtract_green,
-            predictor: Some(predictor),
-            color: None,
-        },
+/// A plan whose blocks are grouped by estimated cost, and which parses once more by the costs its
+/// greedy parse gives.
+const fn clustered(structure: Structure) -> Vp8lPlan {
+    let plan = Vp8lPlan {
+        structure,
         grouping: Grouping::Clustered {
             prefix_bits: DEFAULT_PREFIX_BITS,
         },
         ..SPINE
+    };
+    searching(plan, CacheBits::Auto, 32, 1)
+}
+
+/// `plan` with another colour cache and search: `max_chain` candidates per pixel and `passes`
+/// cost-model parses.
+const fn searching(plan: Vp8lPlan, cache: CacheBits, max_chain: usize, passes: u8) -> Vp8lPlan {
+    Vp8lPlan {
+        cache,
+        lz77: Lz77Params {
+            max_chain,
+            lazy: false,
+            passes,
+        },
+        ..plan
     }
 }
+
+/// The spatial path without the colour transform, whose coefficients minimise the residuals'
+/// magnitude, not their entropy: on the 24 Kodak photographs, dropping it makes a clustered file 2%
+/// smaller (issue #1367).
+const fn predicted(predictor: u8) -> Structure {
+    Structure::Spatial {
+        subtract_green: true,
+        predictor: Some(predictor),
+        color: None,
+    }
+}
+
+/// The spatial path with neither the predictor nor the colour transform. Predicting flat interface
+/// art destroys the repeats an LZ77 copy would find, as libwebp's `AnalyzeEntropy` allows for
+/// (issue #1368).
+const UNPREDICTED: Structure = Structure::Spatial {
+    subtract_green: true,
+    predictor: None,
+    color: None,
+};
 
 /// The plans only a quality above [`DEFAULT_QUALITY`] reaches, appended to rung `level` after
 /// [`added_at`]'s: each takes one of the rung's shapes deeper than the default search goes — an
@@ -326,13 +363,8 @@ fn refined_at(level: u8) -> Vec<Vp8lPlan> {
                 },
                 256,
             ),
-            with_lazy_chain(
-                Vp8lPlan {
-                    cache: CacheBits::AutoDelta(1),
-                    ..clustered(true, 4)
-                },
-                256,
-            ),
+            searching(clustered(predicted(4)), CacheBits::AutoDelta(1), 256, 3),
+            searching(clustered(UNPREDICTED), CacheBits::Auto, 256, 3),
         ],
         _ => Vec::new(),
     }
@@ -346,28 +378,50 @@ fn added_at(level: u8) -> Vec<Vp8lPlan> {
     plans
 }
 
-/// The [`clustered`] plans of rung `level` (issue #1367), after its others so that an image they do
-/// not help keeps its bytes.
+/// The [`clustered`] plans of rung `level`, after its others so that an image they do not help keeps
+/// its bytes.
 ///
-/// They are picked from the candidates `experiments/1367` measures, for the bytes each saves beside
+/// They are picked from the candidates `experiments/1368` measures, for the bytes each saves beside
 /// the plans before it.
 fn clustered_at(level: u8) -> Vec<Vp8lPlan> {
-    let cached = |plan, cache, max_chain| with_lazy_chain(Vp8lPlan { cache, ..plan }, max_chain);
+    let deep = |structure, cache| searching(clustered(structure), cache, 128, 3);
+    let palette = |order| Structure::Palette { order };
     match level {
-        1 => vec![clustered(true, 4)],
-        2 => vec![clustered(true, 2)],
-        3 => vec![cached(clustered(true, 4), CacheBits::AutoDelta(1), 16)],
+        1 => vec![
+            clustered(predicted(4)),
+            clustered(UNPREDICTED),
+            clustered(palette(PaletteOrder::FirstSeen)),
+        ],
+        2 => vec![clustered(predicted(2))],
+        3 => vec![searching(
+            clustered(predicted(4)),
+            CacheBits::AutoDelta(1),
+            32,
+            1,
+        )],
         4 => vec![
-            cached(clustered(true, 6), CacheBits::Auto, 64),
-            cached(clustered(true, 2), CacheBits::Off, 16),
+            deep(predicted(6), CacheBits::AutoDelta(1)),
+            searching(clustered(predicted(2)), CacheBits::Off, 32, 1),
+            deep(UNPREDICTED, CacheBits::Auto),
+            deep(palette(PaletteOrder::Ascending), CacheBits::Auto),
         ],
         5 => vec![
-            cached(clustered(true, 2), CacheBits::AutoDelta(1), 16),
-            cached(clustered(true, 4), CacheBits::AutoDelta(1), 128),
+            deep(predicted(2), CacheBits::Off),
+            deep(predicted(4), CacheBits::AutoDelta(1)),
+            deep(UNPREDICTED, CacheBits::Off),
+            deep(palette(PaletteOrder::FirstSeen), CacheBits::Off),
         ],
         6 => vec![
-            cached(clustered(true, 6), CacheBits::AutoDelta(1), 128),
-            cached(clustered(false, 4), CacheBits::Auto, 64),
+            deep(predicted(2), CacheBits::AutoDelta(1)),
+            deep(
+                Structure::Spatial {
+                    subtract_green: false,
+                    predictor: Some(5),
+                    color: None,
+                },
+                CacheBits::AutoDelta(1),
+            ),
+            deep(UNPREDICTED, CacheBits::AutoDelta(1)),
         ],
         _ => Vec::new(),
     }
@@ -406,6 +460,7 @@ fn searched_at(level: u8) -> Vec<Vp8lPlan> {
                 lz77: Lz77Params {
                     max_chain: 16,
                     lazy: true,
+                    passes: 0,
                 },
                 ..SPINE
             },
@@ -414,6 +469,7 @@ fn searched_at(level: u8) -> Vec<Vp8lPlan> {
                 lz77: Lz77Params {
                     max_chain: 16,
                     lazy: true,
+                    passes: 0,
                 },
                 ..SPINE
             },
@@ -475,6 +531,7 @@ fn searched_at(level: u8) -> Vec<Vp8lPlan> {
                 lz77: Lz77Params {
                     max_chain: 64,
                     lazy: true,
+                    passes: 0,
                 },
                 ..SPINE
             },
@@ -482,6 +539,7 @@ fn searched_at(level: u8) -> Vec<Vp8lPlan> {
                 lz77: Lz77Params {
                     max_chain: 64,
                     lazy: true,
+                    passes: 0,
                 },
                 ..SPINE
             },
@@ -561,6 +619,7 @@ fn searched_at(level: u8) -> Vec<Vp8lPlan> {
                 lz77: Lz77Params {
                     max_chain: 128,
                     lazy: true,
+                    passes: 0,
                 },
                 ..SPINE
             },
@@ -568,6 +627,7 @@ fn searched_at(level: u8) -> Vec<Vp8lPlan> {
                 lz77: Lz77Params {
                     max_chain: 128,
                     lazy: true,
+                    passes: 0,
                 },
                 cache: CacheBits::AutoDelta(-1),
                 ..SPINE
@@ -589,6 +649,7 @@ fn searched_at(level: u8) -> Vec<Vp8lPlan> {
                 lz77: Lz77Params {
                     max_chain: 128,
                     lazy: true,
+                    passes: 0,
                 },
                 ..SPINE
             },
@@ -700,14 +761,18 @@ mod tests {
                 enumerate(p.effort(), p.quality()).len()
             })
             .collect();
-        assert_eq!(counts, [1, 5, 10, 11, 16, 21, 24, 30, 41, 60]);
+        assert_eq!(counts, [1, 7, 12, 13, 18, 23, 28, 34, 47, 68]);
     }
 
     #[test]
-    fn min_quality_rises_with_chain_depth() {
+    fn min_quality_rises_with_search_depth() {
         let at = |lazy, max_chain| {
             min_quality(&Vp8lPlan {
-                lz77: Lz77Params { max_chain, lazy },
+                lz77: Lz77Params {
+                    max_chain,
+                    lazy,
+                    passes: 0,
+                },
                 ..SPINE
             })
         };
@@ -725,6 +790,13 @@ mod tests {
         assert_eq!(at(true, 129), 90);
         assert_eq!(at(true, 192), 90);
         assert_eq!(at(true, 193), 100);
+        let passes = |passes| min_quality(&searching(SPINE, CacheBits::Auto, 32, passes));
+        assert_eq!(
+            passes(1),
+            0,
+            "one cost-model parse is offered at every quality"
+        );
+        assert_eq!(passes(2), DEFAULT_QUALITY);
     }
 
     #[test]

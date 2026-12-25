@@ -476,7 +476,9 @@ impl WebpEncoder {
         };
         let quantized = near_lossless::apply(argb, strength.bits());
         let candidate = self.encode_vp8l_codestream(&quantized, dims)?;
-        Ok(if candidate.len() < exact.len() {
+        // The container pads a chunk to an even length, so a lone byte saved makes no smaller file.
+        let padded = |payload: &[u8]| payload.len().next_multiple_of(2);
+        Ok(if padded(&candidate) < padded(&exact) {
             candidate
         } else {
             exact

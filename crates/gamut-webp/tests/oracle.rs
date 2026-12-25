@@ -801,6 +801,39 @@ fn libwebp_decodes_every_effort_levels_lossless_and_alpha() {
 }
 
 #[test]
+fn libwebp_decodes_interface_art_at_every_effort_level() {
+    // Repeated glyphs in hundreds of colours on a flat ground: too many for a palette, and what the
+    // plans of issue #1368 are for, without the predictor and parsed by estimated cost.
+    let (w, h) = (96u32, 64u32);
+    let rgb: Vec<u8> = (0..w * h)
+        .flat_map(|i| {
+            let (x, y) = (i % w, i / w);
+            let (glyph, dx, dy) = (x / 8 + y / 16 * 5, x % 8, y % 16);
+            let ink = (dx * dy + glyph % 7 * dx) % 5 == 0 && dx < 6 && dy < 11;
+            let shade = (glyph % 25 * 9 + dy) as u8;
+            if ink {
+                [shade, shade / 2, 200 - dx as u8]
+            } else {
+                [250, 250, 252]
+            }
+        })
+        .collect();
+    let dims = Dimensions::new(w, h).unwrap();
+    for level in 0..=6u8 {
+        let mut file = Vec::new();
+        gamut_webp::WebpEncoder::lossless()
+            .with_effort(gamut_webp::Effort::from_level(level).expect("0..=6"))
+            .encode_image(
+                ImageRef::<Rgb8>::new(&rgb, dims).expect("fixture"),
+                &mut file,
+            )
+            .expect("lossless encode");
+        let decoded = libwebp_oracle::libwebp_decode_rgba(&file);
+        assert_eq!(rgba_to_rgb(&decoded.rgba), rgb, "effort {level}");
+    }
+}
+
+#[test]
 fn lossless_presets_match_libwebps_config_lossless_preset() {
     // Issue #1240: each `cwebp -z` level must set the effort and quality libwebp's own
     // `WebPConfigLosslessPreset` sets, select lossless as it does, and stop at the same level.
