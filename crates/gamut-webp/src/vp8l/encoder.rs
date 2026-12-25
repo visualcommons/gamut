@@ -25,8 +25,7 @@ use crate::vp8l::lz77::{
     DistanceCodes, Match, Matches, SymbolCosts, cheapest_copies, value_to_prefix,
 };
 use crate::vp8l::plan::{
-    CacheBits, DEFAULT_PREFIX_BITS, Grouping, Lz77Params, PaletteOrder, Structure, Vp8lPlan,
-    enumerate,
+    CacheBits, DEFAULT_PREFIX_BITS, Grouping, PaletteOrder, Structure, Vp8lPlan, enumerate,
 };
 use crate::vp8l::prefix::{
     MAX_CODE_LENGTH, NUM_DISTANCE_CODES, NUM_LENGTH_CODES, NUM_LITERAL_CODES, PrefixEncoder,
@@ -845,6 +844,7 @@ mod tests {
     use super::*;
     use crate::config::DEFAULT_QUALITY;
     use crate::vp8l::decoder::decode;
+    use crate::vp8l::plan::Lz77Params;
     use crate::vp8l::transform::make_argb;
 
     fn round_trip(argb: &[u32], width: u32, height: u32) {

@@ -345,7 +345,7 @@ exclude_re = [
     #   pick_cache_bits / assign_groups — the colour-cache size and the meta-Huffman block grouping
     #   (both deferred-optimization knobs, issue #31; any choice is faithfully signalled);
     '^crates/gamut-webp/src/vp8l/encoder\.rs:\d+:\d+: .* in pick_cache_bits$',
-    '^crates/gamut-webp/src/vp8l/encoder\.rs:805:5: replace pick_cache_bits -> u32 with .*$',
+    '^crates/gamut-webp/src/vp8l/encoder\.rs:804:5: replace pick_cache_bits -> u32 with .*$',
     #   (`assign_groups`' whole-body `-> Default::default()` has no entry: `GroupAssignment` has no
     #   `Default`, so that mutant does not build and scores unviable, not survived. The entry had
     #   been anchored above the body and matched nothing, #1162.)
@@ -392,7 +392,7 @@ exclude_re = [
     '^crates/gamut-webp/src/vp8l/bit_io\.rs:45:19: replace \|\| with && in BitWriter::write_bits$',
     # GroupAssignment::group_at `if num_groups <= 1 || width == 0`: for a single group the function
     # returns 0 anyway (the only group), so skipping the early return via `&&` yields the same 0.
-    '^crates/gamut-webp/src/vp8l/encoder\.rs:605:33: replace \|\| with && in GroupAssignment::group_at$',
+    '^crates/gamut-webp/src/vp8l/encoder\.rs:604:33: replace \|\| with && in GroupAssignment::group_at$',
     # (The write_normal_prefix_code `len < CODE_LENGTH_CODES` entry is gone with the comparison; the
     # encode_block sign test and the encode_spatial `- 2` it duplicated are the walk_block and
     # encode_spatial entries further down.)
@@ -716,7 +716,7 @@ exclude_re = [
     # separates the two. The *predictor* transform's identical expression is NOT excluded: plans
     # emit it at 2, 3, 4, 5 and 6, and the effort byte-pins kill it there (the path-and-name anchor
     # this replaced matched it as well).
-    '^crates/gamut-webp/src/vp8l/encoder\.rs:290:37: replace - with / in encode_spatial$',
+    '^crates/gamut-webp/src/vp8l/encoder\.rs:289:37: replace - with / in encode_spatial$',
     # (The `single_group` grid-arithmetic entries are gone: since #1367 `cluster_groups` reads the
     # grid it lays out, so those mutants are observable and the clustering tests see them.)
     # gamut-deflate `Matcher::walk` (lz77.rs) — the improvement test `len > best_len` relaxed to
