@@ -1,34 +1,38 @@
 # Experiment #624: running `BruteForce`'s candidates concurrently
 
-**Result: 5.4x faster on `photo_rgb8` with a thread per candidate, for 2.7x to 5.0x the memory.** The
-output does not change. The timing was taken with seven candidates; re-measuring it with today's eight
-on a quiet host is [#1363](https://github.com/visualcommons/gamut/issues/1363).
+**Result: 5.1x faster on `photo_rgb8` with a thread per candidate, for 2.7x to 5.0x the memory.** The
+output does not change.
 
 Moved from `crates/gamut-png/STATUS.md`, which keeps the timing's verdict and the memory table that
-currently holds. There is no `run.sh`, `run.json` or `raw/`: the runs predate this record.
+currently holds. There is no `run.sh`, `run.json` or `raw/`: the command below reproduces the timing, and
+the memory runs predate this record.
 
 ## Time
 
 `cargo bench -p gamut-png --bench encode -- brute_force_trials`, on `photo_rgb8` at 256x256 and
 `Level::Best`, the level `Effort::Smallest` uses. `serial` is the pre-#624 work: the candidates encoded
 one after another through the public API, keeping the smallest. `brute_force` is the encoder's own race
-with a thread per candidate. Medians are over five one-shot samples, on a 16-thread x86-64 host that
-other jobs were also using. The search had seven candidates, before #480 added `MinTrialDeflate` as the
-eighth (the bench's `serial` arm now lists all eight).
+with a thread per candidate. Both arms run all eight candidates. Medians and means are over five one-shot
+samples, measured on 2026-12-25 at `fc976772` with rustc 1.100.1, on a 24-thread x86-64 host (AMD Ryzen 9
+7900X).
 
 | arm | median | mean | relative |
 | --- | ---: | ---: | ---: |
-| `serial` | 16.54 s | 17.82 s | 1x |
-| `brute_force` | 3.057 s | 3.128 s | **0.18x (5.4x faster)** |
+| `serial` | 8.303 s | 8.309 s | 1x |
+| `brute_force` | 1.621 s | 1.616 s | **0.20x (5.1x faster)** |
 
-The ceiling is not the candidate count (7x as measured, 8x now). The wall time is now the slowest single
-candidate rather than the sum of all of them, and a machine with fewer free cores than candidates gets
-proportionally less.
+**The host's load.** Other jobs shared the host, but its load averages, sampled every five seconds, stayed
+below its 24 threads for the whole run. The highest were 11.60, 19.00 and 23.10 (1, 5 and 15 minutes),
+and the run ended at 4.77, 14.24 and 20.88. The run before it gave the same ratio: 8.275 s against
+1.614 s by median, with the 1-minute average falling from 22.72 to 7.09. It is not the table because its
+5- and 15-minute averages began above 24, at 25.18 and 25.48, carrying load from before it started.
 
-**An eight-candidate run that is not used.** Taken at `9e1553be` while the host's load average stayed
-between 124 and 152 on its 16 threads, it measured `serial` at 1.2 min and `brute_force` at 16.99 s by
-median, 4.4x and 5.6x slower than the run above. The 4.2x between them describes how the host divided
-its CPU rather than what the threads buy.
+The ceiling is 8x, one for each candidate, and the race does not reach it. The wall time is the slowest
+single candidate rather than an eighth of the sum of all of them, and a machine with fewer free cores than
+candidates gets proportionally less.
+
+**The figures it replaced** were 16.54 s against 3.057 s by median, 5.4x, on a busy 16-thread host. They
+raced seven candidates, before #480 added `MinTrialDeflate` as the eighth, so the two ratios do not compare.
 
 ## Memory
 
