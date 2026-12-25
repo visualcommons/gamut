@@ -206,16 +206,15 @@ impl FrameSettings {
     /// a [`Distance`](super::Distance) of `10` or more unless the image has lossless alpha. A column
     /// outside that frame is refused with a typed error when encoding.
     ///
-    /// A column inside it can still fail, with libjxl's own error rather than that refusal. libjxl
-    /// applies the same centre to the smaller frames it codes ahead of the image, and fails where one
-    /// spans several groups and does not reach the centre. Two settings add such frames:
+    /// A column inside it can still fail, with libjxl's own error rather than that refusal.
+    /// [`with_patches`](Self::with_patches) and [`with_dots`](Self::with_dots) collect what they find
+    /// in a smaller frame coded ahead of the image, whose size depends on the image's content. libjxl
+    /// applies the same centre to that frame, and fails where the frame spans several groups and does
+    /// not reach the centre. libjxl may look for patches unless told not to, so set both to
+    /// [`Toggle::Off`] for an encode that must not fail.
     ///
-    /// - [`with_progressive_dc`](Self::with_progressive_dc) codes the image at 1/8 of its size, and
-    ///   again at 1/64 for [`ProgressiveDc::TwoLevels`]. [`ProgressiveDc::Off`], libjxl's default,
-    ///   codes neither.
-    /// - [`with_patches`](Self::with_patches) and [`with_dots`](Self::with_dots) collect what they
-    ///   find in a frame whose size depends on the image's content. libjxl may look for patches
-    ///   unless told not to, so set both to [`Toggle::Off`] for an encode that must not fail.
+    /// The frames [`with_progressive_dc`](Self::with_progressive_dc) adds never fail this way: libjxl
+    /// scales the centre down with them.
     #[must_use]
     pub fn with_group_order_center_x(mut self, x: u32) -> Self {
         self.group_order_center_x = Some(x);

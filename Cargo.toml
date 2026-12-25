@@ -178,7 +178,7 @@ gamut-avif = { path = "crates/gamut-avif", version = "3.0.0" }
 gamut-jxl = { path = "crates/gamut-jxl", version = "1.0.0", default-features = false }
 # Static libjxl build + hand-written FFI for gamut-jxl's encoder. Unlike every other shipped crate,
 # building this one runs cmake to compile libjxl (see its README); `links = "jxl"`.
-gamut-jxl-sys = { path = "crates/gamut-jxl-sys", version = "0.2.0" }
+gamut-jxl-sys = { path = "crates/gamut-jxl-sys", version = "0.3.0" }
 gamut-webp = { path = "crates/gamut-webp", version = "1.0.0" }
 gamut-heic = { path = "crates/gamut-heic", version = "0.3.0" }
 # The shared HEIF/MIAF item and decode layer under gamut-avif and gamut-heic (issue #1078).

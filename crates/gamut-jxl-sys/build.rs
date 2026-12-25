@@ -1,4 +1,4 @@
-//! Statically builds the reference libjxl v0.12.0 (via the `jpegxl-src` crate) and emits the link
+//! Statically builds the reference libjxl v0.13.0 (via the `jpegxl-src` crate) and emits the link
 //! directives that let downstream crates call the FFI declarations in `src/`.
 //!
 //! `jpegxl-src` vendors the complete libjxl source (highway/brotli/skcms) inside its published
@@ -11,17 +11,17 @@
 //!
 //! - `GAMUT_JXL_SYS_SKIP_NATIVE=1` skips the native build entirely (see below).
 //! - `wasm32-unknown-emscripten` builds the **same vendored tree** with the emsdk toolchain
-//!   ([`build_emscripten`]) — `jpegxl_src::build()` cannot be reused there because it emits a
-//!   host-side `stdc++`/`c++` link line and cannot disable libjxl's wasm pthread flags.
+//!   ([`build_emscripten`]) — `jpegxl_src::build()` cannot be reused there because it cannot
+//!   disable libjxl's wasm pthread flags.
 //! - Any other `wasm32` target (`wasm32-unknown-unknown`, `wasm32-wasip*`) skips the native build
 //!   unconditionally: no C/C++ toolchain can produce archives linkable into those targets, and
 //!   `gamut-jxl` compiles its encoder out there anyway, so nothing ever references the symbols.
 
-/// Must match the exact `jpegxl-src = "=0.12.0"` pin in Cargo.toml: the emscripten lane locates
+/// Must match the exact `jpegxl-src = "=0.13.0"` pin in Cargo.toml: the emscripten lane locates
 /// jpegxl-src's vendored libjxl tree by this version string. If the pin is bumped without this
 /// constant, [`vendored_libjxl_dir`] panics loudly — bump both together (and re-verify the FFI
 /// declarations plus the cmake define mirror in [`build_emscripten`]).
-const JPEGXL_SRC_VERSION: &str = "0.12.0";
+const JPEGXL_SRC_VERSION: &str = "0.13.0";
 
 fn main() {
     // Escape hatch for `cargo check`-only environments (the CI boxes that run `check-cross` and
@@ -118,8 +118,8 @@ fn env(key: &str) -> String {
 
 /// Builds the vendored libjxl for `wasm32-unknown-emscripten` and emits its link directives.
 ///
-/// Mirrors `jpegxl_src::build()`'s cmake define set (keep the two in sync on pin bumps), with two
-/// wasm-specific differences:
+/// Mirrors the option list in jpegxl-src's `CMakeLists.txt` (keep the two in sync on pin bumps),
+/// with two wasm-specific differences:
 ///
 /// - `JPEGXL_ENABLE_WASM_THREADS=OFF`: gamut-jxl never uses the parallel runner (`jxl_threads` is
 ///   not even linked), and Rust's emscripten target links without `-pthread`, which would reject

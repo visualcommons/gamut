@@ -4,8 +4,8 @@
 //! vendored as `references/jxl/1908.03565.pdf`): linear sRGB is mixed by the **opsin absorbance
 //! matrix** into an LMS-like basis, biased and cube-rooted (`x ↦ ∛(x + b) − ∛b`), and folded into
 //! opponent channels `X = (L′ − M′)/2`, `Y = (L′ + M′)/2`, `B = S′`. The exact constants are
-//! **frozen** by the reference implementation (libjxl 0.12.0, `lib/jxl/cms/opsin_params.h` — the
-//! version this workspace already pins as its JXL oracle) and transcribed with provenance notes in
+//! **frozen** by the reference implementation (libjxl 0.12.0, `lib/jxl/cms/opsin_params.h` —
+//! unchanged in the version this workspace pins as its JXL oracle) and transcribed with provenance notes in
 //! `references/color/README.md`.
 //!
 //! [`scale_xyb`]/[`unscale_xyb`] are libjxl's `ScaleXYB` affine byte mapping: per-channel offsets

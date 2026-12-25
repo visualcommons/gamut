@@ -5,8 +5,8 @@
 # beside it), so the build is hermetic: no CMake, no system libraries, no network beyond the
 # crates.io download Cargo already pins by checksum.
 #
-# Why `jpegxl-src` 0.11.4 and not the 0.12.0 that gamut-jxl-sys pins: libjxl 0.12 moved jpegli out
-# of its tree (to the separate google/jpegli repository), so the 0.12.0 package carries no
+# Why `jpegxl-src` 0.11.4 and not the version gamut-jxl-sys pins: libjxl 0.12 moved jpegli out
+# of its tree (to the separate google/jpegli repository), so later packages carry no
 # `lib/jpegli`. 0.11.4 vendors libjxl v0.11.2, the last release that ships jpegli in-tree. Only its
 # sources are used — `jpegxl_src::build()` is never called — and the dependency exists so Cargo
 # downloads and checksums exactly that tree; `build.rs` then locates it (see `libjxl_dir`).

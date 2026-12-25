@@ -10,15 +10,15 @@ Some free references have been vendored in this directory and should be mostly s
 The [`gamut-jxl`](../../crates/gamut-jxl) crate pins the reference implementations exactly, and these
 versions are the ground truth its tests are gated against:
 
-- **libjxl v0.12.0** — both the conformance **oracle** and the vendored **encoder core**. It is
+- **libjxl v0.13.0** — both the conformance **oracle** and the vendored **encoder core**. It is
   statically built via the BSD-3-Clause [`jpegxl-src`](https://crates.io/crates/jpegxl-src) crate,
-  pinned `= 0.12.0`, and linked through [`gamut-jxl-sys`](../../crates/gamut-jxl-sys) (which also
+  pinned `= 0.13.0`, and linked through [`gamut-jxl-sys`](../../crates/gamut-jxl-sys) (which also
   exposes libjxl's decoder as the differential-test oracle).
 - **jxl-rs (`jxl` crate) v0.8.0** — the pure-Rust **decode** implementation.
 
 Bumping either is a **deliberate** change, not a routine dependency update: it must re-run the
 `gamut-jxl` differential suite and the `gamut-jxl-sys` version-pin / symbol-drift tests
-(`tests/version.rs`, which assert the linked libjxl reports version `12000`), because the
+(`tests/version.rs`, which assert the linked libjxl reports version `13000`), because the
 hand-written FFI declarations are transcribed against the pinned libjxl headers and drift silently
 otherwise.
 

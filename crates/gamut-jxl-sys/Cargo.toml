@@ -1,7 +1,7 @@
 [package]
 name = "gamut-jxl-sys"
 description = "Static build of and hand-written FFI declarations for the reference libjxl, powering gamut-jxl's JPEG XL encoder."
-version = "0.2.0"
+version = "0.3.0"
 edition.workspace = true
 rust-version.workspace = true
 authors.workspace = true
@@ -28,16 +28,16 @@ default = []
 oracle = []
 
 [build-dependencies]
-# BSD-3-Clause. Vendors the full libjxl v0.12.0 source (including highway, brotli and skcms) inside
+# BSD-3-Clause. Vendors the full libjxl v0.13.0 source (including highway, brotli and skcms) inside
 # the published package and performs a hermetic, static-only cmake build entirely under `OUT_DIR`
 # (bundled skcms, no lcms2). Pinned *exactly* because `src/*.rs` transcribes the vendored libjxl's
 # headers field-for-field: a drift would silently break the ABI — any bump must re-verify every
 # declaration (the tests/version.rs pin fails loudly otherwise). Requires Rust 1.92, which is the
 # workspace MSRV (the MSRV was raised to 1.92 for exactly this and the jxl decoder crate). See
 # README.md for the licensing notice and the GAMUT_JXL_SYS_SKIP_NATIVE escape hatch.
-jpegxl-src = "=0.12.0"
-# Drives the wasm32-unknown-emscripten libjxl build directly (jpegxl-src's build() is native-only:
-# it hardcodes the host C++ runtime link and cannot disable the wasm pthread flags). Already a
+jpegxl-src = "=0.13.0"
+# Drives the wasm32-unknown-emscripten libjxl build directly (jpegxl-src's build() cannot disable
+# libjxl's wasm pthread flags). Already a
 # transitive dependency of jpegxl-src, so this adds no new code to the build graph. The cmake crate
 # auto-wraps configure/build in `emcmake`/`emmake` for *-emscripten targets. Build-dependencies
 # select on the HOST, so this stays unconditional; the emscripten path is taken at runtime in

@@ -9,14 +9,14 @@ crate [README](README.md#why-a-wrapper).
 **Public API: stable since 1.0 (#1355).** Further work lands without breaking it; encoder output
 bytes are not part of the promise except where a section below freezes them.
 
-**Architecture:** encode wraps **libjxl v0.12.0** (statically linked via
-[`gamut-jxl-sys`](../gamut-jxl-sys); source vendored by the BSD-3-Clause `jpegxl-src = "=0.12.0"`,
+**Architecture:** encode wraps **libjxl v0.13.0** (statically linked via
+[`gamut-jxl-sys`](../gamut-jxl-sys); source vendored by the BSD-3-Clause `jpegxl-src = "=0.13.0"`,
 bundled skcms, no lcms2); decode wraps the pure-Rust [`jxl` crate v0.8.0](https://crates.io/crates/jxl)
 (jxl-rs). The encoder is available on all targets except `wasm32` without emscripten:
 `wasm32-unknown-emscripten` links the emsdk-built libjxl (full encoder), while
 `wasm32-unknown-unknown`/`wasm32-wasip*` are decode-only — no C/C++ toolchain targets those ABIs.
 
-**Oracle:** libjxl v0.12.0 is both the encode core and the decode **oracle** — the same static
+**Oracle:** libjxl v0.13.0 is both the encode core and the decode **oracle** — the same static
 archive exposes a decode surface (via `gamut-jxl-sys`) that the differential tests cross-check the
 pure-Rust jxl-rs decoder against (see [Oracle & test regime](#oracle--test-regime)). Because the
 encoder itself *is* the reference codec, correctness is anchored on decoders **agreeing** rather than
@@ -34,7 +34,9 @@ on a hand-written golden bitstream.
   codestream via `AddJPEGFrame` + `StoreJPEGMetadata`; the original `.jpg` is reconstructible
   **bit-for-bit** (proven against the libjxl oracle) and the stream still decodes as ordinary
   pixels. Output is always container-framed (the `jbrd` box requires it); only `Effort` and the
-  `FrameSettings` Brotli effort apply.
+  `FrameSettings` Brotli effort apply. gamut sends `JPEG_RECON_LFS = 0` (issue #1376): libjxl 0.13.0
+  marks a 4:4:4 JPEG's DC for smoothing by default, and older libjxl decoders then reconstruct
+  different bytes.
 - **Effort dial.** `Effort` `Lightning..=Glacier`, mapping libjxl effort `1..=10` (default
   `Squirrel` = 7); `repr(u8)` with the level as discriminant, `#[non_exhaustive]`, and `const`
   `level` / `from_level` (issue #1080). Level 11 ("tectonic plate") is expert-gated and out of scope.
@@ -91,11 +93,11 @@ on a hand-written golden bitstream.
   downsampling an image whose alpha is `AlphaDistance::LOSSLESS`. The centre check counts the factor
   of 2 libjxl picks by itself from distance 10. An image with lossless alpha is the one case where an
   unset field is sent: `RESAMPLING` goes out as `1` there, so libjxl does not downsample the alpha
-  (issue #1370). One failure is left to libjxl's own error: it applies the centre to the smaller
-  frames it codes ahead of the image too, so a centre inside the image fails where a progressive DC frame, or a
-  frame of patches or dots, spans several groups and does not reach it. The patch frame's size
-  depends on the image's content, so no check of the settings alone can tell; `ProgressiveDc::Off`
-  with patches and dots `Off` avoids it.
+  (issue #1370). One failure is left to libjxl's own error: it applies the centre to the frame of
+  patches or dots it codes ahead of the image too, so a centre inside the image fails where that
+  frame spans several groups and does not reach it. The frame's size depends on the image's content,
+  so no check of the settings alone can tell; patches and dots `Off` avoids it. Progressive DC frames
+  are not affected: libjxl scales the centre down with them.
 - **Alpha distance (issue #1242).** `JxlEncoder::with_alpha_distance(AlphaDistance)` codes alpha at
   its own distance (`JxlEncoderSetExtraChannelDistance`, `cjxl -a`). `AlphaDistance` spans
   `[0.0, 25.0]`, so `AlphaDistance::LOSSLESS` keeps alpha bit-exact under lossy colour
@@ -103,6 +105,9 @@ on a hand-written golden bitstream.
   lossy alpha distance on a lossless encoder is a typed `InvalidInput`, because libjxl's lossless frame
   would override it. A layout without alpha ignores the setting. Pushed backends see it as
   `JxlEncodeRequest::alpha_distance`, and the codec-abi adapter declines any set value.
+- **Alpha is always kept (issue #1376).** From 0.13.0 libjxl drops a fully opaque alpha channel from a
+  lossy image unless told not to. gamut sends `STRIP_ALPHA = 0`, so an RGBA or GrayAlpha input always
+  yields a stream with alpha. No setting exposes the stripping yet.
 - **Pixel layouts.** 8- and 16-bit **Gray / GrayAlpha / RGB / RGBA** (eight `EncodeImage` /
   `DecodeImage` impls); 16-bit samples handed to libjxl as native-endian bytes.
 - **Container framing.** Bare codestream (default, signature `FF 0A`) and the ISO BMFF `.jxl`
@@ -232,9 +237,9 @@ unlocks it.
   decoder across calls rather than driving it once. The partial path deliberately keeps jxl-rs's
   default options so a complete stream decodes identically through both entry points; any
   rendering-cadence control belongs with this item and needs a config surface.
-- **libjxl 0.12.x tracking.** The pin is exact (`jpegxl-src = "=0.12.0"` → libjxl 0.12.0). Bumps are
+- **libjxl 0.13.x tracking.** The pin is exact (`jpegxl-src = "=0.13.0"` → libjxl 0.13.0). Bumps are
   deliberate: they must re-verify the FFI declarations against the new headers via the
-  `gamut-jxl-sys` version-pin / symbol-drift test (`tests/version.rs`, asserting version `12000`) and
+  `gamut-jxl-sys` version-pin / symbol-drift test (`tests/version.rs`, asserting version `13000`) and
   re-run the differential suite.
 
 ## Out of scope (image-first charter; rejected with a typed error)
@@ -305,9 +310,9 @@ says so. The upstream issues' own open/closed state has not been re-read since 2
 
 ## Oracle & test regime
 
-- **Oracle:** libjxl v0.12.0, reached through the `gamut-jxl-sys` decode bindings (a `tests/common`
+- **Oracle:** libjxl v0.13.0, reached through the `gamut-jxl-sys` decode bindings (a `tests/common`
   unsafe helper). The `gamut-jxl-sys` `tests/version.rs` pins `JxlEncoderVersion()` /
-  `JxlDecoderVersion()` to `12000` so a header/transcription drift is caught.
+  `JxlDecoderVersion()` to `13000` so a header/transcription drift is caught.
 - **Lossless — three-way bit-exact.** For all eight layouts across a size grid (incl. odd sizes) and
   both container framings: encode with libjxl, decode with jxl-rs, and the result is **bit-exact to
   the source**; the libjxl oracle decode of the same stream agrees, giving a source ⇄ gamut ⇄ libjxl
