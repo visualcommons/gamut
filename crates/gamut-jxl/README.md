@@ -158,8 +158,8 @@ libjxl, except that a group-order centre inside the image can still fail there w
 patches or dots (see `with_group_order_center_x`).
 
 Alpha can be coded at its own distance — losslessly under lossy colour, for instance — with
-`with_alpha_distance` (`cjxl -a`). From colour distance 10, where libjxl downsamples by default,
-lossless alpha also needs `Resampling::Off`:
+`with_alpha_distance` (`cjxl -a`). libjxl downsamples by default from colour distance 10; an image
+with lossless alpha is encoded without that, so its alpha is exact at every distance:
 
 ```rust
 use gamut_core::{Dimensions, EncodeImage, ImageRef, Rgba8};

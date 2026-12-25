@@ -38,8 +38,10 @@ use super::{
 /// | [`modular_ma_tree_learning_percent`](Self::modular_ma_tree_learning_percent) | `MODULAR_MA_TREE_LEARNING_PERCENT` (`0..=100`) | Modular parts |
 ///
 /// Every field defaults to its encoder-default value, which leaves that setting **unsent**, so
-/// the default value encodes exactly as an encoder that never named it. A set field is forwarded to
-/// libjxl as-is, and how the settings combine is libjxl's behaviour, reproduced rather than
+/// the default value encodes exactly as an encoder that never named it. The one exception is an
+/// unset [`resampling`](Self::resampling) where libjxl's own choice would damage lossless alpha (see
+/// [`with_resampling`](Self::with_resampling)). A set field is forwarded
+/// to libjxl as-is, and how the settings combine is libjxl's behaviour, reproduced rather than
 /// second-guessed: an AC progression also turns responsive mode on, and on a lossless (Modular)
 /// frame additionally forces the quantized progression; responsive mode also governs the
 /// Modular-coded parts of a lossy VarDCT frame; a lossless frame keeps invisible pixels unless
@@ -201,8 +203,8 @@ impl FrameSettings {
     ///
     /// The other group orders do not read it. libjxl counts the column in the frame it codes, which
     /// is the downsampled one when [resampling](Self::with_resampling) is on, as it is by default at
-    /// a [`Distance`](super::Distance) of `10` or more. A column outside that frame is refused with a
-    /// typed error when encoding.
+    /// a [`Distance`](super::Distance) of `10` or more unless the image has lossless alpha. A column
+    /// outside that frame is refused with a typed error when encoding.
     ///
     /// A column inside it can still fail, with libjxl's own error rather than that refusal. libjxl
     /// applies the same centre to the smaller frames it codes ahead of the image, and fails where one
@@ -235,9 +237,11 @@ impl FrameSettings {
     /// An alpha channel is downsampled with the colour. Downsampling discards samples, so two
     /// combinations are refused with a typed error when encoding: a factor above 1 on a
     /// [lossless](crate::JxlEncoder::lossless) encoder, and one on an image whose alpha is coded at
-    /// [`AlphaDistance::LOSSLESS`](super::AlphaDistance::LOSSLESS). The second includes the factor
-    /// of 2 that [`Resampling::EncoderDefault`] stands for at a [`Distance`](super::Distance) of
-    /// `10` or more: lossless alpha needs [`Resampling::Off`] there.
+    /// [`AlphaDistance::LOSSLESS`](super::AlphaDistance::LOSSLESS).
+    ///
+    /// [`Resampling::EncoderDefault`] never costs lossless alpha its exactness: at a
+    /// [`Distance`](super::Distance) of `10` or more, where libjxl would downsample by 2 unasked, the
+    /// built-in encoder sends [`Resampling::Off`] for an image with such an alpha channel.
     #[must_use]
     pub fn with_resampling(mut self, resampling: Resampling) -> Self {
         self.resampling = resampling;
@@ -384,6 +388,22 @@ impl FrameSettings {
         Ok(())
     }
 
+    /// The resampling to encode with: the caller's, except that an unset one becomes
+    /// [`Resampling::Off`] where libjxl would otherwise downsample an alpha channel that has to stay
+    /// exact (`lossless_alpha`). Everywhere else an unset one stays unset, and so unsent.
+    pub(crate) fn resampling_for(
+        &self,
+        distance: Option<Distance>,
+        lossless_alpha: bool,
+    ) -> Resampling {
+        let unset = self.resampling == Resampling::EncoderDefault;
+        if unset && lossless_alpha && self.resampling.factor_at(distance) > 1 {
+            Resampling::Off
+        } else {
+            self.resampling
+        }
+    }
+
     /// Refuses a set value the image or the encoder's mode rules out: one libjxl would fail to
     /// encode, or one whose decode would not keep the lossless promise made for the colour (no
     /// `distance`) or for the alpha channel alone (`lossless_alpha`).
@@ -405,14 +425,14 @@ impl FrameSettings {
         dimensions: Dimensions,
     ) -> Result<()> {
         let lossless = distance.is_none();
-        let factor = self.resampling.factor_at(distance);
+        let factor = self
+            .resampling_for(distance, lossless_alpha)
+            .factor_at(distance);
         if factor > 1 && lossless {
             return Err(invalid("JXL: lossless encoding cannot downsample"));
         }
         if factor > 1 && lossless_alpha {
-            return Err(invalid(
-                "JXL: lossless alpha cannot be downsampled; from distance 10 it needs Resampling::Off",
-            ));
+            return Err(invalid("JXL: lossless alpha cannot be downsampled"));
         }
         if lossless {
             if self
@@ -744,9 +764,7 @@ mod tests {
 
     #[test]
     fn validate_for_refuses_downsampling_only_where_something_is_lossless() {
-        let alpha = Some(
-            "JXL: lossless alpha cannot be downsampled; from distance 10 it needs Resampling::Off",
-        );
+        let alpha = Some("JXL: lossless alpha cannot be downsampled");
         let base = FrameSettings::default();
         for factor in [Resampling::By2, Resampling::By4, Resampling::By8] {
             let fs = base.with_resampling(factor);
@@ -756,16 +774,34 @@ mod tests {
             );
             assert_eq!(refusal(fs, false, true), alpha);
             assert_eq!(refusal(fs, false, false), None);
+            assert_eq!(refusal_at(fs, Some(10.0), true), alpha);
         }
         for factor in [Resampling::EncoderDefault, Resampling::Off] {
-            assert_eq!(refusal(base.with_resampling(factor), true, true), None);
+            let fs = base.with_resampling(factor);
+            assert_eq!(refusal(fs, true, true), None);
+            assert_eq!(refusal_at(fs, Some(10.0), true), None);
         }
-        // Unset, libjxl downsamples by itself from distance 10.
-        assert_eq!(refusal_at(base, Some(9.99), true), None);
-        assert_eq!(refusal_at(base, Some(10.0), true), alpha);
-        assert_eq!(refusal_at(base, Some(10.0), false), None);
-        let off = base.with_resampling(Resampling::Off);
-        assert_eq!(refusal_at(off, Some(10.0), true), None);
+    }
+
+    #[test]
+    fn resampling_for_replaces_only_an_unset_value_that_would_downsample_lossless_alpha() {
+        let base = FrameSettings::default();
+        let resampling = |fs: FrameSettings, distance: Option<f32>, lossless_alpha| {
+            let distance = distance.map(|d| Distance::new(d).unwrap());
+            fs.resampling_for(distance, lossless_alpha)
+        };
+        for (distance, lossless_alpha, expected) in [
+            (Some(10.0), true, Resampling::Off),
+            (Some(25.0), true, Resampling::Off),
+            (Some(9.99), true, Resampling::EncoderDefault),
+            (None, true, Resampling::EncoderDefault),
+            (Some(10.0), false, Resampling::EncoderDefault),
+        ] {
+            assert_eq!(resampling(base, distance, lossless_alpha), expected);
+        }
+        // A factor the caller chose is kept, for `validate_for` to refuse.
+        let halved = base.with_resampling(Resampling::By2);
+        assert_eq!(resampling(halved, Some(10.0), true), Resampling::By2);
     }
 
     #[test]
@@ -826,5 +862,9 @@ mod tests {
             assert_eq!(refusal(fs.with_group_order_center_x(width)), outside);
             assert_eq!(refusal(fs.with_group_order_center_y(height)), outside);
         }
+        // Lossless alpha keeps the frame at full size there.
+        let refusal = |x| refusal_at(base.with_group_order_center_x(x), Some(10.0), true);
+        assert_eq!(refusal(299), None);
+        assert_eq!(refusal(300), outside);
     }
 }

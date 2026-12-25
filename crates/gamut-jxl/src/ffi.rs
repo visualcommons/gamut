@@ -14,7 +14,7 @@ use gamut_core::{Error, Result};
 use gamut_jxl_sys::{encode as sys_enc, types as sys_ty};
 
 use crate::backend::{JxlImageRef, JxlSamples};
-use crate::config::{ColorSpec, Mode, ModularMode, validate_icc};
+use crate::config::{AlphaDistance, ColorSpec, Mode, ModularMode, validate_icc};
 use crate::encoder::{JxlEncoder, resolve_coded_bits};
 use crate::error::map_encoder_error;
 
@@ -253,11 +253,13 @@ pub(crate) fn encode(
     // setters accept every value these can carry here: an enum's `option_value` is one of the
     // option's own values, a centre coordinate is non-negative, and `FrameSettings::validate` held
     // the plain numbers to libjxl's ranges before dispatch. libjxl reconciles their interplay
-    // itself.
+    // itself. RESAMPLING alone can be sent unasked, to keep lossless alpha from being downsampled.
     // Written inline over the raw handle rather than as a helper taking `*mut` (a safe fn could not
     // enforce the pointer's validity); with no helper there is also no whole-body mutant here — the
     // forwarding is pinned by tests/frame_settings.rs instead.
     let fs = cfg.frame_settings();
+    let lossless_alpha =
+        image.has_alpha() && cfg.alpha_distance().is_some_and(AlphaDistance::is_lossless);
     for (id, value) in [
         (
             sys_enc::JxlEncoderFrameSettingId::PROGRESSIVE_AC,
@@ -293,7 +295,8 @@ pub(crate) fn encode(
         ),
         (
             sys_enc::JxlEncoderFrameSettingId::RESAMPLING,
-            fs.resampling().option_value(),
+            fs.resampling_for(cfg.distance(), lossless_alpha)
+                .option_value(),
         ),
         (
             sys_enc::JxlEncoderFrameSettingId::NOISE,
