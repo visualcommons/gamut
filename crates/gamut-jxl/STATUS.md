@@ -90,18 +90,19 @@ on a hand-written golden bitstream.
   range is a typed `InvalidInput` when encoding, and so are the combinations libjxl fails on or
   decodes inexactly: a centre outside the coded (downsampled) frame, a learning percentage of `0` on
   a lossy encoder, downsampling, an edge-preserving filter or gaborish on a lossless encoder, and
-  downsampling an image whose alpha is `AlphaDistance::LOSSLESS`. The centre and alpha checks count
-  the factor of 2 libjxl picks by itself from distance 10, so lossless alpha needs `Resampling::Off`
-  there. One failure is left to libjxl's own error: it applies the centre to the frame of patches or
-  dots it codes ahead of the image too, so a centre inside the image fails where that frame spans
-  several groups and does not reach it. The frame's size depends on the image's content, so no check
-  of the settings alone can tell; patches and dots `Off` avoids it. Progressive DC frames are not
-  affected: libjxl scales the centre down with them.
+  downsampling an image whose alpha is `AlphaDistance::LOSSLESS`. The centre check counts the factor
+  of 2 libjxl picks by itself from distance 10. A lossy image with lossless alpha at distance 10 or more
+  is the one case where an unset field is sent: `RESAMPLING` goes out as `1`, so libjxl does not
+  downsample the alpha (issue #1370). One failure is left to libjxl's own error: it applies the centre to the frame of
+  patches or dots it codes ahead of the image too, so a centre inside the image fails where that
+  frame spans several groups and does not reach it. The frame's size depends on the image's content,
+  so no check of the settings alone can tell; patches and dots `Off` avoids it. Progressive DC frames
+  are not affected: libjxl scales the centre down with them.
 - **Alpha distance (issue #1242).** `JxlEncoder::with_alpha_distance(AlphaDistance)` codes alpha at
   its own distance (`JxlEncoderSetExtraChannelDistance`, `cjxl -a`). `AlphaDistance` spans
-  `[0.0, 25.0]`, so `AlphaDistance::LOSSLESS` keeps alpha bit-exact under a lossy colour `Distance`
-  (decoded with exact alpha by the libjxl oracle), given `Resampling::Off` from distance 10. A lossy
-  alpha distance on a lossless encoder is a typed `InvalidInput`, because libjxl's lossless frame
+  `[0.0, 25.0]`, so `AlphaDistance::LOSSLESS` keeps alpha bit-exact under lossy colour
+  at every `Distance` (decoded with exact alpha by the libjxl oracle and the built-in decoder). A
+  lossy alpha distance on a lossless encoder is a typed `InvalidInput`, because libjxl's lossless frame
   would override it. A layout without alpha ignores the setting. Pushed backends see it as
   `JxlEncodeRequest::alpha_distance`, and the codec-abi adapter declines any set value.
 - **Alpha is always kept (issue #1376).** From 0.13.0 libjxl drops a fully opaque alpha channel from a

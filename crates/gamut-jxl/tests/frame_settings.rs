@@ -452,36 +452,45 @@ fn alpha_distance_matches_a_direct_encode() {
 }
 
 #[test]
-fn lossless_alpha_under_lossy_colour_decodes_with_exact_alpha_in_libjxl() {
-    // The acceptance case: colour at distance 2, alpha at distance 0.
+fn lossless_alpha_decodes_exactly_at_every_colour_distance() {
     let px = rgba_pixels();
-    let stream = gamut_rgba(&px, Some(2.0), Some(0.0), FrameSettings::default());
-    let decoded = decode(&stream);
-    assert_eq!(decoded.num_channels, 4);
-    let DecodedSamples::U8(samples) = decoded.samples else {
-        panic!("an 8-bit stream decoded to 16-bit samples");
+    let alpha = |s: &[u8]| -> Vec<u8> { s.as_chunks::<4>().0.iter().map(|p| p[3]).collect() };
+    let direct = |d, options: &[_]| direct_with(&px, true, Some(d), Some(0.0), options, &[]);
+    let oracle = |stream: &[u8]| match decode(stream).samples {
+        DecodedSamples::U8(samples) => samples,
+        DecodedSamples::U16(_) => panic!("an 8-bit stream decoded to 16-bit samples"),
     };
-    let alpha = |s: &[u8]| {
-        s.as_chunks::<4>()
-            .0
-            .iter()
-            .map(|p| p[3])
-            .collect::<Vec<_>>()
-    };
-    assert_eq!(alpha(&samples), alpha(&px), "alpha was not lossless");
-    // The colour really was lossy, so the exact alpha is the alpha distance's doing.
-    assert_ne!(samples, px, "colour at distance 2 decoded bit-exact");
+    // From distance 10 an unset resampling is sent as off; below it nothing is sent.
+    let off = &[(RESAMPLING, 1)][..];
+    for (distance, options) in [(2.0, &[][..]), (9.9, &[]), (10.0, off), (25.0, off)] {
+        let stream = gamut_rgba(&px, Some(distance), Some(0.0), FrameSettings::default());
+        assert!(stream == direct(distance, options), "distance {distance}");
+        let samples = oracle(&stream);
+        assert!(alpha(&samples) == alpha(&px), "libjxl at {distance}");
+        // The colour really was lossy, so the exact alpha is the alpha distance's doing.
+        assert!(samples != px, "colour at {distance} decoded bit-exact");
+        let ours: ImageBuf<Rgba8> = JxlDecoder::new().decode_image(&stream).unwrap();
+        assert!(alpha(ours.as_samples()) == alpha(&px), "ours at {distance}");
+    }
+    // The premise: left to itself at distance 10, libjxl loses the alpha it was told to keep.
+    assert!(alpha(&oracle(&direct(10.0, &[]))) != alpha(&px));
 }
 
 #[test]
-fn alpha_distance_is_not_sent_for_a_layout_without_alpha() {
+fn an_encode_without_lossless_alpha_sends_nothing_for_it() {
+    // At distance 10 neither the alpha distance nor the resampling it brings may be sent.
     let px = pixels();
     let image = ImageRef::<Rgb8>::new(&px, Dimensions::new(W, H).unwrap()).unwrap();
-    let stream = JxlEncoder::lossy(Distance::new(1.0).unwrap())
+    let stream = JxlEncoder::lossy(Distance::new(10.0).unwrap())
         .with_alpha_distance(AlphaDistance::LOSSLESS)
         .encode_to_vec(image)
         .unwrap();
-    assert!(stream == direct(&px, Some(1.0), &[]));
+    assert!(stream == direct(&px, Some(10.0), &[]));
+    let px = rgba_pixels();
+    for alpha in [None, Some(1.0)] {
+        let stream = gamut_rgba(&px, Some(10.0), alpha, FrameSettings::default());
+        assert!(stream == direct_with(&px, true, Some(10.0), alpha, &[], &[]));
+    }
 }
 
 #[test]
@@ -828,18 +837,6 @@ fn downsampling_is_refused_under_lossless_alpha_only_where_there_is_alpha() {
     let rgb = ImageRef::<Rgb8>::new(&px, dims).unwrap();
     assert!(lossless_alpha.encode_to_vec(rgb).is_ok());
     assert!(encoder.encode_to_vec(rgba()).is_ok());
-}
-
-#[test]
-fn lossless_alpha_needs_resampling_off_from_distance_10() {
-    // The premise of refusing the default there: libjxl's own stream loses alpha, `Off` keeps it.
-    let px = rgba_pixels();
-    for (options, exact) in [(&[][..], false), (&[(RESAMPLING, 1)][..], true)] {
-        let stream = direct_with(&px, true, Some(10.0), Some(0.0), options, &[]);
-        let kept = matches!(decode(&stream).samples, DecodedSamples::U8(decoded)
-            if decoded.iter().zip(&px).skip(3).step_by(4).all(|(a, b)| a == b));
-        assert_eq!(kept, exact, "{options:?}");
-    }
 }
 
 #[test]

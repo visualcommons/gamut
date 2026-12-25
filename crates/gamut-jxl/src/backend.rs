@@ -419,6 +419,10 @@ impl<'a> JxlEncodeRequest<'a> {
     /// lossy on a lossless job (the host refuses that combination first). It applies to the
     /// raster's alpha channel and means nothing for a layout without one. A backend that cannot
     /// code alpha at its own distance should decline the job rather than encode without it.
+    ///
+    /// [`AlphaDistance::LOSSLESS`] also rules out downsampling the alpha by default. The request
+    /// passes an unset [`FrameSettings::resampling`] on as it is, so a backend over libjxl, which
+    /// then downsamples from a [`Distance`] of `10`, has to turn that off itself.
     #[must_use]
     pub fn alpha_distance(&self) -> Option<AlphaDistance> {
         self.alpha_distance
