@@ -215,7 +215,8 @@ impl JpegStreamInfo {
     }
 }
 
-/// The owned output of a [`JpegCodestreamDecoder`]: one interleaved 8-bit raster.
+/// The owned output of a [`JpegCodestreamDecoder`] and of
+/// [`JpegDecoder::decode_native`](crate::JpegDecoder::decode_native): one interleaved 8-bit raster.
 ///
 /// Backends return *presented* samples — the form nvJPEG, V4L2, and libjpeg-turbo all emit — so the
 /// crate does not re-run colour conversion on backend output. [`PixelFormat::Gray8`] is replicated

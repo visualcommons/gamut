@@ -216,7 +216,7 @@ fn an_empty_registry_leaves_both_directions_on_the_built_in_path() {
         format!(
             "JpegDecoder {{ limits: DecodeLimits {{ max_width: 32768, max_height: 32768, \
              max_pixels: 268435456, max_image_bytes: {}, max_scans: 500 }}, backends: 0, \
-             upsampling: Interpolated }}",
+             upsampling: Interpolated, tables: false, color: Declared }}",
             usize::MAX
         )
     );
