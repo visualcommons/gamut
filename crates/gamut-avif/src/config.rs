@@ -1,6 +1,5 @@
 //! Encoder configuration: lossless vs. lossy selection, the quality knob, the output colour
-//! encoding, alpha handling, orientation, HDR descriptors, effort, tiling and threads — every
-//! plain-data knob of an [`AvifEncoder`](crate::AvifEncoder).
+//! encoding, alpha handling, orientation, HDR descriptors, effort, tiling and threads.
 
 use core::num::NonZeroUsize;
 
@@ -123,10 +122,13 @@ pub enum AvifMode {
 /// `quality` ranges `0..=100` (higher = larger output, closer to the source) and applies to
 /// [`AvifMode::Lossy`]; it is ignored for [`AvifMode::Lossless`].
 ///
-/// Every plain-data knob of the encoder is a field here — the byte payloads (ICC, Exif, XMP,
-/// C2PA) and the codestream backends are not — so a configuration read back with
+/// Every knob of how the picture is coded is a field here, so a configuration read back with
 /// [`AvifEncoder::config`](crate::AvifEncoder::config) feeds straight back in through
-/// [`AvifEncoder::from_config`](crate::AvifEncoder::from_config):
+/// [`AvifEncoder::from_config`](crate::AvifEncoder::from_config). What is not a field is set on the
+/// encoder alone: the byte payloads (ICC, Exif, XMP, C2PA), the codestream backends, and the
+/// [pixel aspect ratio](crate::AvifEncoder::with_pixel_aspect_ratio),
+/// [clean aperture](crate::AvifEncoder::with_clean_aperture) and
+/// [thumbnail](crate::AvifEncoder::with_thumbnail).
 ///
 /// ```
 /// use gamut_avif::{AvifConfig, AvifEncoder, AvifMode};

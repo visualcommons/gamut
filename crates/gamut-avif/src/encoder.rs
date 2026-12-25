@@ -308,7 +308,7 @@ fn check_alpha(
 /// fallback contract).
 #[derive(Clone)]
 pub struct AvifEncoder {
-    /// Every plain-data knob: mode, quality, colour, alpha, orientation, HDR, effort, threads.
+    /// The [`AvifConfig`] knobs: mode, quality, colour, alpha, orientation, HDR, effort, threads.
     config: AvifConfig,
     /// An embedded ICC profile, carried verbatim into a `colr` box of type `prof`.
     icc: Option<Vec<u8>>,

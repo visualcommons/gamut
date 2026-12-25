@@ -178,6 +178,32 @@ fn a_decode_shows_the_clean_aperture() {
 }
 
 #[test]
+fn a_clean_aperture_may_start_on_an_odd_pixel_at_subsampled_chroma() {
+    // The 3x2 crop whose top-left pixel is (1, 1), inside a 4:2:0 chroma sample on both axes.
+    let clap = CleanAperture {
+        horiz_off_n: (-1_i32).cast_unsigned(),
+        ..CLAP
+    };
+    let encoder = AvifEncoder::lossy(90);
+    let bare = encode::<Rgb8>(&encoder, &rgb()).unwrap();
+    let avif = encode::<Rgb8>(&encoder.with_clean_aperture(clap), &rgb()).unwrap();
+
+    let theirs = libavif_oracle::decode_avif(&avif).expect("libavif's strict decode accepts it");
+    assert_eq!(theirs.yuv_format, 3, "AVIF_PIXEL_FORMAT_YUV420");
+
+    let decode = |avif: &[u8]| -> ImageBuf<Rgb8> { AvifDecoder::new().decode_image(avif).unwrap() };
+    // Chroma is upsampled over the whole picture first, so the crop is the full decode's own.
+    let whole = decode(&bare);
+    let cropped: Vec<u8> = (1..3)
+        .flat_map(|y| (1..4).map(move |x| (y * W + x) as usize * 3))
+        .flat_map(|at| whole.as_samples()[at..at + 3].to_vec())
+        .collect();
+    let shown = decode(&avif);
+    assert_eq!(shown.dimensions(), dims(3, 2));
+    assert_eq!(shown.as_samples(), cropped);
+}
+
+#[test]
 fn a_thumbnail_is_the_rgb_encode_of_its_picture_linked_to_the_primary() {
     let px = thumbnail();
     for encoder in [

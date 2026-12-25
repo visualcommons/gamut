@@ -843,21 +843,6 @@ impl<E: Encoder> Av1CodestreamEncoder for AbiAv1Encoder<E> {
     }
 }
 
-/// Direct tests of the private sequence-header projection.
-///
-/// [`SeqHeaderParams::parse`] is reachable from the integration suite only through
-/// [`still_from_backend_obus`], which checks the coded **bit depth before the chroma format**. Every
-/// 12-bit stream that suite can build is paired with an 8-bit request, so it stops at the depth
-/// error and never observes the derived layout at all — and the layout is what §5.5.2 makes
-/// subtle. Two of the derivations below have no end-to-end route whatever: `chroma_sample_position`
-/// because `gamut-av1` fixes it at 0 and exposes no entry point taking an
-/// [`Av1StillConfig`](gamut_av1::Av1StillConfig), and the coded `subsampling_y` because the encoder
-/// takes a job's chroma from the buffer it was handed and no *subsampled* 12-bit request reaches
-/// this parser. So these call `parse` directly and assert what it returned.
-///
-/// The bit writer duplicates the one in `tests/backend.rs` deliberately: an integration-test binary
-/// and a unit-test module cannot share code, and the crate may not dev-depend on `gamut-bitstream`
-/// (a publishable crate must not dev-depend on another without a normal edge — `check-release-deps`).
 /// The message of the terminal error [`AbiAv1Decoder`] returns when its backend reports
 /// [`Status::UNSUPPORTED`] from [`decode`](Decoder::decode), after its `supports` accepted the job.
 const DECODE_LATE_DECLINE: &str =
@@ -1149,6 +1134,21 @@ impl<D: Decoder> Av1CodestreamDecoder for AbiAv1Decoder<D> {
     }
 }
 
+/// Direct tests of the private sequence-header projection.
+///
+/// [`SeqHeaderParams::parse`] is reachable from the integration suite only through
+/// [`still_from_backend_obus`], which checks the coded **bit depth before the chroma format**. Every
+/// 12-bit stream that suite can build is paired with an 8-bit request, so it stops at the depth
+/// error and never observes the derived layout at all — and the layout is what §5.5.2 makes
+/// subtle. Two of the derivations below have no end-to-end route whatever: `chroma_sample_position`
+/// because `gamut-av1` fixes it at 0 and exposes no entry point taking an
+/// [`Av1StillConfig`](gamut_av1::Av1StillConfig), and the coded `subsampling_y` because the encoder
+/// takes a job's chroma from the buffer it was handed and no *subsampled* 12-bit request reaches
+/// this parser. So these call `parse` directly and assert what it returned.
+///
+/// The bit writer duplicates the one in `tests/backend.rs` deliberately: an integration-test binary
+/// and a unit-test module cannot share code, and the crate may not dev-depend on `gamut-bitstream`
+/// (a publishable crate must not dev-depend on another without a normal edge — `check-release-deps`).
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1175,6 +1175,16 @@ mod tests {
         assert_eq!(blob(Effort::Balanced), [77, 1]);
         assert_eq!(blob(Effort::Fast), [77, 2]);
         assert_eq!(blob(Effort::Fastest), [77, 3]);
+    }
+
+    #[test]
+    fn zeroed_plane_refuses_an_impossible_allocation_instead_of_aborting() {
+        assert_eq!(zeroed_plane((3, 2)).unwrap(), [0; 6]);
+        // On a 64-bit target the sample count fits `usize`, but its bytes are past `isize::MAX`,
+        // so the reservation fails without allocating; on a 32-bit one the count overflows.
+        let error = zeroed_plane((u32::MAX, u32::MAX)).unwrap_err();
+        assert_eq!(error.kind(), gamut_core::ErrorKind::Unsupported);
+        assert_eq!(error.static_message(), Some(PLANE_ALLOCATION));
     }
 
     /// An MSB-first bit writer. The byte vector *is* the payload — a partial final byte is already
