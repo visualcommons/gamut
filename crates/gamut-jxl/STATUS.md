@@ -88,14 +88,20 @@ on a hand-written golden bitstream.
   range is a typed `InvalidInput` when encoding, and so are the combinations libjxl fails on or
   decodes inexactly: a centre outside the coded (downsampled) frame, a learning percentage of `0` on
   a lossy encoder, downsampling, an edge-preserving filter or gaborish on a lossless encoder, and
-  downsampling an image whose alpha is `AlphaDistance::LOSSLESS`.
+  downsampling an image whose alpha is `AlphaDistance::LOSSLESS`. The centre and alpha checks count
+  the factor of 2 libjxl picks by itself from distance 10, so lossless alpha needs `Resampling::Off`
+  there. One failure is left to libjxl's own error: it applies the centre to the smaller frames it
+  codes ahead of the image too, so a centre inside the image fails where a progressive DC frame, or a
+  frame of patches or dots, spans several groups and does not reach it. The patch frame's size
+  depends on the image's content, so no check of the settings alone can tell; `ProgressiveDc::Off`
+  with patches and dots `Off` avoids it.
 - **Alpha distance (issue #1242).** `JxlEncoder::with_alpha_distance(AlphaDistance)` codes alpha at
   its own distance (`JxlEncoderSetExtraChannelDistance`, `cjxl -a`). `AlphaDistance` spans
   `[0.0, 25.0]`, so `AlphaDistance::LOSSLESS` keeps alpha bit-exact under a lossy colour `Distance`
-  (decoded with exact alpha by the libjxl oracle). A lossy alpha distance on a lossless encoder is a
-  typed `InvalidInput`, because libjxl's lossless frame would override it. A layout without alpha
-  ignores the setting. Pushed backends see it as `JxlEncodeRequest::alpha_distance`, and the
-  codec-abi adapter declines any set value.
+  (decoded with exact alpha by the libjxl oracle), given `Resampling::Off` from distance 10. A lossy
+  alpha distance on a lossless encoder is a typed `InvalidInput`, because libjxl's lossless frame
+  would override it. A layout without alpha ignores the setting. Pushed backends see it as
+  `JxlEncodeRequest::alpha_distance`, and the codec-abi adapter declines any set value.
 - **Pixel layouts.** 8- and 16-bit **Gray / GrayAlpha / RGB / RGBA** (eight `EncodeImage` /
   `DecodeImage` impls); 16-bit samples handed to libjxl as native-endian bytes.
 - **Container framing.** Bare codestream (default, signature `FF 0A`) and the ISO BMFF `.jxl`

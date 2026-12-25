@@ -3,7 +3,7 @@
 use gamut_core::{Dimensions, Error, Result};
 
 use super::{
-    DecodingSpeed, EdgePreservingFilter, GroupOrder, ModularGroupSize, ModularPredictor,
+    DecodingSpeed, Distance, EdgePreservingFilter, GroupOrder, ModularGroupSize, ModularPredictor,
     ProgressiveDc, Resampling, Toggle,
 };
 
@@ -200,8 +200,20 @@ impl FrameSettings {
     /// (`GROUP_ORDER_CENTER_X`), in place of the middle of the image. Returns the updated settings.
     ///
     /// The other group orders do not read it. libjxl counts the column in the frame it codes, which
-    /// is the downsampled one when [resampling](Self::with_resampling) is on. A column outside that
-    /// frame is refused with a typed error when encoding.
+    /// is the downsampled one when [resampling](Self::with_resampling) is on, as it is by default at
+    /// a [`Distance`](super::Distance) of `10` or more. A column outside that frame is refused with a
+    /// typed error when encoding.
+    ///
+    /// A column inside it can still fail, with libjxl's own error rather than that refusal. libjxl
+    /// applies the same centre to the smaller frames it codes ahead of the image, and fails where one
+    /// spans several groups and does not reach the centre. Two settings add such frames:
+    ///
+    /// - [`with_progressive_dc`](Self::with_progressive_dc) codes the image at 1/8 of its size, and
+    ///   again at 1/64 for [`ProgressiveDc::TwoLevels`]. [`ProgressiveDc::Off`], libjxl's default,
+    ///   codes neither.
+    /// - [`with_patches`](Self::with_patches) and [`with_dots`](Self::with_dots) collect what they
+    ///   find in a frame whose size depends on the image's content. libjxl may look for patches
+    ///   unless told not to, so set both to [`Toggle::Off`] for an encode that must not fail.
     #[must_use]
     pub fn with_group_order_center_x(mut self, x: u32) -> Self {
         self.group_order_center_x = Some(x);
@@ -209,8 +221,8 @@ impl FrameSettings {
     }
 
     /// Sets the pixel row a [`GroupOrder::CenterFirst`] order starts from (`GROUP_ORDER_CENTER_Y`),
-    /// as [`with_group_order_center_x`](Self::with_group_order_center_x) sets the column. Returns
-    /// the updated settings.
+    /// as [`with_group_order_center_x`](Self::with_group_order_center_x) sets the column, with the
+    /// same refusal and the same ways to fail in libjxl. Returns the updated settings.
     #[must_use]
     pub fn with_group_order_center_y(mut self, y: u32) -> Self {
         self.group_order_center_y = Some(y);
@@ -223,7 +235,9 @@ impl FrameSettings {
     /// An alpha channel is downsampled with the colour. Downsampling discards samples, so two
     /// combinations are refused with a typed error when encoding: a factor above 1 on a
     /// [lossless](crate::JxlEncoder::lossless) encoder, and one on an image whose alpha is coded at
-    /// [`AlphaDistance::LOSSLESS`](super::AlphaDistance::LOSSLESS).
+    /// [`AlphaDistance::LOSSLESS`](super::AlphaDistance::LOSSLESS). The second includes the factor
+    /// of 2 that [`Resampling::EncoderDefault`] stands for at a [`Distance`](super::Distance) of
+    /// `10` or more: lossless alpha needs [`Resampling::Off`] there.
     #[must_use]
     pub fn with_resampling(mut self, resampling: Resampling) -> Self {
         self.resampling = resampling;
@@ -371,10 +385,12 @@ impl FrameSettings {
     }
 
     /// Refuses a set value the image or the encoder's mode rules out: one libjxl would fail to
-    /// encode, or one whose decode would not keep the lossless promise made for the colour
-    /// (`lossless`) or for the alpha channel alone (`lossless_alpha`).
+    /// encode, or one whose decode would not keep the lossless promise made for the colour (no
+    /// `distance`) or for the alpha channel alone (`lossless_alpha`).
     ///
-    /// Photon noise on a lossless encoder is refused by the encoder itself.
+    /// Photon noise on a lossless encoder is refused by the encoder itself. A group-order centre is
+    /// held to the main frame only: the size of libjxl's patch frame depends on the image's content,
+    /// so [`with_group_order_center_x`](Self::with_group_order_center_x) documents what is left.
     ///
     /// # Errors
     ///
@@ -384,18 +400,19 @@ impl FrameSettings {
     /// centre outside the coded frame.
     pub(crate) fn validate_for(
         &self,
-        lossless: bool,
+        distance: Option<Distance>,
         lossless_alpha: bool,
         dimensions: Dimensions,
     ) -> Result<()> {
-        // Unset, libjxl may still pick 2 at a high distance. That is its own policy, so a centre
-        // only that choice puts outside the frame is left to libjxl's error.
-        let factor = self.resampling.factor().unwrap_or(1);
+        let lossless = distance.is_none();
+        let factor = self.resampling.factor_at(distance);
         if factor > 1 && lossless {
             return Err(invalid("JXL: lossless encoding cannot downsample"));
         }
         if factor > 1 && lossless_alpha {
-            return Err(invalid("JXL: lossless alpha cannot be downsampled"));
+            return Err(invalid(
+                "JXL: lossless alpha cannot be downsampled; from distance 10 it needs Resampling::Off",
+            ));
         }
         if lossless {
             if self
@@ -702,14 +719,24 @@ mod tests {
         }
     }
 
-    /// `validate_for` on a 300×280 image: whether the settings pass and, if not, why.
+    /// [`refusal_at`], lossless or at distance 1.
     fn refusal(
         settings: FrameSettings,
         lossless: bool,
         lossless_alpha: bool,
     ) -> Option<&'static str> {
+        refusal_at(settings, (!lossless).then_some(1.0), lossless_alpha)
+    }
+
+    /// `validate_for` on a 300×280 image: why the settings are refused, or `None` if they pass.
+    fn refusal_at(
+        settings: FrameSettings,
+        distance: Option<f32>,
+        lossless_alpha: bool,
+    ) -> Option<&'static str> {
+        let distance = distance.map(|d| Distance::new(d).unwrap());
         let error = settings
-            .validate_for(lossless, lossless_alpha, Dimensions::new(300, 280).unwrap())
+            .validate_for(distance, lossless_alpha, Dimensions::new(300, 280).unwrap())
             .err()?;
         assert_eq!(error.kind(), gamut_core::ErrorKind::InvalidInput);
         error.static_message()
@@ -717,6 +744,9 @@ mod tests {
 
     #[test]
     fn validate_for_refuses_downsampling_only_where_something_is_lossless() {
+        let alpha = Some(
+            "JXL: lossless alpha cannot be downsampled; from distance 10 it needs Resampling::Off",
+        );
         let base = FrameSettings::default();
         for factor in [Resampling::By2, Resampling::By4, Resampling::By8] {
             let fs = base.with_resampling(factor);
@@ -724,15 +754,18 @@ mod tests {
                 refusal(fs, true, false),
                 Some("JXL: lossless encoding cannot downsample")
             );
-            assert_eq!(
-                refusal(fs, false, true),
-                Some("JXL: lossless alpha cannot be downsampled")
-            );
+            assert_eq!(refusal(fs, false, true), alpha);
             assert_eq!(refusal(fs, false, false), None);
         }
         for factor in [Resampling::EncoderDefault, Resampling::Off] {
             assert_eq!(refusal(base.with_resampling(factor), true, true), None);
         }
+        // Unset, libjxl downsamples by itself from distance 10.
+        assert_eq!(refusal_at(base, Some(9.99), true), None);
+        assert_eq!(refusal_at(base, Some(10.0), true), alpha);
+        assert_eq!(refusal_at(base, Some(10.0), false), None);
+        let off = base.with_resampling(Resampling::Off);
+        assert_eq!(refusal_at(off, Some(10.0), true), None);
     }
 
     #[test]
@@ -779,20 +812,19 @@ mod tests {
         let outside = Some("JXL: group order center must lie inside the coded frame");
         let base = FrameSettings::default();
         let halved = base.with_resampling(Resampling::By2);
-        // The 300×280 image codes as 150×140 when halved.
-        for (fs, width, height) in [(base, 300, 280), (halved, 150, 140)] {
+        // The 300×280 image codes as 150×140 when halved, which libjxl does unasked at distance 10.
+        for (fs, distance, width, height) in [
+            (base, 1.0, 300, 280),
+            (halved, 1.0, 150, 140),
+            (base, 10.0, 150, 140),
+        ] {
+            let refusal = |fs| refusal_at(fs, Some(distance), false);
             let corner = fs
                 .with_group_order_center_x(width - 1)
                 .with_group_order_center_y(height - 1);
-            assert_eq!(refusal(corner, false, false), None);
-            assert_eq!(
-                refusal(fs.with_group_order_center_x(width), false, false),
-                outside
-            );
-            assert_eq!(
-                refusal(fs.with_group_order_center_y(height), false, false),
-                outside
-            );
+            assert_eq!(refusal(corner), None);
+            assert_eq!(refusal(fs.with_group_order_center_x(width)), outside);
+            assert_eq!(refusal(fs.with_group_order_center_y(height)), outside);
         }
     }
 }

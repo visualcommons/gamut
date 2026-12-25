@@ -2,6 +2,8 @@
 //! alternatives: [`GroupOrder`], [`Resampling`], [`EdgePreservingFilter`], [`ModularGroupSize`] and
 //! [`ModularPredictor`].
 
+use super::Distance;
+
 /// The order a frame's groups are stored in (`JXL_ENC_FRAME_SETTING_GROUP_ORDER`), which is the
 /// order a progressive decoder can show them in.
 ///
@@ -64,17 +66,25 @@ impl Resampling {
     /// [`Resampling::EncoderDefault`], which sends nothing.
     #[must_use]
     pub fn option_value(self) -> Option<i32> {
-        self.factor().map(|factor| factor as i32)
-    }
-
-    /// [`Resampling::option_value`] in the unsigned type of the dimensions it divides.
-    pub(super) fn factor(self) -> Option<u32> {
         match self {
             Self::EncoderDefault => None,
             Self::Off => Some(1),
             Self::By2 => Some(2),
             Self::By4 => Some(4),
             Self::By8 => Some(8),
+        }
+    }
+
+    /// The factor libjxl divides the frame's dimensions by at `distance` (`None` when lossless),
+    /// its own choice for [`Resampling::EncoderDefault`] included.
+    pub(super) fn factor_at(self, distance: Option<Distance>) -> u32 {
+        match self {
+            // libjxl's `ParamsPostInit`, whatever the effort and coding tool.
+            Self::EncoderDefault if distance.is_some_and(|d| d.get() >= 10.0) => 2,
+            Self::EncoderDefault | Self::Off => 1,
+            Self::By2 => 2,
+            Self::By4 => 4,
+            Self::By8 => 8,
         }
     }
 }
@@ -246,6 +256,22 @@ mod tests {
             Resampling::By8 => 4, Some(8);
         }
         assert_eq!(Resampling::default(), Resampling::EncoderDefault);
+    }
+
+    #[test]
+    fn only_the_default_resampling_factor_follows_the_distance() {
+        let at = |distance| Some(Distance::new(distance).unwrap());
+        for distance in [None, at(9.99), at(10.0), at(25.0)] {
+            assert_eq!(Resampling::Off.factor_at(distance), 1);
+            assert_eq!(Resampling::By2.factor_at(distance), 2);
+            assert_eq!(Resampling::By4.factor_at(distance), 4);
+            assert_eq!(Resampling::By8.factor_at(distance), 8);
+        }
+        let default = Resampling::EncoderDefault;
+        assert_eq!(default.factor_at(None), 1);
+        assert_eq!(default.factor_at(at(9.99)), 1);
+        assert_eq!(default.factor_at(at(10.0)), 2);
+        assert_eq!(default.factor_at(at(25.0)), 2);
     }
 
     #[test]

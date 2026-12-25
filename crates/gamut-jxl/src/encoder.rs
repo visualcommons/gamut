@@ -202,6 +202,10 @@ impl JxlEncoder {
     /// precision for size independently of colour. Layouts without alpha have no channel to apply
     /// it to, so there it changes nothing.
     ///
+    /// libjxl downsamples alpha along with the colour, by default at a [`Distance`] of `10` or more,
+    /// which cannot keep it bit-exact. Lossless alpha at such a distance is therefore rejected when
+    /// encoding unless [`FrameSettings::with_resampling`] is [`Resampling::Off`](crate::Resampling::Off).
+    ///
     /// On a **lossless** encoder only [`AlphaDistance::LOSSLESS`] agrees with the mode: libjxl codes
     /// every channel of a lossless frame losslessly whatever this says, so a positive alpha
     /// distance there is a contradiction, rejected when encoding rather than silently ignored (as
@@ -554,7 +558,7 @@ impl JxlEncoder {
         self.validate_photon_noise()?;
         self.frame_settings.validate()?;
         self.frame_settings.validate_for(
-            self.is_lossless(),
+            self.distance(),
             image.has_alpha() && self.alpha_distance.is_some_and(AlphaDistance::is_lossless),
             image.dimensions(),
         )?;

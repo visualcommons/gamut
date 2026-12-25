@@ -645,31 +645,44 @@ fn group_order_and_its_centre_match_a_direct_encode() {
 
 #[test]
 fn libjxl_counts_the_group_order_centre_in_the_downsampled_frame() {
-    // The premise of refusing a centre outside the *downsampled* frame: libjxl fails the encode for
-    // the first column gamut refuses and encodes the last one it accepts. The image is wide enough
-    // that the downsampled frame still has two groups, without which libjxl reads no centre.
-    let (width, height) = (600u32, 8u32);
-    let px = gen_u8(width, height, 3);
-    let options = |x| [(RESAMPLING, 2), (GROUP_ORDER, 1), (GROUP_ORDER_CENTER_X, x)];
-    let direct = |x| encode_direct_rgb8(width, height, &px, Some(1.0), 7, &options(x));
-    let gamut = |x| {
-        JxlEncoder::lossy(Distance::new(1.0).unwrap())
-            .with_frame_settings(
-                FrameSettings::default()
-                    .with_resampling(Resampling::By2)
-                    .with_group_order(GroupOrder::CenterFirst)
-                    .with_group_order_center_x(x),
-            )
-            .encode_to_vec(
-                ImageRef::<Rgb8>::new(&px, Dimensions::new(width, height).unwrap()).unwrap(),
-            )
-    };
-    assert!(gamut(299).unwrap() == direct(299));
-    assert_eq!(
-        gamut(300).unwrap_err().kind(),
-        gamut_core::ErrorKind::InvalidInput
-    );
-    assert!(std::panic::catch_unwind(|| direct(300)).is_err());
+    // libjxl fails on the first column gamut refuses and encodes the last one it accepts. Halved, by
+    // request or by default (-1) from distance 10, the frame keeps the two groups it reads one for.
+    let px = gen_u8(600, 8, 3);
+    for (distance, resampling, factor) in [
+        (1.0, Resampling::By2, 2),
+        (10.0, Resampling::EncoderDefault, -1),
+    ] {
+        let settings = FrameSettings::default().with_resampling(resampling);
+        let gamut = |x| centred_on(&px, 600, distance, settings, x);
+        let direct = |x: u32| {
+            let centre = (GROUP_ORDER_CENTER_X, i64::from(x));
+            let options = [(RESAMPLING, factor), (GROUP_ORDER, 1), centre];
+            encode_direct_rgb8(600, 8, &px, Some(distance), 7, &options)
+        };
+        assert!(gamut(299).unwrap() == direct(299));
+        let kind = gamut(300).unwrap_err().kind();
+        assert_eq!(kind, gamut_core::ErrorKind::InvalidInput);
+        assert!(std::panic::catch_unwind(|| direct(300)).is_err());
+    }
+}
+
+/// Encodes the 8-row RGB `px` with its groups ordered outwards from column `x`.
+fn centred_on(px: &[u8], w: u32, d: f32, fs: FrameSettings, x: u32) -> gamut_core::Result<Vec<u8>> {
+    let fs = fs.with_group_order(GroupOrder::CenterFirst);
+    JxlEncoder::lossy(Distance::new(d).unwrap())
+        .with_frame_settings(fs.with_group_order_center_x(x))
+        .encode_to_vec(ImageRef::<Rgb8>::new(px, Dimensions::new(w, 8).unwrap()).unwrap())
+}
+
+#[test]
+fn libjxl_applies_the_group_order_centre_to_its_progressive_dc_frame_too() {
+    // What `with_group_order_center_x` documents: the DC frame of this image is 512 columns wide.
+    let px = gen_u8(4096, 8, 3);
+    let fs = FrameSettings::default().with_patches(Toggle::Off);
+    let one_level = fs.with_progressive_dc(ProgressiveDc::OneLevel);
+    assert!(centred_on(&px, 4096, 1.0, one_level, 511).is_ok());
+    assert!(centred_on(&px, 4096, 1.0, one_level, 512).is_err());
+    assert!(centred_on(&px, 4096, 1.0, fs, 512).is_ok());
 }
 
 #[test]
@@ -816,6 +829,18 @@ fn downsampling_is_refused_under_lossless_alpha_only_where_there_is_alpha() {
     let rgb = ImageRef::<Rgb8>::new(&px, dims).unwrap();
     assert!(lossless_alpha.encode_to_vec(rgb).is_ok());
     assert!(encoder.encode_to_vec(rgba()).is_ok());
+}
+
+#[test]
+fn lossless_alpha_needs_resampling_off_from_distance_10() {
+    // The premise of refusing the default there: libjxl's own stream loses alpha, `Off` keeps it.
+    let px = rgba_pixels();
+    for (options, exact) in [(&[][..], false), (&[(RESAMPLING, 1)][..], true)] {
+        let stream = direct_with(&px, true, Some(10.0), Some(0.0), options, &[]);
+        let kept = matches!(decode(&stream).samples, DecodedSamples::U8(decoded)
+            if decoded.iter().zip(&px).skip(3).step_by(4).all(|(a, b)| a == b));
+        assert_eq!(kept, exact, "{options:?}");
+    }
 }
 
 #[test]
