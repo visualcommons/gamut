@@ -20,8 +20,8 @@ pub(super) struct WebpArgs {
     #[arg(long, default_value_t = 4, value_parser = clap::value_parser!(u8).range(0..=6))]
     webp_effort: u8,
     /// WebP near-lossless preprocessing on libwebp's scale: 0 (most loss) to 99, or 100 / omitted
-    /// for off. Quantizes the source in textured regions before *lossless* coding, leaving alpha
-    /// exact. Ignored with `--lossy` and for other output formats.
+    /// for off. Rounds every colour sample to a coarser grid before *lossless* coding, leaving
+    /// alpha exact. Ignored with `--lossy` and for other output formats.
     #[arg(long, value_parser = clap::value_parser!(u8).range(0..=100))]
     webp_near_lossless: Option<u8>,
     /// Lossless WebP preset, 0 (fastest) to 9 (densest), as `cwebp -z`: sets the effort and the
