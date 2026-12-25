@@ -227,8 +227,8 @@ fn write_compressed_alph(
         .collect();
     let dims = Dimensions::new(width as u32, height as u32)?;
     // The plane is searched at the default lossless quality whatever the colour's `quality`: that
-    // is the colour image's dial, not the alpha plane's, and this budget is the one the `ALPH`
-    // encode ran at before lossless quality reached the VP8L search (issue #1240).
+    // is the colour image's dial, not the alpha plane's, so changing it does not change
+    // how the `ALPH` plane is searched (issue #1240).
     let stream = encode_image(
         &argb,
         dims,

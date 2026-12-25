@@ -33,7 +33,7 @@
 //! Filtering never reorders, so the guarantee carries over to both axes at once. At a fixed
 //! quality, rung `e - 1`'s list is still a prefix of rung `e`'s; at a fixed effort, the list at
 //! quality `q - 1` is a subsequence of the list at `q`. Output size is therefore non-increasing in
-//! effort *and* in quality. Every plan the ladder held before quality reached it has a floor of at
+//! effort *and* in quality. Every plan [`added_at`] lists has a floor of at
 //! most [`DEFAULT_QUALITY`], and the plans quality adds above it sit at the end of their rung with
 //! floors above it, so at the default quality every rung enumerates exactly what [`added_at`] lists.
 
@@ -192,9 +192,9 @@ pub(crate) fn enumerate(effort: Effort, quality: u8) -> Vec<Vp8lPlan> {
 /// The floors rise with how far each knob departs from the spine's cheap default. An LZ77 parse
 /// that is lazy, or walks deeper chains, costs encode time on every candidate it touches; a cache
 /// size away from the heuristic is a guess whose odds fall with its distance. The thresholds are
-/// set so that every plan the ladder held before quality reached it (issue #1240) sits at or below
-/// [`DEFAULT_QUALITY`] — the default's bytes do not move — and the plans quality alone adds
-/// (chains past 128, cache deltas past 2) sit above it.
+/// set so that every plan [`added_at`] lists sits at or below [`DEFAULT_QUALITY`], so the default
+/// races all of them, and the plans quality alone adds (chains past 128, cache deltas past 2) sit
+/// above it (issue #1240).
 #[must_use]
 pub(crate) fn min_quality(plan: &Vp8lPlan) -> u8 {
     let lz77 = match (plan.lz77.lazy, plan.lz77.max_chain) {

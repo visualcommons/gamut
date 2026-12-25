@@ -58,14 +58,15 @@
 //! below's, so **output size is non-increasing in effort by construction**. Lossless
 //! [`quality`](WebpConfig::quality) is the second dial libwebp ties to the same search: within a
 //! rung it caps how deep each candidate's LZ77 parse goes and how far its colour-cache size strays,
-//! so size is non-increasing in quality too, and the default `75` is the historical search.
+//! so size is non-increasing in quality too. The default `75` races every candidate of the rung but
+//! the refinements only a higher quality adds.
 //! [`WebpConfig::with_lossless_preset`] sets both dials from a [`LosslessPreset`], libwebp's
 //! `cwebp -z 0..=9` table. On the lossy side the rungs add 4×4 prediction search, then coefficient
 //! probabilities derived from the coded frame and a measured skip probability, then (rung 4, the
 //! default) libwebp's rate–distortion mode decision, and at rung 6 trellis quantization.
 //!
-//! Effort buys size with time. Measured on a 256×256 gradient: lossless takes ~9 ms at rung 0,
-//! ~156 ms at the default rung 4 and ~290 ms at rung 6; lossy, on a 768×512
+//! Effort buys size with time. Measured on a 256×256 gradient: lossless takes ~7 ms at rung 0,
+//! ~166 ms at the default rung 4 and ~291 ms at rung 6; lossy, on a 768×512
 //! photograph, takes about three times as long at rung 4 as at rung 3. Rungs 0–2 are the escape
 //! hatch when encode time matters more than bytes.
 //!
