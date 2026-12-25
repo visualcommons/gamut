@@ -88,14 +88,8 @@ pub(super) fn build_tree(xml: &str) -> Result<Element> {
                     None => root = Some(done),
                 }
             }
-            Event::Text(t) => {
-                let text = t.decode().map_err(|e| XmpError::Xml(e.to_string()))?;
-                push_text(&mut stack, &text);
-            }
-            Event::CData(c) => {
-                let text = c.decode().map_err(|e| XmpError::Xml(e.to_string()))?;
-                push_text(&mut stack, &text);
-            }
+            Event::Text(t) => push_text(&mut stack, &t),
+            Event::CData(c) => push_text(&mut stack, &c),
             Event::GeneralRef(r) => push_text(&mut stack, &resolve_entity(&r)?),
             // Declaration, processing instructions, comments, and DOCTYPE carry no XMP data
             // (Eof exited above).
@@ -118,7 +112,7 @@ fn start_element(scopes: &mut Scopes, e: &BytesStart) -> Result<Element> {
         if !seen.insert(attr.key.0) {
             return Err(XmpError::Xml(format!(
                 "duplicate attribute `{}`",
-                decode(attr.key.0)
+                attr.key.0
             )));
         }
         // `xmlns`/`xmlns:*` are namespace declarations, not data.
@@ -163,12 +157,19 @@ fn start_element(scopes: &mut Scopes, e: &BytesStart) -> Result<Element> {
     })
 }
 
+/// The expanded name, `(namespace URI, local name)`, of the document element `start` opens in a
+/// document of `len` bytes.
+pub(crate) fn document_element_name(
+    start: &BytesStart,
+    len: usize,
+) -> Result<(Option<String>, String)> {
+    let element = start_element(&mut Scopes::new(len), start)?;
+    Ok((element.ns, element.local))
+}
+
 /// Resolves a general/character entity reference (`&amp;`, `&#x41;`, …) to its text.
 fn resolve_entity(reference: &BytesRef) -> Result<String> {
-    let name = reference
-        .decode()
-        .map_err(|e| XmpError::Xml(e.to_string()))?;
-    quick_xml::escape::unescape(&format!("&{name};"))
+    quick_xml::escape::unescape(&format!("&{};", &**reference))
         .map(|cow| cow.into_owned())
         .map_err(|e| XmpError::Xml(e.to_string()))
 }
@@ -182,11 +183,6 @@ fn push_text(stack: &mut [Element], text: &str) {
     if let Some(elem) = stack.last_mut() {
         elem.children.push(Node::Text(text.to_owned()));
     }
-}
-
-/// UTF-8 bytes → `String`. The packet is validated as UTF-8 before lexing, so this never loses data.
-pub(super) fn decode(bytes: &[u8]) -> String {
-    String::from_utf8_lossy(bytes).into_owned()
 }
 
 /// Maps a `quick-xml` lexing error into an [`XmpError`] without exposing the `quick-xml` type.

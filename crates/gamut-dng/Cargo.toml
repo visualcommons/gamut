@@ -79,7 +79,7 @@ gamut-dng = { path = ".", features = ["jxl-encode"] }
 divan.workspace = true
 # `benches/compression.rs` only: the `miniz_oxide` level 6 encoder this crate used before issue
 # #196, kept as the size and speed baseline `gamut-deflate` is measured against.
-miniz_oxide = "0.8"
+miniz_oxide = "0.9"
 
 [[bench]]
 name = "compression"

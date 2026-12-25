@@ -27,7 +27,7 @@ test-support = ["inflate"]
 
 [dependencies]
 gamut-core = { workspace = true, optional = true }
-miniz_oxide = { version = "0.8", optional = true }
+miniz_oxide = { version = "0.9", optional = true }
 
 [dev-dependencies]
 # Differential cross-check oracle: a vendored, statically-linked zlib (built from the
@@ -39,7 +39,7 @@ zlib-oracle = { path = "../../tooling/zlib-oracle" }
 # and `zopfli` is the state-of-the-art space-optimal encoder (the tier `Level::Best` competes
 # with). The benches assert `Level::Best` earns its keep against both.
 divan.workspace = true
-miniz_oxide = "0.8"
+miniz_oxide = "0.9"
 # The pinned-seed property driving `invariants`' bounded-inflate law (`docs/testing.md`).
 proptest.workspace = true
 zopfli = "0.8"

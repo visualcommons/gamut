@@ -21,14 +21,14 @@
 //! caller can split the file and read each packet itself (issue
 //! [#562](https://github.com/visualcommons/gamut/issues/562)).
 
-use quick_xml::NsReader;
+use quick_xml::Reader;
 use quick_xml::events::Event;
-use quick_xml::name::ResolveResult;
 
 use crate::error::{Result, XmpError};
 use crate::model::XmpMeta;
 use crate::namespace::XMPMETA_NAMESPACE;
 use crate::packet::XmpPacket;
+use crate::reader::document_element_name;
 use crate::writer::XmpWriter;
 
 impl XmpMeta {
@@ -149,10 +149,11 @@ const XML_DECLARATION: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n";
 ///
 /// # Errors
 ///
-/// Returns [`XmpError::Xml`] if the prolog cannot be lexed or the document has no element at all.
+/// Returns an [`XmpError`] if the prolog cannot be lexed, the document has no element at all, or the
+/// reader would refuse its start tag.
 /// [`XmpMeta::from_sidecar`] parses the body before calling this, so on that path neither happens.
 fn document_element_unless_xmpmeta(xml: &str) -> Result<Option<String>> {
-    let mut reader = NsReader::from_str(xml);
+    let mut reader = Reader::from_str(xml);
     loop {
         let event = reader
             .read_event()
@@ -163,11 +164,9 @@ fn document_element_unless_xmpmeta(xml: &str) -> Result<Option<String>> {
             return Err(XmpError::Xml("sidecar has no document element".into()));
         }
         if let Event::Start(start) | Event::Empty(start) = event {
-            let (resolved, local) = reader.resolver().resolve_element(start.name());
-            let local = String::from_utf8_lossy(local.as_ref()).into_owned();
-            let is_xmpmeta = matches!(resolved, ResolveResult::Bound(ns)
-                if ns.as_ref() == XMPMETA_NAMESPACE.as_bytes())
-                && local == "xmpmeta";
+            // The reader's own resolution: `quick-xml`'s refuses declarations the reader accepts.
+            let (ns, local) = document_element_name(&start, xml.len())?;
+            let is_xmpmeta = ns.as_deref() == Some(XMPMETA_NAMESPACE) && local == "xmpmeta";
             return Ok((!is_xmpmeta).then_some(local));
         }
         // Declaration, comments, processing instructions, DOCTYPE and whitespace: prolog, skipped.
@@ -320,6 +319,16 @@ mod tests {
             document_element_unless_xmpmeta("<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"/>").unwrap(),
             None
         );
+    }
+
+    #[test]
+    fn a_sidecar_may_declare_as_many_namespaces_as_a_packet() {
+        // quick-xml's own resolver stops at 128 bindings.
+        let declarations: String = (0..200)
+            .map(|i| format!(" xmlns:n{i}=\"urn:{i}\""))
+            .collect();
+        let xml = wrapped(RDF_ONLY).replacen("<x:xmpmeta", &format!("<x:xmpmeta{declarations}"), 1);
+        assert_eq!(document_element_unless_xmpmeta(&xml), Ok(None));
     }
 
     #[test]

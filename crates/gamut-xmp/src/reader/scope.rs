@@ -5,12 +5,11 @@ use std::collections::HashMap;
 
 use quick_xml::name::{PrefixDeclaration, QName};
 
-use super::tree::decode;
 use crate::error::{Result, XmpError};
 use crate::namespace::XML_NAMESPACE;
 
 /// The `xmlns` prefix's namespace name, which no declaration may bind (Namespaces in XML 1.0 §3).
-const XMLNS_NAMESPACE: &[u8] = b"http://www.w3.org/2000/xmlns/";
+const XMLNS_NAMESPACE: &str = "http://www.w3.org/2000/xmlns/";
 
 /// The namespace bindings in scope, one hash lookup per prefix resolved.
 ///
@@ -24,9 +23,9 @@ const XMLNS_NAMESPACE: &[u8] = b"http://www.w3.org/2000/xmlns/";
 pub(super) struct Scopes {
     /// Per prefix, its bindings, innermost last. The default namespace's key is `:`, which no prefix
     /// can equal, since a name's prefix ends at its first colon.
-    bindings: HashMap<Vec<u8>, Vec<Vec<u8>>>,
+    bindings: HashMap<String, Vec<String>>,
     /// Per open element, the keys it bound, unbound again when it closes.
-    frames: Vec<Vec<Vec<u8>>>,
+    frames: Vec<Vec<String>>,
     /// The namespace bytes resolution may still copy.
     budget: usize,
     /// The budget the read started with, which the refusal reports.
@@ -54,11 +53,8 @@ impl Scopes {
     /// The scope outside the document element, for a body of `body_len` bytes: just `xml` and
     /// `xmlns`, which are always bound.
     pub(super) fn new(body_len: usize) -> Self {
-        let reserved = [
-            (b"xml".as_slice(), XML_NAMESPACE.as_bytes()),
-            (b"xmlns", XMLNS_NAMESPACE),
-        ];
-        let bindings = reserved.map(|(prefix, ns)| (prefix.to_vec(), vec![ns.to_vec()]));
+        let reserved = [("xml", XML_NAMESPACE), ("xmlns", XMLNS_NAMESPACE)];
+        let bindings = reserved.map(|(prefix, ns)| (prefix.to_owned(), vec![ns.to_owned()]));
         let limit = body_len.saturating_mul(NAMESPACE_COPY_FACTOR);
         Self {
             bindings: bindings.into_iter().collect(),
@@ -84,26 +80,24 @@ impl Scopes {
 
     /// Binds a declaration in the innermost scope, refusing the bindings Namespaces in XML 1.0 §3
     /// reserves: `xml` to any other name, `xmlns` at all, or another prefix to either's name.
-    pub(super) fn declare(&mut self, declaration: PrefixDeclaration, ns: &[u8]) -> Result<()> {
+    pub(super) fn declare(&mut self, declaration: PrefixDeclaration, ns: &str) -> Result<()> {
         let key = match declaration {
-            PrefixDeclaration::Named(b"xml") if ns == XML_NAMESPACE.as_bytes() => return Ok(()),
-            PrefixDeclaration::Named(prefix @ (b"xml" | b"xmlns")) => {
+            PrefixDeclaration::Named("xml") if ns == XML_NAMESPACE => return Ok(()),
+            PrefixDeclaration::Named(prefix @ ("xml" | "xmlns")) => {
                 return Err(reserved_binding(prefix, ns));
             }
-            PrefixDeclaration::Named(prefix)
-                if ns == XML_NAMESPACE.as_bytes() || ns == XMLNS_NAMESPACE =>
-            {
+            PrefixDeclaration::Named(prefix) if ns == XML_NAMESPACE || ns == XMLNS_NAMESPACE => {
                 return Err(reserved_binding(prefix, ns));
             }
-            PrefixDeclaration::Default | PrefixDeclaration::Named(b"") => b":".as_slice(),
+            PrefixDeclaration::Default | PrefixDeclaration::Named("") => ":",
             PrefixDeclaration::Named(prefix) => prefix,
         };
         self.bindings
-            .entry(key.to_vec())
+            .entry(key.to_owned())
             .or_default()
-            .push(ns.to_vec());
+            .push(ns.to_owned());
         if let Some(frame) = self.frames.last_mut() {
-            frame.push(key.to_vec());
+            frame.push(key.to_owned());
         }
         Ok(())
     }
@@ -118,37 +112,33 @@ impl Scopes {
     ) -> Result<(Option<String>, String)> {
         let (local, prefix) = name.decompose();
         let ns = match prefix {
-            None if use_default => self.innermost(b":"),
+            None if use_default => self.innermost(":"),
             None => None,
             Some(prefix) => Some(
                 self.innermost(prefix.as_ref())
-                    .ok_or_else(|| XmpError::UnknownPrefix(decode(prefix.as_ref())))?,
+                    .ok_or_else(|| XmpError::UnknownPrefix(prefix.as_ref().to_owned()))?,
             ),
         };
-        let ns = ns.map(decode);
+        let ns = ns.map(str::to_owned);
         if let Some(ns) = &ns {
             self.budget = self
                 .budget
                 .checked_sub(ns.len())
                 .ok_or(XmpError::NamespaceCopiesTooLarge(self.limit))?;
         }
-        Ok((ns, decode(local.as_ref())))
+        Ok((ns, local.as_ref().to_owned()))
     }
 
     /// The innermost name bound to `key`, unless there is none or an empty name unbound it.
-    fn innermost(&self, key: &[u8]) -> Option<&[u8]> {
+    fn innermost(&self, key: &str) -> Option<&str> {
         let ns = self.bindings.get(key)?.last()?;
-        (!ns.is_empty()).then_some(ns.as_slice())
+        (!ns.is_empty()).then_some(ns.as_str())
     }
 }
 
 /// The error for a declaration binding a reserved prefix or namespace name.
-fn reserved_binding(prefix: &[u8], ns: &[u8]) -> XmpError {
-    XmpError::Xml(format!(
-        "xmlns:{} cannot be bound to `{}`",
-        decode(prefix),
-        decode(ns)
-    ))
+fn reserved_binding(prefix: &str, ns: &str) -> XmpError {
+    XmpError::Xml(format!("xmlns:{prefix} cannot be bound to `{ns}`"))
 }
 
 #[cfg(test)]
@@ -159,7 +149,7 @@ mod tests {
 
     /// The `(namespace, local)` an element named `name` resolves to.
     fn element(scopes: &mut Scopes, name: &str) -> Result<(Option<String>, String)> {
-        scopes.resolve(QName(name.as_bytes()), true)
+        scopes.resolve(QName(name), true)
     }
 
     /// Scopes for a 64 KiB body, whose copy budget no test but the budget's own comes near.
@@ -170,10 +160,8 @@ mod tests {
     /// Opens a scope declaring `prefix` (`None` for the default namespace) as `ns`.
     fn open_with(scopes: &mut Scopes, prefix: Option<&str>, ns: &str) -> Result<()> {
         scopes.open();
-        let declaration = prefix.map_or(PrefixDeclaration::Default, |p| {
-            PrefixDeclaration::Named(p.as_bytes())
-        });
-        scopes.declare(declaration, ns.as_bytes())
+        let declaration = prefix.map_or(PrefixDeclaration::Default, PrefixDeclaration::Named);
+        scopes.declare(declaration, ns)
     }
 
     fn bound(ns: &str, local: &str) -> Result<(Option<String>, String)> {
@@ -203,7 +191,7 @@ mod tests {
         let mut scopes = roomy();
         open_with(&mut scopes, None, "urn:d").unwrap();
         assert_eq!(element(&mut scopes, "p"), bound("urn:d", "p"));
-        assert_eq!(scopes.resolve(QName(b"p"), false), Ok((None, "p".into())));
+        assert_eq!(scopes.resolve(QName("p"), false), Ok((None, "p".into())));
     }
 
     #[test]
@@ -357,7 +345,7 @@ mod tests {
         // default namespace, since neither copies a namespace name.
         let mut scopes = Scopes::new(0);
         assert_eq!(element(&mut scopes, "p"), Ok((None, "p".into())));
-        assert_eq!(scopes.resolve(QName(b"q"), false), Ok((None, "q".into())));
+        assert_eq!(scopes.resolve(QName("q"), false), Ok((None, "q".into())));
     }
 
     #[test]

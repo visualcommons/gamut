@@ -160,6 +160,9 @@ never the problem: the nearest candidate already reaches the maximal match and e
   `inflate_zlib` now drives miniz_oxide's core `decompress` with the same flags and growth,
   reserving each step exactly, and `tests/robustness.rs` meters it. No refusal changed and nothing
   is deferred.
+- **What miniz_oxide 0.9 stops accepting (issue #1380).** Moving from 0.8 makes `inflate_zlib`
+  refuse a stream whose Huffman code is incomplete and has a code longer than one bit, as zlib does.
+  RFC 1951 §3.2.7 allows an incomplete code only for a single distance code, of one bit.
 - **LSB `BitWriter`** is this crate's own (ported from `gamut-webp`'s VP8L writer), like the Huffman
   builder (#1104): the default build depends on no crate, and sharing one through `gamut-bitstream`
   would end that.

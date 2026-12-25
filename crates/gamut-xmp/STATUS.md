@@ -16,6 +16,12 @@ placement, and array/struct nesting so output is stable, diffable, and round-tri
   `XmpError`), so the backend can change without a breaking change. The serializer is hand-written to
   pin the canonical byte form. Since #1278 the reader lexes with quick-xml's plain `Reader` and
   resolves namespaces and checks attribute uniqueness itself (see the linear-cost decision below).
+- **What quick-xml 0.43 stops accepting (issue #1380).** Moving from 0.40 narrows the reader in two
+  places, both input that XML 1.0 already excludes: a character reference to U+FFFE or U+FFFF, which
+  §2.2's `Char` leaves out, and a tag with a value but no attribute name (`<a ="1"/>`), which §3.1's
+  `Attribute` requires. Its own namespace resolver also became stricter, capping the bindings in
+  scope at 128. gamut does not use it: `from_sidecar` resolves its document element with the
+  reader's scopes, so it accepts the declarations `parse` does.
 - **Encoding — UTF-8, no BOM.** Packets are read and written as UTF-8; a leading BOM is tolerated on
   read but never emitted. Part 1 §7.1 also allows UTF-16/32, reported as `XmpError::Encoding`.
 - **Conformance oracle — exiv2.** exiv2 bundles Adobe's XMPCore, so it backs both the "Adobe-SDK"
