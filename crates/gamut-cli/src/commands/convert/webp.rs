@@ -67,14 +67,16 @@ pub(super) struct WebpArgs {
     #[arg(long)]
     webp_sharp_yuv: bool,
     /// Byte budget for the whole lossy WebP file, as `cwebp -size`: searches the quality, starting
-    /// at `--quality`, for the largest file that fits. Needs `--lossy`; ignored for other output
-    /// formats.
+    /// at `--quality`, for the largest file that fits. When none of the `--webp-passes` encodes
+    /// fits, the smallest of them is written, over the budget and without a warning; more passes
+    /// can help. Needs `--lossy`; ignored for other output formats.
     #[arg(long, value_name = "BYTES", value_parser = clap::value_parser!(u32).range(1..),
         conflicts_with = "webp_target_psnr")]
     webp_target_size: Option<u32>,
     /// PSNR target of lossy WebP in decibels, as `cwebp -psnr`: searches the quality, starting at
-    /// `--quality`, for the smallest file that reaches it. Needs `--lossy`; ignored for other
-    /// output formats.
+    /// `--quality`, for the smallest file that reaches it. When none of the `--webp-passes` encodes
+    /// reaches it, the one with the highest PSNR is written, without a warning; more passes can
+    /// help. Needs `--lossy`; ignored for other output formats.
     #[arg(long, value_name = "DB", value_parser = parse_psnr)]
     webp_target_psnr: Option<Psnr>,
     /// Most encodes a `--webp-target-size` or `--webp-target-psnr` search may run (default 3), as
