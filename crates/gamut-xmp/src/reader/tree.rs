@@ -88,14 +88,8 @@ pub(super) fn build_tree(xml: &str) -> Result<Element> {
                     None => root = Some(done),
                 }
             }
-            Event::Text(t) => {
-                let text = t.decode().map_err(|e| XmpError::Xml(e.to_string()))?;
-                push_text(&mut stack, &text);
-            }
-            Event::CData(c) => {
-                let text = c.decode().map_err(|e| XmpError::Xml(e.to_string()))?;
-                push_text(&mut stack, &text);
-            }
+            Event::Text(t) => push_text(&mut stack, &t),
+            Event::CData(c) => push_text(&mut stack, &c),
             Event::GeneralRef(r) => push_text(&mut stack, &resolve_entity(&r)?),
             // Declaration, processing instructions, comments, and DOCTYPE carry no XMP data
             // (Eof exited above).
@@ -118,7 +112,7 @@ fn start_element(scopes: &mut Scopes, e: &BytesStart) -> Result<Element> {
         if !seen.insert(attr.key.0) {
             return Err(XmpError::Xml(format!(
                 "duplicate attribute `{}`",
-                decode(attr.key.0)
+                attr.key.0
             )));
         }
         // `xmlns`/`xmlns:*` are namespace declarations, not data.
@@ -131,12 +125,7 @@ fn start_element(scopes: &mut Scopes, e: &BytesStart) -> Result<Element> {
     let mut attrs = Vec::new();
     for attr in data {
         let (ans, alocal) = scopes.resolve(attr.key, false)?;
-        // XML normalizes attribute values (entities resolved, tab/CR/LF → space); XMP packets are
-        // XML 1.0 with no explicit declaration.
-        let value = attr
-            .normalized_value(quick_xml::XmlVersion::Implicit1_0)
-            .map_err(|err| XmpError::Xml(err.to_string()))?
-            .into_owned();
+        let value = attribute_value(&attr.value)?;
         attrs.push(Attr {
             ns: ans,
             local: alocal,
@@ -163,12 +152,42 @@ fn start_element(scopes: &mut Scopes, e: &BytesStart) -> Result<Element> {
     })
 }
 
+/// The expanded name, `(namespace URI, local name)`, of the document element `start` opens in a
+/// document of `len` bytes.
+pub(crate) fn document_element_name(
+    start: &BytesStart,
+    len: usize,
+) -> Result<(Option<String>, String)> {
+    let element = start_element(&mut Scopes::new(len), start)?;
+    Ok((element.ns, element.local))
+}
+
+/// The value a raw attribute stands for: XML 1.0 §3.3.3 resolves its references and turns each tab
+/// and line end into a space.
+///
+/// `quick-xml`'s own `Attribute::normalized_value` also refuses a value past 10 MB that holds an
+/// entity reference, which is well-formed and which [`XmpWriter`](crate::XmpWriter) can write. That
+/// limit is against entities that grow when expanded. The predefined ones, the only ones resolved
+/// here, all shrink, so it is lifted.
+fn attribute_value(raw: &str) -> Result<String> {
+    quick_xml::escape::normalize_attribute_value(
+        raw,
+        1,
+        usize::MAX,
+        |byte| matches!(byte, b'\t' | b'\r' | b'\n' | b'&'),
+        |value, raw, at, space| {
+            value.push(space);
+            at + if raw[at..].starts_with("\r\n") { 2 } else { 1 }
+        },
+        quick_xml::escape::resolve_predefined_entity,
+    )
+    .map(|value| value.into_owned())
+    .map_err(|err| XmpError::Xml(err.to_string()))
+}
+
 /// Resolves a general/character entity reference (`&amp;`, `&#x41;`, …) to its text.
 fn resolve_entity(reference: &BytesRef) -> Result<String> {
-    let name = reference
-        .decode()
-        .map_err(|e| XmpError::Xml(e.to_string()))?;
-    quick_xml::escape::unescape(&format!("&{name};"))
+    quick_xml::escape::unescape(&format!("&{};", &**reference))
         .map(|cow| cow.into_owned())
         .map_err(|e| XmpError::Xml(e.to_string()))
 }
@@ -184,12 +203,33 @@ fn push_text(stack: &mut [Element], text: &str) {
     }
 }
 
-/// UTF-8 bytes → `String`. The packet is validated as UTF-8 before lexing, so this never loses data.
-pub(super) fn decode(bytes: &[u8]) -> String {
-    String::from_utf8_lossy(bytes).into_owned()
-}
-
 /// Maps a `quick-xml` lexing error into an [`XmpError`] without exposing the `quick-xml` type.
 fn xml_error(err: quick_xml::Error) -> XmpError {
     XmpError::Xml(err.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_attribute_value_has_its_white_space_and_references_normalized() {
+        // XML 1.0 §2.11 makes `\r\n` one line end; a character reference to white space stays as it is.
+        for (raw, value) in [
+            ("a", "a"),
+            ("a\tb\nc\rd", "a b c d"),
+            ("a\r\nb\n\rc", "a b  c"),
+            ("&#x9;&#xA;&lt;&amp;&quot;", "\t\n<&\""),
+        ] {
+            assert_eq!(attribute_value(raw).as_deref(), Ok(value), "{raw:?}");
+        }
+        assert!(attribute_value("&undeclared;").is_err());
+    }
+
+    #[test]
+    fn an_attribute_value_may_be_longer_than_quick_xmls_expansion_limit() {
+        let long = "a".repeat(quick_xml::escape::DEFAULT_MAX_ENTITY_EXPANSION + 1);
+        let value = attribute_value(&format!("{long}&lt;")).unwrap();
+        assert!(value == format!("{long}<"));
+    }
 }

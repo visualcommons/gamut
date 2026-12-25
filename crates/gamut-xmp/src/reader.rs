@@ -22,6 +22,8 @@ use crate::packet::XmpPacket;
 mod scope;
 mod tree;
 
+pub(crate) use self::tree::document_element_name;
+
 impl XmpMeta {
     /// Parses an XMP packet into a property graph.
     ///
@@ -447,6 +449,29 @@ mod tests {
         // Leading/trailing whitespace in a simple value is significant (Part 1 §7.5).
         let meta = parse(&rdf("<dc:format>  x  </dc:format>"));
         assert_eq!(meta.get_text(DC, "format"), Some("  x  "));
+    }
+
+    #[test]
+    fn a_reference_to_a_noncharacter_is_refused() {
+        // XML 1.0 §2.2's `Char` ends at U+FFFD within the Basic Multilingual Plane.
+        for (reference, accepted) in [("&#xFFFD;", true), ("&#xFFFE;", false), ("&#xFFFF;", false)]
+        {
+            let packet = rdf(&format!("<dc:format>{reference}</dc:format>"));
+            assert_eq!(
+                XmpMeta::parse(packet.as_bytes()).is_ok(),
+                accepted,
+                "{reference}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_attribute_name_cannot_begin_with_an_equals_sign() {
+        let packet = rdf("<dc:format =x=\"1\">y</dc:format>");
+        assert!(matches!(
+            XmpMeta::parse(packet.as_bytes()),
+            Err(XmpError::Xml(_))
+        ));
     }
 
     #[test]
