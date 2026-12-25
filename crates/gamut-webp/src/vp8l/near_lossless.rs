@@ -319,7 +319,7 @@ mod tests {
         assert_eq!(quantize_sample(104, 100, 8), 100);
         assert_eq!(quantize_sample(96, 100, 8), 100);
         assert_eq!(quantize_sample(105, 100, 8), 108);
-        // 250 is nearest 252 + 4, which is no sample; 2 is nearest 4 - 8.
+        // 254 is nearest 240 + 16, which is no sample; 2 is nearest 12 - 16.
         assert_eq!(quantize_sample(254, 240, 16), 248);
         assert_eq!(quantize_sample(2, 12, 16), 4);
     }
