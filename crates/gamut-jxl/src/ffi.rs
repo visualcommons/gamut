@@ -454,7 +454,7 @@ fn add_box(enc: &Encoder, box_type: &[u8; 4], contents: &[u8]) -> Result<()> {
 /// The output is always ISO BMFF container framing: `JxlEncoderStoreJPEGMetadata` requires the
 /// container to carry the `jbrd` box, so the caller's [`crate::Container`] choice does not apply
 /// here. Image parameters (dimensions, bit depth, colour encoding) are implied by libjxl from the
-/// JPEG itself; only the configured [`crate::Effort`] is forwarded.
+/// JPEG itself; only the configured [`crate::Effort`] and Brotli effort are forwarded.
 ///
 /// # Errors
 ///
@@ -519,7 +519,7 @@ pub(crate) fn recompress(cfg: &JxlEncoder, jpeg: &[u8], out: &mut Vec<u8>) -> Re
         )
     })?;
 
-    // BROTLI_EFFORT is the one frame setting that shapes this path — it compresses the `jbrd`
+    // BROTLI_EFFORT is the one caller-set frame setting that shapes this path — it compresses the `jbrd`
     // reconstruction data — so it is forwarded here when set; the others do not apply.
     if let Some(brotli_effort) = cfg.frame_settings().brotli_effort() {
         // SAFETY: `frame_settings` is valid; `FrameSettings::validate` has held the value to
