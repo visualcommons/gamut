@@ -42,7 +42,9 @@ The list is the one place edges are written; each crate's oracle is kept in the 
 - **gamut-dsp** — shared primitive: per-spec transform kernels, the reference decoders' chroma
   upsampling kernels, and integer arithmetic (rounding, pixel-range clamps). ← nothing.
 - **gamut-tonemap** — tone-mapping math for HDR→SDR pipelines, between `gamut-color`'s transfer
-  functions and the SDR re-encode. ← core, color (the ST 2084 and BT.1886 transfer functions).
+  functions and the SDR re-encode, plus `HdrToSdr`, which joins the three steps. ← core, color (the
+  ST 2084 and BT.1886 transfer functions, and for `HdrToSdr` the HLG inverse OETF, the SDR OETFs and
+  the CICP code points).
 - **gamut-codec-abi** — shared codestream-backend seam: `repr(C)` vtables, their object-safe Rust
   twin traits, and the one `Registry<T>` (behind its `std` feature) by which a foreign (C/FFI) or
   alternate codestream backend plugs into a format crate; see "Exposing the codestream" under

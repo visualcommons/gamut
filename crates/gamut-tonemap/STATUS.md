@@ -4,11 +4,13 @@
 nine built-in operators, implemented clean-slate from the primary sources transcribed in
 [`references/tonemap`](../../references/tonemap/README.md), and the RGB-aware `ToneMapper` trait
 with `CurveToneMapper`, which applies any curve to a whole pixel (#1236), and BT.2446 Method A,
-`Bt2446a`, which implements it directly (#1255). Operators take
+`Bt2446a`, which implements it directly (#1255). `HdrToSdr` joins any of them to `gamut-color`'s
+transfer functions as one encoded-signal conversion (#1360). Operators take
 non-negative **linear-light** input and are pure `f32 -> f32` maps; the absolute reference luminances they
 normalize against live in `gamut_core::luminance`. Runtime dependencies: `gamut-core`, and
-`gamut-color` for the ST 2084 PQ pair the BT.2390 EETF round-trips through (#1254) and the BT.1886
-EOTF and exponent Method A encodes and decodes with (#1255); `#![forbid(unsafe_code)]`.
+`gamut-color` for the ST 2084 PQ pair the BT.2390 EETF round-trips through (#1254), the BT.1886
+EOTF and exponent Method A encodes and decodes with (#1255), and the CICP code points and transfer
+functions `HdrToSdr` linearizes and re-encodes with (#1360); `#![forbid(unsafe_code)]`.
 
 **Keystone:** the **construction-time validity boundary**. Parameterized operators validate their
 parameters — including the derived divisors/normalizers the hot loop actually uses (`white²`,
@@ -33,9 +35,11 @@ constructible operator across the full f32 input range.
 | `ToneOperator` (#1103) | `Linear = 0`, `Clamp = 1`, `Exposure = 2`, `Reinhard = 3`, `ReinhardExtended = 4`, `Aces = 5`, `Hable = 6`, `Drago = 7`, `Bt2390 = 8` (#1308) | `#[non_exhaustive]`, `#[repr(u8)]`; discriminants permanent (C ABI), new operators append |
 | `ToneParams` (#1103) | `new(operator, parameter, source_peak)` + infallible `with_bias` / `with_target_white` / `with_source_black` / `with_target_black` (#1308) / `with_target_peak` / `with_mode` / `with_desat` / `with_luma_weights`; by-value accessors; `curve()` / `mapper()` validate and build (`gamut_core::Result`) | private fields; `Debug + Clone + Copy + PartialEq` |
 | `BuiltinCurve` (#1103) | one variant per built-in operator, holding it; `ToneCurve` by forwarding; `operator()` | `#[non_exhaustive]`; `Debug + Clone + Copy + PartialEq` |
+| `HdrToSdr<M: ToneMapper>` (#1360) | `new(source, mapper)` + `with_target` / `with_reference_white` / `with_output_white` / `with_hlg_peak` (validated, `gamut_core::Result`); `convert_rgb` / `convert_rgb_slice` over encoded `f32` signal; accessors (`mapper()` by reference, `source` / `target` / `signal_peak` / `reference_white` / `output_white` by value) | private fields; `Debug + Clone + Copy` where `M` is |
+| `TransferCharacteristics` (#1360) | `gamut_color`'s CICP enum, re-exported because `HdrToSdr`'s signatures name it | owned by `gamut-color`, a public dependency |
 
 Every item is public only at the crate root (the modules are private), so each has exactly one
-path. All operators are `Debug + Clone + Copy + PartialEq`. Adding
+path in this crate. All operators are `Debug + Clone + Copy + PartialEq`. Adding
 operators, trait impls, or provided trait methods stays backward-compatible; removing or reshaping
 any of the above would not.
 
@@ -196,6 +200,25 @@ any of the above would not.
   - **`#[repr(u8)]` where `ApplyMode` is `#[repr(u32)]`.** The selector is a byte-sized C tag;
     the discriminants are what is permanent, and both enums pin them by test. The FFI surface
     itself is `gamut-ffi`'s.
+- **The HDR-to-SDR helper owns units, not transfer functions (#1360, settled).** `HdrToSdr`
+  linearizes with `gamut-color`'s `pq_eotf` or `hlg_inverse_oetf`, runs a `ToneMapper`, and encodes
+  with `standard_oetf_for` the target. What it adds is the two numbers that join the crates.
+  - **Reference white, in cd/m², is the mapper's input `1.0`; output white is the mapper's output
+    for SDR signal `1.0`.** They are separate because the operators differ: `CurveToneMapper` is
+    documented relative to 100 cd/m² with a target peak of `1`, the defaults here, while `Bt2390`
+    and `Bt2446a` are in cd/m² on both sides (`1` and the target peak). `gamut-color`'s
+    `bt2020_pq_to_sdr` uses 203 instead, which `with_reference_white(203.0)` selects.
+  - **The content peak stays the mapper's.** Every operator already takes one, in its own unit; a
+    second copy here could disagree with it.
+  - **It takes a `ToneMapper`, not a bare `ToneCurve`.** `CurveToneMapper` is the crate's one route
+    from a curve to a pixel, and it is where the mode, peaks and desaturation are chosen.
+  - **Sources are PQ and HLG only; targets are the SDR code points and `Linear`.** Every other pair
+    is refused. `Linear` output is the seam for a caller who converts primaries before encoding.
+  - **HLG is scene light.** `gamut-color` has the inverse OETF and no OOTF, so an HLG pixel is
+    scaled to `hlg_peak` (default 1000 cd/m², BT.2100's nominal peak) without the system gamma.
+  - **Signals are `f32`** like the mapper buffers (#1102), widened for the `f64` transfer functions.
+    The input signal and the normalized output are clamped to `[0, 1]`, the domain those functions
+    are defined on.
 - **Composition stays a closure.** `|x| b.map(a.map(x))` composes curves today; a `then`
   combinator would be additive if ergonomics ever demand it.
 
@@ -203,20 +226,21 @@ any of the above would not.
 
 | Item | Notes | Status |
 |------|-------|--------|
-| Turnkey HDR→SDR helper | Pair a curve with `gamut-color` transfer functions (linearize → map → re-encode). No longer planned behind an optional feature: the `gamut-color` runtime dependency it needs is now unconditional for `Bt2390` (#1254), so a feature would gate no dependency. | ☐ |
 | Curve-composition combinators | e.g. `curve.then(other)` as a provided trait method; today compose with a closure: `\|x\| b.map(a.map(x))`. | ☐ |
 | Other filmic fits | The Narkowicz ACES fit ships; the Stephen Hill fit needs RRT/ODT matrices (colour-coupled), so it would be a new, non-scalar API. | ☐ |
+| HLG display OOTF in `HdrToSdr` | BT.2100's system gamma belongs with the other transfer functions in `gamut-color`, which does not ship it; until then HLG reaches the mapper as scene light. | ☐ |
 | ICtCp and Y′C′bC′r application of `Bt2390` | BT.2408 Annex 5's two remaining application options need a colour-space conversion, which the crate's scope excludes; `Bt2390::mapper` and its `ToneOperator::Bt2390` selection (#1308) cover the R′G′B′, YRGB and maxRGB options. Not planned. | ☐ |
 | Plain-data selection of `Bt2446a` | `ToneParams::mapper` builds a `CurveToneMapper` over a curve, and Method A is not a curve, so a runtime or C route to it needs a mapper-level selector. Not planned until a consumer asks. | ☐ |
 
 ## Out of scope
 
-`gamut-tonemap` is deliberately a tone-mapping *math* library — scalar curves and their application to a linear RGB pixel. The following are **not** provided here
+`gamut-tonemap` is deliberately a tone-mapping *math* library — scalar curves, their application to a linear RGB pixel, and the `HdrToSdr` composition of the two with `gamut-color`'s transfer functions. The following are **not** provided here
 — they belong to the surrounding pipeline (`gamut-color`, the codec crates):
 
 - Colour-space conversion, gamut mapping, white-point adaptation.
-- Transfer-function linearization / re-encoding (EOTF/OETF) — see `gamut-color`.
-- Pixel I/O and alpha handling: apply a curve or a `ToneMapper` to the RGB channels while
+- Transfer functions themselves (EOTF/OETF): `HdrToSdr` linearizes and re-encodes by calling
+  `gamut-color`'s, and none is defined here.
+- Pixel I/O and alpha handling: apply a curve, a `ToneMapper` or `HdrToSdr` to the RGB channels while
   preserving alpha in the caller.
 - The full ACES RRT+ODT transform (colour-space-coupled).
 
@@ -270,6 +294,11 @@ the docs. `Drago::is_monotonic` now states the condition as a predicate
 the curve really is monotonic wherever the predicate says so, and that a decrease really is there
 wherever it says not. At the default bias the ceiling is `world_max ≈ 2.1e5`, against the paper's
 own worked example of 230 cd/m². Derivation and the measured table: `references/tonemap/README.md`.
+
+`HdrToSdr` is held bit for bit by `tests/pipeline.rs` to the same pipeline composed by hand from the
+public `gamut-color` and `gamut-tonemap` items, over 11³ signals for PQ and HLG, curve-based and
+cd/m² mappers, and default and non-default units; its rejections and clamps are inline tests.
+
 Divan benches cover `map_slice` throughput for every operator and `map_rgb_slice` for
 `CurveToneMapper` in each mode (`cargo bench -p gamut-tonemap`).
 Gates: `mise run test` / `lint` (`clippy -D warnings`, `missing_docs` fatal) / `fmt-check` /
