@@ -89,12 +89,35 @@ impl JxlEncoderFrameSettingId {
     /// (fastest to decode) (`JXL_ENC_FRAME_SETTING_DECODING_SPEED`).
     pub const DECODING_SPEED: Self = Self(1);
 
+    /// Downsampling before compression, undone by the decoder: `-1` encoder default (only at low
+    /// quality), or the factor `1` (none), `2`, `4` or `8` (`JXL_ENC_FRAME_SETTING_RESAMPLING`).
+    pub const RESAMPLING: Self = Self(2);
+
     /// Photographic film-grain noise synthesis at the given ISO-like strength, `0` (the default)
     /// meaning none; e.g. `100` is low noise and `3200` a lot (`JXL_ENC_FRAME_SETTING_PHOTON_NOISE`).
     ///
     /// A **float** option: set it with [`JxlEncoderFrameSettingsSetFloatOption`];
     /// [`JxlEncoderFrameSettingsSetOption`] refuses it. Negative values are refused.
     pub const PHOTON_NOISE: Self = Self(5);
+
+    /// Adaptive noise generation: `-1` encoder default, `0` off, `1` on
+    /// (`JXL_ENC_FRAME_SETTING_NOISE`). libjxl recommends [`Self::PHOTON_NOISE`] instead.
+    pub const NOISE: Self = Self(6);
+
+    /// Dots generation: `-1` encoder default, `0` off, `1` on (`JXL_ENC_FRAME_SETTING_DOTS`).
+    pub const DOTS: Self = Self(7);
+
+    /// Patches generation: `-1` encoder default, `0` off, `1` on
+    /// (`JXL_ENC_FRAME_SETTING_PATCHES`).
+    pub const PATCHES: Self = Self(8);
+
+    /// Edge-preserving filter strength: `-1` encoder default, or `0` (off) to `3`
+    /// (`JXL_ENC_FRAME_SETTING_EPF`).
+    pub const EPF: Self = Self(9);
+
+    /// The gaborish filter: `-1` encoder default, `0` off, `1` on
+    /// (`JXL_ENC_FRAME_SETTING_GABORISH`).
+    pub const GABORISH: Self = Self(10);
 
     /// Coding-tool selection: `-1` lets the encoder choose (the default), `0` enforces VarDCT, `1`
     /// enforces modular (`JXL_ENC_FRAME_SETTING_MODULAR`).
@@ -103,6 +126,20 @@ impl JxlEncoderFrameSettingId {
     /// Preserving the colour of invisible (alpha `0`) pixels: `-1` encoder default (on when
     /// lossless, off when lossy), `0` off, `1` on (`JXL_ENC_FRAME_SETTING_KEEP_INVISIBLE`).
     pub const KEEP_INVISIBLE: Self = Self(12);
+
+    /// The order groups are stored in: `-1` encoder default, `0` scanline, `1` centre first
+    /// (`JXL_ENC_FRAME_SETTING_GROUP_ORDER`).
+    pub const GROUP_ORDER: Self = Self(13);
+
+    /// Horizontal centre of the centre-first group order: `-1` the middle of the image, or a pixel
+    /// column (`JXL_ENC_FRAME_SETTING_GROUP_ORDER_CENTER_X`).
+    ///
+    /// The setter accepts any non-negative value; a column outside the coded frame fails the encode.
+    pub const GROUP_ORDER_CENTER_X: Self = Self(14);
+
+    /// Vertical centre of the centre-first group order, as [`Self::GROUP_ORDER_CENTER_X`]
+    /// (`JXL_ENC_FRAME_SETTING_GROUP_ORDER_CENTER_Y`).
+    pub const GROUP_ORDER_CENTER_Y: Self = Self(15);
 
     /// Progressive (responsive) encoding for modular mode: `-1` encoder default, `0` off, `1` on
     /// (`JXL_ENC_FRAME_SETTING_RESPONSIVE`).
@@ -119,6 +156,30 @@ impl JxlEncoderFrameSettingId {
     /// Lower-resolution DC passes for VarDCT: `-1` encoder default, `0` off, `1` one extra 64x64
     /// pass, `2` a 512x512 and a 64x64 pass (`JXL_ENC_FRAME_SETTING_PROGRESSIVE_DC`).
     pub const PROGRESSIVE_DC: Self = Self(19);
+
+    /// Reversible colour transform for modular encoding, applied to the whole frame: `-1` encoder
+    /// default (tries several per group), or an RCT index `0` (none) to `41`
+    /// (`JXL_ENC_FRAME_SETTING_MODULAR_COLOR_SPACE`).
+    pub const MODULAR_COLOR_SPACE: Self = Self(25);
+
+    /// Group size for modular encoding: `-1` encoder default, `0` 128, `1` 256, `2` 512, `3` 1024
+    /// (`JXL_ENC_FRAME_SETTING_MODULAR_GROUP_SIZE`).
+    pub const MODULAR_GROUP_SIZE: Self = Self(26);
+
+    /// Predictor for modular encoding: `-1` encoder default, or `0` (zero) to `15` (mix everything)
+    /// (`JXL_ENC_FRAME_SETTING_MODULAR_PREDICTOR`).
+    pub const MODULAR_PREDICTOR: Self = Self(27);
+
+    /// Share of pixels used to learn the MA trees, as a percentage: `-1` encoder default (`50`), or
+    /// `0` (no learning) to `100` (`JXL_ENC_FRAME_SETTING_MODULAR_MA_TREE_LEARNING_PERCENT`).
+    ///
+    /// A **float** option, as [`Self::PHOTON_NOISE`]. `encode.h` says values above `100` are
+    /// permitted, but libjxl 0.12.0's setter refuses them.
+    pub const MODULAR_MA_TREE_LEARNING_PERCENT: Self = Self(28);
+
+    /// Previous-channel MA-tree properties for modular encoding: `-1` encoder default, or `0` to
+    /// `11` (`JXL_ENC_FRAME_SETTING_MODULAR_NB_PREV_CHANNELS`).
+    pub const MODULAR_NB_PREV_CHANNELS: Self = Self(29);
 
     /// Brotli effort for JPEG recompression data and compressed (`brob`) metadata boxes: `-1`
     /// encoder default (derived from [`Self::EFFORT`] for JPEG recompression, `4` for `brob` boxes),
