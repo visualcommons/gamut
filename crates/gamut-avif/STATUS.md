@@ -425,7 +425,9 @@ Limit (3) is stated by the field docs; the bespoke `C2paByteRange` that enforced
 is gone, so a caller indexing a file with one converts the bounds to `usize` itself.
 
 **Deferred for the decode surface:** ICC application on the RGBA path (an ICC-tagged item
-presents in its profile's own colour space, the profile read through `AvifDecoder::metadata`); the
+presents in its profile's own colour space; `AvifDecoder::metadata` returns only the profile the
+primary item itself carries, so one that sits only on a source of a derived primary item, such as a
+`grid` tile, is read with `HeifItem::icc_profile` on that source); the
 matrix coefficients outside the modeled Kr/Kb set — YCgCo (8) and the
 chromaticity-derived points (12/13/14), which the 10-bit corpus file uses — and coded depths CICP
 does not model (9/11/13…), all explicitly refused rather than approximated (planar delivers them

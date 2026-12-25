@@ -152,8 +152,13 @@ impl Codestream for Hevc {
 /// `iovl` compositing and `clap`/`irot`/`imir` (skipped under
 /// [`with_ignore_transformations`](Self::with_ignore_transformations)). An item with no
 /// `nclx` `colr`, an ICC-only one included, presents with the colour the backend reported
-/// ([`DecodedFrame::colour`]), else as BT.601 at limited range; samples are never converted through
-/// an ICC profile, which [`metadata`](Self::metadata) returns.
+/// ([`DecodedFrame::colour`]), else as BT.601 at limited range.
+///
+/// Samples are never converted through an ICC profile: they stay in the colour space it describes.
+/// [`metadata`](Self::metadata) returns only the profile the primary item itself carries. When the
+/// primary item is derived (a `grid`, say) and only a source of it carries one, `metadata` reports
+/// none; read it with [`HeifItem::icc_profile`](crate::HeifItem::icc_profile) on that source, from
+/// [`HeifImage::derivation_sources`].
 ///
 /// # Resource limits
 ///

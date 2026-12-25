@@ -494,8 +494,9 @@ impl<'a> HeifItem<'a> {
     }
 
     /// The first `colr` property, whatever its type (CICP `nclx` or an embedded ICC profile), if
-    /// present. [`presentation_colour`](Self::presentation_colour) is the one the RGBA surfaces
-    /// de-matrix with, and [`icc_profile`](Self::icc_profile) the profile regardless of order.
+    /// present. Regardless of order, [`presentation_colour`](Self::presentation_colour) prefers the
+    /// `nclx` one, which the RGBA surfaces de-matrix with, and [`icc_profile`](Self::icc_profile)
+    /// is the profile.
     #[must_use]
     pub fn colour(&self) -> Option<&'a ColourInformation> {
         self.inner.properties.iter().find_map(|p| match &*p.kind {
@@ -504,12 +505,14 @@ impl<'a> HeifItem<'a> {
         })
     }
 
-    /// The `colr` property the YCbCr → RGB presentation reads: the `nclx` one wherever it sits in
-    /// association order, else the first `colr` of any type, else `None`.
+    /// The `colr` property that describes the item's presented colour: the `nclx` one wherever it
+    /// sits in association order, else the first `colr` of any type, else `None`.
     ///
     /// An item may carry one `colr` of each `colour_type` (ISO/IEC 14496-12 §12.1.5), and an ICC
     /// profile describes the RGB result rather than the matrix that produced it, so the `nclx`
-    /// box is the one that answers the de-matrixing question whichever comes first.
+    /// box is the one that answers the de-matrixing question whichever comes first. The RGBA
+    /// surfaces take the matrix and range from an `nclx` result only; on an ICC one they fall back
+    /// as they do on `None` ([`HeifImage::decode_item_rgba8`]).
     #[must_use]
     pub fn presentation_colour(&self) -> Option<&'a ColourInformation> {
         let mut first = None;

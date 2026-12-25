@@ -19,8 +19,8 @@ use gamut_core::{Cicp, Dimensions, Error, Result};
 ///
 /// A backend that reads the codestream's own colour signalling (an HEVC VUI, an AV1
 /// `color_config`) reports it with [`with_colour`](Self::with_colour); the RGBA surfaces present
-/// an item that carries no `colr` with that [`colour`](Self::colour) in preference to the codec's
-/// [`signalled_colour`](crate::Codestream::signalled_colour) default.
+/// an item that carries no `nclx` `colr` with that [`colour`](Self::colour) in preference to the
+/// codec's [`signalled_colour`](crate::Codestream::signalled_colour) default.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DecodedFrame {
     dimensions: Dimensions,
@@ -96,9 +96,10 @@ impl DecodedFrame {
     }
 
     /// Returns this frame carrying `colour`, the CICP signalling the backend read from the
-    /// codestream (an HEVC VUI, say). An item presented on the RGBA surfaces without a `colr`
+    /// codestream (an HEVC VUI, say). An item presented on the RGBA surfaces with no `nclx` `colr`
     /// property de-matrixes with it rather than with the codec's
-    /// [`signalled_colour`](crate::Codestream::signalled_colour) default; a `colr` still wins.
+    /// [`signalled_colour`](crate::Codestream::signalled_colour) default; an `nclx` `colr` still
+    /// wins.
     #[must_use]
     pub fn with_colour(mut self, colour: Cicp) -> Self {
         self.colour = Some(colour);

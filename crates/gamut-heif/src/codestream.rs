@@ -75,8 +75,8 @@ pub trait Codestream {
     fn validate_still_payload(config: &Self::Config, payload: &[u8]) -> Result<()>;
 
     /// The colour a coded item signals in its codestream, which the RGBA surfaces de-matrix with
-    /// when the presented item carries no `colr`: AV1's sequence-header `color_config`, or the
-    /// codec's documented default when its codestream signals none.
+    /// when the presented item carries no `nclx` `colr`: AV1's sequence-header `color_config`, or
+    /// the codec's documented default when its codestream signals none.
     ///
     /// # Errors
     ///

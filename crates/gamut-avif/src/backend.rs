@@ -894,8 +894,8 @@ const PLANE_ALLOCATION: &str = "AVIF: out of memory allocating a decode plane";
 /// # Colour
 ///
 /// The descriptor's colour group carries the sequence header's `color_config()`, for a backend
-/// whose decoder wants it. What the backend leaves there is not read back: an item without a
-/// `colr` is presented with that same `color_config()`, whichever decoder ran.
+/// whose decoder wants it. What the backend leaves there is not read back: an item with no
+/// `nclx` `colr` is presented with that same `color_config()`, whichever decoder ran.
 ///
 /// # Resource limits
 ///

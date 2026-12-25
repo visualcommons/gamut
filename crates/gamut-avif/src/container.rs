@@ -198,7 +198,7 @@ impl<'a> AvifContainer<'a> {
     /// Works on any coded item with an `av1C`: pass the primary item's id for the colour image,
     /// and [`HeifImage::alpha_auxiliary_of`]'s for its alpha plane. The header is the one
     /// [`Av1Config::sequence_header`] selects (the payload's, else `configOBUs`'). When the item has
-    /// no `colr`, this header's `color_config` is what the RGBA surfaces de-matrix with.
+    /// no `nclx` `colr`, this header's `color_config` is what the RGBA surfaces de-matrix with.
     ///
     /// # Errors
     ///
