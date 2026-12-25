@@ -645,8 +645,8 @@ fn group_order_and_its_centre_match_a_direct_encode() {
 
 #[test]
 fn libjxl_counts_the_group_order_centre_in_the_downsampled_frame() {
-    // libjxl fails on the first column gamut refuses and encodes the last one it accepts. Halved, by
-    // request or by default (-1) from distance 10, the frame keeps the two groups it reads one for.
+    // libjxl fails on the first column gamut refuses and encodes the last one it accepts, halved by
+    // request or, from distance 10, by default (-1). With fewer than two groups it reads no centre.
     let px = gen_u8(600, 8, 3);
     for (distance, resampling, factor) in [
         (1.0, Resampling::By2, 2),
