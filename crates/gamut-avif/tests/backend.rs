@@ -169,13 +169,68 @@ fn monochrome_jobs_never_reach_the_backend_registry() {
         .expect("grayscale encodes through the built-in tail");
     assert!(log.lock().unwrap().is_empty(), "no backend call for Gray8");
 
-    // `Rgba8` splits: the 4:4:4 colour item is a job the backend owns, its monochrome alpha
+    // `Rgba8` splits: the colour item is a job the backend owns, its monochrome alpha
     // auxiliary is not. Exactly one supports/encode pair, for the colour half.
     let rgba = rgba_fixture();
     encoder
         .encode_to_vec(ImageRef::<Rgba8>::new(&rgba, dims()).unwrap())
         .expect("rgba encodes");
     assert_eq!(*log.lock().unwrap(), ["b:supports", "b:encode"]);
+}
+
+/// A backend that notes, for each job it runs, whether the request's chroma and depth are those of
+/// the planes handed over with it, and codes the planes with `gamut-av1`.
+struct Describes(Arc<Mutex<Vec<(ChromaSubsampling, BitDepth)>>>);
+
+impl Describes {
+    fn config(req: &Av1EncodeRequest) -> gamut_av1::Av1EncodeConfig {
+        gamut_av1::Av1EncodeConfig::new(req.base_q_idx()).with_color(req.colour())
+    }
+}
+
+impl Av1CodestreamEncoder for Describes {
+    fn supports(&mut self, _req: &Av1EncodeRequest) -> bool {
+        true
+    }
+
+    fn encode_still(&mut self, req: &Av1EncodeRequest, planes: &Planar8) -> Result<Vec<u8>> {
+        assert_eq!(req.chroma(), planes.subsampling());
+        self.0.lock().unwrap().push((req.chroma(), req.bit_depth()));
+        Ok(gamut_av1::encode_still(planes, &Self::config(req))?.obus)
+    }
+
+    fn encode_still16(&mut self, req: &Av1EncodeRequest, planes: &Planar16) -> Result<Vec<u8>> {
+        assert_eq!(req.chroma(), planes.subsampling());
+        assert_eq!(req.bit_depth(), planes.bit_depth());
+        self.0.lock().unwrap().push((req.chroma(), req.bit_depth()));
+        Ok(gamut_av1::encode_still16(planes, &Self::config(req))?.obus)
+    }
+}
+
+#[test]
+fn an_rgba_colour_job_describes_the_subsampled_planes_it_carries() {
+    let jobs = Arc::new(Mutex::new(Vec::new()));
+    let rgba = rgba_fixture();
+    let image = ImageRef::<Rgba8>::new(&rgba, dims()).unwrap();
+    let lossy = AvifEncoder::lossy(50).with_backend(Describes(Arc::clone(&jobs)));
+    for encoder in [
+        lossy.clone(),
+        lossy.clone().with_chroma(ChromaSubsampling::Cs422),
+        // Coded through the `Rgba16` path.
+        lossy.with_bit_depth(BitDepth::Ten),
+    ] {
+        encoder
+            .encode_to_vec(image)
+            .expect("the stream matches the request");
+    }
+    assert_eq!(
+        *jobs.lock().unwrap(),
+        [
+            (ChromaSubsampling::Cs420, BitDepth::Eight),
+            (ChromaSubsampling::Cs422, BitDepth::Eight),
+            (ChromaSubsampling::Cs420, BitDepth::Ten),
+        ]
+    );
 }
 
 /// The fixture on the canonical full 16-bit scale (each byte replicated, `v * 0x101`), so

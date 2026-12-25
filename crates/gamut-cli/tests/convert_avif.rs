@@ -98,6 +98,20 @@ fn rgba_png_gives_an_avif_with_an_alpha_item() {
     );
 }
 
+/// The lossy 4:2:0 default holds for an input with real transparency, as it does for RGB.
+#[test]
+fn a_lossy_rgba_png_codes_its_colour_at_four_two_zero() {
+    let rgba = [
+        10, 20, 30, 0, 40, 50, 60, 85, 70, 80, 90, 170, 100, 110, 120, 255,
+    ];
+    let png = png::<Rgba8>(PngEncoder::new(), &rgba);
+    let config = av1_config(&convert("rgba420", &png, &["--avif-lossy"]));
+    assert_eq!(
+        (config.chroma_subsampling_x, config.chroma_subsampling_y),
+        (1, 1)
+    );
+}
+
 /// The narrowest layout is chosen: an opaque PNG does not gain an alpha item it never had.
 #[test]
 fn opaque_rgb_png_gives_an_avif_without_an_alpha_item() {

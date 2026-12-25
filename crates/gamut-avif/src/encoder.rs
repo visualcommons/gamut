@@ -283,10 +283,10 @@ fn check_alpha(
 ///
 /// | [`Pixel`](gamut_core::Pixel) | Coded as |
 /// | --- | --- |
-/// | [`Rgb8`] | one 4:4:4 colour item |
-/// | [`Rgba8`] | a 4:4:4 colour item plus a **monochrome alpha auxiliary item** |
+/// | [`Rgb8`] | one colour item, at [`AvifEncoder::with_chroma`]'s sampling |
+/// | [`Rgba8`] | that, plus a full-resolution **monochrome alpha auxiliary item** |
 /// | [`Gray8`] | one **monochrome** item — not R=G=B replication |
-/// | [`Rgb16`] | one 4:4:4 colour item at [`AvifEncoder::with_bit_depth`]'s depth |
+/// | [`Rgb16`] | as [`Rgb8`], at [`AvifEncoder::with_bit_depth`]'s depth |
 /// | [`Rgba16`] | that, plus a monochrome alpha auxiliary at the same depth |
 ///
 /// Planes already in the coded colour space bypass the table:
@@ -635,8 +635,7 @@ impl AvifEncoder {
     /// item, no alpha auxiliary, no `auxl` or `prem` reference, and so byte for byte the file that
     /// encode writes. A reader displays the same picture either way — an image with no alpha
     /// auxiliary is opaque — while the file saves the auxiliary item, its properties and its
-    /// monochrome codestream. That includes [`with_chroma`](Self::with_chroma), which the RGB path
-    /// honours and the RGBA path does not yet.
+    /// monochrome codestream.
     ///
     /// Opacity is judged on the **input** samples, before any narrowing to the coded depth: a
     /// 16-bit alpha of 65534 keeps the auxiliary even where it would truncate to the coded maximum,
@@ -1536,9 +1535,9 @@ impl AvifEncoder {
     ) -> Result<EncodedStill> {
         let bit_depth = planes.bit_depth();
         // Read off the buffer, not the configuration, exactly as the 8-bit path does: §6.4.2
-        // forces 4:4:4 under the identity matrix and the `Rgba16` path has no 4-stride
-        // downsampler, so either can carry 4:4:4 planes while `with_chroma` says otherwise. The
-        // request must describe the planes it actually carries.
+        // forces 4:4:4 under the identity matrix, so the planes can be 4:4:4 while `with_chroma`
+        // says otherwise, and raw planes ignore `with_chroma` altogether. The request must
+        // describe the planes it actually carries.
         let chroma = planes.subsampling();
         let request = Av1EncodeRequest::new(
             dims,
@@ -1871,12 +1870,11 @@ impl EncodeImage<Rgba8> for AvifEncoder {
     ///
     /// # Chroma
     ///
-    /// The colour item is coded at **4:4:4 regardless of
-    /// [`with_chroma`](AvifEncoder::with_chroma)**, which the `Rgb8` path does honour. Subsampling
-    /// an RGBA source needs a downsampler that reads a 4-sample stride, which `gamut-color` does
-    /// not yet expose; the request describes the buffer truthfully rather than the configuration,
-    /// so nothing mis-signals — an RGBA encode is simply larger than the same image without alpha.
-    /// Tracked in `STATUS.md`.
+    /// The colour item is coded at [`with_chroma`](AvifEncoder::with_chroma)'s sampling, 4:2:0 by
+    /// default on the lossy path, exactly as [`EncodeImage<Rgb8>`] codes the same colour. The alpha
+    /// auxiliary always keeps full resolution. The average that produces a chroma sample does not
+    /// weight by alpha, so colour hidden under transparent pixels reaches a visible neighbour's
+    /// chroma; [`AlphaMode::CleanOnEncode`] replaces it first.
     ///
     /// At a [`with_bit_depth`](AvifEncoder::with_bit_depth) of 10 or 12 the image — alpha
     /// included — is widened to [`Rgba16`] and coded exactly as [`EncodeImage<Rgba16>`] codes it,
@@ -1901,7 +1899,7 @@ impl EncodeImage<Rgba8> for AvifEncoder {
             MatrixCoefficients::Identity => Planar8::from_rgba8_identity_view(image),
             matrix => {
                 let m = RgbToYcbcr::new(matrix, colour.range, BitDepth::Eight)?;
-                Planar8::from_rgba8_matrix_view(image, m)
+                Planar8::from_rgba8_matrix_subsampled(image, m, self.chroma())?
             }
         };
         let alpha_planes = Planar8::from_rgba8_alpha_view(image);
@@ -1967,7 +1965,7 @@ impl EncodeImage<Rgb16> for AvifEncoder {
 impl EncodeImage<Rgba16> for AvifEncoder {
     /// [`EncodeImage<Rgb16>`] plus the alpha auxiliary item of [`EncodeImage<Rgba8>`], both at the
     /// configured coding depth — AVIF v1.2.0 §4.1 requires the auxiliary to match the master's
-    /// depth.
+    /// depth. The colour item is subsampled as [`EncodeImage<Rgb16>`]'s is; the alpha never is.
     ///
     /// An image whose every alpha sample is 65535 is coded as [`EncodeImage<Rgb16>`] codes its
     /// colour, with no alpha auxiliary, unless
@@ -1985,7 +1983,7 @@ impl EncodeImage<Rgba16> for AvifEncoder {
             MatrixCoefficients::Identity => Planar16::from_rgba16_identity_view(image, depth),
             matrix => {
                 let m = RgbToYcbcr::new(matrix, colour.range, depth)?;
-                Planar16::from_rgba16_matrix_view(image, m)
+                Planar16::from_rgba16_matrix_subsampled(image, m, self.chroma())?
             }
         };
         let alpha_planes = Planar16::from_rgba16_alpha_view(image, depth);

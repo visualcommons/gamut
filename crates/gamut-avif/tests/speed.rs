@@ -8,7 +8,9 @@
 
 use gamut_av1::{Av1Color, Av1EncodeConfig, StillWithRecon};
 use gamut_avif::{AvifContainer, AvifEncoder, Effort};
-use gamut_color::{BitDepth, ColorRange, MatrixCoefficients, Planar8, Planar16, RgbToYcbcr};
+use gamut_color::{
+    BitDepth, ChromaSubsampling, ColorRange, MatrixCoefficients, Planar8, Planar16, RgbToYcbcr,
+};
 use gamut_core::{Dimensions, EncodeImage, Gray8, ImageRef, Rgba8, Rgba16};
 
 const W: u32 = 40;
@@ -93,7 +95,13 @@ fn q50(colour: Av1Color, effort: Effort) -> Av1EncodeConfig {
 fn rgba8_stills(effort: Effort) -> [StillWithRecon; 2] {
     let px = source_rgba8();
     let image = ImageRef::<Rgba8>::new(&px, dims()).unwrap();
-    let colour = Planar8::from_rgba8_matrix_view(image, bt709(BitDepth::Eight));
+    // The lossy default sampling.
+    let colour = Planar8::from_rgba8_matrix_subsampled(
+        image,
+        bt709(BitDepth::Eight),
+        ChromaSubsampling::Cs420,
+    )
+    .unwrap();
     let alpha = Planar8::from_rgba8_alpha_view(image);
     [
         gamut_av1::encode_still_with_recon(&colour, &q50(lossy_colour(), effort)).unwrap(),
@@ -157,7 +165,12 @@ fn rgba8_codes_colour_and_alpha_at_the_chosen_preset() {
 fn rgba16_codes_colour_and_alpha_at_the_chosen_preset() {
     let px = source_rgba16();
     let image = ImageRef::<Rgba16>::new(&px, dims()).unwrap();
-    let colour_planes = Planar16::from_rgba16_matrix_view(image, bt709(BitDepth::Ten));
+    let colour_planes = Planar16::from_rgba16_matrix_subsampled(
+        image,
+        bt709(BitDepth::Ten),
+        ChromaSubsampling::Cs420,
+    )
+    .unwrap();
     let alpha_planes = Planar16::from_rgba16_alpha_view(image, BitDepth::Ten);
     let at = |effort| {
         AvifEncoder::lossy(50)

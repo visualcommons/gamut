@@ -21,8 +21,7 @@ formats, M3 alpha and auxiliary items, M4 colour and metadata, M5 container tran
 **Implemented.** Lossless (decoded output bit-exact to the input, at the coded depth) and
 lossy AV1 intra encoding at 8/10/12-bit, from `Rgb8`/`Rgba8`/`Gray8`/`Rgb16`/`Rgba16` — identity
 matrix at 4:4:4 for lossless, **BT.709 YCbCr at 4:2:0 by default** for lossy, with
-BT.601/BT.2020-NCL, studio range and 4:4:4 / 4:2:2 selectable (the `Rgb8`/`Rgb16` paths; the
-`Rgba8`/`Rgba16` paths are 4:4:4 — see the ☐ rows below) — wrapped as a conformant MIAF/AVIF `av01` item
+BT.601/BT.2020-NCL, studio range and 4:4:4 / 4:2:2 selectable for RGB and RGBA alike — wrapped as a conformant MIAF/AVIF `av01` item
 (plus a monochrome alpha auxiliary when the input carries one) — brands `avif`/`mif1`/`miaf` plus
 the profile brand every coded item earns together (`MA1B` when all are AV1 Main, `MA1A` when all
 are High, neither for a mixed or 4:2:2 file), the AVIF §9.1.1 minimum box set, cross-box
@@ -90,8 +89,7 @@ decision (**#577**): a length floor would be the only content judgement the C2PA
 
 **Deferred (planned).** Every ☐ row below, in these groups:
 
-- **Pixel formats:** subsampled chroma on the `Rgba8`/`Rgba16` paths, which need a 4-stride
-  downsampler; depth auxiliary items.
+- **Pixel formats:** depth auxiliary items.
 - **HDR:** the surface beyond CICP tagging and `mdcv`/`clli` (`cclv`/`amve`/`reve`/`ndwt`, film
   grain); `tmap` tone-map (gain-map) derived items; `sato` sample transforms (bit depths beyond
   12).
@@ -333,7 +331,7 @@ copy, which is what a decoder does for an independently decodable tile.
 | `Rgb16`/`Rgba16` input → 10/12-bit AVIF (`with_bit_depth`) | gamut-color/avif | ✅ (#399; `Planar16::from_rgb16_*_view`/`from_rgba16_*_view`) | M2 |
 | `Rgb8`/`Rgba8`/`Gray8` input → 10/12-bit AVIF (`with_bit_depth`; widened by bit replication through `gamut_core::convert` before colour conversion, so lossless narrows back exactly; unset keeps 8) | gamut-avif | ✅ (#659, #687; `Gray8` builds its one plane with `Planar16::from_gray8_view`, defined as the same bit-replicating widening composed with `Planar16::from_gray16_view` but without the transient `Gray16` copy) | M3 |
 | Raw-plane input (`AvifEncoder::encode_raw_planes` / `encode_raw_planes_to_vec` over a `RawPlanes` view: borrowed `Planar8` or 10/12-bit `Planar16` colour planes at any 4:4:4/4:2:2/4:2:0 sampling, an optional same-size, same-depth `Cs400` alpha plane, and the declared CICP matrix + range; coded **as given** — no conversion — with `colr nclx`/`av1C`/`pixi` from the declaration, `with_matrix`/`with_range`/`with_chroma`/`with_bit_depth` ignored; plane lengths are `Planar8`/`Planar16`'s check, alpha size/shape/depth and a single colour plane are `RawPlanes`' `InvalidInput`; lossless needs 4:4:4, `PremultiplyOnEncode` with alpha is `Unsupported`, an alpha plane is kept even when opaque) | gamut-avif | ✅ (#660; libavif decodes lossless 8/10/12-bit planes bit-exact and lossy 4:2:0/4:2:2 planes to `gamut-av1`'s reconstruction, dav1d the alpha auxiliary bit-exact; a monochrome raw path and CLI/ffi/uniffi exposure ☐) | M3 |
-| Subsampled chroma on the `Rgba8`/`Rgba16` paths (`with_chroma` is honoured for `Rgb8`/`Rgb16`, but an RGBA colour item is always 4:4:4 — neither `Planar8` nor `Planar16` has a 4-stride downsampler) | — | ☐ | M3 |
+| Subsampled chroma on the `Rgba8`/`Rgba16` paths (`with_chroma` applies as it does to `Rgb8`/`Rgb16`, the 4:2:0 lossy default included, and the colour item is the RGB encode's stream; the alpha auxiliary keeps full resolution) | gamut-color/avif | ✅ (#1361; `Planar8::from_rgba8_matrix_subsampled`/`Planar16::from_rgba16_matrix_subsampled`; libavif decodes every layout) | M3 |
 | Subsampled chroma at 10/12-bit (`with_chroma` reaches the `Rgb16` path; `Planar16::from_rgb16_matrix_subsampled` shares `Planar8`'s box filter, so the two cannot drift) | — | ✅ (#399) | M3 |
 | 10/12/16-bit & float HDR input buffers | gamut-color | ✅ (`Planar16`; 16-bit input narrows to a 10/12-bit coded depth — float HDR ☐) | M2/M4 |
 | quality config (`lossy(quality)` or `with_quality(quality)`, 0..=100 → `base_q_idx`; `with_mode(AvifMode)` flips the mode alone, leaving matrix and chroma where they are); speed / rate control | gamut-avif/av1 | ✅ (quality, #1233 setters; rate control deferred) | M1 |

@@ -14,7 +14,9 @@ use std::sync::{Arc, Mutex};
 
 use gamut_av1::{Av1Color, Av1EncodeConfig, Tiling};
 use gamut_avif::{Av1CodestreamEncoder, Av1EncodeRequest, AvifEncoder};
-use gamut_color::{BitDepth, ColorRange, MatrixCoefficients, Planar8, Planar16, RgbToYcbcr};
+use gamut_color::{
+    BitDepth, ChromaSubsampling, ColorRange, MatrixCoefficients, Planar8, Planar16, RgbToYcbcr,
+};
 use gamut_core::{Dimensions, EncodeImage, Gray8, ImageRef, Pixel, Result, Rgb8, Rgba8, Rgba16};
 
 /// The fixture's width, two and a half superblocks: wide enough that [`two_columns`] codes two
@@ -179,7 +181,8 @@ fn libavif_reconstructs_a_multithreaded_multi_tile_rgba_encode_to_the_av1_recons
     let image = ImageRef::<Rgba8>::new(&px, dims()).unwrap();
     let bt709 =
         RgbToYcbcr::new(MatrixCoefficients::Bt709, ColorRange::Full, BitDepth::Eight).unwrap();
-    let colour_planes = Planar8::from_rgba8_matrix_view(image, bt709);
+    let colour_planes =
+        Planar8::from_rgba8_matrix_subsampled(image, bt709, ChromaSubsampling::Cs420).unwrap();
     let colour = Av1Color::DEFAULT.with_matrix(MatrixCoefficients::Bt709);
     let config = |colour| {
         Av1EncodeConfig::new(Q50)
