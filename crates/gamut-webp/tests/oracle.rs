@@ -12,7 +12,7 @@
 //! (issue #1163); the transparent-colour cleanup ([`gamut_webp::Exact`]) in `oracle_exact.rs`.
 
 use gamut_core::{DecodeImage, Dimensions, EncodeImage, ImageBuf, ImageRef, Rgb8, Rgba8};
-use gamut_webp::{ChromaUpsampling, WebpDecoder, WebpEncoder};
+use gamut_webp::{ChromaUpsampling, NearLossless, WebpDecoder, WebpEncoder};
 use libwebp_oracle::fixtures::{LARGE_DIMENSIONS, pattern_rgba, photo_like_rgba};
 use libwebp_oracle::{libwebp_decode_rgba, libwebp_encode_lossless_rgba, libwebp_get_info};
 
@@ -27,6 +27,27 @@ const DIMENSIONS: &[(u32, u32)] = &[
     (255, 1),
     (1, 255),
 ];
+
+/// libwebp reads a near-lossless file to the pixels gamut does: quantizing the predictor's residuals
+/// leaves a stream both decoders predict from the same, moved, neighbours.
+#[test]
+fn libwebp_decodes_a_near_lossless_file_to_gamuts_pixels() {
+    let (w, h) = (96u32, 64u32);
+    let rgba = photo_like_rgba(w, h, 0x1369);
+    for strength in [80, 60, 40, 20, 0] {
+        let mut file = Vec::new();
+        WebpEncoder::lossless()
+            .with_near_lossless(NearLossless::from_libwebp_strength(strength))
+            .encode_image(
+                ImageRef::<Rgba8>::new(&rgba, Dimensions::new(w, h).unwrap()).unwrap(),
+                &mut file,
+            )
+            .expect("encode");
+        let ours: ImageBuf<Rgba8> = WebpDecoder::new().decode_image(&file).expect("decode");
+        assert_ne!(ours.as_samples(), rgba, "strength {strength} moved nothing");
+        assert_eq!(libwebp_decode_rgba(&file).rgba, ours.as_samples());
+    }
+}
 
 /// Drops the alpha byte of an interleaved RGBA buffer, yielding interleaved RGB.
 fn rgba_to_rgb(rgba: &[u8]) -> Vec<u8> {

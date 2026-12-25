@@ -9,6 +9,7 @@
 use gamut_dsp::math::clip_pixel8;
 
 use crate::vp8l::div_round_up;
+use crate::vp8l::near_lossless::ResidualQuantizer;
 
 /// Transform type code for the 2-bit on-the-wire tag: spatial predictor (RFC 9649 §4.1).
 pub const PREDICTOR_TRANSFORM: u8 = 0;
@@ -332,8 +333,9 @@ pub fn inverse_predictor(
 ///
 /// With `exact` off, the colour under `alpha = 0` is free: such a pixel codes a zero RGB residual
 /// and takes its prediction's RGB, as libwebp's predictor does at `exact = 0` (see
-/// [`predict_residuals`]). `pixels` is the working image the predictions read, so it is left
-/// holding what the decoder will reconstruct — the input itself when `exact` is on.
+/// [`predict_residuals`]). A `quantizer` rounds the residuals. `pixels` is the working image the
+/// predictions read, so it is left holding what the decoder will reconstruct — the input itself when
+/// `exact` is on and there is no quantizer.
 #[must_use]
 pub fn forward_predictor(
     pixels: &mut [u32],
@@ -341,6 +343,7 @@ pub fn forward_predictor(
     height: u32,
     size_bits: u8,
     exact: bool,
+    quantizer: Option<ResidualQuantizer<'_>>,
 ) -> (Vec<u32>, Vec<u32>) {
     let w = width as usize;
     let h = height as usize;
@@ -354,7 +357,7 @@ pub fn forward_predictor(
             sub_image[by * transform_width + bx] = make_argb(0xff, 0, mode, 0);
         }
     }
-    let residuals = predict_residuals(pixels, w, h, size_bits, &sub_image, exact);
+    let residuals = predict_residuals(pixels, w, h, size_bits, &sub_image, exact, quantizer);
     (residuals, sub_image)
 }
 
@@ -385,6 +388,7 @@ fn predict_residuals(
     size_bits: u8,
     sub_image: &[u32],
     exact: bool,
+    quantizer: Option<ResidualQuantizer<'_>>,
 ) -> Vec<u32> {
     let transform_width = div_round_up(w as u32, 1 << size_bits) as usize;
     let mut residuals = vec![0u32; pixels.len()];
@@ -393,8 +397,9 @@ fn predict_residuals(
             let mode = block_mode(sub_image, transform_width, size_bits, x, y);
             let pred = predicted_value(pixels, w, x, y, mode);
             let idx = y * w + x;
-            residuals[idx] = coded_residual(pixels[idx], pred, exact);
-            // What the decoder rebuilds: the pixel itself unless its colour residual was cut.
+            let value = quantizer.map_or(pixels[idx], |q| q.quantize(idx, pixels[idx], pred));
+            residuals[idx] = coded_residual(value, pred, exact);
+            // What the decoder rebuilds: `value` unless its colour residual was cut.
             pixels[idx] = add_residual(residuals[idx], pred);
         }
     }
@@ -941,7 +946,7 @@ mod tests {
         let orig: Vec<u32> = (0..(w * h))
             .map(|i| make_argb(0xff, (i * 3) as u8, (i ^ 0x2a) as u8, (i * 5) as u8))
             .collect();
-        let (residual, sub) = forward_predictor(&mut orig.clone(), w, h, 2, true);
+        let (residual, sub) = forward_predictor(&mut orig.clone(), w, h, 2, true, None);
         let mut recon = residual;
         inverse_predictor(&mut recon, w, h, 2, &sub);
         assert_eq!(recon, orig);

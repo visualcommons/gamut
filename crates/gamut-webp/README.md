@@ -62,11 +62,12 @@ a typed `ImageRef` and returning a typed `ImageBuf`, for RGB and RGBA:
   Rungs 0–2 are the escape hatch when encode time matters more than bytes. What the rungs cost is in
   [STATUS.md](STATUS.md#o-cross-crate-api-oracle--tooling), and what the default rung saves against
   `cwebp` on the Kodak images is in [experiment #1284](../../experiments/1284/RESULTS.md).
-- **Near-lossless** — `WebpEncoder::with_near_lossless(Some(NearLossless::new(n)?))` rounds the
-  source's colour channels to a coarser grid before lossless coding, on libwebp's `0..=99` strength
-  scale. The stream stays bit-exact — to the quantized image. Red/green/blue move by at most
-  `NearLossless::max_deviation()`; **alpha is never touched**. Turning it on can never enlarge a
-  file: the encoder codes both ways and keeps the smaller.
+- **Near-lossless** — `WebpEncoder::with_near_lossless(Some(NearLossless::new(n)?))` quantizes the
+  spatial predictor's residuals, or the image's colour where the encoder uses no predictor, on
+  libwebp's `0..=99` strength scale. Red/green/blue move by at most `NearLossless::max_deviation()`;
+  **alpha is never touched**. Turning it on can never enlarge a file: the encoder codes both ways
+  and keeps the smaller. Sizes and PSNR against `cwebp` are in
+  [experiment #1369](../../experiments/1369/RESULTS.md).
 - **Decode limits** — a few header bytes can declare a 16384×16384 frame (1 GiB of RGBA), so
   `WebpDecoder` refuses, with `Unsupported`, any frame over the `DecodeLimits` set with
   `with_limits`: dimension and pixel caps — by default the workspace's 32768 per side and

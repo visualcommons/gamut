@@ -336,16 +336,16 @@ exclude_re = [
     #   estimate_color_element / best_predictor_mode — least-squares colour coefficients and the
     #   minimum-residual spatial predictor; any element/mode is reversible and is signalled per block;
     '^crates/gamut-webp/src/vp8l/transform\.rs:\d+:\d+: .* in estimate_color_element$',
-    '^crates/gamut-webp/src/vp8l/transform\.rs:545:5: replace estimate_color_element -> \(i8, i8, i8\) with .*$',
+    '^crates/gamut-webp/src/vp8l/transform\.rs:550:5: replace estimate_color_element -> \(i8, i8, i8\) with .*$',
     '^crates/gamut-webp/src/vp8l/transform\.rs:\d+:\d+: .* in best_predictor_mode$',
-    '^crates/gamut-webp/src/vp8l/transform\.rs:425:5: replace best_predictor_mode -> u8 with .*$',
+    '^crates/gamut-webp/src/vp8l/transform\.rs:430:5: replace best_predictor_mode -> u8 with .*$',
     #   residual_cost — a cheap entropy proxy used only to compare predictor modes;
     '^crates/gamut-webp/src/vp8l/transform\.rs:\d+:\d+: .* in residual_cost$',
-    '^crates/gamut-webp/src/vp8l/transform\.rs:407:5: replace residual_cost -> u64 with .*$',
+    '^crates/gamut-webp/src/vp8l/transform\.rs:412:5: replace residual_cost -> u64 with .*$',
     #   pick_cache_bits / assign_groups — the colour-cache size and the meta-Huffman block grouping
     #   (both deferred-optimization knobs, issue #31; any choice is faithfully signalled);
     '^crates/gamut-webp/src/vp8l/encoder\.rs:\d+:\d+: .* in pick_cache_bits$',
-    '^crates/gamut-webp/src/vp8l/encoder\.rs:804:5: replace pick_cache_bits -> u32 with .*$',
+    '^crates/gamut-webp/src/vp8l/encoder\.rs:832:5: replace pick_cache_bits -> u32 with .*$',
     #   (`assign_groups`' whole-body `-> Default::default()` has no entry: `GroupAssignment` has no
     #   `Default`, so that mutant does not build and scores unviable, not survived. The entry had
     #   been anchored above the body and matched nothing, #1162.)
@@ -359,20 +359,20 @@ exclude_re = [
     #   *optional* §4 transforms; skipping a transform (the `-> vec![]`/`-> ()` body) emits a valid
     #   untransformed stream. (Their per-pixel apply math is asymmetric with the inverse and IS caught
     #   by the round-trip — only the whole-body "don't transform" replacement survives.)
-    '^crates/gamut-webp/src/vp8l/transform\.rs:505:5: replace forward_color -> Vec<u32> with .*$',
-    '^crates/gamut-webp/src/vp8l/transform\.rs:345:5: replace forward_predictor -> \(Vec<u32>, Vec<u32>\) with .*$',
-    '^crates/gamut-webp/src/vp8l/transform\.rs:601:5: replace forward_color_indexing -> \(Vec<u32>, u32\) with .*$',
+    '^crates/gamut-webp/src/vp8l/transform\.rs:510:5: replace forward_color -> Vec<u32> with .*$',
+    '^crates/gamut-webp/src/vp8l/transform\.rs:348:5: replace forward_predictor -> \(Vec<u32>, Vec<u32>\) with .*$',
+    '^crates/gamut-webp/src/vp8l/transform\.rs:606:5: replace forward_color_indexing -> \(Vec<u32>, u32\) with .*$',
     # gamut-webp VP8L — behaviourally-equivalent.
     #   make_argb packs four channels into disjoint byte lanes (`a<<24 | r<<16 | g<<8 | b`), and
     #   reverse_bits ORs a single freshly-shifted bit into a vacated position — disjoint operands, so
     #   `|` == `^`.
-    '^crates/gamut-webp/src/vp8l/transform\.rs:(117:24|117:45|117:65): replace \| with \^ in make_argb$',
+    '^crates/gamut-webp/src/vp8l/transform\.rs:(118:24|118:45|118:65): replace \| with \^ in make_argb$',
     #   (gamut-webp's `reverse_bits` only: the bare name used to reach gamut-deflate's as well.)
     '^crates/gamut-webp/src/vp8l/prefix\.rs:62:22: replace \| with \^ in reverse_bits$',
     #   inverse_color's `if width == 0 || height == 0` is a defensive guard; for every real (≥1×1)
     #   image both operands are false, so `||`→`&&` cannot change the result (same shape as the av1
     #   loop_restore guard above).
-    '^crates/gamut-webp/src/vp8l/transform\.rs:460:19: replace \|\| with && in inverse_color$',
+    '^crates/gamut-webp/src/vp8l/transform\.rs:465:19: replace \|\| with && in inverse_color$',
     # gamut-webp VP8L — more behaviourally-equivalent / free-choice survivors from the deep survey.
     # (value_to_prefix's offset entries are gone: #110 masks the extra value instead of subtracting
     # an offset, so the slack they argued about no longer exists. So is the pixel_distance_to_code
@@ -382,22 +382,22 @@ exclude_re = [
     '^crates/gamut-webp/src/vp8l/lz77\.rs:187:13: replace < with <= in distance_code_to_pixel_distance$',
     # predict: arm `0 => 0xff00_0000` is identical to the wildcard `_ => 0xff00_0000`, so deleting it
     # falls through to the same value.
-    '^crates/gamut-webp/src/vp8l/transform\.rs:228:9: delete match arm 0 in predict$',
+    '^crates/gamut-webp/src/vp8l/transform\.rs:229:9: delete match arm 0 in predict$',
     # inverse_predictor's `if width == 0 || height == 0` is the same defensive zero-dimension guard as
     # inverse_color; both operands false for every real image, so `||`->`&&` is inert.
-    '^crates/gamut-webp/src/vp8l/transform\.rs:313:19: replace \|\| with && in inverse_predictor$',
+    '^crates/gamut-webp/src/vp8l/transform\.rs:314:19: replace \|\| with && in inverse_predictor$',
     # BitWriter::write_bits `if n == 0 || n > 32`: real callers always pass n in 1..=32, where both
     # operands are false; n == 0 is itself a no-op (zero mask), so `||`->`&&` cannot change output.
     # (gamut-webp's `BitWriter` only: the bare name used to reach gamut-deflate's as well.)
     '^crates/gamut-webp/src/vp8l/bit_io\.rs:45:19: replace \|\| with && in BitWriter::write_bits$',
     # GroupAssignment::group_at `if num_groups <= 1 || width == 0`: for a single group the function
     # returns 0 anyway (the only group), so skipping the early return via `&&` yields the same 0.
-    '^crates/gamut-webp/src/vp8l/encoder\.rs:604:33: replace \|\| with && in GroupAssignment::group_at$',
+    '^crates/gamut-webp/src/vp8l/encoder\.rs:632:33: replace \|\| with && in GroupAssignment::group_at$',
     # (The write_normal_prefix_code `len < CODE_LENGTH_CODES` entry is gone with the comparison; the
     # encode_block sign test and the encode_spatial `- 2` it duplicated are the walk_block and
     # encode_spatial entries further down.)
     # forward_color_indexing reassembles disjoint bytes -> `|` == `^`.
-    '^crates/gamut-webp/src/vp8l/transform\.rs:619:57: replace \| with \^ in forward_color_indexing$',
+    '^crates/gamut-webp/src/vp8l/transform\.rs:624:57: replace \| with \^ in forward_color_indexing$',
     # gamut-webp VP8L — more correctness-preserving free choices (issue #31 encoder heuristics).
     # Token::green_symbol is, per its doc, "a cheap per-block signature for grouping" — it feeds only
     # assign_groups, so any value just regroups blocks.
@@ -413,12 +413,12 @@ exclude_re = [
     # (Since #1282 `predict_residuals` derives its own block geometry to read the mode image, so these
     # forward_predictor entries move only the mode image's write layout, as before; its own
     # `1 << size_bits` is not excluded: a mutated read layout desyncs from the decoder's.)
-    '^crates/gamut-webp/src/vp8l/transform\.rs:347:49: replace << with >> in forward_predictor$',
-    '^crates/gamut-webp/src/vp8l/transform\.rs:348:51: replace << with >> in forward_predictor$',
-    '^crates/gamut-webp/src/vp8l/transform\.rs:354:26: replace \* with / in forward_predictor$',
-    '^crates/gamut-webp/src/vp8l/transform\.rs:507:49: replace << with >> in forward_color$',
-    '^crates/gamut-webp/src/vp8l/transform\.rs:508:51: replace << with >> in forward_color$',
-    '^crates/gamut-webp/src/vp8l/transform\.rs:509:29: replace << with >> in forward_color$',
+    '^crates/gamut-webp/src/vp8l/transform\.rs:350:49: replace << with >> in forward_predictor$',
+    '^crates/gamut-webp/src/vp8l/transform\.rs:351:51: replace << with >> in forward_predictor$',
+    '^crates/gamut-webp/src/vp8l/transform\.rs:357:26: replace \* with / in forward_predictor$',
+    '^crates/gamut-webp/src/vp8l/transform\.rs:512:49: replace << with >> in forward_color$',
+    '^crates/gamut-webp/src/vp8l/transform\.rs:513:51: replace << with >> in forward_color$',
+    '^crates/gamut-webp/src/vp8l/transform\.rs:514:29: replace << with >> in forward_color$',
     # gamut-webp VP8L prefix/predictor — equivalents confirmed by deep analysis.
     # (from_code_lengths' `[0; MAX_CODE_LENGTH + 2]` entry is gone: the scratch array is no longer
     # sized by hand, so the `+` it argued about does not exist. The two line-anchored copies of the
@@ -427,8 +427,8 @@ exclude_re = [
     # predicted_value rightmost-column TR: at x == width-1, `img[idx - width + 1]` equals
     # `img[y*width]` (both index the current row's first pixel), so the `x + 1 < width` guard's two
     # branches return the same pixel there and differ nowhere else — the `+`/`<` mutants are inert.
-    '^crates/gamut-webp/src/vp8l/transform\.rs:288:23: replace \+ with (\*|-) in predicted_value$',
-    '^crates/gamut-webp/src/vp8l/transform\.rs:288:27: replace < with <= in predicted_value$',
+    '^crates/gamut-webp/src/vp8l/transform\.rs:289:23: replace \+ with (\*|-) in predicted_value$',
+    '^crates/gamut-webp/src/vp8l/transform\.rs:289:27: replace < with <= in predicted_value$',
     # gamut-jxl (issue #243) — the crate wraps libjxl (encode) and jxl-rs (decode); these are the
     # only survivors, all in the unsafe `ffi.rs` glue and all unobservable through the public API.
     # `<impl Drop for Encoder>::drop`: its sole effect is `JxlEncoderDestroy`, freeing the libjxl
@@ -716,7 +716,7 @@ exclude_re = [
     # separates the two. The *predictor* transform's identical expression is NOT excluded: plans
     # emit it at 2, 3, 4, 5 and 6, and the effort byte-pins kill it there (the path-and-name anchor
     # this replaced matched it as well).
-    '^crates/gamut-webp/src/vp8l/encoder\.rs:289:37: replace - with / in encode_spatial$',
+    '^crates/gamut-webp/src/vp8l/encoder\.rs:317:37: replace - with / in encode_spatial$',
     # (The `single_group` grid-arithmetic entries are gone: since #1367 `cluster_groups` reads the
     # grid it lays out, so those mutants are observable and the clustering tests see them.)
     # gamut-deflate `Matcher::walk` (lz77.rs) — the improvement test `len > best_len` relaxed to

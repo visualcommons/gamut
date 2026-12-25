@@ -34,7 +34,7 @@ use crate::rate::{self, Goal};
 use crate::transparent::{cleanup_yuva, clear_transparent_argb};
 use crate::vp8::frame::{EncodeOptions, Sns, decode_frame, encode_frame_filtered};
 use crate::vp8l::encoder::encode as encode_vp8l;
-use crate::vp8l::near_lossless;
+use crate::vp8l::near_lossless::Allowance;
 use crate::vp8l::transform::make_argb;
 
 /// Whether `fourcc` names a chunk that is genuinely *unknown* — the only kind
@@ -273,14 +273,12 @@ impl WebpEncoder {
         self
     }
 
-    /// Sets (or, with `None`, clears) near-lossless preprocessing.
+    /// Sets (or, with `None`, clears) the near-lossless strength.
     ///
     /// Applies to [`WebpMode::Lossless`] only; a lossy encoder ignores it. The coded stream stays a
-    /// conformant,
-    /// bit-exact VP8L stream — what changes is its *input*, which is quantized in smooth regions
-    /// first. Red, green and blue move by at most
-    /// [`NearLossless::max_deviation`]; **alpha is never touched**. Calling this twice keeps the
-    /// last value.
+    /// conformant VP8L stream of an image whose colour has been quantized to code smaller. Red,
+    /// green and blue move by at most [`NearLossless::max_deviation`]; **alpha is never touched**.
+    /// Calling this twice keeps the last value.
     #[must_use]
     pub fn with_near_lossless(mut self, near_lossless: Option<NearLossless>) -> Self {
         self.config.near_lossless = near_lossless;
@@ -456,7 +454,7 @@ impl WebpEncoder {
         self
     }
 
-    /// Encodes the lossless codestream, applying near-lossless preprocessing when configured.
+    /// Encodes the lossless codestream, near-lossless when configured.
     ///
     /// With a strength set, the image is coded **both ways** and the smaller result kept. That
     /// guard exists because quantization is not unconditionally a win: a gentle setting can shift
@@ -465,17 +463,16 @@ impl WebpEncoder {
     /// view — turning it on can never inflate a file — at the cost of one extra encode on a path
     /// that is opt-in anyway.
     ///
-    /// Preprocessing is host-side and runs **before** the backend dispatch, so a pluggable
-    /// codestream backend simply receives already-quantized pixels and needs no knob of its own.
-    /// It also lands before the palette is built, since quantization is precisely what can drop an
-    /// image under the 256-colour threshold and make the palette path available.
+    /// A pluggable codestream backend receives already-rounded pixels and needs no knob of its own.
+    /// The built-in encoder builds its palette from those too, since rounding is precisely what can
+    /// drop an image under the 256-colour threshold and make the palette path available.
     fn encode_lossless(&self, argb: &[u32], dims: Dimensions) -> Result<Vec<u8>> {
-        let exact = self.encode_vp8l_codestream(argb, dims)?;
+        let exact = self.encode_vp8l_codestream(argb, dims, None)?;
         let Some(strength) = self.config.near_lossless else {
             return Ok(exact);
         };
-        let quantized = near_lossless::apply(argb, strength.bits());
-        let candidate = self.encode_vp8l_codestream(&quantized, dims)?;
+        let allowance = Allowance::new(argb, dims, strength.bits());
+        let candidate = self.encode_vp8l_codestream(argb, dims, Some(&allowance))?;
         // The container pads a chunk to an even length, so a lone byte saved makes no smaller file.
         let padded = |payload: &[u8]| payload.len().next_multiple_of(2);
         Ok(if padded(&candidate) < padded(&exact) {
@@ -544,13 +541,19 @@ impl WebpEncoder {
     }
 
     /// Encodes the lossless codestream for `argb`, via a backend when one accepts, else the
-    /// built-in VP8L encoder.
-    fn encode_vp8l_codestream(&self, argb: &[u32], dims: Dimensions) -> Result<Vec<u8>> {
+    /// built-in VP8L encoder. A backend is given the rounded image of a near-lossless `allowance`;
+    /// the built-in encoder takes the allowance itself, to spend inside its predictor.
+    fn encode_vp8l_codestream(
+        &self,
+        argb: &[u32],
+        dims: Dimensions,
+        allowance: Option<&Allowance>,
+    ) -> Result<Vec<u8>> {
         let req = WebpEncodeRequest::new(WebpCodestream::Vp8l, dims, self.config.quality)
             .with_effort(self.config.effort);
         let raster = WebpRasterRef::Argb {
             dimensions: dims,
-            pixels: argb,
+            pixels: allowance.map_or(argb, |allowance| &allowance.rounded),
         };
         match encode_with_backends(&self.backends, &req, &raster)? {
             Some(payload) => Ok(payload),
@@ -564,6 +567,7 @@ impl WebpEncoder {
                 // libwebp's `exact = 0` does on top of its host-side clear. A pushed backend gets
                 // only the host-side clear, already applied to `argb`.
                 self.config.exact.preserves(self.config.mode),
+                allowance,
             ),
         }
     }
@@ -1115,6 +1119,58 @@ mod tests {
             source.planes(),
             decode_frame(payload).unwrap().to_yuv420().unwrap().planes(),
         )
+    }
+
+    /// Near-lossless hands a backend that accepts the job the rounded pixels, and leaves the
+    /// built-in tail to quantize inside its predictor when the backend declines.
+    #[test]
+    fn near_lossless_rounds_for_a_backend_and_not_for_the_tail_behind_one() {
+        let rgb: Vec<u8> = (0..64u8 * 3).map(|i| i.wrapping_mul(37)).collect();
+        let d = dims(8, 8);
+        let strength = NearLossless::from_libwebp_strength(20).unwrap();
+        let encoder = WebpEncoder::lossless().with_near_lossless(Some(strength));
+        let encode = |encoder: &WebpEncoder| {
+            let mut out = Vec::new();
+            encoder
+                .encode_image(ImageRef::<Rgb8>::new(&rgb, d).unwrap(), &mut out)
+                .unwrap();
+            out
+        };
+
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let _ = encode(
+            &encoder
+                .clone()
+                .with_backend(ArgbRecorder(Arc::clone(&seen))),
+        );
+        let source: Vec<u32> = rgb
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .map(|p| make_argb(0xff, p[0], p[1], p[2]))
+            .collect();
+        let rounded = Allowance::new(&source, d, strength.bits()).rounded;
+        assert_ne!(rounded, source);
+        assert_eq!(*seen.lock().unwrap(), [source, rounded]);
+
+        let declining = encoder.clone().with_backend(QualityRecorder::default());
+        assert_eq!(encode(&declining), encode(&encoder));
+    }
+
+    /// Accepts every job, records the pixels it is handed and answers with no codestream.
+    struct ArgbRecorder(Arc<Mutex<Vec<Vec<u32>>>>);
+
+    impl WebpCodestreamEncoder for ArgbRecorder {
+        fn supports(&mut self, _: &WebpEncodeRequest) -> bool {
+            true
+        }
+
+        fn encode(&mut self, _: &WebpEncodeRequest, raster: &WebpRasterRef<'_>) -> Result<Vec<u8>> {
+            if let WebpRasterRef::Argb { pixels, .. } = raster {
+                self.0.lock().unwrap().push(pixels.to_vec());
+            }
+            Ok(Vec::new())
+        }
     }
 
     /// Records the quality of every encode request and declines it, so the built-in tail codes it.

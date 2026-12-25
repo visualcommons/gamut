@@ -24,6 +24,7 @@ use crate::vp8l::header::Vp8lHeader;
 use crate::vp8l::lz77::{
     DistanceCodes, Match, Matches, SymbolCosts, cheapest_copies, value_to_prefix,
 };
+use crate::vp8l::near_lossless::{Allowance, ResidualQuantizer};
 use crate::vp8l::plan::{
     CacheBits, DEFAULT_PREFIX_BITS, Grouping, PaletteOrder, Structure, Vp8lPlan, enumerate,
 };
@@ -96,6 +97,10 @@ impl Token {
 /// residual for every `alpha = 0` pixel ([`forward_predictor`]), so such a pixel decodes to its
 /// prediction's colour rather than its own; on, every pixel decodes bit-exactly.
 ///
+/// `near_lossless` is how far each colour sample of `argb` may move; alpha never does. A plan with a
+/// predictor quantizes its residuals, and any other plan codes the rounded image
+/// ([`near_lossless`](crate::vp8l::near_lossless)).
+///
 /// # Errors
 ///
 /// Returns an [`ErrorKind::InvalidInput`](gamut_core::ErrorKind::InvalidInput) error if
@@ -107,6 +112,7 @@ pub fn encode(
     quality: u8,
     threads: NonZeroUsize,
     exact: bool,
+    near_lossless: Option<&Allowance>,
 ) -> Result<Vec<u8>> {
     check_dimensions(argb, dims)?;
     let alpha_is_used = argb.iter().any(|&p| alpha(p) != 0xff);
@@ -117,7 +123,8 @@ pub fn encode(
     // body can be encoded independently and concatenated rather than spliced bit by bit — which is
     // what lets candidate bodies be measured against each other before one is chosen.
     let mut out = w.finish();
-    out.extend_from_slice(&best_body(argb, dims, effort, quality, threads, exact));
+    let source = Source::new(argb, dims, exact, near_lossless);
+    out.extend_from_slice(&best_body(&source, effort, quality, threads));
     Ok(out)
 }
 
@@ -139,7 +146,45 @@ pub fn encode_image(
     threads: NonZeroUsize,
 ) -> Result<Vec<u8>> {
     check_dimensions(argb, dims)?;
-    Ok(best_body(argb, dims, effort, quality, threads, true))
+    let source = Source::new(argb, dims, true, None);
+    Ok(best_body(&source, effort, quality, threads))
+}
+
+/// The image every candidate plan codes, and what the plans share about it.
+struct Source<'a> {
+    argb: &'a [u32],
+    dims: Dimensions,
+    /// The colours of [`rounded`](Self::rounded), when they are few enough for a palette.
+    palette: Option<Vec<u32>>,
+    /// Whether the spatial predictor codes the colour under `alpha = 0` ([`forward_predictor`]).
+    exact: bool,
+    near_lossless: Option<&'a Allowance>,
+}
+
+impl<'a> Source<'a> {
+    fn new(
+        argb: &'a [u32],
+        dims: Dimensions,
+        exact: bool,
+        near_lossless: Option<&'a Allowance>,
+    ) -> Self {
+        let mut source = Self {
+            argb,
+            dims,
+            palette: None,
+            exact,
+            near_lossless,
+        };
+        // Every palette candidate needs it, and it is an O(n) hash pass.
+        source.palette = build_palette(source.rounded());
+        source
+    }
+
+    /// The pixels a plan without a predictor codes.
+    fn rounded(&self) -> &[u32] {
+        self.near_lossless
+            .map_or(self.argb, |allowance| &allowance.rounded)
+    }
 }
 
 /// Encodes the image body under every candidate plan [`enumerate`] offers for `effort` and
@@ -151,22 +196,12 @@ pub fn encode_image(
 /// Up to `threads` plans are coded at once ([`for_each_in_order`]); their results are compared in
 /// ladder order all the same, so the body chosen — and every byte of it — is the one a single
 /// thread chooses.
-fn best_body(
-    argb: &[u32],
-    dims: Dimensions,
-    effort: Effort,
-    quality: u8,
-    threads: NonZeroUsize,
-    exact: bool,
-) -> Vec<u8> {
-    // Built once and shared: every palette candidate needs it, and it is an O(n) hash pass.
-    let palette = build_palette(argb);
+fn best_body(source: &Source<'_>, effort: Effort, quality: u8, threads: NonZeroUsize) -> Vec<u8> {
     let mut best: Option<(usize, Vec<u8>)> = None;
     let code = |plan: &Vp8lPlan| {
         let mut w = BitWriter::new();
         // `None` when the plan does not apply to this image (a palette plan without a palette).
-        write_image_body(&mut w, argb, dims, plan, palette.as_deref(), exact)
-            .then(|| (w.bit_len(), w.finish()))
+        write_image_body(&mut w, source, plan).then(|| (w.bit_len(), w.finish()))
     };
     for_each_in_order(threads, &enumerate(effort, quality), &code, |body| {
         if let Some((bits, bytes)) = body
@@ -198,23 +233,16 @@ fn check_dimensions(argb: &[u32], dims: Dimensions) -> Result<()> {
 /// depends only on the pixels, never on the effort level, which is what keeps a rung's candidate
 /// list a superset of the rung below's after filtering.
 ///
-/// `exact` reaches only the spatial predictor: a palette plan runs no predictor transform, so it
-/// codes the colour under transparency exactly whatever `exact` says.
-fn write_image_body(
-    w: &mut BitWriter,
-    argb: &[u32],
-    dims: Dimensions,
-    plan: &Vp8lPlan,
-    palette: Option<&[u32]>,
-    exact: bool,
-) -> bool {
+/// [`Source::exact`] reaches only the spatial predictor: a palette plan runs no predictor
+/// transform, so it codes the colour under transparency exactly whatever `exact` says.
+fn write_image_body(w: &mut BitWriter, source: &Source<'_>, plan: &Vp8lPlan) -> bool {
     match plan.structure {
-        Structure::Auto => match palette {
-            Some(palette) => encode_palette(w, argb, dims, palette, PaletteOrder::FirstSeen, plan),
-            None => encode_spatial(w, argb, dims, FULL_SPATIAL_CHAIN, plan, exact),
+        Structure::Auto => match &source.palette {
+            Some(palette) => encode_palette(w, source, palette, PaletteOrder::FirstSeen, plan),
+            None => encode_spatial(w, source, FULL_SPATIAL_CHAIN, plan),
         },
-        Structure::Palette { order } => match palette {
-            Some(palette) => encode_palette(w, argb, dims, palette, order, plan),
+        Structure::Palette { order } => match &source.palette {
+            Some(palette) => encode_palette(w, source, palette, order, plan),
             None => return false,
         },
         Structure::Spatial {
@@ -223,15 +251,13 @@ fn write_image_body(
             color,
         } => encode_spatial(
             w,
-            argb,
-            dims,
+            source,
             SpatialChain {
                 subtract_green,
                 predictor,
                 color,
             },
             plan,
-            exact,
         ),
     }
     true
@@ -258,16 +284,13 @@ const FULL_SPATIAL_CHAIN: SpatialChain = SpatialChain {
 /// Each transform is independently optional: emitting one is not free — the predictor and colour
 /// transforms each carry a sub-resolution image — so a transform that does not pay for itself is
 /// better omitted than applied with a degenerate sub-image.
-fn encode_spatial(
-    w: &mut BitWriter,
-    argb: &[u32],
-    dims: Dimensions,
-    chain: SpatialChain,
-    plan: &Vp8lPlan,
-    exact: bool,
-) {
-    let (width, height) = (dims.width(), dims.height());
-    let mut pixels = argb.to_vec();
+fn encode_spatial(w: &mut BitWriter, source: &Source<'_>, chain: SpatialChain, plan: &Vp8lPlan) {
+    let (width, height) = (source.dims.width(), source.dims.height());
+    // The predictor quantizes its own residuals, so it starts from the image itself.
+    let mut pixels = match chain.predictor {
+        Some(_) => source.argb.to_vec(),
+        None => source.rounded().to_vec(),
+    };
 
     if chain.subtract_green {
         forward_subtract_green(&mut pixels);
@@ -276,7 +299,12 @@ fn encode_spatial(
 
     if let Some(bits) = chain.predictor {
         // Subtract-green leaves alpha alone, so the predictor sees the source's `alpha = 0` pixels.
-        let (residual, predictor_sub) = forward_predictor(&mut pixels, width, height, bits, exact);
+        let quantizer = source.near_lossless.map(|allowance| ResidualQuantizer {
+            steps: &allowance.steps,
+            subtract_green: chain.subtract_green,
+        });
+        let (residual, predictor_sub) =
+            forward_predictor(&mut pixels, width, height, bits, source.exact, quantizer);
         pixels = residual;
         write_transform_tag(w, PREDICTOR_TRANSFORM);
         w.write_bits(u32::from(bits - 2), 3);
@@ -298,8 +326,7 @@ fn encode_spatial(
 /// bundled index image (RFC 9649 §4.4).
 fn encode_palette(
     w: &mut BitWriter,
-    argb: &[u32],
-    dims: Dimensions,
+    source: &Source<'_>,
     palette: &[u32],
     order: PaletteOrder,
     plan: &Vp8lPlan,
@@ -316,8 +343,9 @@ fn encode_palette(
     }
     write_sub_image(w, &palette_image);
 
+    let (width, height) = (source.dims.width(), source.dims.height());
     let (bundled, bundled_width) =
-        forward_color_indexing(argb, dims.width(), dims.height(), &palette);
+        forward_color_indexing(source.rounded(), width, height, &palette);
     w.write_bits(0, 1); // End of transforms.
     write_main_image(w, &bundled, bundled_width, plan);
 }
@@ -856,6 +884,7 @@ mod tests {
             DEFAULT_QUALITY,
             NonZeroUsize::MIN,
             true,
+            None,
         )
         .expect("encode");
         let (decoded_dims, pixels) = decode(&bitstream).expect("decode");
@@ -958,7 +987,8 @@ mod tests {
             Vp8lHeader::from_dimensions(dims, false)
                 .unwrap()
                 .write(&mut bw);
-            assert!(write_image_body(&mut bw, &img, dims, &plan, None, true));
+            let source = Source::new(&img, dims, true, None);
+            assert!(write_image_body(&mut bw, &source, &plan));
             let bytes = bw.finish();
             assert_eq!(decode(&bytes).expect("decode").1, img, "{passes} passes");
             bytes.len()
@@ -1234,7 +1264,8 @@ mod tests {
         Vp8lHeader::from_dimensions(dims, false)
             .unwrap()
             .write(&mut bw);
-        assert!(write_image_body(&mut bw, &img, dims, &plan, None, true));
+        let source = Source::new(&img, dims, true, None);
+        assert!(write_image_body(&mut bw, &source, &plan));
         let (_, pixels) = decode(&bw.finish()).expect("decode");
         assert_eq!(pixels, img);
 
@@ -1294,6 +1325,75 @@ mod tests {
         round_trip(&img, 6, 5);
     }
 
+    /// On noise over a slope, which a predictor averages, quantizing the residual codes smaller than
+    /// predicting the rounded image does at the same step (issue #1369).
+    #[test]
+    fn quantizing_the_residual_beats_rounding_before_prediction() {
+        let mut state = 0x1369u32;
+        let img: Vec<u32> = (0..64u32 * 64)
+            .map(|i| {
+                state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                let level = (i % 64 + i / 64 + (state >> 28)) as u8;
+                make_argb(0xff, level, level + 9, level + 40)
+            })
+            .collect();
+        let dims = Dimensions::new(64, 64).unwrap();
+        let allowance = Allowance::new(&img, dims, 2);
+        let size = |argb: &[u32], near_lossless| {
+            encode(
+                argb,
+                dims,
+                Effort::default(),
+                DEFAULT_QUALITY,
+                NonZeroUsize::MIN,
+                true,
+                near_lossless,
+            )
+            .expect("encode")
+            .len()
+        };
+        let (quantized, rounded) = (size(&img, Some(&allowance)), size(&allowance.rounded, None));
+        assert!(quantized < rounded, "{quantized} against {rounded}");
+    }
+
+    /// The bound holds for every plan, not only for the one that wins the race: it is decided in the
+    /// predictor for some and before the plan for the rest.
+    #[test]
+    fn every_plan_keeps_a_near_lossless_image_within_its_bound() {
+        let mut state = 0x1369u32;
+        let img: Vec<u32> = (0..40u32 * 24)
+            .map(|i| {
+                state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                let noise = |shift: u32| (state >> shift) as u8 & 0x1f;
+                let (x, y) = ((i % 40) as u8, (i / 40) as u8);
+                make_argb(noise(7), 5 * x + noise(17), 9 * y + noise(22), noise(27))
+            })
+            .collect();
+        let dims = Dimensions::new(40, 24).unwrap();
+        for bits in 1..=5u8 {
+            let allowance = Allowance::new(&img, dims, bits);
+            let source = Source::new(&img, dims, true, Some(&allowance));
+            for plan in enumerate(Effort::Slowest, 100) {
+                let mut w = BitWriter::new();
+                Vp8lHeader::from_dimensions(dims, true)
+                    .unwrap()
+                    .write(&mut w);
+                if !write_image_body(&mut w, &source, &plan) {
+                    continue;
+                }
+                let decoded = decode(&w.finish()).expect("decode").1;
+                assert_ne!(decoded, img, "{plan:?} quantized nothing");
+                for (&got, &want) in decoded.iter().zip(&img) {
+                    assert_eq!(alpha(got), alpha(want), "{plan:?}");
+                    for channel in [red, green, blue] {
+                        let error = channel(got).abs_diff(channel(want));
+                        assert!(error <= 1 << (bits - 1), "{bits} bits, {plan:?}: {error}");
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn preserves_non_opaque_alpha() {
         let img: Vec<u32> = (0..16)
@@ -1308,6 +1408,7 @@ mod tests {
             DEFAULT_QUALITY,
             NonZeroUsize::MIN,
             true,
+            None,
         )
         .unwrap();
         let mut r = crate::vp8l::bit_io::BitReader::new(&bitstream);
@@ -1325,6 +1426,7 @@ mod tests {
                 DEFAULT_QUALITY,
                 NonZeroUsize::MIN,
                 true,
+                None,
             ),
             Err(error) if error.kind() == gamut_core::ErrorKind::InvalidInput
         ));

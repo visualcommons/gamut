@@ -1,28 +1,30 @@
-//! Near-lossless preprocessing for the VP8L path (issue #261).
+//! Near-lossless coding for the VP8L path (issues #261 and #1369).
 //!
-//! Near-lossless is not a bitstream feature — nothing here changes what VP8L can express. It is a
-//! **deliberate, bounded quantization of the source pixels applied before lossless coding**, so the
-//! coded stream still reproduces its input bit-exactly; that input is simply a quantized copy of
-//! the caller's image. The point is that zeroing the low bits of smooth regions gives the spatial
-//! predictors and the entropy coder far less residual to carry, for an error the eye does not see.
+//! Near-lossless is not a bitstream feature: nothing here changes what VP8L can express. It is a
+//! **deliberate, bounded change of the image** that makes it cheaper to code losslessly. How it is
+//! made depends on what the coder does next.
 //!
-//! # The rule
+//! # With the spatial predictor
 //!
-//! Every colour channel is rounded to the nearest multiple of `2^bits`. Uniformly — not selectively.
+//! The predictor's **residual** is quantized ([`ResidualQuantizer`]), as in libwebp's
+//! `NearLossless` (`predictor_enc.c`): the difference between a pixel and its prediction is rounded
+//! to a multiple of a step, and the next pixel is predicted from the rounded one, as the decoder
+//! will. Every residual is then on the grid whatever the prediction was. Rounding the source before
+//! prediction does not achieve that: a predictor that averages its neighbours falls between grid
+//! points, and the residuals do not shrink.
 //!
-//! That is worth explaining, because the selective version is the intuitive one and it was tried
-//! first: quantize only where the neighbourhood is busy, so the error hides in texture. It was
-//! measured **worse than not quantizing at all** on noisy photographic content, and the reason is
-//! specific to a *predictive* coder. VP8L codes each pixel as a residual against its spatial
-//! prediction. When only some pixels in a region snap to the grid, neighbours end up on different
-//! grids, and the residual across every such boundary is arbitrary — so the quantization destroys
-//! more predictability than it removes detail. A uniform grid has the opposite effect: every
-//! residual within a region becomes a multiple of the step, which is exactly what shrinks the
-//! residual alphabet.
+//! The step is `2^bits`, except where the image is smooth: a pixel within 2 of its four neighbours
+//! in every channel stays exact, and at 2 bits one within 3 takes a step of 2. libwebp scales the
+//! step with the contrast over the whole range instead. At the stronger settings that raises the
+//! PSNR, but a gentler strength reaches the same PSNR in fewer bytes (`experiments/1369`).
 //!
-//! Measured on a 200x150 gradient-plus-noise image, uniform quantization gives 42134 bytes exact,
-//! 30192 at 3 bits, 15566 at 4 and 10926 at 5; the selective variant *grew* the file at every
-//! strength.
+//! # Without it
+//!
+//! Every colour channel of the source is rounded to the nearest multiple of `2^bits`
+//! ([`apply`]), for the plans that run no predictor and for a pushed backend. Uniformly, not
+//! selectively: where only some pixels of a region snap to the grid, fewer of them repeat, and
+//! repeats are all such a plan can use. Here too, a gentler uniform strength beats leaving smooth
+//! pixels exact (`experiments/1369`).
 //!
 //! The trade this makes is the one near-lossless always makes: a strong setting will band a smooth
 //! gradient. That is what the strength knob is for. And because a gentle setting can occasionally
@@ -33,21 +35,122 @@
 //! # What is guaranteed
 //!
 //! - **Red, green and blue** move by at most half the quantization step — `1`, `2`, `4`, `8`, `16`
-//!   for strengths mapping to 1..=5 bits.
+//!   for strengths mapping to 1..=5 bits — whichever way the image is coded.
 //! - **Alpha is never modified**, so the crate's promise that alpha round-trips bit-exactly still
 //!   holds and masks stay usable. libwebp quantizes all four channels.
-//! - `bits == 0` is the identity, byte-for-byte.
 //!
 //! # Relationship to libwebp
 //!
 //! The strength **scale** is libwebp's (`near_lossless` `0..=100`, `100` = off, mapping to
-//! `5 - strength / 20` bits) so a caller migrating from `cwebp` gets what they expect. The
-//! quantization rule and its error bound are this crate's own and are stated above rather than
-//! inherited; libwebp additionally quantizes alpha and skips the pass entirely on small images,
-//! neither of which is done here. Output is therefore **not** byte-identical to libwebp's, so the
-//! differential test asserts the bound rather than the bytes.
+//! `5 - strength / 20` bits) so a caller migrating from `cwebp` gets what they expect, and so is
+//! the error bound. The rules for where to quantize, and how much, are this crate's own; libwebp
+//! also leaves the image's border exact, and its smallest images, which is not done here. Output is
+//! therefore **not** byte-identical to libwebp's, so the tests assert the bound rather than the
+//! bytes.
+
+use gamut_core::Dimensions;
 
 use crate::vp8l::transform::{alpha, blue, green, make_argb, red};
+
+/// How far each pixel of an image may move, and the image rounded that far.
+pub(crate) struct Allowance {
+    /// The step of each pixel for a [`ResidualQuantizer`]: a power of two, `1` for none.
+    pub steps: Vec<u8>,
+    /// The image rounded by [`apply`], for a coder that cannot quantize a residual.
+    pub rounded: Vec<u32>,
+}
+
+impl Allowance {
+    /// The allowance of `argb` at the strength whose [`bits`](crate::NearLossless::bits) are given.
+    #[must_use]
+    pub(crate) fn new(argb: &[u32], dims: Dimensions, bits: u8) -> Self {
+        Self {
+            steps: steps(argb, dims.width() as usize, bits),
+            rounded: apply(argb, bits),
+        }
+    }
+}
+
+/// Quantizes the residuals of the spatial predictor.
+#[derive(Clone, Copy)]
+pub(crate) struct ResidualQuantizer<'a> {
+    /// The step of each pixel ([`Allowance::steps`]).
+    pub steps: &'a [u8],
+    /// Whether red and blue hold their difference from green.
+    pub subtract_green: bool,
+}
+
+impl ResidualQuantizer<'_> {
+    /// `value` with its colour moved so that it differs from the prediction `pred` by a multiple of
+    /// the step of pixel `index`, or of half that step where [`quantize_sample`] says so.
+    ///
+    /// Red and blue are quantized as the samples the decoder returns, on top of the green it
+    /// returns, so green's error does not add to theirs.
+    #[must_use]
+    pub(crate) fn quantize(self, index: usize, value: u32, pred: u32) -> u32 {
+        let step = self.steps[index];
+        let coded_green = quantize_sample(green(value), green(pred), step);
+        let (source_base, coded_base) = if self.subtract_green {
+            (green(value), coded_green)
+        } else {
+            (0, 0)
+        };
+        let quantize = |value: u8, pred: u8| {
+            let sample = value.wrapping_add(source_base);
+            quantize_sample(sample, pred.wrapping_add(coded_base), step).wrapping_sub(coded_base)
+        };
+        make_argb(
+            alpha(value),
+            quantize(red(value), red(pred)),
+            coded_green,
+            quantize(blue(value), blue(pred)),
+        )
+    }
+}
+
+/// The sample nearest `value` that is a multiple of `step` away from `pred`, a tie going towards
+/// `pred`; or, where that is outside `0..=255`, the one half a step back inside. Either is at most
+/// half a step from `value`. `step` is a power of two under 128.
+fn quantize_sample(value: u8, pred: u8, step: u8) -> u8 {
+    let above = value.wrapping_sub(pred) % step;
+    let nearest = if 2 * above < step || (2 * above == step && value > pred) {
+        value.checked_sub(above)
+    } else {
+        value.checked_add(step - above)
+    };
+    // Off either end, `value` is so close to it that the midpoint of the two multiples around it is
+    // in range.
+    nearest.unwrap_or_else(|| value.wrapping_sub(above).wrapping_add(step / 2))
+}
+
+/// The step of every pixel of `argb`, `width` pixels to a row: `2^bits`, or less where the pixel is
+/// close to the four around it (see the module docs).
+fn steps(argb: &[u32], width: usize, bits: u8) -> Vec<u8> {
+    let step = |(index, &pixel): (usize, &u32)| {
+        let column = index % width;
+        let neighbours = [
+            (column > 0).then(|| argb[index - 1]),
+            (column + 1 < width).then(|| argb[index + 1]),
+            (index >= width).then(|| argb[index - width]),
+            argb.get(index + width).copied(),
+        ];
+        let distances = neighbours.into_iter().flatten().map(|n| distance(pixel, n));
+        match distances.max() {
+            None | Some(0..=2) => 1,
+            Some(3) if bits == 2 => 2,
+            Some(_) => 1 << bits,
+        }
+    };
+    argb.iter().enumerate().map(step).collect()
+}
+
+/// The largest difference between the red, green or blue of `a` and `b`.
+fn distance(a: u32, b: u32) -> u8 {
+    red(a)
+        .abs_diff(red(b))
+        .max(green(a).abs_diff(green(b)))
+        .max(blue(a).abs_diff(blue(b)))
+}
 
 /// Rounds every colour channel of `argb` to the nearest multiple of `2^bits`, leaving alpha exact.
 ///
@@ -191,5 +294,100 @@ mod tests {
     fn degenerate_buffers_are_handled() {
         assert!(apply(&[], 3).is_empty());
         assert_eq!(apply(&[make_argb(0xff, 100, 100, 100)], 3).len(), 1);
+    }
+
+    #[test]
+    fn a_quantized_sample_is_on_the_predictions_grid_and_within_half_a_step() {
+        // Every value, prediction and step. Half a step is the published bound; the residual is a
+        // multiple of the step, unless both multiples around it are not samples.
+        for step in [1u8, 2, 4, 8, 16, 32] {
+            for value in 0..=u8::MAX {
+                for pred in 0..=u8::MAX {
+                    let got = quantize_sample(value, pred, step);
+                    let error = value.abs_diff(got);
+                    assert!(error <= step / 2, "{value} {pred} {step} -> {got}");
+                    let near_an_end = value < step / 2 || value > u8::MAX - step / 2;
+                    let grid = if near_an_end { step.div_ceil(2) } else { step };
+                    assert_eq!(got.wrapping_sub(pred) % grid, 0, "{value} {pred} {step}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_quantized_sample_rounds_ties_towards_its_prediction() {
+        assert_eq!(quantize_sample(104, 100, 8), 100);
+        assert_eq!(quantize_sample(96, 100, 8), 100);
+        assert_eq!(quantize_sample(105, 100, 8), 108);
+        // 250 is nearest 252 + 4, which is no sample; 2 is nearest 4 - 8.
+        assert_eq!(quantize_sample(254, 240, 16), 248);
+        assert_eq!(quantize_sample(2, 12, 16), 4);
+    }
+
+    #[test]
+    fn the_step_shrinks_where_a_pixel_is_close_to_its_neighbours() {
+        let gray = |v| make_argb(0xff, v, v, v);
+        // A 3x3 image whose centre differs from one neighbour by `difference`.
+        let centre = |neighbour: usize, difference: u8, bits: u8| {
+            let mut px = [gray(100); 9];
+            px[neighbour] = gray(100 + difference);
+            steps(&px, 3, bits)[4]
+        };
+        for neighbour in [1, 3, 5, 7] {
+            let got = |bits| [2, 3, 4].map(|difference| centre(neighbour, difference, bits));
+            assert_eq!(got(1), [1, 2, 2], "neighbour {neighbour}");
+            assert_eq!(got(2), [1, 2, 4], "neighbour {neighbour}");
+            assert_eq!(got(4), [1, 16, 16], "neighbour {neighbour}");
+        }
+        assert_eq!(centre(0, 100, 4), 1, "a diagonal does not count");
+        // The end of a row is no neighbour of the start of the next.
+        let row_end = [gray(0), gray(9), gray(0), gray(0), gray(0), gray(0)];
+        assert_eq!(steps(&row_end, 2, 1), [2, 2, 1, 2, 1, 1]);
+        assert_eq!(steps(&[gray(0), gray(90)], 1, 1), [2, 2]);
+        assert_eq!(steps(&[gray(7)], 1, 5), [1]);
+        // Any one colour channel counts, and alpha does not.
+        let pair = |other| steps(&[make_argb(9, 50, 50, 50), other], 2, 3)[0];
+        assert_eq!(pair(make_argb(9, 60, 50, 50)), 8);
+        assert_eq!(pair(make_argb(9, 50, 60, 50)), 8);
+        assert_eq!(pair(make_argb(9, 50, 50, 60)), 8);
+        assert_eq!(pair(make_argb(200, 50, 50, 50)), 1);
+    }
+
+    #[test]
+    fn a_quantized_residual_keeps_each_decoded_sample_within_half_a_step() {
+        // With subtract-green a pixel holds red and blue less green, so green's rounding would add
+        // to theirs if they were quantized as they are held.
+        let subtract = |p: u32| {
+            let g = green(p);
+            make_argb(alpha(p), red(p).wrapping_sub(g), g, blue(p).wrapping_sub(g))
+        };
+        let add = |p: u32| {
+            let g = green(p);
+            make_argb(alpha(p), red(p).wrapping_add(g), g, blue(p).wrapping_add(g))
+        };
+        let mut state = 0x1369u32;
+        let mut noise = || {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            state ^ (state >> 16)
+        };
+        for _ in 0..4096 {
+            let (value, pred) = (noise(), noise());
+            for step in [1u8, 2, 8, 32] {
+                let steps = [1, step];
+                let quantizer = |subtract_green| ResidualQuantizer {
+                    steps: &steps,
+                    subtract_green,
+                };
+                let plain = quantizer(false).quantize(1, value, pred);
+                let green_out = add(quantizer(true).quantize(1, subtract(value), pred));
+                for got in [plain, green_out] {
+                    assert_eq!(alpha(got), alpha(value));
+                    assert!(
+                        distance(got, value) <= step / 2,
+                        "{value:08x} {pred:08x} {step}"
+                    );
+                }
+            }
+        }
     }
 }
