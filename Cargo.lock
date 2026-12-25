@@ -888,7 +888,7 @@ version = "1.0.0"
 dependencies = [
  "divan",
  "gamut-core",
- "miniz_oxide 0.8.9",
+ "miniz_oxide 0.9.1",
  "proptest",
  "zlib-oracle",
  "zopfli",
@@ -912,7 +912,7 @@ dependencies = [
  "gamut-metadata",
  "libtiff-oracle",
  "md-5",
- "miniz_oxide 0.8.9",
+ "miniz_oxide 0.9.1",
 ]
 
 [[package]]
@@ -1095,7 +1095,7 @@ dependencies = [
  "gamut-metadata",
  "gamut-png",
  "libpng-oracle",
- "miniz_oxide 0.8.9",
+ "miniz_oxide 0.9.1",
 ]
 
 [[package]]

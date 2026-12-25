@@ -51,7 +51,7 @@ gamut-metadata = { workspace = true, optional = true }
 [dev-dependencies]
 # `tests/backends.rs` only: its registry-pushed test inflaters do real work by calling
 # `miniz_oxide` directly, independent of the built-in tail (`gamut_deflate::inflate_zlib`).
-miniz_oxide = "0.8"
+miniz_oxide = "0.9"
 # Differential cross-check oracle: a vendored, statically-linked libpng (built from the
 # `third_party/libpng` submodule). Dev-only and excluded from the workspace. libpng proves both
 # directions: it decodes the gamut encoder's output, and it generates the fixture corpus (and the
