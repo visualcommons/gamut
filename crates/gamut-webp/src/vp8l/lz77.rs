@@ -326,8 +326,19 @@ impl BackwardRefs {
         self.head[h] = pos as i32;
     }
 
+    /// The farthest backward distance a stream can carry. A distance with no neighbourhood code is
+    /// coded as `distance + 120`, and `2^20` is the largest value the 40 distance prefix codes
+    /// reach (RFC 9649 §3.6.2).
+    const MAX_DISTANCE: usize = (1 << 20) - DISTANCE_MAP_LEN as usize;
+
+    /// Whether a stream can carry a copy from `distance` pixels back.
+    fn in_window(distance: usize) -> bool {
+        distance <= Self::MAX_DISTANCE
+    }
+
     /// Finds the longest backward reference for the pixels starting at `pos`, or `None` if none
-    /// reaches [`MIN_MATCH`]. Returns `(length, distance)` with `1 <= distance <= pos`.
+    /// reaches [`MIN_MATCH`]. Returns `(length, distance)` with `1 <= distance <= pos` and
+    /// `distance` at most `2^20 - 120`.
     #[must_use]
     pub fn find(&self, pixels: &[u32], pos: usize) -> Option<(u32, u32)> {
         let n = pixels.len();
@@ -341,6 +352,10 @@ impl BackwardRefs {
         let mut chain = 0usize;
         while candidate >= 0 && chain < self.max_chain {
             let c = candidate as usize;
+            // The chain runs from newest to oldest, so every later candidate is farther still.
+            if !Self::in_window(pos - c) {
+                break;
+            }
             let mut len = 0usize;
             // Overlapping copies (source running into the destination) are valid for run-length.
             while len < max_len && pixels[c + len] == pixels[pos + len] {
@@ -535,5 +550,20 @@ mod tests {
         let (len, dist) = refs.find(&pixels, 8).expect("match");
         assert_eq!(dist, 8);
         assert_eq!(len, 8);
+    }
+
+    #[test]
+    fn matcher_stops_at_the_farthest_codable_distance() {
+        // 2^20 - 120 is the last distance the 40 distance prefix codes (0..=39) reach (issue #1365).
+        const LIMIT: usize = 1_048_456;
+        assert_eq!(value_to_prefix(LIMIT as u32 + DISTANCE_MAP_LEN).0, 39);
+        assert_eq!(value_to_prefix(LIMIT as u32 + 1 + DISTANCE_MAP_LEN).0, 40);
+
+        // Position 0 is the only candidate, and every window matches it.
+        let pixels = vec![0u32; LIMIT + 1 + MIN_MATCH];
+        let mut refs = BackwardRefs::new(pixels.len(), 32);
+        refs.insert(&pixels, 0);
+        assert_eq!(refs.find(&pixels, LIMIT), Some((4, LIMIT as u32)));
+        assert_eq!(refs.find(&pixels, LIMIT + 1), None);
     }
 }
