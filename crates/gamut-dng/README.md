@@ -55,15 +55,15 @@ Implemented and conformance-checked against the Adobe DNG SDK (issue #109); see
 
 - **Encode + decode**, both directions Adobe-validated: CFA mosaic and `LinearRaw` photometry;
   **strips and DNG-1.7 tiles**; **uncompressed, Deflate/ZIP (8), lossless JPEG (7), and
-  JPEG XL (52546)** compression (Deflate encodes with `gamut-deflate` and inflates with its
+  JPEG XL (52546)** compression, and **lossy JPEG (34892)** on decode (Deflate encodes with `gamut-deflate` and inflates with its
   bounded `inflate_zlib` over `miniz_oxide`; JXL decode is pure-Rust jxl-rs, encode is the opt-in
   `jxl-encode` cargo feature over libjxl) with row/column interleave handling; the
   colour-calibration profile (ColorMatrix1/2, CameraCalibration, ForwardMatrix, dual illuminant,
   AnalogBalance, BaselineExposure, profile identity); the full level model (`RawLevels`: the
   BlackLevel repeat pattern with RATIONAL values, `BlackLevelDeltaH/V`, per-plane `WhiteLevel`,
   `LinearizationTable`, `MaskedAreas`), active area, default crop, and 8/10/12/14/16-bit packing;
-  typed `OpcodeList1/2/3` containers (parse + pass-through write); an embedded uncompressed RGB
-  preview, size-capped or left out (`DngEncoder::with_preview(DngPreview)`, the raw image then
+  typed `OpcodeList1/2/3` containers (parse + pass-through write); an embedded RGB
+  preview, uncompressed or JPEG, size-capped or left out (`DngEncoder::with_preview(DngPreview)`, the raw image then
   being IFD 0 itself);
   EXIF/XMP/IPTC/ICC metadata (`DngEncoder::with_dng_metadata`) — the `ExifIFD` carried whole as
   the shared `Exif` model's Exif sub-IFD, the XMP/IPTC-IIM/ICC payloads verbatim, and, with the optional
@@ -76,7 +76,8 @@ Implemented and conformance-checked against the Adobe DNG SDK (issue #109); see
   spec's `DNGBackwardVersion` raises computed automatically.
 - **Beyond the raw image** (decode): every other image IFD as a typed `SubImage` — previews,
   transparency and **semantic masks** (`SemanticName`/`SemanticInstanceID`/`MaskSubArea`), depth
-  maps (`DepthInfo`) — decoded where the scheme is in scope, verbatim chunks otherwise; typed
+  maps (`DepthInfo`) — decoded where the scheme is in scope (JPEG previews included, as RGB or
+  grey), verbatim chunks otherwise; typed
   **`ProfileGainTableMap`/`ProfileGainTableMap2`** parsing with byte-exact re-serialisation; and
   every unmodelled field surfaced verbatim as a typed `RawTag` (nothing is silently dropped).
 - **Colour projection** (decode): the camera-profile colour tags beyond the calibration —
@@ -96,7 +97,7 @@ Implemented and conformance-checked against the Adobe DNG SDK (issue #109); see
   accepted and decoded exactly by the Adobe SDK; `Left`, predictor 1, is the SDK's own choice),
   no point transform and no restarts. Callers who want the SOF3 coder itself (with its point
   transform and restart intervals) use `gamut_jpeg::lossless` directly.
-- **Deferred** (ledger in `STATUS.md`): lossy JPEG (34892), JPEG-compressed previews,
+- **Deferred** (ledger in `STATUS.md`): writing lossy JPEG (34892) raws,
   floating-point samples (fp16 JXL rejects with a typed error), the standard opcode *processing*
   library, 4-colour CFA encoding, and writing mask/depth sub-images.
 

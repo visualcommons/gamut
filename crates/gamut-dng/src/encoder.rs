@@ -251,7 +251,7 @@ impl DngEncoder {
     /// [`DngPreview::None`] writes no preview: IFD 0 is then the raw image itself, which the DNG
     /// spec permits. [`DngPreview::Uncompressed`] with a `max_dimension` bounds the preview's
     /// longer side, so its uncompressed size no longer grows with the raw's; a zero cap is a typed
-    /// error at encode time.
+    /// error at encode time. [`DngPreview::Jpeg`] stores the same preview as baseline JPEG.
     #[must_use]
     pub fn with_preview(mut self, preview: DngPreview) -> Self {
         self.preview = preview;
@@ -463,6 +463,13 @@ impl DngEncoder {
             DngPreview::Uncompressed { max_dimension } => {
                 Some(preview::raw_preview(raw, max_dimension)?)
             }
+            DngPreview::Jpeg {
+                quality,
+                max_dimension,
+            } => {
+                let (dims, rgb) = preview::raw_preview(raw, max_dimension)?;
+                Some((dims, preview::jpeg_preview(dims, &rgb, quality)?))
+            }
         };
         // Effective versions: the backward version per the compatibility rules, and (unless
         // overridden) the minimal DNGVersion covering the features used — never below the
@@ -479,6 +486,9 @@ impl DngEncoder {
         let mut ifd0 = self.build_ifd0(profile, dng_version, backward_version)?;
         if let Some((preview_dims, _)) = &preview {
             set_preview_image_tags(&mut ifd0, *preview_dims);
+            if matches!(self.preview, DngPreview::Jpeg { .. }) {
+                set_jpeg_preview_tags(&mut ifd0);
+            }
         }
         // The raw-data integrity digest (P17). `gdng_validate` runs ValidateRawImageDigest, so
         // every oracle-gated test enforces this value against the SDK's own computation. For
@@ -518,11 +528,11 @@ impl DngEncoder {
         };
 
         let mut bytes = match preview {
-            Some((_, preview_rgb)) => {
+            Some((_, preview_data)) => {
                 let preview_blocks = ImageBlocks {
                     offset_tag: tags::STRIP_OFFSETS,
                     bytecount_tag: tags::STRIP_BYTE_COUNTS,
-                    blocks: vec![preview_rgb],
+                    blocks: vec![preview_data],
                 };
                 write_cfa_dng(
                     self.order,
@@ -727,6 +737,7 @@ fn backward_version_for(encoder: &DngEncoder, raw: &RawImage, profile: &CameraPr
             raise(opcode.spec_version, &mut version);
         }
     }
+    // A baseline-JPEG preview raises nothing: the raw image is readable without it.
     // Lossy JPEG would also need a 1.4 reader (Issue 11), but the encoder does not write it.
     match encoder.compression {
         DngCompression::Jxl(_) => raise([1, 7, 0, 0], &mut version),
@@ -958,6 +969,41 @@ fn set_preview_image_tags(ifd: &mut Ifd, dims: gamut_core::Dimensions) {
     ifd.set(tags::X_RESOLUTION, Value::Rational(vec![(72, 1)]));
     ifd.set(tags::Y_RESOLUTION, Value::Rational(vec![(72, 1)]));
     ifd.set(tags::RESOLUTION_UNIT, Value::Short(vec![2])); // inch
+}
+
+/// Restates [`set_preview_image_tags`]'s preview as JPEG-coded YCbCr: the fields the Adobe DNG SDK
+/// writes for its own JPEG previews (`dng_jpeg_preview_tag_set`), over full-range BT.601 as JPEG
+/// codes it, with the centred chroma siting of a JFIF 4:2:0 stream.
+fn set_jpeg_preview_tags(ifd: &mut Ifd) {
+    ifd.set(
+        tags::COMPRESSION,
+        Value::Short(vec![u16::from(Compression::Jpeg)]),
+    );
+    ifd.set(
+        tags::PHOTOMETRIC_INTERPRETATION,
+        Value::Short(vec![u16::from(PhotometricInterpretation::YCbCr)]),
+    );
+    let factors = preview::JPEG_SUBSAMPLING.factors();
+    ifd.set(
+        tags::YCBCR_COEFFICIENTS,
+        Value::Rational(vec![(299, 1000), (587, 1000), (114, 1000)]),
+    );
+    ifd.set(
+        tags::YCBCR_SUB_SAMPLING,
+        Value::Short(vec![factors.width() as u16, factors.height() as u16]),
+    );
+    ifd.set(tags::YCBCR_POSITIONING, Value::Short(vec![1])); // centred
+    ifd.set(
+        tags::REFERENCE_BLACK_WHITE,
+        Value::Rational(vec![
+            (0, 1),
+            (255, 1),
+            (128, 1),
+            (255, 1),
+            (128, 1),
+            (255, 1),
+        ]),
+    );
 }
 
 /// Builds an `SRATIONAL` value from a row-major `3 × 3` colour/calibration matrix.

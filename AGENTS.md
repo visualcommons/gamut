@@ -113,7 +113,7 @@ The list is the one place edges are written; each crate's oracle is kept in the 
 - **gamut-dng** — DNG (Adobe Digital Negative) 1.7.1 raw encoder + decoder, a TIFF/EP
   profile on the shared **gamut-ifd** sub-IFD tree (with `bigtiff`). ← ifd, bitstream, color, core,
   deflate (Deflate encode, and decode via its `inflate` feature), jpeg (lossless JPEG,
-  `Compression = 7`: gamut-jpeg's SOF3 coder), jxl (JPEG XL, `Compression = 52546`), exif (the
+  `Compression = 7`: gamut-jpeg's SOF3 coder; and the DCT codec of lossy JPEG and JPEG previews), jxl (JPEG XL, `Compression = 52546`), exif (the
   `DngMetadata::exif` model), `md-5` (the `NewRawImageDigest` MD5), metadata (optional, `metadata`
   feature).
 - **gamut-cli** (binary `gamut`) — the sandbox exercising implemented features: it encodes only

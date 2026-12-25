@@ -36,8 +36,8 @@ fn x_factor(predictor: Predictor) -> Option<usize> {
 /// Validates the `Predictor` tag against the IFD's compression and bit depth, returning the
 /// predictor to apply after each chunk is unpacked.
 ///
-/// Returns [`Predictor::None`] for the schemes that carry their own prediction (lossless JPEG,
-/// JPEG XL), matching the SDK reader, which never inspects the tag for them.
+/// Returns [`Predictor::None`] for the schemes that carry their own prediction or none (JPEG, lossy
+/// JPEG, JPEG XL), matching the SDK reader, which never inspects the tag for them.
 ///
 /// # Errors
 ///
@@ -63,9 +63,12 @@ pub(crate) fn validate(
     if predictor == Predictor::None {
         return Ok(Predictor::None);
     }
-    // Lossless JPEG and JPEG XL predict internally; the SDK reader ignores tag 317 for them, so a
-    // stray value must not change the pixels or fail the decode.
-    if matches!(compression, Compression::Jpeg | Compression::JpegXl) {
+    // The JPEG family codes samples itself; the SDK reader ignores tag 317 for it, so a stray
+    // value must not change the pixels or fail the decode.
+    if matches!(
+        compression,
+        Compression::Jpeg | Compression::LossyJpeg | Compression::JpegXl
+    ) {
         return Ok(Predictor::None);
     }
     if x_factor(predictor).is_none() {

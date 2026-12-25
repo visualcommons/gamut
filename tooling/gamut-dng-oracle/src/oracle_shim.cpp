@@ -52,6 +52,15 @@ dng_error_code read_negative(dng_stream &stream, dng_host &host, dng_info &info,
   negative.Reset(host.Make_dng_negative());
   negative->Parse(host, stream, info);
   negative->PostParse(host, stream, info);
+  // Reading a lossy JPEG raw that has both a JPEGTables tag and a stored digest, the SDK hashes
+  // each tile off the stream and then splices the tables onto whatever follows the tile
+  // (`dng_read_image::Read`, whose `lossyDigest` branch leaves the stream past the tile, where its
+  // `lossyImage` branch seeks back). A host that means to save keeps the compressed image, which
+  // takes the second branch; the digest is then the kept image's own (`FindDigest`).
+  const dng_ifd &raw = *info.fIFD[info.fMainIndex];
+  if (raw.fCompression == ccLossyJPEG && raw.fJPEGTablesCount != 0) {
+    host.SetSaveDNGVersion(dngVersion_Current);
+  }
   negative->ReadStage1Image(host, stream, info);
   return dng_error_none;
 }

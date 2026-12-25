@@ -12,9 +12,12 @@
 //! - `walk` collects every directory of the IFD tree and selects the raw IFD among them;
 //! - `sub_image` decodes each non-raw image IFD (previews, masks, depth maps);
 //! - `image_data` decodes the strip or tile data the raw image and sub-images share;
+//! - `dct_jpeg` reads DCT-coded JPEG chunks, and `interleave` undoes row and column interleaving;
 //! - `profile_tags` reads IFD 0's colour calibration and version, and the typed value readers.
 
+mod dct_jpeg;
 mod image_data;
+mod interleave;
 mod profile_tags;
 mod sub_image;
 mod walk;
@@ -434,9 +437,8 @@ impl DngDecoder {
     /// - **Lossless storage** (uncompressed, Deflate, lossless JPEG) digests the *samples*, via
     ///   [`RawImage::new_raw_image_digest`].
     /// - **Lossy-compressed storage** (JPEG XL, lossy JPEG) digests the *compressed chunks* in
-    ///   offset order — the SDK's `dng_lossy_compressed_image::FindDigest`. Because this rule
-    ///   never decodes pixels, it verifies files whose compression this crate cannot yet decode
-    ///   at all: a lossy-JPEG DNG's integrity is checkable even though its image is not.
+    ///   offset order, then a lossy JPEG image's `JPEGTables` — the SDK's
+    ///   `dng_lossy_compressed_image::FindDigest`. This rule never decodes pixels.
     ///
     /// # Errors
     ///
@@ -468,7 +470,13 @@ impl DngDecoder {
             // The chunks are hashed where they lie. Distinct offsets may name overlapping bytes,
             // so copying each one out first cost up to the chunk count times the file: every
             // `StripOffsets` entry naming the whole file copied the file once more (#1273).
-            let chunks = grid_chunks(raw_ifd, data, &grid)?;
+            let mut chunks = grid_chunks(raw_ifd, data, &grid)?;
+            // The SDK digests a lossy JPEG image's shared tables as one more chunk, after the
+            // stored ones (`dng_read_image::Read`).
+            let tables = bytes_value(raw_ifd.get(tags::JPEG_TABLES));
+            if compression == Compression::LossyJpeg {
+                chunks.extend(tables.as_deref());
+            }
             crate::digest::lossy_compressed_digest(&chunks)
         } else {
             decode_raw_image(raw_ifd, data, file.order, self.limits)?.new_raw_image_digest()
@@ -486,7 +494,7 @@ impl DngDecoder {
     ///
     /// The result equals [`decode`](Self::decode)'s [`DecodedDng::metadata`] for every file
     /// `decode` accepts, and it is read by the same code. It is also available for files `decode`
-    /// refuses because of their *image*: a compression this crate cannot decode (lossy JPEG), a
+    /// refuses because of their *image*: a compression this crate cannot decode, a
     /// raw IFD it cannot select, or corrupt sample data. The whole main IFD chain is parsed (as
     /// `decode` parses it), so a malformed later main-chain IFD fails the probe; the metadata is
     /// taken from IFD 0 and the directories it points at, the `SubIFDs` tree is not walked, and
@@ -853,7 +861,8 @@ fn decode_raw_image(
         height,
         usize::from(spp),
         bits,
-    )?;
+    )?
+    .samples;
 
     let dims = Dimensions::new(width, height)?;
     let mut raw = match photometric {

@@ -5,7 +5,7 @@
 //! 8`) is zlib-format (RFC 1950), matching what the reference implementation reads/writes via
 //! zlib's `compress2`/`uncompress`. Compression uses [`gamut_deflate`]'s encoder; decompression
 //! uses its shared bounded [`gamut_deflate::inflate_zlib`], as `gamut-png` and `gamut-tiff` do.
-//! Lossless JPEG and JPEG XL code samples rather than packed bytes, so they live in the encoder's
+//! JPEG and JPEG XL code samples rather than packed bytes, so they live in the encoder's
 //! and decoder's own chunk coders, not here.
 
 use gamut_core::{Error, Result};
@@ -13,17 +13,21 @@ use gamut_deflate::Level;
 
 use crate::values::Compression;
 
-/// Whether `gamut-dng` can decode `scheme`: uncompressed, lossless JPEG, Deflate and JPEG XL.
-/// Lossy JPEG is deferred (see `STATUS.md`), and the TIFF-only schemes are not DNG's.
+/// Whether `gamut-dng` can decode `scheme`: uncompressed, JPEG (lossless, and baseline on a
+/// rendered preview), Deflate, lossy JPEG and JPEG XL. The TIFF-only schemes are not DNG's.
 ///
-/// Every decodable scheme also encodes, with two caveats: [`Compression::JpegXl`] encoding needs
+/// Every decodable scheme but [`Compression::LossyJpeg`] also encodes, with two caveats: [`Compression::JpegXl`] encoding needs
 /// the `jxl-encode` cargo feature, and [`Compression::Deflate`] encoding is limited to 8/16-bit
 /// samples.
 #[must_use]
 pub fn is_decodable(scheme: Compression) -> bool {
     matches!(
         scheme,
-        Compression::None | Compression::Jpeg | Compression::Deflate | Compression::JpegXl
+        Compression::None
+            | Compression::Jpeg
+            | Compression::Deflate
+            | Compression::LossyJpeg
+            | Compression::JpegXl
     )
 }
 
@@ -99,19 +103,19 @@ mod tests {
         assert!(!is_lossy(Compression::Deflate));
     }
 
-    /// Each decodable scheme is named separately (one per or-pattern alternative), and the
-    /// deferred lossy JPEG and a TIFF-only scheme are not decodable.
+    /// Each decodable scheme is named separately (one per or-pattern alternative), and a TIFF-only
+    /// scheme is not decodable.
     #[test]
-    fn is_decodable_names_the_four_decoded_schemes() {
+    fn is_decodable_names_the_decoded_schemes() {
         for scheme in [
             Compression::None,
             Compression::Jpeg,
             Compression::Deflate,
+            Compression::LossyJpeg,
             Compression::JpegXl,
         ] {
             assert!(is_decodable(scheme), "{scheme:?}");
         }
-        assert!(!is_decodable(Compression::LossyJpeg));
         assert!(!is_decodable(Compression::Lzw));
     }
 

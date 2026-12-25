@@ -85,12 +85,13 @@ impl SubImageKind {
 }
 
 /// A sub-image's pixel payload: decoded samples, or the verbatim compressed chunks when the
-/// scheme is outside decode scope (e.g. a baseline-DCT JPEG preview, or lossy JPEG 34892).
+/// scheme or the stream is outside decode scope (e.g. floating-point JPEG XL, or planar samples).
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SubImageData {
     /// Decoded samples, `width * height * samples_per_pixel` long. JPEG XL data is full-range
-    /// 16-bit (see [`DngDecoder`](crate::DngDecoder)); other schemes carry code values at the
+    /// 16-bit (see [`DngDecoder`](crate::DngDecoder)); JPEG previews are RGB or grey, never
+    /// YCbCr (see [`SubImage::photometric`]); other schemes carry code values at the
     /// IFD's bit depth.
     Decoded(Vec<u16>),
     /// The stored chunks (strips or tiles, in offset order), verbatim.
@@ -245,8 +246,11 @@ pub struct DepthInfo {
 pub struct SubImage {
     /// The image's role, from `NewSubFileType`.
     pub kind: SubImageKind,
-    /// The `PhotometricInterpretation` code, kept verbatim (use
-    /// [`interpretation`](Self::interpretation) for the typed reading).
+    /// The `PhotometricInterpretation` code of [`data`](Self::data) (use
+    /// [`interpretation`](Self::interpretation) for the typed reading). It is the IFD's, kept
+    /// verbatim, with one exception: a decoded JPEG that the IFD declares as YCbCr (6) reads 2,
+    /// RGB, because the decode undoes the codec's internal YCbCr. The same image left undecoded
+    /// keeps 6.
     pub photometric: u16,
     /// The image dimensions.
     pub dimensions: Dimensions,

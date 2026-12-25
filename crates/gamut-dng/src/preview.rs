@@ -5,17 +5,18 @@
 //! that doubles as a trivial demosaic (averaging the sensels of each colour in the repeat tile),
 //! for a linear image it box-averages the planes. An optional size cap ([`DngPreview`]) widens
 //! that block by a whole factor until the preview fits. It is intentionally basic (no proper
-//! demosaic or gamma); a JPEG-compressed preview is a later phase (see `STATUS.md`).
+//! demosaic or gamma). It is stored uncompressed or as baseline JPEG.
 
-use gamut_core::{Dimensions, Error, Result};
+use gamut_core::{Dimensions, EncodeImage, Error, ImageRef, Result, Rgb8};
+use gamut_jpeg::{ChromaSubsampling, JpegEncoder};
 
 use crate::raw::{RawImage, RawPhotometry, cfa_color};
 
 /// The IFD 0 preview [`DngEncoder::with_preview`](crate::DngEncoder::with_preview) writes.
 ///
 /// "DNG recommends, but does not require, that the first IFD contain a low-resolution thumbnail"
-/// (DNG 1.7.1.0 Chapter 2, "SubIFD Trees"); without one the raw image itself is IFD 0. A JPEG-compressed preview is deferred (see `STATUS.md`). The size cap is reachable
-/// through [`max_dimension`](Self::max_dimension).
+/// (DNG 1.7.1.0 Chapter 2, "SubIFD Trees"); without one the raw image itself is IFD 0. The size cap is
+/// reachable through [`max_dimension`](Self::max_dimension).
 ///
 /// `#[non_exhaustive]`: a preview kind the encoder learns later is added without a breaking
 /// change.
@@ -34,6 +35,17 @@ pub enum DngPreview {
         /// The largest preview width or height, in pixels; `None` for no cap.
         max_dimension: Option<u32>,
     },
+    /// The same RGB preview as [`Uncompressed`](Self::Uncompressed), stored as one baseline JPEG
+    /// (`Compression = 7`, YCbCr 4:2:0): the Adobe DNG SDK's own preview form, and a fraction of the
+    /// size. A preview side past JPEG's 65535 pixels is refused at encode time; `max_dimension`
+    /// avoids it.
+    Jpeg {
+        /// The JPEG quality, clamped to `1..=100` as libjpeg clamps it; higher is better and
+        /// larger.
+        quality: u8,
+        /// The largest preview width or height, in pixels; `None` for no cap.
+        max_dimension: Option<u32>,
+    },
 }
 
 /// An uncapped [`Uncompressed`](DngPreview::Uncompressed) preview, the one
@@ -47,12 +59,13 @@ impl Default for DngPreview {
 }
 
 impl DngPreview {
-    /// The size cap of an [`Uncompressed`](Self::Uncompressed) preview; `None` when it has no cap
-    /// and for [`None`](Self::None).
+    /// The preview's size cap; `None` when it has none and for [`None`](Self::None).
     #[must_use]
     pub fn max_dimension(&self) -> Option<u32> {
         match self {
-            Self::Uncompressed { max_dimension } => *max_dimension,
+            Self::Uncompressed { max_dimension } | Self::Jpeg { max_dimension, .. } => {
+                *max_dimension
+            }
             Self::None => None,
         }
     }
@@ -67,6 +80,22 @@ impl DngPreview {
         }
         Ok(())
     }
+}
+
+/// The chroma subsampling of a [`DngPreview::Jpeg`], which its `YCbCrSubSampling` states.
+pub(crate) const JPEG_SUBSAMPLING: ChromaSubsampling = ChromaSubsampling::Cs420;
+
+/// Codes an RGB preview as the one JPEG stream of a [`DngPreview::Jpeg`].
+///
+/// # Errors
+///
+/// Returns an [`ErrorKind::Unsupported`](gamut_core::ErrorKind::Unsupported) error for a side past
+/// JPEG's 65535.
+pub(crate) fn jpeg_preview(dims: Dimensions, rgb: &[u8], quality: u8) -> Result<Vec<u8>> {
+    JpegEncoder::new()
+        .with_quality(quality)
+        .with_subsampling(JPEG_SUBSAMPLING)
+        .encode_to_vec(ImageRef::<Rgb8>::new(rgb, dims)?)
 }
 
 /// Builds an 8-bit RGB preview from `raw`, returning its dimensions and interleaved `RGB8` samples.
@@ -333,6 +362,13 @@ mod tests {
             max_dimension: Some(n),
         };
         assert_eq!(capped(7).max_dimension(), Some(7));
+        let jpeg = |max_dimension| DngPreview::Jpeg {
+            quality: 80,
+            max_dimension,
+        };
+        assert_eq!(jpeg(Some(7)).max_dimension(), Some(7));
+        assert!(jpeg(Some(0)).check().is_err());
+        assert!(jpeg(None).check().is_ok());
         assert_eq!(DngPreview::default().max_dimension(), None);
         assert_eq!(DngPreview::None.max_dimension(), None);
         assert!(capped(1).check().is_ok());
