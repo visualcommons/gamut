@@ -340,7 +340,7 @@ and the main preview of all nine files (`mise run test-dng-real`).
 Each deferred item plugs into the same IFD-tree/chunk pipeline and oracles the shipped features
 use; additions are semver-additive.
 
-- **Writing lossy JPEG raws** (`Compression = 34892`) — decoding them ships (#1362, below); the
+- **Writing lossy JPEG raws** (`Compression = 34892`) — decoding them ships (#1362, above); the
   encoder has no arm for it. `DngCompression::Jxl` is its lossy raw compression.
 - **A third colour calibration** (`CalibrationIlluminant3` / `ColorMatrix3`, DNG 1.6.0.0) — the
   §6 white-balance interpolation weights over the first two calibrations, which is what the
