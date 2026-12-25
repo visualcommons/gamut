@@ -186,7 +186,11 @@ mod tests {
     use gamut_core::{DecodeImage, ErrorKind, Gray8, Rgb8};
 
     use super::*;
-    use crate::{JpegColorInterpretation, JpegColorMode, JpegDecoder, Process, ProgressiveScript};
+    use crate::{
+        DecodedJpeg, JpegCodestreamDecoder, JpegCodestreamEncoder, JpegColorInterpretation,
+        JpegColorMode, JpegDecoder, JpegEncodeRequest, JpegStreamInfo, Process, ProgressiveScript,
+        RasterRef,
+    };
 
     /// The marker codes of `stream`, SOI first and up to (not past) the first scan's data.
     fn markers(stream: &[u8]) -> Vec<u8> {
@@ -348,10 +352,10 @@ mod tests {
     }
 
     impl JpegCodestreamEncoder for Unconsulted {
-        fn supports(&mut self, _: &JpegEncodeRequest<'_>) -> bool {
+        fn supports(&mut self, _: &JpegEncodeRequest) -> bool {
             panic!("an encode backend was consulted")
         }
-        fn encode(&mut self, _: &JpegEncodeRequest<'_>) -> Result<Vec<u8>> {
+        fn encode(&mut self, _: &JpegEncodeRequest, _: &RasterRef<'_>) -> Result<Vec<u8>> {
             unreachable!()
         }
     }
