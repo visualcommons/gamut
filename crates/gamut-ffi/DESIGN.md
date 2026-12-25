@@ -161,10 +161,12 @@ gamut_status_t gamut_png_encoder_push_backend(GamutPngEncoder *encoder,
   NAL unit after a `00 00 00 01` start code — so a C backend never needs the file's NAL
   length-prefix width, which `StreamConfig` does not carry (issue #1179). There is no software
   HEVC tail (issue #18); an empty registry decodes nothing.
-- **AVIF decode is excluded**: `AvifDecoder::with_backend` keeps `Av1CodestreamDecoder`
-  backends in a registry, but `gamut-avif` has no `gamut-codec-abi` adapter for that trait, so
-  a `(vtable, ctx)` pair has no type to be wrapped in. The decode direction joins the C surface
-  with that adapter; `SEAMS.txt` lists the seam so its gaining one is noticed.
+- **AVIF decode is excluded**, by deferral rather than for want of a mechanism:
+  `AvifDecoder::with_backend` keeps the backends, `AbiAv1Decoder` would wrap a `(vtable, ctx)`
+  pair's `ForeignDecoder`, and `gamut-av1`'s own decoder is the implicit tail. The other
+  decode handles shipped ahead of the C calls that run their backends; this one waits for its
+  calls, so the handle, its `push_backend` and AVIF pixel decode join the C surface together
+  with the rest of the consumer boundary (issue #242).
 
 ## AVIF consumer entry points (issue #666)
 
@@ -236,9 +238,8 @@ void gamut_avif_image_free(GamutAvifImage *image);
 - **Not yet exposed**: the encoder knobs the Rust API has shipped since this slice —
   `AvifEncoder::with_effort` and `with_threads` (issues #654, #655), and the HDR metadata setters
   `with_content_light_level` and `with_mastering_display` — have no C setter yet; they
-  join with the rest of the consumer boundary (issue #242). AVIF decode waits for a codec-abi
-  adapter for `Av1CodestreamDecoder` (above); the Rust registry, `AvifDecoder::with_backend`,
-  already exists. Error messages: these entry points
+  join with the rest of the consumer boundary (issue #242), and so does AVIF decode (above).
+  Error messages: these entry points
   return only the `gamut_status_t` code (`status_of` maps `Error::kind()`), so neither the
   borrowed `const char*` message nor the thread-local last-error string promised under Errors is
   reachable from C yet; both arrive with the rest of the consumer boundary (issue #242).
@@ -295,8 +296,8 @@ matrix:
 ## First-pass scope
 
 Shipped: the provider boundary above (issue #280), AVIF encode, config setters and container
-parse (issue #666). Next: the core `EncodeImage`/`DecodeImage` trait pair and the builder
-configs of the other format crates (issue #242). Excluded initially
+parse (issue #666). Next: AVIF decode, and the core `EncodeImage`/`DecodeImage` trait pair and
+the builder configs of the other format crates (issue #242). Excluded initially
 (revisited per crate as conversion proceeds): rich ad-hoc surfaces
 (`DecodedPng`/`PngImage`, jpeg `info()`/`metadata()`, HEIC item/metadata detail), the tiff/ifd
 low-level writer functions, and the `primitives` re-exports. The C surface is feature-gated

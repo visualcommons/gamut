@@ -5,13 +5,13 @@
 //! The AVIF seam is the AV1 still-picture OBU stream (`AV1_CODEC_ID`, encode direction).
 //! Backends are tried in push order; the built-in `gamut-av1` encoder is the implicit tail.
 //!
-//! There is deliberately no `gamut_avif_decoder_push_backend`: `gamut-avif` has no
-//! `gamut-codec-abi` adapter for its `Av1CodestreamDecoder` seam yet, so a C backend has no door
-//! into `AvifDecoder`'s registry, and the planned in-house decoder (issue #259) has not landed.
-//! The decode direction joins the C surface with that adapter (see DESIGN.md). What *is* here on
-//! the read side is the container parse (issue #666): [`GamutAvifImage`] hands a C caller the
-//! primary and alpha AV1 codestreams, the `av1C` record, and the metadata payloads, so it can
-//! drive any AV1 decoder itself.
+//! There is deliberately no `gamut_avif_decoder_push_backend`: no C entry point decodes
+//! AVIF pixels yet, and the decoder handle waits for the calls that would run its backends. The
+//! Rust side is ready (`AvifDecoder::with_backend`, with `AbiAv1Decoder` to wrap a C backend);
+//! handle and calls join the C surface together, with the rest of the consumer boundary (issue
+//! #242, see DESIGN.md). What *is* here on the read side is the container parse (issue #666):
+//! [`GamutAvifImage`] hands a C caller the primary and alpha AV1 codestreams, the `av1C` record,
+//! and the metadata payloads, so it can drive any AV1 decoder itself.
 //!
 //! # Consumer-boundary shape
 //!
