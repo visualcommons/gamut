@@ -100,7 +100,7 @@ pub struct JxlEncoder {
     effort: Effort,
     /// Which coding tool (VarDCT or Modular) the encoder is told to use, if either.
     modular: ModularMode,
-    /// The per-frame libjxl setting overrides, each unsent until set.
+    /// The per-frame libjxl setting overrides; see [`JxlEncoder::with_frame_settings`].
     frame_settings: FrameSettings,
     /// Codestream vs. ISO BMFF container framing.
     container: Container,
@@ -203,8 +203,9 @@ impl JxlEncoder {
     /// it to, so there it changes nothing.
     ///
     /// libjxl downsamples alpha along with the colour, by default at a [`Distance`] of `10` or more,
-    /// which cannot keep it bit-exact. Lossless alpha at such a distance is therefore rejected when
-    /// encoding unless [`FrameSettings::with_resampling`] is [`Resampling::Off`](crate::Resampling::Off).
+    /// which cannot keep it bit-exact. An image with lossless alpha is therefore encoded without that
+    /// default downsampling, and one with a downsampling factor set through
+    /// [`FrameSettings::with_resampling`] is rejected when encoding.
     ///
     /// On a **lossless** encoder only [`AlphaDistance::LOSSLESS`] agrees with the mode: libjxl codes
     /// every channel of a lossless frame losslessly whatever this says, so a positive alpha
@@ -245,7 +246,8 @@ impl JxlEncoder {
     /// resampling, coding tools, Modular tuning and the rest). Returns the updated encoder for
     /// chaining.
     ///
-    /// Each field left at its encoder-default value stays **unsent**, so
+    /// Each field left at its encoder-default value stays **unsent**, with one exception for
+    /// lossless alpha that [`FrameSettings::with_resampling`] states, so
     /// `FrameSettings::default()` encodes exactly as an encoder that never called this. The built-in
     /// libjxl encoder forwards a set field to libjxl's matching frame setting unchanged — the same
     /// stream a libjxl C-API client gets by setting that option (pinned byte for byte by the crate's

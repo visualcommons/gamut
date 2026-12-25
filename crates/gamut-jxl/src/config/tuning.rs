@@ -41,14 +41,16 @@ impl GroupOrder {
 /// decoder upsamples it again, so the decoded dimensions do not change.
 ///
 /// [`Resampling::EncoderDefault`] — the default — leaves the setting **unsent**; libjxl then
-/// downsamples by 2 at a [`Distance`](super::Distance) of `10` or more and not at all below. The
+/// downsamples by 2 at a [`Distance`](super::Distance) of `10` or more and not at all below. The one
+/// exception is an image with lossless alpha at such a distance, which is encoded with
+/// [`Resampling::Off`] (see [`with_resampling`](super::FrameSettings::with_resampling)). The
 /// discriminants are permanent and append-only; [`Resampling::option_value`] is the mapping onto
 /// libjxl's factors.
 #[repr(u8)]
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum Resampling {
-    /// Leave the setting unsent so libjxl chooses; the default.
+    /// Leave the choice to libjxl, except as described above; the default.
     #[default]
     EncoderDefault = 0,
     /// No downsampling at any distance (factor `1`).
@@ -62,8 +64,8 @@ pub enum Resampling {
 }
 
 impl Resampling {
-    /// The downsampling factor this variant sends (`1`, `2`, `4` or `8`), or `None` for
-    /// [`Resampling::EncoderDefault`], which sends nothing.
+    /// The downsampling factor this variant stands for (`1`, `2`, `4` or `8`), or `None` for
+    /// [`Resampling::EncoderDefault`], which has none of its own.
     #[must_use]
     pub fn option_value(self) -> Option<i32> {
         match self {
