@@ -10,6 +10,7 @@ a near-lossless one is scored by PSNR and by its largest error over the colour s
 import argparse
 import collections
 import csv
+import itertools
 import math
 import os
 import subprocess
@@ -19,13 +20,14 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 # Setting -> the flags of `gamut convert` and of `cwebp`. `-exact` matches gamut's lossless default,
-# which keeps the colour under transparent pixels; cwebp drops it unless told not to.
+# which keeps the colour under transparent pixels; cwebp drops it unless told not to. The
+# near-lossless settings leave it out, because under it cwebp codes a predicted image exactly.
 SETTINGS = {
     **{
-        f"m{m}": (["--webp-effort", str(m)], ["-lossless", "-m", str(m)])
+        f"m{m}": (["--webp-effort", str(m)], ["-lossless", "-m", str(m), "-exact"])
         for m in range(7)
     },
-    "z9": (["--webp-lossless-preset", "9"], ["-lossless", "-z", "9"]),
+    "z9": (["--webp-lossless-preset", "9"], ["-lossless", "-z", "9", "-exact"]),
     **{
         f"nl{n}": (["--webp-near-lossless", str(n)], ["-near_lossless", str(n)])
         for n in (80, 60, 40, 20)
@@ -128,17 +130,16 @@ def cpu_seconds(command):
 
 
 def distortion(reference, decoded, channels):
-    """PSNR in dB and the largest error over the colour samples; alpha has to be exact."""
-    if channels == 4 and reference[3::4] != decoded[3::4]:
-        alpha_exact = False
-    else:
-        alpha_exact = True
+    """PSNR in dB and the largest error over the visible colour samples, and whether alpha is exact."""
+    alpha = reference[3::4] if channels == 4 else None
+    alpha_exact = alpha is None or alpha == decoded[3::4]
     pairs = collections.Counter()
     for c in range(3):
-        pairs.update(zip(reference[c::channels], decoded[c::channels]))
+        samples = zip(reference[c::channels], decoded[c::channels])
+        pairs.update(samples if alpha is None else itertools.compress(samples, alpha))
     squared = sum(n * (a - b) ** 2 for (a, b), n in pairs.items())
     largest = max(abs(a - b) for a, b in pairs)
-    count = len(reference) // channels * 3
+    count = pairs.total()
     psnr = 10 * math.log10(255**2 * count / squared) if squared else math.inf
     return psnr, largest, alpha_exact
 
@@ -152,7 +153,7 @@ def measure(args, image, setting, encoder):
         command = [args.gamut, "convert", source, webp, "-f", "-q", "--strip-metadata"]
         command += gamut_flags
     else:
-        command = [args.cwebp, "-quiet", *cwebp_flags, "-exact", image["pnm"], "-o", webp]
+        command = [args.cwebp, "-quiet", *cwebp_flags, image["pnm"], "-o", webp]
     seconds = cpu_seconds(command)
     layout = "-pam" if image["transparent"] else "-ppm"
     subprocess.run([args.dwebp, "-quiet", webp, layout, "-o", back], check=True)

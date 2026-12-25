@@ -39,7 +39,7 @@ while IFS=$'\t' read -r set name hash url; do
   echo "$hash  $file" | sha256sum --quiet -c -
 done <"$exp/corpus.tsv"
 
-# Without window.patch the encoder panics on six of the screenshots (issue #1365). The patch bounds
+# Without window.patch the encoder panics on seven of the screenshots (issue #1365). The patch bounds
 # the LZ77 distance and moves no byte of a file the unpatched encoder can write.
 git apply "$exp/window.patch"
 trap 'git apply -R "$exp/window.patch"' EXIT

@@ -1,11 +1,16 @@
 #!/usr/bin/env bash
 # Experiment #1210, second half: which libwebp tools its lossless advantage over gamut comes from.
 #
-# Rebuilds cwebp 1.5.0 with ablation.patch, which switches one tool at a time to what gamut-webp
-# does instead, and records raw/ablation.csv: one row per corpus image x tool at `-lossless -m 4`.
-#   clustering -- one prefix-code group for the image, instead of clustering its blocks' histograms
-#   cost-parse -- no TraceBackwards, libwebp's cost-model LZ77 parse
-#   predictor  -- predictors by least residual magnitude, instead of least estimated entropy
+# Records two files, one row per corpus image x variant, at cwebp's `-lossless -m 4` and gamut's
+# matching default:
+#   raw/ablation.csv  -- cwebp 1.5.0 rebuilt with ablation.patch, which switches one tool at a time
+#                        to what gamut-webp does instead:
+#     clustering -- one prefix-code group for the image, instead of clustering block histograms
+#     cost-parse -- no TraceBackwards, libwebp's cost-model LZ77 parse
+#     predictor  -- predictors by least residual magnitude, instead of least estimated entropy
+#   raw/candidates.csv -- gamut rebuilt with plans.patch, which adds candidates to its search:
+#     no-predictor -- four plans with neither the predictor nor the colour transform
+#     deep         -- LZ77 chains 64 times as long; only on the screenshots under 2 MP, for time
 # Run it after run.sh, which fetches the corpus, builds dwebp and converts the images.
 set -euo pipefail
 
@@ -13,6 +18,10 @@ cd "$(git rev-parse --show-toplevel)"
 exp=experiments/1210
 work=target/experiments/1210
 jobs=${EXPERIMENT_JOBS:-4}
+git diff --quiet HEAD -- crates "$exp/window.patch" "$exp/plans.patch" || {
+  echo "refusing: crates/ or a patch has uncommitted changes; commit them first" >&2
+  exit 1
+}
 [ -x "$work/libwebp/dwebp" ] || {
   echo "refusing: run $exp/run.sh first" >&2
   exit 1
@@ -30,6 +39,13 @@ done
 env -u CC -u CXX -u CFLAGS -u CXXFLAGS cmake -S "$work/ablated-src" -B "$work/ablated" \
   -DCMAKE_BUILD_TYPE=Release "${off[@]}" >"$work/ablated.log"
 cmake --build "$work/ablated" --parallel "$jobs" >>"$work/ablated.log"
+
+git apply "$exp/window.patch" "$exp/plans.patch"
+trap 'git apply -R "$exp/plans.patch" "$exp/window.patch"' EXIT
+cargo build --release --quiet -p gamut-cli
+cp target/release/gamut "$work/gamut-plans"
+git apply -R "$exp/plans.patch" "$exp/window.patch"
+trap - EXIT
 
 export work
 # One image x tool: encodes it, checks that dwebp returns the input, and prints the CSV row.
@@ -56,6 +72,33 @@ export -f encode
 sed -i 's/clustering,cost-parse,predictor/all/' "$work/ablation.csv"
 mkdir -p "$exp/raw"
 cp "$work/ablation.csv" "$exp/raw/"
+
+# The same for one image x set of extra gamut candidates.
+candidates() {
+  local pnm=$1 extra=$2 name out layout=-ppm source=$1
+  name=$(basename "$(dirname "$pnm")"),$(basename "${pnm%.*}")
+  out=$work/candidates-${name/,/-}-$extra
+  # gamut reads no PAM, so an image with transparency goes in as the PNG it came from.
+  case $pnm in *.pam) layout=-pam source=${pnm%.pam}.png ;; esac
+  GAMUT_PLANS=$extra "$work/gamut-plans" convert "$source" "$out.webp" -f -q --strip-metadata
+  "$work/libwebp/dwebp" -quiet "$out.webp" "$layout" -o "$out.pnm"
+  cmp "$pnm" "$out.pnm"
+  echo "$name,$extra,$(stat -c %s "$out.webp")"
+  rm "$out.webp" "$out.pnm"
+}
+export -f candidates
+{
+  echo "set,image,added,bytes"
+  {
+    for pnm in "$work"/{kodak,screen}/*.p[pa]m; do
+      printf '%s\0%s\0' "$pnm" none "$pnm" no-predictor
+    done
+    for name in graph gui terminal windows95; do
+      printf '%s\0%s\0' "$work/screen/$name".p[pa]m no-predictor+deep
+    done
+  } | xargs -0 -n 2 -P "$jobs" bash -euo pipefail -c 'candidates "$@"' _ | LC_ALL=C sort
+} >"$work/candidates.csv"
+cp "$work/candidates.csv" "$exp/raw/"
 
 awk -F, 'NR > 1 { b[$1 "," $3] += $4 }
   END { for (k in b) { split(k, p, ","); printf "%-7s %-11s %10d %+.1f%%\n", p[1], p[2], b[k],
