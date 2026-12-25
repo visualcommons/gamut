@@ -17,14 +17,10 @@ use gamut_core::{
     Rgb8, Rgb16, Rgba8, Rgba16, Sample,
 };
 use gamut_isobmff::{
-    C2PA_UUID, C2paBoxPurpose, ColourInformation, ContentLightLevel, IsoBmffImage, Item,
-    ItemReference, MasteringDisplay, Property, PropertyKind, TopLevelBox,
+    C2PA_UUID, C2paBoxPurpose, CleanAperture, ColourInformation, ContentLightLevel, IsoBmffImage,
+    Item, ItemReference, MasteringDisplay, PixelAspectRatio, Property, PropertyKind, TopLevelBox,
     content_provenance_payload, content_provenance_reserved,
 };
-
-/// The `aux_type` URN that marks an auxiliary image as an **alpha** plane (AVIF v1.2.0 §4 — the
-/// MIAF/CICP URN; AVIF defines no format-specific alias the way HEVC does).
-const ALPHA_AUX_URN: &str = "urn:mpeg:mpegB:cicp:systems:auxiliary:alpha";
 
 use crate::av1c::Av1Config;
 use crate::backend::{Av1CodestreamEncoder, Av1EncodeRequest, BackendPlanes, EncoderRegistry};
@@ -89,8 +85,8 @@ pub struct AvifEncodeReport {
     /// lengths, as for [`color_bytes`](Self::color_bytes)), or `0` when the file carries no alpha
     /// auxiliary — every input without an alpha channel.
     ///
-    /// What is left of the file, `file.len() - color_bytes - alpha_bytes`, is the container and
-    /// whatever metadata (ICC, Exif, XMP, C2PA) it carries.
+    /// What is left of the file, `file.len() - color_bytes - alpha_bytes`, is the container, any
+    /// thumbnail, and whatever metadata (ICC, Exif, XMP, C2PA) it carries.
     pub alpha_bytes: usize,
 }
 
@@ -323,6 +319,8 @@ pub struct AvifEncoder {
     /// The C2PA manifest-store slot — reserved zeros or a caller-computed store — written into a
     /// top-level `uuid` `ContentProvenanceBox` after `ftyp`.
     c2pa: Option<SlotSource>,
+    /// How the picture is presented: its `pasp`, its `clap` and its thumbnail.
+    presentation: Presentation,
     /// Pluggable AV1 codestream encoders, tried in push order before the `gamut-av1` tail.
     /// Shared (not copied) by [`Clone`] — see [`AvifEncoder::with_backend`].
     backends: EncoderRegistry,
@@ -341,6 +339,7 @@ impl std::fmt::Debug for AvifEncoder {
             .field("exif", &self.exif.as_ref().map(Vec::len))
             .field("xmp", &self.xmp.as_ref().map(Vec::len))
             .field("c2pa", &self.c2pa)
+            .field("presentation", &self.presentation)
             .field("backends", &self.backends.len())
             .finish()
     }
@@ -359,6 +358,7 @@ impl Default for AvifEncoder {
             exif: None,
             xmp: None,
             c2pa: None,
+            presentation: Presentation::default(),
             backends: EncoderRegistry::new(),
         }
     }
@@ -1312,6 +1312,93 @@ impl AvifEncoder {
         self
     }
 
+    /// Records the shape of the image's pixels as a `pasp` property (ISO/IEC 14496-12 §12.1.4):
+    /// a pixel is `h_spacing` wide for every `v_spacing` it is high. For anamorphic sources; an
+    /// image without the property has square pixels, and the stored samples are never resampled.
+    ///
+    /// The property is descriptive, so it is **non-essential**, and it describes the picture as
+    /// stored, before any [`with_orientation`](Self::with_orientation) rotation. Only the ratio is
+    /// meaningful; the two numbers are written as given. Calling this twice keeps the **last**
+    /// value. Not part of [`config`](Self::config).
+    ///
+    /// A zero spacing is refused when an image is encoded, as an
+    /// [`ErrorKind::InvalidInput`](gamut_core::ErrorKind::InvalidInput) error.
+    #[must_use]
+    pub fn with_pixel_aspect_ratio(mut self, ratio: PixelAspectRatio) -> Self {
+        self.presentation.pixel_aspect_ratio = Some(ratio);
+        self
+    }
+
+    /// Records a crop a reader applies for display, as a `clap` property (ISO/IEC 14496-12
+    /// §12.1.4). The whole image is still coded, so the crop can be undone.
+    ///
+    /// The aperture is centred on the image and moved by its offsets: it starts
+    /// `(width - aperture width) / 2 + horizontal offset` pixels from the left edge, and likewise
+    /// from the top. The property is **essential**, applies to the stored picture, and precedes
+    /// the [`with_orientation`](Self::with_orientation) transforms (MIAF §7.3.6.7). Like them it is
+    /// written on the colour item and not on an alpha auxiliary. Calling this twice keeps the
+    /// **last** value. Not part of [`config`](Self::config).
+    ///
+    /// When an image is encoded, an aperture that is not a non-empty run of whole pixels inside
+    /// that image on both axes, or that states a denominator or a size numerator above
+    /// [`i32::MAX`], is refused as an
+    /// [`ErrorKind::InvalidInput`](gamut_core::ErrorKind::InvalidInput) error. At subsampled chroma
+    /// it may start on an odd pixel; a reader then upsamples before it crops.
+    ///
+    /// ```
+    /// use gamut_avif::{AvifDecoder, AvifEncoder, CleanAperture};
+    /// use gamut_core::{DecodeImage, Dimensions, EncodeImage, ImageBuf, ImageRef, Rgb8};
+    ///
+    /// // Three pixels in a row, displayed without the first: a 2x1 aperture, half a pixel right
+    /// // of centre.
+    /// let clap = CleanAperture {
+    ///     width_n: 2,
+    ///     width_d: 1,
+    ///     height_n: 1,
+    ///     height_d: 1,
+    ///     horiz_off_n: 1,
+    ///     horiz_off_d: 2,
+    ///     vert_off_n: 0,
+    ///     vert_off_d: 1,
+    /// };
+    /// let row = [10, 20, 30, 40, 50, 60, 70, 80, 90];
+    /// let image = ImageRef::<Rgb8>::new(&row, Dimensions::new(3, 1)?)?;
+    /// let avif = AvifEncoder::new().with_clean_aperture(clap).encode_to_vec(image)?;
+    /// let shown: ImageBuf<Rgb8> = AvifDecoder::new().decode_image(&avif)?;
+    /// assert_eq!(shown.as_samples(), &row[3..]);
+    /// # Ok::<(), gamut_core::Error>(())
+    /// ```
+    #[must_use]
+    pub fn with_clean_aperture(mut self, aperture: CleanAperture) -> Self {
+        self.presentation.clean_aperture = Some(aperture);
+        self
+    }
+
+    /// Attaches `thumbnail`, a smaller rendition of the image, as an `av01` item with a `thmb`
+    /// reference to it (ISO/IEC 23008-12), for a reader that wants a preview without decoding the
+    /// full picture. [`HeifImage::thumbnails_of`](crate::HeifImage::thumbnails_of) finds it.
+    ///
+    /// The encoder does not scale: the caller supplies the picture, in the **stored** orientation
+    /// of the image, and already cropped if there is a
+    /// [`with_clean_aperture`](Self::with_clean_aperture). It is coded as an [`Rgb8`] input to this
+    /// encoder would be, at the same quality, colour, chroma, depth, tiling and effort and through the same
+    /// [`with_backend`](Self::with_backend) backends, whatever the layout of the image itself. It
+    /// carries the image's ICC profile, pixel aspect ratio and orientation. It has no alpha; no
+    /// `clap`, `clli` or `mdcv` is written on it.
+    ///
+    /// The item takes the last id, so adding a thumbnail renumbers nothing. It counts towards the
+    /// file's profile brand like any other coded item, so a colour thumbnail beside a lossless
+    /// [`Gray8`] image costs the file that brand. Calling this twice keeps the **last** thumbnail.
+    /// Not part of [`config`](Self::config).
+    ///
+    /// A thumbnail wider or higher than the image is refused when that image is encoded, as an
+    /// [`ErrorKind::InvalidInput`](gamut_core::ErrorKind::InvalidInput) error.
+    #[must_use]
+    pub fn with_thumbnail(mut self, thumbnail: ImageBuf<Rgb8>) -> Self {
+        self.presentation.thumbnail = Some(thumbnail);
+        self
+    }
+
     /// Adds an [`Av1CodestreamEncoder`] backend for the AV1 codestream.
     ///
     /// Backends are tried in **the order they are added**, ahead of the built-in `gamut-av1`
@@ -1365,13 +1452,109 @@ impl AvifEncoder {
     /// payloads the encoder was configured with.
     ///
     /// `alpha`, when present, is the separately coded monochrome still that becomes the alpha
-    /// auxiliary image item.
+    /// auxiliary image item; `thumbnail` the coded thumbnail and its size.
     fn build_avif(
         &self,
         still: &EncodedStill,
         dims: Dimensions,
         alpha: Option<&EncodedStill>,
+        thumbnail: Option<(&EncodedStill, Dimensions)>,
     ) -> Result<Vec<u8>> {
+        let mut properties = self.colour_properties(still, dims);
+        // The HDR properties are descriptive (AVIF v1.2.0 §9.1.2 lists both), so non-essential, and
+        // sit with the other descriptive properties ahead of the transformative ones. Appended after
+        // the `colr`s for the same reason the ICC one is: an encoder without them keeps its
+        // `ipco`/`ipma` indices.
+        if let Some(level) = self.config.content_light_level {
+            properties.push(Property::new(false, PropertyKind::ContentLightLevel(level)));
+        }
+        if let Some(display) = self.config.mastering_display {
+            properties.push(Property::new(
+                false,
+                PropertyKind::MasteringDisplayColourVolume(display),
+            ));
+        }
+        properties.extend(self.pixel_aspect_property());
+        // Transformative properties are essential, and in the order MIAF §7.3.6.7 fixes: clap,
+        // irot, imir.
+        if let Some(clap) = self.presentation.clean_aperture {
+            properties.push(Property::new(true, PropertyKind::CleanAperture(clap)));
+        }
+        properties.extend(self.orientation_properties());
+        let mut items = vec![
+            Item::new(PRIMARY_ITEM_ID, *b"av01")
+                .with_properties(properties)
+                .with_payload(still.obus.clone()),
+        ];
+        // The alpha auxiliary precedes the metadata items, so a file with alpha *and* Exif reads
+        // 1 = colour, 2 = alpha, 3 = Exif — and a file without alpha keeps exactly the ids it
+        // always had.
+        if let Some(alpha) = alpha {
+            let id = next_item_id(&items);
+            items.push(alpha_item(id, alpha, dims));
+            // `prem` runs colour image → alpha auxiliary, so the reference lives on the *colour*
+            // item — the opposite direction to the `auxl` the auxiliary owns.
+            if self.config.alpha_mode.declares_premultiplied() {
+                items[0]
+                    .references
+                    .push(ItemReference::new(*b"prem", vec![id]));
+            }
+        }
+        // Metadata items follow, taking the next free id in a fixed order. Ids come
+        // from position among the items actually present, so an XMP-only file gets id 2 — the
+        // primary stays id 1 (and `pitm` names it) whatever is attached.
+        if let Some(exif) = &self.exif {
+            // HEIF/AVIF wraps the TIFF stream in a 4-byte big-endian `exif_tiff_header_offset`;
+            // `0` means the stream starts immediately after it. `HeifItem` exposes the payload
+            // *including* this prefix, so both directions describe the same bytes.
+            let mut payload = Vec::with_capacity(4 + exif.len());
+            payload.extend_from_slice(&0u32.to_be_bytes());
+            payload.extend_from_slice(exif);
+            items.push(metadata_item(next_item_id(&items), *b"Exif", None, payload));
+        }
+        // The Exif payload above always carries its 4-byte prefix; an empty XMP packet writes no
+        // item (see `with_xmp`), since libavif rejects every empty item.
+        if let Some(xmp) = self.xmp.as_ref().filter(|xmp| !xmp.is_empty()) {
+            items.push(metadata_item(
+                next_item_id(&items),
+                *b"mime",
+                Some(XMP_CONTENT_TYPE.to_owned()),
+                xmp.clone(),
+            ));
+        }
+        // The thumbnail comes last, so no other item's id depends on it.
+        if let Some((thumbnail, size)) = thumbnail {
+            let mut properties = self.colour_properties(thumbnail, size);
+            properties.extend(self.pixel_aspect_property());
+            properties.extend(self.orientation_properties());
+            items.push(
+                Item::new(next_item_id(&items), *b"av01")
+                    .with_references(vec![ItemReference::new(*b"thmb", vec![PRIMARY_ITEM_ID])])
+                    .with_properties(properties)
+                    .with_payload(thumbnail.obus.clone()),
+            );
+        }
+        let mut image =
+            IsoBmffImage::new(*b"avif", compatible_brands(&items), PRIMARY_ITEM_ID, items);
+        // The C2PA `ContentProvenanceBox` is a top-level box, not an item: `push_top_level_box`
+        // places it `AfterFtyp` — between `ftyp` and `meta`, so before the first `mdat` (C2PA 2.4
+        // §A.5.3) — and the slot is zeros or the caller's store behind the §A.5.1 framing.
+        if let Some(slot) = &self.c2pa {
+            let payload = match slot {
+                // Framed — and so checked — when the reservation was set.
+                SlotSource::Reserved { payload, .. } => payload.clone(),
+                SlotSource::Store(store) => {
+                    content_provenance_payload(C2paBoxPurpose::Manifest, store)
+                }
+            };
+            image.push_top_level_box(TopLevelBox::uuid(C2PA_UUID, payload));
+        }
+        image.to_bytes()
+    }
+
+    /// The descriptive properties every colour item carries, the primary and its thumbnail alike:
+    /// `av1C`, `ispe`, `pixi` and `colr` from the still's own configuration, then the ICC profile.
+    fn colour_properties(&self, still: &EncodedStill, dims: Dimensions) -> Vec<Property> {
         let c = &still.config;
         // av1C is essential; ispe/pixi/colr are descriptive. Order fixes the ipco/ipma indices.
         let mut properties = vec![
@@ -1414,84 +1597,23 @@ impl AvifEncoder {
                 PropertyKind::Colour(ColourInformation::UnrestrictedIcc(icc.clone())),
             ));
         }
-        // The HDR properties are descriptive (AVIF v1.2.0 §9.1.2 lists both), so non-essential, and
-        // sit with the other descriptive properties ahead of the transformative ones. Appended after
-        // the `colr`s for the same reason the ICC one is: an encoder without them keeps its
-        // `ipco`/`ipma` indices.
-        if let Some(level) = self.config.content_light_level {
-            properties.push(Property::new(false, PropertyKind::ContentLightLevel(level)));
-        }
-        if let Some(display) = self.config.mastering_display {
-            properties.push(Property::new(
-                false,
-                PropertyKind::MasteringDisplayColourVolume(display),
-            ));
-        }
-        // Transformative properties are essential (MIAF §7.3.6.7); applied irot-then-imir.
+        properties
+    }
+
+    /// The `pasp` property, which is descriptive and so non-essential.
+    fn pixel_aspect_property(&self) -> Option<Property> {
+        let pasp = self.presentation.pixel_aspect_ratio?;
+        Some(Property::new(false, PropertyKind::PixelAspectRatio(pasp)))
+    }
+
+    /// The essential `irot` and `imir` properties of the configured orientation, in that order.
+    fn orientation_properties(&self) -> impl Iterator<Item = Property> {
         let (quarter_turns, mirror_axis) = irot_imir(self.config.orientation);
-        if quarter_turns != 0 {
-            properties.push(Property::new(true, PropertyKind::Rotation(quarter_turns)));
-        }
-        if let Some(axis) = mirror_axis {
-            properties.push(Property::new(true, PropertyKind::Mirror(axis)));
-        }
-        let mut items = vec![
-            Item::new(PRIMARY_ITEM_ID, *b"av01")
-                .with_properties(properties)
-                .with_payload(still.obus.clone()),
-        ];
-        // The alpha auxiliary precedes the metadata items, so a file with alpha *and* Exif reads
-        // 1 = colour, 2 = alpha, 3 = Exif — and a file without alpha keeps exactly the ids it
-        // always had.
-        if let Some(alpha) = alpha {
-            let id = next_item_id(&items);
-            items.push(alpha_item(id, alpha, dims));
-            // `prem` runs colour image → alpha auxiliary, so the reference lives on the *colour*
-            // item — the opposite direction to the `auxl` the auxiliary owns.
-            if self.config.alpha_mode.declares_premultiplied() {
-                items[0]
-                    .references
-                    .push(ItemReference::new(*b"prem", vec![id]));
-            }
-        }
-        // Metadata items follow, taking the next free id in a fixed order. Ids come
-        // from position among the items actually present, so an XMP-only file gets id 2 — the
-        // primary stays id 1 (and `pitm` names it) whatever is attached.
-        if let Some(exif) = &self.exif {
-            // HEIF/AVIF wraps the TIFF stream in a 4-byte big-endian `exif_tiff_header_offset`;
-            // `0` means the stream starts immediately after it. `HeifItem` exposes the payload
-            // *including* this prefix, so both directions describe the same bytes.
-            let mut payload = Vec::with_capacity(4 + exif.len());
-            payload.extend_from_slice(&0u32.to_be_bytes());
-            payload.extend_from_slice(exif);
-            items.push(metadata_item(next_item_id(&items), *b"Exif", None, payload));
-        }
-        // The Exif payload above always carries its 4-byte prefix; an empty XMP packet writes no
-        // item (see `with_xmp`), since libavif rejects every empty item.
-        if let Some(xmp) = self.xmp.as_ref().filter(|xmp| !xmp.is_empty()) {
-            items.push(metadata_item(
-                next_item_id(&items),
-                *b"mime",
-                Some(XMP_CONTENT_TYPE.to_owned()),
-                xmp.clone(),
-            ));
-        }
-        let mut image =
-            IsoBmffImage::new(*b"avif", compatible_brands(&items), PRIMARY_ITEM_ID, items);
-        // The C2PA `ContentProvenanceBox` is a top-level box, not an item: `push_top_level_box`
-        // places it `AfterFtyp` — between `ftyp` and `meta`, so before the first `mdat` (C2PA 2.4
-        // §A.5.3) — and the slot is zeros or the caller's store behind the §A.5.1 framing.
-        if let Some(slot) = &self.c2pa {
-            let payload = match slot {
-                // Framed — and so checked — when the reservation was set.
-                SlotSource::Reserved { payload, .. } => payload.clone(),
-                SlotSource::Store(store) => {
-                    content_provenance_payload(C2paBoxPurpose::Manifest, store)
-                }
-            };
-            image.push_top_level_box(TopLevelBox::uuid(C2PA_UUID, payload));
-        }
-        image.to_bytes()
+        let rotation = (quarter_turns != 0).then_some(PropertyKind::Rotation(quarter_turns));
+        [rotation, mirror_axis.map(PropertyKind::Mirror)]
+            .into_iter()
+            .flatten()
+            .map(|kind| Property::new(true, kind))
     }
 
     /// Encodes the **colour** planes, offering the job to the registered backends in push order
@@ -1556,8 +1678,73 @@ impl AvifEncoder {
         }
     }
 
+    /// Codes `image` as the still [`EncodeImage<Rgb8>`] writes: the colour item of an RGB input,
+    /// and a thumbnail.
+    fn rgb8_still(&self, image: ImageRef<'_, Rgb8>) -> Result<EncodedStill> {
+        if self.widened_bit_depth()?.is_some() {
+            let wide = convert::<Rgb8, Rgb16>(image, ConvertPolicy::lossless())?;
+            return self.rgb16_still(wide.as_ref());
+        }
+        let dims = image.dimensions();
+        let colour = self.colour();
+        let planes = match colour.matrix {
+            MatrixCoefficients::Identity => Planar8::from_rgb8_identity_view(image),
+            matrix => {
+                // Rejects a matrix with no luma–chroma transform (Unspecified, YCgCo) before any
+                // bytes are written.
+                let m = RgbToYcbcr::new(matrix, colour.range, BitDepth::Eight)?;
+                Planar8::from_rgb8_matrix_subsampled(image, m, self.chroma())?
+            }
+        };
+        // Read off the buffer, not the configuration: §6.4.2 forces 4:4:4 under the identity
+        // matrix, so `with_matrix(Identity)` on a lossy encoder produces 4:4:4 planes while
+        // `self.chroma()` still says 4:2:0. `Av1EncodeRequest::chroma` promises "the planes are in
+        // this layout", and `still_from_backend_obus` compares it against the stream the backend
+        // returns — so the configured value would both misdescribe the buffer and reject every
+        // conformant backend response.
+        let chroma = planes.subsampling();
+        // base_q_idx 0 is the lossless path (`Av1EncodeConfig::lossless`), so a single call
+        // covers both modes.
+        //
+        // Pluggable backends first, in push order; `gamut-av1` is the implicit tail when every
+        // backend declines (and the only path taken by an encoder with no backends, which is why
+        // the default output is byte-identical to the pre-backend encoder).
+        self.colour_still(
+            &planes,
+            dims,
+            self.base_q_idx(),
+            colour,
+            chroma,
+            self.config.threads,
+        )
+    }
+
+    /// Codes `image` as the still [`EncodeImage<Rgb16>`] writes.
+    fn rgb16_still(&self, image: ImageRef<'_, Rgb16>) -> Result<EncodedStill> {
+        let dims = image.dimensions();
+        let depth = self.coded_bit_depth()?;
+        let colour = self.colour();
+        let planes = match colour.matrix {
+            // §6.4.2 forces 4:4:4 under the identity matrix, exactly as on the 8-bit path, so
+            // `with_chroma` does not reach this arm.
+            MatrixCoefficients::Identity => Planar16::from_rgb16_identity_view(image, depth),
+            matrix => {
+                let m = RgbToYcbcr::new(matrix, colour.range, depth)?;
+                Planar16::from_rgb16_matrix_subsampled(image, m, self.chroma())?
+            }
+        };
+        self.colour_still16(
+            &planes,
+            dims,
+            self.base_q_idx(),
+            colour,
+            self.config.threads,
+        )
+    }
+
     /// Builds the container around an encoded still and appends it to `out`, returning the number
-    /// of bytes written — the shared tail of every `EncodeImage` impl.
+    /// of bytes written — the shared tail of every `EncodeImage` impl. The thumbnail is coded
+    /// here, so every input gets it.
     fn emit(
         &self,
         still: &EncodedStill,
@@ -1565,10 +1752,96 @@ impl AvifEncoder {
         alpha: Option<&EncodedStill>,
         out: &mut Vec<u8>,
     ) -> Result<usize> {
-        let file = self.build_avif(still, dims, alpha)?;
+        self.presentation.check(dims)?;
+        let thumbnail = match &self.presentation.thumbnail {
+            None => None,
+            Some(image) => Some((self.rgb8_still(image.as_ref())?, image.dimensions())),
+        };
+        let thumbnail = thumbnail.as_ref().map(|(still, size)| (still, *size));
+        let file = self.build_avif(still, dims, alpha, thumbnail)?;
         out.extend_from_slice(&file);
         Ok(file.len())
     }
+}
+
+/// The presentation properties an [`AvifEncoder`] writes beside the coded picture. None of them
+/// touches a coded sample of it, and an encoder with none set writes the bytes it writes without
+/// them.
+#[derive(Clone, Default)]
+struct Presentation {
+    /// The `pasp` of the primary item.
+    pixel_aspect_ratio: Option<PixelAspectRatio>,
+    /// The `clap` of the primary item.
+    clean_aperture: Option<CleanAperture>,
+    /// The picture coded as the primary item's thumbnail.
+    thumbnail: Option<ImageBuf<Rgb8>>,
+}
+
+/// Prints the thumbnail by its size, never its samples.
+impl std::fmt::Debug for Presentation {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let thumbnail = self.thumbnail.as_ref().map(ImageBuf::dimensions);
+        f.debug_struct("Presentation")
+            .field("pixel_aspect_ratio", &self.pixel_aspect_ratio)
+            .field("clean_aperture", &self.clean_aperture)
+            .field("thumbnail", &thumbnail)
+            .finish()
+    }
+}
+
+impl Presentation {
+    /// Refuses what no reader could present a picture of `dims` with, as an
+    /// [`ErrorKind::InvalidInput`](gamut_core::ErrorKind::InvalidInput) error.
+    fn check(&self, dims: Dimensions) -> Result<()> {
+        let refuse = |message| Err(Error::invalid_input(env!("CARGO_PKG_NAME"), message));
+        if let Some(pasp) = self.pixel_aspect_ratio
+            && (pasp.h_spacing == 0 || pasp.v_spacing == 0)
+        {
+            return refuse("AVIF: a pixel aspect ratio needs two non-zero spacings");
+        }
+        if let Some(c) = self.clean_aperture {
+            let width = (c.width_n, c.width_d);
+            let height = (c.height_n, c.height_d);
+            if !crop_fits(dims.width(), width, (c.horiz_off_n, c.horiz_off_d))
+                || !crop_fits(dims.height(), height, (c.vert_off_n, c.vert_off_d))
+            {
+                return refuse(
+                    "AVIF: the clean aperture is not a whole-pixel crop inside the image \
+                     (MIAF \u{a7}7.3.6.7)",
+                );
+            }
+        }
+        if let Some(thumbnail) = &self.thumbnail
+            && (thumbnail.width() > dims.width() || thumbnail.height() > dims.height())
+        {
+            return refuse("AVIF: the thumbnail is larger than the image it stands for");
+        }
+        Ok(())
+    }
+}
+
+/// Whether one axis of a `clap` — its `size` and centre `offset`, each a numerator over a
+/// denominator, the offset's numerator signed — crops an axis of `dim` pixels to a non-empty run
+/// of whole pixels inside it (ISO/IEC 14496-12 §12.1.4.1; MIAF §7.3.6.7).
+///
+/// The run starts at `(dim - crop) / 2 + offset`. A denominator past `i32::MAX`, or a size
+/// numerator past it, is refused too: libavif reads all four as signed.
+fn crop_fits(dim: u32, size: (u32, u32), offset: (u32, u32)) -> bool {
+    let signed = |v: u32| i32::try_from(v).ok().map(i128::from);
+    let (Some(size_n), Some(size_d), Some(off_d)) =
+        (signed(size.0), signed(size.1), signed(offset.1))
+    else {
+        return false;
+    };
+    if size_n == 0 || size_d == 0 || off_d == 0 || size_n % size_d != 0 {
+        return false;
+    }
+    let crop = size_n / size_d;
+    let slack = i128::from(dim) - crop;
+    // The start, times `2 * off_d`: the offset's numerator is the box's two's-complement bits.
+    let start = slack * off_d + 2 * i128::from(offset.0 as i32);
+    let whole = 2 * off_d;
+    start % whole == 0 && (0..=slack).contains(&(start / whole))
 }
 
 /// The `irot` quarter turns (anti-clockwise, `0` for none) and the `imir` axis (`0` exchanges top
@@ -1706,6 +1979,10 @@ fn compatible_brands(items: &[Item]) -> Vec<[u8; 4]> {
     brands
 }
 
+/// The `aux_type` URN that marks an auxiliary image as an **alpha** plane (AVIF v1.2.0 §4 — the
+/// MIAF/CICP URN; AVIF defines no format-specific alias the way HEVC does).
+const ALPHA_AUX_URN: &str = "urn:mpeg:mpegB:cicp:systems:auxiliary:alpha";
+
 /// The alpha **auxiliary image item** for a colour item of `dims` (AVIF v1.2.0 §4).
 ///
 /// Hidden, because it is not independently displayable; typed by an **essential** `auxC` carrying
@@ -1817,43 +2094,7 @@ impl EncodeImage<Rgb8> for AvifEncoder {
     /// to [`Rgb16`] and coded exactly as [`EncodeImage<Rgb16>`] codes it, which narrows back to the
     /// coded depth: `x * 257 >> (16 - depth)` is the bit replication of `x` to that depth.
     fn encode_image(&self, image: ImageRef<'_, Rgb8>, out: &mut Vec<u8>) -> Result<usize> {
-        if self.widened_bit_depth()?.is_some() {
-            let wide = convert::<Rgb8, Rgb16>(image, ConvertPolicy::lossless())?;
-            return EncodeImage::<Rgb16>::encode_image(self, wide.as_ref(), out);
-        }
-        let dims = image.dimensions();
-        let colour = self.colour();
-        let planes = match colour.matrix {
-            MatrixCoefficients::Identity => Planar8::from_rgb8_identity_view(image),
-            matrix => {
-                // Rejects a matrix with no luma–chroma transform (Unspecified, YCgCo) before any
-                // bytes are written.
-                let m = RgbToYcbcr::new(matrix, colour.range, BitDepth::Eight)?;
-                Planar8::from_rgb8_matrix_subsampled(image, m, self.chroma())?
-            }
-        };
-        // Read off the buffer, not the configuration: §6.4.2 forces 4:4:4 under the identity
-        // matrix, so `with_matrix(Identity)` on a lossy encoder produces 4:4:4 planes while
-        // `self.chroma()` still says 4:2:0. `Av1EncodeRequest::chroma` promises "the planes are in
-        // this layout", and `still_from_backend_obus` compares it against the stream the backend
-        // returns — so the configured value would both misdescribe the buffer and reject every
-        // conformant backend response.
-        let chroma = planes.subsampling();
-        // base_q_idx 0 is the lossless path (`Av1EncodeConfig::lossless`), so a single call
-        // covers both modes.
-        //
-        // Pluggable backends first, in push order; `gamut-av1` is the implicit tail when every
-        // backend declines (and the only path taken by an encoder with no backends, which is why
-        // the default output is byte-identical to the pre-backend encoder).
-        let still = self.colour_still(
-            &planes,
-            dims,
-            self.base_q_idx(),
-            colour,
-            chroma,
-            self.config.threads,
-        )?;
-        self.emit(&still, dims, None, out)
+        self.emit(&self.rgb8_still(image)?, image.dimensions(), None, out)
     }
 }
 
@@ -1939,26 +2180,7 @@ impl EncodeImage<Rgb16> for AvifEncoder {
     /// The narrowing is truncation; see [`AvifEncoder::with_bit_depth`] for the contract. Chroma is
     /// averaged *after* narrowing, so the samples are averaged on the scale they are coded at.
     fn encode_image(&self, image: ImageRef<'_, Rgb16>, out: &mut Vec<u8>) -> Result<usize> {
-        let dims = image.dimensions();
-        let depth = self.coded_bit_depth()?;
-        let colour = self.colour();
-        let planes = match colour.matrix {
-            // §6.4.2 forces 4:4:4 under the identity matrix, exactly as on the 8-bit path, so
-            // `with_chroma` does not reach this arm.
-            MatrixCoefficients::Identity => Planar16::from_rgb16_identity_view(image, depth),
-            matrix => {
-                let m = RgbToYcbcr::new(matrix, colour.range, depth)?;
-                Planar16::from_rgb16_matrix_subsampled(image, m, self.chroma())?
-            }
-        };
-        let still = self.colour_still16(
-            &planes,
-            dims,
-            self.base_q_idx(),
-            colour,
-            self.config.threads,
-        )?;
-        self.emit(&still, dims, None, out)
+        self.emit(&self.rgb16_still(image)?, image.dimensions(), None, out)
     }
 }
 
@@ -2034,6 +2256,54 @@ impl EncodeImage<Gray8> for AvifEncoder {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn crop_fits_admits_whole_pixel_runs_inside_the_axis() {
+        /// `-n` as the two's-complement bits a `clap` offset carries.
+        fn minus(n: i32) -> u32 {
+            (-n) as u32
+        }
+        const MAX: u32 = i32::MAX as u32;
+        for (dim, size, offset, fits) in [
+            // The whole axis, and the two ends of the travel of a centred 4 of 10.
+            (10, (10, 1), (0, 1), true),
+            (10, (4, 1), (3, 1), true),
+            (10, (4, 1), (4, 1), false),
+            (10, (4, 1), (minus(3), 1), true),
+            (10, (4, 1), (minus(4), 1), false),
+            // Unreduced fractions, and the half pixel an odd remainder needs.
+            (10, (12, 3), (6, 2), true),
+            (10, (5, 1), (1, 2), true),
+            (10, (5, 1), (0, 1), false),
+            (10, (4, 1), (1, 2), false),
+            // Larger than the axis, empty, and fractional.
+            (10, (11, 1), (1, 2), false),
+            (10, (0, 1), (0, 1), false),
+            (10, (9, 2), (0, 1), false),
+            // Zero denominators.
+            (10, (10, 0), (0, 1), false),
+            (10, (10, 1), (0, 0), false),
+            // Each field at, and past, what a signed reader can hold.
+            (1, (MAX, MAX), (0, MAX), true),
+            (1, (MAX + 1, MAX + 1), (0, 1), false),
+            (1, (1, 1), (0, MAX + 1), false),
+            (u32::MAX, (MAX + 1, 1), (0, 1), false),
+        ] {
+            assert_eq!(
+                crop_fits(dim, size, offset),
+                fits,
+                "{dim}: {size:?} {offset:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn debug_prints_the_thumbnail_by_size() {
+        let thumbnail = ImageBuf::<Rgb8>::new(vec![7; 6], Dimensions::new(2, 1).unwrap()).unwrap();
+        let printed = format!("{:?}", AvifEncoder::new().with_thumbnail(thumbnail));
+        assert!(printed.contains("thumbnail: Some(Dimensions"), "{printed}");
+        assert!(!printed.contains("[7"), "{printed}");
+    }
 
     /// `lossless()` carries no explicit mode because the default already is one, so that has to
     /// stay true. If the default ever changes, this fails here rather than turning `lossless()`

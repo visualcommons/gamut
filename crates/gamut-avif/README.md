@@ -45,7 +45,8 @@ let dims = Dimensions::new(width, height).expect("non-zero dimensions");
 let image = ImageRef::<Rgb8>::new(&rgb, dims).expect("buffer length matches dimensions");
 
 // Lossless by default. `AvifEncoder::lossy(quality)` (0..=100) trades fidelity for a smaller
-// file; `with_orientation` adds the display-orientation transforms.
+// file; `with_orientation` adds the display-orientation transforms, `with_clean_aperture` a crop,
+// `with_pixel_aspect_ratio` a pixel shape and `with_thumbnail` a preview you have already scaled.
 let avif = AvifEncoder::new().encode_to_vec(image).expect("encode");
 std::fs::write("out.avif", &avif).unwrap();
 ```

@@ -36,6 +36,12 @@ AV1 bitstream is cross-checked against `libaom` (the AV1 reference codec) and `d
 doctests, and the `libavif` round-trip/remux integration tests; B–H rows are owned by `gamut-av1`
 and evidenced by its `libaom`/`dav1d` differential suite; J rows by `gamut-color`'s tests.
 
+**Presentation (issue #1361).** `with_pixel_aspect_ratio`, `with_clean_aperture` and
+`with_thumbnail` write `pasp`, `clap` and a `thmb`-linked item. All three are off by default, and an
+encoder without them writes the bytes it wrote before. They live on `AvifEncoder` and not on
+`AvifConfig`; no binding or CLI flag reaches them yet. libavif reads the `clap` and `pasp` back and
+ignores the thumbnail, so gamut's own reader is what checks that item.
+
 **Typed metadata (issue #510).** `AvifDecoder::metadata` returns the primary item's `Exif`
 item (through `gamut_isobmff::Item::exif_tiff_stream`, the lens `gamut-heic` shares, which applies
 the `exif_tiff_header_offset`), XMP `mime` item and `colr` ICC profile as a
@@ -93,7 +99,7 @@ decision (**#577**): a length floor would be the only content judgement the C2PA
 - **HDR:** the surface beyond CICP tagging and `mdcv`/`clli` (`cclv`/`amve`/`reve`/`ndwt`, film
   grain); `tmap` tone-map (gain-map) derived items; `sato` sample transforms (bit depths beyond
   12).
-- **Container:** derivations (`grid`, thumbnails, `idat`, `iloc` v1/v2 emission, `pasp`/`clap`);
+- **Container:** derivations (`grid`, `idat`, `iloc` v1/v2 emission);
   layered/progressive still images (`a1op`/`a1lx`/`lsel`, multi-operating-point sequence header);
   `cmin`/`cmex` camera matrices; `altr`/`ster` entity groups.
 - **Encoder:** rate control.
@@ -146,13 +152,13 @@ adding it needs no container change.
 | `pixi` pixel information (one entry per coded plane, at the stream's own depth: 3×8/10/12, or 1× monochrome) | 23008-12 | ✅ | M0/M3 |
 | `colr` type `nclx` (CICP code points) | AVIF §2.2; AV1-ISOBMFF §2.3.4 | ✅ | M0 |
 | `colr` type `rICC`/`prof` (ICC profile) | 23008-12 | ✅ (`prof` written by `AvifEncoder::with_icc_profile`; both read) | M4 |
-| `pasp` pixel aspect ratio | 14496-12 | ☐ | M5 |
-| `clap` clean aperture | 23008-12 | ☐ | M5 |
+| `pasp` pixel aspect ratio | 14496-12 | ✅ (#1361; `AvifEncoder::with_pixel_aspect_ratio`, non-essential, on the primary and its thumbnail; a zero spacing is refused; read by `HeifItem::pixel_aspect_ratio`) | M5 |
+| `clap` clean aperture | 23008-12 | ✅ (#1361; `AvifEncoder::with_clean_aperture`, essential, ahead of `irot`/`imir` as MIAF §7.3.6.7 orders them; only a whole-pixel crop inside the image is accepted; colour item only, as `irot`/`imir` are; applied on decode) | M5 |
 | `irot` rotation / `imir` mirror | 23008-12 | ✅ (essential transform properties; `AvifEncoder::with_orientation(gamut_core::Orientation)`, written in libavif's EXIF-orientation forms, #1085) | M5 |
 | `auxC` aux-type property + `auxl` item ref (alpha plane) | 23008-12; AVIF §4.1 | ✅ (written for `Rgba8`, essential, hidden item, no `colr`; all read) | M3 |
 | depth auxiliary image item (`urn:…:auxiliary:depth`) | AVIF §4.1 | ☐ | M3 |
 | `prem` premultiplied-alpha association | AVIF §4 | ✅ (`AvifEncoder::with_alpha_mode`: `AlphaMode::Premultiplied` declares caller-premultiplied colour, `PremultiplyOnEncode` premultiplies unassociated colour first; `CleanOnEncode` cleans the colour hidden under transparency on the lossy path) | M3 |
-| `iref` (`auxl`/`dimg`/`thmb`/`cdsc`) | 23008-12 | ✅ (`cdsc`/`auxl`/`prem` emitted; all read) | M3/M5 |
+| `iref` (`auxl`/`dimg`/`thmb`/`cdsc`) | 23008-12 | ✅ (`cdsc`/`auxl`/`prem`/`thmb` emitted; all read) | M3/M5 |
 | `grid` derived item + `dimg` refs (tiled mosaic) | 23008-12; MIAF | ☐ | M5 |
 | `tmap` tone-map derived item (gain maps) + `altr` grouping with the base item | AVIF §4.2.2 | ☐ | D |
 | `sato` sample-transform derived item (bit-depth extension beyond 12) | AVIF §4.2.3, App. A | ☐ | D |
@@ -161,7 +167,7 @@ adding it needs no container change.
 | `cclv`/`amve`/`reve`/`ndwt` HDR item properties (carried opaque by `gamut-isobmff` until typed) | AVIF §9.1.2 | ☐ | M4 |
 | `cmin`/`cmex` camera intrinsic/extrinsic matrices | AVIF §9.1.2 (HEIF) | ☐ | D |
 | `idat` inline item data | 14496-12 | ☐ | M5 |
-| `thmb` thumbnail item | 23008-12 | ☐ | M5 |
+| `thmb` thumbnail item | 23008-12 | ✅ (#1361; `AvifEncoder::with_thumbnail` codes a caller-supplied `Rgb8` picture as the `Rgb8` path would, through the same backends; the last item id; carries the primary's ICC profile, `pasp` and orientation; scaling is the caller's, one thumbnail per file) | M5 |
 | Exif / XMP metadata items + `cdsc` ref | AVIF §9.1.2; 23008-12 | ✅ (`AvifEncoder::with_exif`/`with_xmp`) | M4 |
 | C2PA `ContentProvenanceBox`: top-level `uuid` (user type `D8FEC3D6-…-C481`) after `ftyp`, `box_purpose` `manifest`, zero merkle offset, a reserved zero slot or a caller-computed store; slot range via `encode_with_report` | C2PA 2.4 §A.5.1, §A.5.3 | ✅ (#444; `AvifEncoder::with_c2pa_reserved`/`with_c2pa`) | D |
 | `a1op` operating-point sel / `a1lx` layered index / `lsel` layer sel (layered/progressive stills) | AVIF §2.3 | ☐ | D |
