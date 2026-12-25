@@ -68,6 +68,15 @@
 //! colour mode, whose samples mean nothing without their profile, and for any other RGB-profiled
 //! stream. Off by default, so a plain consumer never builds the colour-management crates.
 //!
+//! # Abbreviated streams
+//!
+//! A container that stores an image as many JPEG streams can write their tables once (T.81 §B.4,
+//! §B.5; the `JPEGTables` field of TIFF Technical Note 2). [`JpegDecoder::with_tables`] and
+//! [`JpegDecoder::with_color_interpretation`] read such a stream, whose tables and colour space the
+//! container states, and [`JpegEncoder::table_specification`] with
+//! [`JpegEncoder::encode_abbreviated`] write it. [`JpegDecoder::decode_native`] returns any stream
+//! in the layout its components describe, for a caller that must see that layout itself.
+//!
 //! # Pluggable backends
 //!
 //! Both directions are pluggable: [`JpegCodestreamDecoder`] and [`JpegCodestreamEncoder`] hand a
@@ -133,6 +142,7 @@ struct ReadmeDoctests;
 
 pub mod lossless;
 
+mod abbreviated;
 mod appmeta;
 mod backend;
 mod bitwriter;
@@ -155,7 +165,7 @@ pub use backend::{
     AbiJpegDecoder, AbiJpegEncoder, DecodedJpeg, JPEG_CODEC_ID, JpegCodestreamDecoder,
     JpegCodestreamEncoder, JpegEncodeRequest, JpegStreamInfo, RasterRef,
 };
-pub use decoder::{JpegDecoder, JpegInfo, JpegProcess};
+pub use decoder::{JpegColorInterpretation, JpegDecoder, JpegInfo, JpegProcess};
 pub use encoder::{
     JpegColorMode, JpegEncoder, JpegliConfig, Process, ProgressiveScript, RdOptimization,
     XYB_ICC_PROFILE,

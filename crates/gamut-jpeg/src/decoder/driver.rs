@@ -8,7 +8,7 @@ use super::{DecComp, DecodedImage, JpegDecoder, expect_soi, read_marker, read_se
 use crate::marker::code;
 use crate::scan::{Plane, ProgComp, decode_progressive_scan, decode_scan};
 use crate::syntax::{
-    ColorInfo, Frame, Tables, parse_app0, parse_app14, parse_dht, parse_dnl, parse_dqt, parse_dri,
+    ColorInfo, Frame, parse_app0, parse_app14, parse_dht, parse_dnl, parse_dqt, parse_dri,
     parse_sof, parse_sos,
 };
 
@@ -17,7 +17,7 @@ impl JpegDecoder {
     pub(super) fn decode_internal(&self, data: &[u8]) -> Result<DecodedImage> {
         expect_soi(data)?;
         let mut pos = 2;
-        let mut tables = Tables::default();
+        let mut tables = self.tables.as_deref().cloned().unwrap_or_default();
         let mut color = ColorInfo::default();
         let mut frame: Option<Frame> = None;
         let mut planes: Vec<Option<Plane>> = Vec::new();

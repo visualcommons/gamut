@@ -35,7 +35,7 @@ internal encode→decode round-trips guard every lossless path.
 | P7  | Ch4     | `LinearRaw` photometric (demosaiced RGB), samples-per-pixel / photometric handling | ✅ done |
 | P8  | Ch6     | Colour & calibration: ColorMatrix1/2, CameraCalibration, ForwardMatrix, illuminants, AnalogBalance, BaselineExposure, profile name/policy + `CameraProfile` API | ✅ done |
 | P9  | Ch5     | Levels (Black/White) + ActiveArea + DefaultCrop + **bit-depth packing 8/10/12/14/16** (MSB-first, Adobe-verified pixel-exact). Completed by #253: the full spec level model (`RawLevels`) and the chapter-5 mapping itself (`RawImage::to_linear`, gated ±1 LSB against the Adobe SDK's stage-2 image) | ✅ done |
-| P10 | Ch2     | Embedded uncompressed RGB preview in IFD 0. Since #1245 `DngEncoder::with_preview(DngPreview)` caps its longer side (a whole-factor box shrink of the half-resolution preview) or leaves it out, the raw image then being IFD 0 itself (`NewSubFileType = 0`, no `SubIFDs`; Adobe-validated stripped and tiled). A JPEG-compressed preview stays deferred | ✅ done |
+| P10 | Ch2     | Embedded uncompressed RGB preview in IFD 0. Since #1245 `DngEncoder::with_preview(DngPreview)` caps its longer side (a whole-factor box shrink of the half-resolution preview) or leaves it out, the raw image then being IFD 0 itself (`NewSubFileType = 0`, no `SubIFDs`; Adobe-validated stripped and tiled). Since #1362 `DngPreview::Jpeg` stores it as baseline JPEG (YCbCr 4:2:0), Adobe-validated and read alike by both; the default stays uncompressed | ✅ done |
 | P11 | Ch2–5   | **Decoder**: walk the tree (SubIFDs → raw), unpack samples, reconstruct RawImage + CameraProfile; round-trips & agrees with Adobe. Finalization hardened it: full IFD-forest raw search, per-strip sub-byte alignment, `SampleFormat` validation, 64-bit offset reads | ✅ done |
 | P12 | Ch4     | Deflate/ZIP (8) encode+decode (zlib format; encode `gamut-deflate`, decode `miniz_oxide`) — CFA + LinearRaw, Adobe-validated; encode limited to 8/16-bit (the SDK reader's constraint) | ✅ done |
 | P13 | Ch4     | Lossless JPEG (7) encode+decode (SOF3) — CFA + LinearRaw, Adobe decodes pixel-exact. #253 hardened decode to the full T.81 process-14 reader envelope and published the `lossless_jpeg` module (since #1083 `gamut_jpeg::lossless`); per-chunk geometry follows the spec's total-sample-count rule, and #584 made the encoder use it: a CFA chunk is declared as `repeat-cols` interleaved components at `width / repeat-cols` so predictor 1 differences like colours (DNG 1.7.1.0 p. 20), falling back to the chunk's own geometry past four components or on a width the repeat does not divide. The T.81 65535 line limit now binds the *frame* width, so an untiled Bayer strip encodes up to 131 070 photosites wide (previously refused past 65 535) and decodes back exactly; since #1245 a raw past that width, or past 65 535 rows, is tiled automatically rather than refused. #1083 moved the SOF3 coder into `gamut-jpeg` (its `lossless` module, on that crate's shared entropy layer), output byte-identical across the move; since #1231 the writer reaches it through `gamut_jpeg::lossless::LosslessEncoder` (no point transform, no restarts), and since #1245 at the caller's T.81 predictor (`DngCompression::LosslessJpeg(LosslessPredictor)`; all seven Adobe-validated and decoded exactly, predictor 1 the SDK's own choice) | ✅ done |
@@ -69,7 +69,7 @@ to a shipped, oracle-gated feature:
 | `LinearizationTable`, per-plane Black/WhiteLevel | P9 |
 | Semantic-mask sub-IFDs (PhotometricMask 52527, JXL) | P21 (+P20) |
 | `ProfileGainTableMap` | P22 |
-| JPEG preview in IFD 0 | P21 (decoded when in scope, verbatim chunks otherwise) |
+| JPEG preview in IFD 0 | P21 (decoded since #1362) |
 | Apple maker tags | P23 (verbatim typed `RawTag`s) |
 | `NewRawImageDigest` | P17 |
 
@@ -316,16 +316,32 @@ Verdicts:
 - **Fixture sizes are not a gate:** the synthetic frame flatters the reshape, so no size is pinned;
   gate on the real-camera corpus if anything is.
 
+## DCT-coded JPEG (#1362)
+
+All of it runs through `gamut-jpeg`, and additively: default encoder output is byte-identical.
+
+- **Lossy JPEG** (`Compression = 34892`) decodes, raw images and sub-images alike: 8-bit strips or
+  tiles, tables in `JPEGTables` or in each stream. `NewRawImageDigest` covers the shared tables as
+  the SDK does.
+- **JPEG-compressed previews** (`Compression = 7`) decode as pixels under the SDK's rule for which
+  such IFDs are baseline DCT rather than lossless (`dng_ifd::IsBaselineJPEG`: 8-bit `BlackIsZero`,
+  YCbCr, or RGB). A YCbCr preview comes out as RGB, and its `SubImage::photometric` says so.
+- **Writing a JPEG preview** is `DngPreview::Jpeg { quality, max_dimension }`.
+- A stream whose size or component count is not its strip's or tile's, and lossy JPEG of a depth
+  other than 8 bits, are typed errors for a raw image; a sub-image falls back to its chunks. The
+  caller's `DecodeLimits` bound both paths before any stream is decoded.
+
+Evidence: gamut's samples equal the SDK's exactly, for lossy raws in every storage layout and for
+written previews (`tests/jpeg.rs`), and in the real-camera corpus for the lossy raw's stored samples
+and the main preview of all nine files (`mise run test-dng-real`).
+
 ## Deferred / out of scope
 
 Each deferred item plugs into the same IFD-tree/chunk pipeline and oracles the shipped features
 use; additions are semver-additive.
 
-- **Lossy JPEG** (`Compression = 34892`) — `gamut-jpeg` ships the DCT codec it needs and this
-  crate already depends on it; what is missing is wiring its decoder into the chunk pipeline
-  (`gamut-tiff` likewise defers JPEG-in-TIFF). Decode surfaces such images as verbatim chunks today; a lossy *raw*
-  IFD is refused with a typed `Unsupported`, and its `NewRawImageDigest` still verifies (the
-  compressed-chunk rule needs no pixels).
+- **Writing lossy JPEG raws** (`Compression = 34892`) — decoding them ships (#1362, above); the
+  encoder has no arm for it. `DngCompression::Jxl` is its lossy raw compression.
 - **A third colour calibration** (`CalibrationIlluminant3` / `ColorMatrix3`, DNG 1.6.0.0) — the
   §6 white-balance interpolation weights over the first two calibrations, which is what the
   pre-1.6 rule prescribes; a profile carrying a third set decodes typed onto `ColorProfileInfo`
@@ -364,11 +380,6 @@ use; additions are semver-additive.
   matrices, `ReductionMatrix`) is its own feature. Decode of 4-colour patterns works.
 - **PGTM2 inside Camera Profile IFDs** (`ExtraCameraProfiles`) — surfaced via extras; typed
   parse covers the IFD0/raw-IFD placements.
-- **Writing a JPEG-compressed preview** — `DngPreview` (#1245) is `#[non_exhaustive]` so a JPEG
-  arm, the reference SDK's own preview form, can be added over gamut-jpeg's baseline encoder
-  without a break; today the encoder writes an uncompressed RGB preview (capped or not) or none.
-- **JPEG-compressed previews as pixels** — surfaced as verbatim chunks (`SubImageData::
-  Undecoded`); decoding them is the same `gamut-jpeg` wiring as lossy JPEG above.
 - **Advanced 1.7 metadata without a typed surface** (`RGBTables`, `ImageStats`,
   `ImageSequenceInfo`, `ProfileDynamicRange`) — explicitly surfaced as typed `RawTag`s. (The
   C2PA manifest store is typed: see its section above.)

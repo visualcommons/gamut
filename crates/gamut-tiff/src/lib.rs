@@ -8,37 +8,39 @@
 //! is the shared [`gamut_ifd`](https://crates.io/crates/gamut-ifd) primitive (also the basis for
 //! EXIF); this crate adds the codec on top and re-exports the structural types from its root so its
 //! public API is unchanged. It further layers on the shared primitives: [`gamut_core`] (traits /
-//! errors / typed pixel formats), [`gamut_bitstream`] (LZW and CCITT bit coding), and
+//! errors / typed pixel formats), [`gamut_bitstream`] (LZW and CCITT bit coding), [`gamut_jpeg`]
+//! (JPEG-in-TIFF's streams and shared tables), and
 //! [`gamut_deflate`](https://crates.io/crates/gamut-deflate) for Adobe Deflate (its encoder, and
 //! the bounded inflate behind its `inflate` feature).
 //! The differencing predictor is TIFF-specific and lives in this crate;
-//! the deferred colour-space work (YCbCr, CIE L\*a\*b\*) and JPEG-in-TIFF will bring back the
-//! `gamut-color` and `gamut-dsp` edges additively when they land (see `STATUS.md`).
+//! the deferred colour-space work (YCbCr, CIE L\*a\*b\*) will bring back the `gamut-color` edge
+//! additively when it lands (see `STATUS.md`).
 //!
 //! The encoder and decoder are reachable through the umbrella crate's `tiff` feature. Everything
 //! is implemented clean-slate from the TIFF 6.0 specification (`references/tiff/tiff6.pdf`,
-//! Adobe/Aldus, Final — June 3 1992), Adobe Photoshop TIFF Technical Note 3 (Deflate), and the
+//! Adobe/Aldus, Final — June 3 1992), TIFF Technical Note 2 (new-style JPEG), Adobe Photoshop TIFF
+//! Technical Note 3 (Deflate), and the
 //! BigTIFF extension (`references/tiff/bigtiff.html`) rather than wrapping libtiff.
 //!
 //! The current major's surface (built in issue #107, first stabilised in issue #187):
 //! [`TiffEncoder`] writes 8- and 16-bit grayscale/grey + alpha/RGB/RGBA, 8-bit CMYK, 1-bit bilevel, and 8-bit palette images (as strips or tiles,
-//! single- or multi-page) — uncompressed, PackBits, LZW/Deflate (optionally with the
-//! horizontal-differencing [`Predictor`]), or (for bilevel) Modified Huffman / Group 4 fax —
-//! and [`TiffDecoder`] reads them all back. Encoding takes a typed [`gamut_core::ImageRef`] via
+//! single- or multi-page, chunky or in separate planes) — uncompressed, PackBits, LZW/Deflate
+//! (optionally with the horizontal-differencing [`Predictor`]), JPEG (lossy), or (for bilevel)
+//! Modified Huffman / Group 3 / Group 4 fax — and [`TiffDecoder`] reads them all back. Encoding takes a typed [`gamut_core::ImageRef`] via
 //! the per-format [`gamut_core::EncodeImage`] impls, and decoding returns a
 //! [`gamut_core::ImageBuf`] via [`gamut_core::DecodeImage`]. Both the classic 32-bit container
 //! and **BigTIFF** (magic `43`, 64-bit offsets, for files past 4 GiB) are written and read: opt
 //! into BigTIFF with [`TiffEncoder::with_variant`]; the decoder detects the variant from the
 //! header. [`TiffDecoder::info`] reports a page's declared depth, sample format and layout from
 //! tags alone, so a caller can pick a pixel type before paying for a decode — including for pages
-//! this crate declines to decode. Sample depths are 1, 8 and 16 bits; the typed impls widen 8-bit
+//! this crate declines to decode. Sample depths are 1, 4 (grayscale), 8 and 16 bits; the typed impls widen 8-bit
 //! samples to 16-bit exactly (`×257`) and, once [`TiffDecoder::with_convert_policy`] permits the loss,
 //! narrow 16-bit to 8-bit by the shared engine's rescaling, while signed,
 //! IEEE-float and 32-bit samples are refused by name rather than reinterpreted (§19 float support
 //! and its Predictor 3 remain deferred). The strict [`deconstruct`] walk additionally accounts
 //! every input byte and flags unknown tags and codes for archival triage. Every lossless path is pinned pixel-exact in both
-//! directions against libtiff; the deferred colour modes and compression schemes (YCbCr,
-//! CIE L\*a\*b\*, JPEG-in-TIFF, …) land additively — see `STATUS.md` for the scope ledger.
+//! directions against libtiff; the deferred colour modes (YCbCr outside JPEG,
+//! CIE L\*a\*b\*, …) land additively — see `STATUS.md` for the scope ledger.
 //!
 //! Embedded metadata — the [`Exif`] model (its 0th-IFD fields of [`IFD0_EXIF_TAGS`] in IFD 0
 //! itself, plus the `ExifIFD` and `GPSInfo` sub-IFDs) plus XMP / IPTC-IIM / ICC payloads and the
@@ -52,9 +54,8 @@
 //! [`TiffEncoder::metadata_notices`] rather than refused.
 //!
 //! TIFF codestreams are permanently backend-less: unlike the other format crates, this crate
-//! adds **no** pluggable codestream backend (the IoC seam of #241), because TIFF's compression
-//! schemes have no hardware acceleration — gamut's software implementation is always used. (A
-//! format crate that does expose its codestream does so through the one shared
+//! adds **no** pluggable codestream backend (the IoC seam of #241): gamut's software
+//! implementation is always used. (A format crate that does expose its codestream does so through the one shared
 //! `gamut-codec-abi` seam: a typed backend trait, a codec-abi adapter, and a push-order registry
 //! with the crate's own implementation as the tail.) See `STATUS.md`.
 //!
@@ -87,14 +88,17 @@ struct ReadmeDoctests;
 // exception — a namespaced constants module, mirroring `gamut_ifd::tags`.
 pub mod tags;
 
+mod codec;
 mod compression;
 mod decoder;
 mod deconstruct;
 mod encoder;
 mod ifd;
 mod info;
+mod jpeg;
 mod metadata;
 mod palette;
+mod planes;
 #[cfg(feature = "metadata")]
 mod typed;
 mod writer;
@@ -140,6 +144,8 @@ pub use gamut_ifd::{
     C2PA_NOT_VALIDATED, C2paExclusions, C2paStoreSummary, C2paSummary, C2paUnreadEntry,
     C2paUnreadReason, c2pa_exclusions, c2pa_summary,
 };
+// The subsampling `TiffEncoder::with_jpeg_subsampling` takes, for the same reason.
+pub use gamut_jpeg::ChromaSubsampling;
 // The facade types named in the `metadata`-feature signatures, so a caller can spell
 // `TiffMetadata::metadata` / `TiffEncoder::with_metadata` without a direct dependency.
 #[cfg(feature = "metadata")]

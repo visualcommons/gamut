@@ -8,12 +8,13 @@ use gamut_core::{DecodeLimits, Dimensions};
 use gamut_ifd::{ByteOrder, Value, extent_slices};
 
 use super::TrackedIfd;
-use super::image_data::{compression_code, decode_image_data};
+use super::image_data::{DecodedSamples, compression_code, decode_image_data};
 use super::profile_tags::ascii_value;
 use crate::subimage::{
     DepthInfo, MaskSubArea, SemanticMaskInfo, SubImage, SubImageChunks, SubImageData, SubImageKind,
 };
 use crate::tags;
+use crate::values::PhotometricInterpretation;
 
 /// Extracts the first `(numerator, denominator)` of an unsigned `RATIONAL` value.
 fn rational_pair(value: Option<&Value>) -> Option<(u32, u32)> {
@@ -67,7 +68,7 @@ pub(super) struct ReadSubImage {
 /// data (or its geometry/chunks are too malformed to represent — `deconstruct` diagnoses those).
 ///
 /// Sub-images are auxiliary, so pixel decoding is **best-effort**: a scheme or stream outside
-/// decode scope (baseline-DCT JPEG previews, lossy JPEG, float JXL) falls back to carrying the
+/// decode scope (a planar preview, a damaged JPEG, float JXL) falls back to carrying the
 /// compressed chunks verbatim rather than failing the whole decode. So does a sub-image (or a
 /// tile of one) past what is left of the caller's limits in `pool`: its verbatim chunks are bytes
 /// the file already holds. Undecoded chunks come back as ranges of the input; [`share_undecoded`]
@@ -111,7 +112,7 @@ fn read_sub_image(
         .and_then(|v| v.first().copied())
         .unwrap_or(1);
     let bits = u16::try_from(bits).ok()?;
-    let photometric = ifd
+    let mut photometric = ifd
         .get_u32(tags::PHOTOMETRIC_INTERPRETATION)
         .and_then(|c| u16::try_from(c).ok())
         .unwrap_or(0);
@@ -119,6 +120,7 @@ fn read_sub_image(
     let compression = compression_code(ifd)?;
 
     let mut input_ranges = Vec::new();
+    let mark = ifd.consumed();
     let data_payload = match decode_image_data(
         ifd,
         data,
@@ -129,7 +131,13 @@ fn read_sub_image(
         usize::from(spp),
         bits,
     ) {
-        Ok(samples) => {
+        Ok(DecodedSamples {
+            samples,
+            rgb_from_ycbcr,
+        }) => {
+            if rgb_from_ycbcr {
+                photometric = u16::from(PhotometricInterpretation::Rgb);
+            }
             pool.spend_decoded(
                 u64::from(width) * u64::from(height),
                 samples.len().saturating_mul(2),
@@ -137,6 +145,8 @@ fn read_sub_image(
             SubImageData::Decoded(samples)
         }
         Err(_) => {
+            // The chunks go out as stored, so every layout tag the attempt read goes with them.
+            ifd.unconsume_since(mark);
             input_ranges = undecoded_ranges(ifd, data)?;
             SubImageData::Undecoded {
                 compression,

@@ -119,7 +119,7 @@ fn build_masked_dng() -> (Vec<u8>, Vec<u8>, Vec<u8>) {
     );
 
     let mut undecodable = mask_base;
-    // Lossy JPEG (34892) is out of decode scope; the chunk must be carried verbatim.
+    // The chunk is no JPEG stream, so it must be carried verbatim.
     undecodable.set(gamut_dng::tags::COMPRESSION, Value::Short(vec![34892]));
 
     ifd0.set_sub_ifd(
@@ -198,7 +198,7 @@ fn semantic_masks_decode_with_typed_info() {
         }]
     );
 
-    // Mask 3: undecodable compression — the chunk is carried verbatim, not dropped.
+    // Mask 3: undecodable — the chunk is carried verbatim, not dropped.
     let m3 = &decoded.sub_images[2];
     assert_eq!(
         m3.data,

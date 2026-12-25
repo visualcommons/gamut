@@ -148,7 +148,7 @@ impl ScanHeader {
 /// The decoder's mutable table state, redefinable between scans (§B.2.4): the dequantization tables
 /// (natural order) and the DC/AC Huffman decode tables, each indexed by destination `0..=3`, plus
 /// the current restart interval.
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct Tables {
     /// Dequantization tables in natural (raster) order; `None` until defined by a DQT segment.
     pub quant: [Option<[u16; 64]>; MAX_TABLES],

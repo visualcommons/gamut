@@ -165,13 +165,13 @@ exclude_re = [
     # comparison is equivalent. The *stricter* mutations (`==`/`<`, generated separately) skip a
     # real factor-2 deinterleave and are killed by the single-axis interleave goldens. (gamut-webp
     # has a `decode_image_data` too; its comparisons are not this claim and stay in the survey.)
-    '^crates/gamut-dng/src/decoder/image_data\.rs:(351:19|351:37): replace > with >= in decode_image_data$',
+    '^crates/gamut-dng/src/decoder/image_data\.rs:(365:33|365:51): replace > with >= in decode_image_data$',
     # gamut-dng version computation — `if v > *version { *version = v }` (and the analogous
     # `if backward_version > required` pick in encode): at equality both branches produce the
     # same version value, so `>=` cannot change the written tag: equivalent.
-    '^crates/gamut-dng/src/encoder\.rs:720:14: replace > with >= in backward_version_for$',
-    '^crates/gamut-dng/src/encoder\.rs:751:14: replace > with >= in required_dng_version$',
-    '^crates/gamut-dng/src/encoder\.rs:473:33: replace > with >= in DngEncoder::encode$',
+    '^crates/gamut-dng/src/encoder\.rs:730:14: replace > with >= in backward_version_for$',
+    '^crates/gamut-dng/src/encoder\.rs:762:14: replace > with >= in required_dng_version$',
+    '^crates/gamut-dng/src/encoder\.rs:480:33: replace > with >= in DngEncoder::encode$',
     # gamut-av1 quant::dequant — `sign = if dq < 0 { -1 } else { 1 }`. The sign multiplies
     # `(|dq| & 0xFF_FFFF) / dq_denom`, which is 0 exactly when `dq == 0`, the only value where
     # `<` and `<=` disagree. `±0 == 0`, so the reconstruction is identical: equivalent.
@@ -516,7 +516,7 @@ exclude_re = [
     # is an empty range whenever `group_cols < 2` (row_step <= channels) or `channels == 0`
     # (row_step == 0). The mutant therefore does strictly more work and writes exactly the same
     # bytes. An early return for speed, not for behaviour -- same shape as the `pt > 0` skip below.
-    '^crates/gamut-dng/src/predictor\.rs:106:22: replace \|\| with && in undo$',
+    '^crates/gamut-dng/src/predictor\.rs:109:22: replace \|\| with && in undo$',
     # gamut-jpeg lossless JPEG `decode` (moved from gamut-dng's `lossless_jpeg` by #1083): `if
     # pt > 0` guarding the point-transform upshift.
     # `pt` is a `u16`, so `pt >= 0` is unconditionally true and the loop it guards runs with a

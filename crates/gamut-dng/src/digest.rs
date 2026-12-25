@@ -15,7 +15,8 @@
 //! **Lossy-compressed storage** (JPEG XL 52546, lossy JPEG 34892) digests differently: the SDK
 //! routes such images through `dng_lossy_compressed_image::FindDigest`, which hashes each
 //! **compressed chunk** (strip/tile bytes, in offset order) and then MD5s the concatenated
-//! per-chunk digests — see [`lossy_compressed_digest`]. `ValidateRawImageDigest` compares a
+//! per-chunk digests — see [`lossy_compressed_digest`]. The shared `JPEGTables` of a lossy JPEG
+//! image count as one more chunk after the stored ones. `ValidateRawImageDigest` compares a
 //! lossy-compressed file's stored tag against that value, so the encoder writes it for JPEG XL.
 //!
 //! The SDK folds a raw transparency mask into the digest when one exists; gamut-dng never

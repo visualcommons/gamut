@@ -107,13 +107,13 @@ The list is the one place edges are written; each crate's oracle is kept in the 
 - **gamut-cmm** — ICC colour management module: builds and applies colour transforms from the
   profiles `gamut-icc` parses. ← icc, color, core, `thiserror`.
 - **gamut-tiff** — natively still-image TIFF 6.0; its IFD/tag container is the shared
-  **gamut-ifd** primitive (with `bigtiff`), not isobmff/riff. ← ifd, core, bitstream, deflate
-  (Deflate encode, and decode via its `inflate` feature), exif (the `TiffMetadata::exif` model),
-  metadata (optional, `metadata` feature).
+  **gamut-ifd** primitive (with `bigtiff`), not isobmff/riff. ← ifd, core, bitstream, jpeg
+  (JPEG-in-TIFF, `Compression = 7`), deflate (Deflate encode, and decode via its `inflate` feature),
+  exif (the `TiffMetadata::exif` model), metadata (optional, `metadata` feature).
 - **gamut-dng** — DNG (Adobe Digital Negative) 1.7.1 raw encoder + decoder, a TIFF/EP
   profile on the shared **gamut-ifd** sub-IFD tree (with `bigtiff`). ← ifd, bitstream, color, core,
   deflate (Deflate encode, and decode via its `inflate` feature), jpeg (lossless JPEG,
-  `Compression = 7`: gamut-jpeg's SOF3 coder), jxl (JPEG XL, `Compression = 52546`), exif (the
+  `Compression = 7`: gamut-jpeg's SOF3 coder; and the DCT codec of lossy JPEG and JPEG previews), jxl (JPEG XL, `Compression = 52546`), exif (the
   `DngMetadata::exif` model), `md-5` (the `NewRawImageDigest` MD5), metadata (optional, `metadata`
   feature).
 - **gamut-cli** (binary `gamut`) — the sandbox exercising implemented features: it encodes only

@@ -25,8 +25,8 @@
 //!
 //! - **Layouts & compression**: strips and DNG-1.7 tiles; uncompressed, Deflate (encoded with
 //!   [`gamut_deflate`], inflated by its shared bounded inflate under a cap derived from the chunk
-//!   geometry), lossless JPEG (SOF3, coded by [`gamut_jpeg::lossless`]), and **JPEG XL** (Compression
-//!   52546 — the Apple ProRAW codec; decode is pure-Rust jxl-rs, encode is the opt-in
+//!   geometry), lossless JPEG (SOF3, coded by [`gamut_jpeg::lossless`]), lossy JPEG (Compression
+//!   34892, decode only) and JPEG previews, and **JPEG XL** (Compression 52546 — the Apple ProRAW codec; decode is pure-Rust jxl-rs, encode is the opt-in
 //!   `jxl-encode` feature), with row/column interleave de-interleaving on decode.
 //! - **Raw model**: CFA and `LinearRaw` photometries at 1–16 bits, the typed [`RawLevels`] level
 //!   family, and the spec's chapter-5 raw-to-linear mapping as the explicit opt-in
@@ -51,7 +51,7 @@
 //! An **Apple ProRAW** DNG (1.7, JPEG XL, tiled, LinearRaw, semantic masks, gain map) therefore
 //! decodes fully. Full demosaicing and colour rendering are a raw *processor's* job and stay out
 //! of scope, as does *executing* opcodes or gain maps. See `STATUS.md` for the per-feature
-//! status and the deferred ledger (lossy JPEG, float samples, the opcode processing library).
+//! status and the deferred ledger (writing lossy JPEG, float samples, the opcode processing library).
 //!
 //! DNG codestreams are permanently backend-less: this crate exposes **no** pluggable codestream
 //! backend (the IoC seam of #241), because the DNG compression schemes have no hardware

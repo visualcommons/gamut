@@ -14,7 +14,7 @@ use std::collections::BTreeMap;
 use gamut_core::ErrorKind;
 use gamut_dng::{
     DecodedDng, DigestCheck, DngDecoder, DngRewrite, MakerNotePreservation, SubImageData,
-    deconstruct,
+    SubImageKind, deconstruct,
 };
 use gamut_dng_real_conformance::{Expect, Sample, corpus_dir, manifest};
 
@@ -123,7 +123,7 @@ fn every_real_file_decodes_as_its_manifest_describes() {
         assert_decoded(name, &decoded, expect);
     }
     assert!(
-        decoded_count >= 8,
+        decoded_count >= 9,
         "only {decoded_count} real files decoded; the corpus must not silently stop covering"
     );
 }
@@ -185,7 +185,7 @@ fn assert_decoded(name: &str, decoded: &DecodedDng, expect: &Expect) {
 }
 
 /// Layer 3 — the stored `NewRawImageDigest`, verified under the rule the file's storage demands.
-/// The lossy-JPEG file exercises the compressed-chunk rule, which needs no decodable pixels.
+/// The lossy-JPEG file exercises the compressed-chunk rule.
 #[test]
 fn every_real_file_matches_its_stored_digest() {
     for sample in &manifest().samples {
@@ -328,6 +328,19 @@ fn every_real_file_agrees_with_the_adobe_sdk() {
         let decoded = DngDecoder::new()
             .decode(&data)
             .unwrap_or_else(|e| panic!("{name}: decode: {e}"));
+        // The SDK's stage 2 has `OpcodeList2` applied, and executing opcodes is out of gamut-dng's
+        // scope. Adobe's lossy raw stores a tone curve that list undoes, so it is compared before
+        // the mapping instead: the decoded JPEG samples, exactly.
+        if !decoded.raw.opcode_list2().opcodes().is_empty() {
+            let stored = gamut_dng_oracle::read_raw_dng(&data)
+                .unwrap_or_else(|e| panic!("{name}: SDK stage 1: {e}"));
+            assert!(
+                decoded.raw.samples() == stored.samples,
+                "{name}: stored samples"
+            );
+            compared += 1;
+            continue;
+        }
         let ours = decoded
             .raw
             .to_linear()
@@ -354,6 +367,35 @@ fn every_real_file_agrees_with_the_adobe_sdk() {
         compared >= 1,
         "the Adobe differential covered no file at all"
     );
+}
+
+/// Layer 3c — the main preview of every file is, sample for sample, the one the Adobe SDK reads:
+/// JPEG previews as cameras and Adobe's converter write them.
+#[test]
+fn every_real_preview_is_the_adobe_sdks() {
+    for sample in &manifest().samples {
+        let name = &sample.path;
+        let data = read_sample(sample);
+        let reference = gamut_dng_oracle::read_preview_dng(&data)
+            .unwrap_or_else(|e| panic!("{name}: SDK preview: {e}"));
+        let decoded = DngDecoder::new()
+            .decode(&data)
+            .unwrap_or_else(|e| panic!("{name}: decode: {e}"));
+        let preview = decoded
+            .sub_images
+            .iter()
+            .find(|s| s.kind == SubImageKind::Preview)
+            .unwrap_or_else(|| panic!("{name}: no preview"));
+        assert_eq!(
+            (preview.dimensions.width(), preview.dimensions.height()),
+            (reference.width, reference.height),
+            "{name}"
+        );
+        let SubImageData::Decoded(samples) = &preview.data else {
+            panic!("{name}: the preview did not decode");
+        };
+        assert!(*samples == reference.samples, "{name}: preview pixels");
+    }
 }
 
 /// Every corpus file must be CC0 — this repository redistributes them.

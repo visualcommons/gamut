@@ -17,19 +17,31 @@ use gamut_core::{
 };
 use gamut_ifd::{ByteOrder, Ifd, ZeroRowsPerStrip, extent_slices, read, rows_per_strip};
 
-use crate::compression::{Compression, ccitt, deflate, lzw, packbits, predictor};
+use crate::codec::{self, BlockReader};
+use crate::compression::{Compression, predictor};
 use crate::ifd::{PhotometricInterpretation, Predictor, SampleFormat};
 use crate::info::{self, ExtraSample, TiffInfo};
+use crate::jpeg::Block;
 use crate::metadata::{self, TiffMetadata};
 use crate::palette::Palette8;
-use crate::tags;
+use crate::{planes, tags};
 
 /// Decoder for baseline TIFF images.
 ///
-/// Reads chunky strips or tiles compressed with None, PackBits, LZW, Adobe Deflate, Modified
-/// Huffman, or Group 4 fax. Supported layouts are 8- and 16-bit grayscale/grey + alpha/RGB/RGBA/
-/// CMYK, 8-bit palette, and 1-bit bilevel; other compression and colour modes return an
+/// Reads strips or tiles, chunky or in separate planes (`PlanarConfiguration` 1 or 2), compressed
+/// with None, PackBits, LZW, Adobe Deflate, JPEG, Modified Huffman, or Group 3 or 4 fax. Supported
+/// layouts are 8- and 16-bit grayscale/grey + alpha/RGB/RGBA/CMYK, 8-bit palette, 4-bit grayscale,
+/// and 1-bit bilevel; other compression and colour modes return an
 /// [`ErrorKind::Unsupported`](gamut_core::ErrorKind::Unsupported) error.
+///
+/// # JPEG
+///
+/// A `Compression = 7` page (TIFF Technical Note 2) is 8-bit, and its `PhotometricInterpretation`
+/// says what its components are: chunky YCbCr is presented as RGB, by the full-range BT.601
+/// transform JPEG files use whatever `YCbCrCoefficients` and `ReferenceBlackWhite` declare, and
+/// every other interpretation is taken as coded, whatever the streams' own markers say. That is
+/// libtiff's reading. YCbCr is read only here, as JPEG's internal colour space, never uncompressed.
+/// The old-style JPEG of TIFF 6.0 §22 (`Compression = 6`) is not read.
 ///
 /// # Alpha
 ///
@@ -53,7 +65,8 @@ use crate::tags;
 /// [`TiffDecoder::with_convert_policy`] to opt into it.
 ///
 /// A 1-bit page is natively [`Bilevel`] (0/255 samples), so it passes through to that layout and
-/// widens losslessly to every grey or colour one. A palette page is natively [`Indexed8`]: that
+/// widens losslessly to every grey or colour one. A 4-bit grey page is natively [`Gray8`], each
+/// sample scaled by 17 (exact). A palette page is natively [`Indexed8`]: that
 /// layout receives its bare indices, every other layout the RGB they select, and
 /// [`TiffDecoder::decode_page_indexed8`] returns the indices with their colour table.
 ///
@@ -640,26 +653,24 @@ fn decode_page_samples(data: &[u8], page: usize, limits: DecodeLimits) -> Result
     }
     let (width, height) = (info.width as usize, info.height as usize);
     let compression = info.compression;
-    if !matches!(
-        compression,
-        Compression::None
-            | Compression::PackBits
-            | Compression::CcittRle
-            | Compression::CcittGroup4Fax
-            | Compression::Lzw
-            | Compression::Deflate
-    ) {
+    if !codec::is_decodable(compression) {
         return Err(Error::unsupported(
             env!("CARGO_PKG_NAME"),
             "TIFF: compression not supported yet",
         ));
     }
-    if ifd.get_u32(tags::PLANAR_CONFIGURATION).unwrap_or(1) != 1 {
-        return Err(Error::unsupported(
-            env!("CARGO_PKG_NAME"),
-            "TIFF: planar configuration not supported yet",
-        ));
-    }
+    // With one component the two configurations store the same bytes, so only a page of several is
+    // read as planes (§8: "If SamplesPerPixel is 1, PlanarConfiguration is irrelevant").
+    let separate = match ifd.get_u32(tags::PLANAR_CONFIGURATION) {
+        None | Some(1) => false,
+        Some(2) => info.samples_per_pixel > 1,
+        Some(_) => {
+            return Err(Error::unsupported(
+                env!("CARGO_PKG_NAME"),
+                "TIFF: unrecognised PlanarConfiguration tag value",
+            ));
+        }
+    };
 
     if ifd.get_u32(tags::FILL_ORDER).unwrap_or(1) != 1 {
         return Err(Error::unsupported(
@@ -698,17 +709,26 @@ fn decode_page_samples(data: &[u8], page: usize, limits: DecodeLimits) -> Result
         }
     }
 
-    if matches!(
-        compression,
-        Compression::CcittRle | Compression::CcittGroup4Fax
-    ) && bps != 1
-    {
+    if codec::is_ccitt(compression) && bps != 1 {
         return Err(Error::unsupported(
             env!("CARGO_PKG_NAME"),
             "TIFF: CCITT coding requires a bilevel image",
         ));
     }
+    let is_jpeg = compression == Compression::Jpeg;
+    if is_jpeg && (bps != 8 || info.photometric == PhotometricInterpretation::Palette) {
+        return Err(Error::unsupported(
+            env!("CARGO_PKG_NAME"),
+            "TIFF: JPEG compression requires 8-bit continuous-tone samples",
+        ));
+    }
     let use_predictor = info.predictor == Predictor::HorizontalDifferencing;
+    if use_predictor && is_jpeg {
+        return Err(Error::unsupported(
+            env!("CARGO_PKG_NAME"),
+            "TIFF: predictor does not apply to JPEG compression",
+        ));
+    }
     if use_predictor && !matches!(bps, 8 | 16) {
         return Err(Error::unsupported(
             env!("CARGO_PKG_NAME"),
@@ -730,8 +750,9 @@ fn decode_page_samples(data: &[u8], page: usize, limits: DecodeLimits) -> Result
             .ok_or_else(|| Error::invalid_input(env!("CARGO_PKG_NAME"), "TIFF: image too large"))?,
         // Sub-byte samples pack across the whole row, then pad to a byte boundary. Written for any
         // `spp` rather than relying on the photometric table below to have restricted it to 1.
-        1 => width
+        1 | 4 => width
             .checked_mul(spp)
+            .and_then(|n| n.checked_mul(bps as usize))
             .ok_or_else(|| Error::invalid_input(env!("CARGO_PKG_NAME"), "TIFF: image too large"))?
             .div_ceil(8),
         32 => {
@@ -755,10 +776,10 @@ fn decode_page_samples(data: &[u8], page: usize, limits: DecodeLimits) -> Result
 
     // How stored samples become the decoded output (TIFF 6.0 §8 PhotometricInterpretation).
     let mode = match (spp, bps, info.photometric) {
-        (1, 1 | 8 | 16, PhotometricInterpretation::WhiteIsZero) => Mode::Gray {
+        (1, 1 | 4 | 8 | 16, PhotometricInterpretation::WhiteIsZero) => Mode::Gray {
             white_is_zero: true,
         },
-        (1, 1 | 8 | 16, PhotometricInterpretation::BlackIsZero) => Mode::Gray {
+        (1, 1 | 4 | 8 | 16, PhotometricInterpretation::BlackIsZero) => Mode::Gray {
             white_is_zero: false,
         },
         // Grey + alpha is read only when `ExtraSamples` declares the second sample alpha. libtiff
@@ -774,6 +795,9 @@ fn decode_page_samples(data: &[u8], page: usize, limits: DecodeLimits) -> Result
             Mode::GrayAlpha { associated }
         }
         (3, 8 | 16, PhotometricInterpretation::Rgb) => Mode::Rgb,
+        // YCbCr is read only as JPEG's internal colour space, which the JPEG decoder leaves as RGB.
+        // Separate planes would be that space's components apart, which nothing here converts.
+        (3, 8, PhotometricInterpretation::YCbCr) if is_jpeg && !separate => Mode::Rgb,
         (4, 8 | 16, PhotometricInterpretation::Rgb) => Mode::Rgba { associated },
         (4, 8 | 16, PhotometricInterpretation::Cmyk) => Mode::Cmyk,
         (1, 8, PhotometricInterpretation::Palette) => {
@@ -798,34 +822,40 @@ fn decode_page_samples(data: &[u8], page: usize, limits: DecodeLimits) -> Result
         .ok_or_else(|| Error::invalid_input(env!("CARGO_PKG_NAME"), "TIFF: image too large"))?;
     within_size_limit(stored_total, limits, "TIFF: image exceeds the size limit")?;
 
-    // Reassemble the stored (packed) row bytes from tiles or strips.
-    let layout = Layout {
+    // Reassemble the stored (packed) row bytes from tiles or strips, a plane at a time. A page has
+    // planes only of 8- or 16-bit samples (the table above admits no sub-byte page of several
+    // components), so a plane's row is exactly the row's `planes`th part.
+    let planes = if separate { spp } else { 1 };
+    let mut layout = Layout {
         width,
         height,
-        spp,
+        spp: spp / planes,
         bps,
-        stored_row_bytes,
-        compression,
+        stored_row_bytes: stored_row_bytes / planes,
+        codec: BlockReader::new(
+            ifd,
+            compression,
+            info.photometric == PhotometricInterpretation::YCbCr,
+            limits,
+        )?,
+        planes,
+        plane: 0,
         order: info.byte_order,
         limits,
     };
-    let tiled = info.tiled;
-    let mut packed = if tiled {
-        decode_tiles(ifd, data, &layout, use_predictor)?
-    } else {
-        decode_strips(ifd, data, &layout)?
+    let mut decoded = Vec::with_capacity(planes);
+    for plane in 0..planes {
+        layout.plane = plane;
+        decoded.push(decode_plane(ifd, data, &layout, info.tiled, use_predictor)?);
+    }
+    let packed = match decoded.pop() {
+        Some(only) if decoded.is_empty() => only,
+        last => {
+            decoded.extend(last);
+            planes::merge(&decoded, bps as usize / 8)
+        }
     };
     debug_assert_eq!(packed.len(), stored_total);
-
-    // Reverse the horizontal-differencing predictor before unpacking. Tiles were already handled
-    // per tile, inside `decode_tiles`, since each tile is predicted independently.
-    if use_predictor && !tiled {
-        if bps == 16 {
-            predictor::reverse16(&mut packed, stored_row_bytes, spp, layout.order);
-        } else {
-            predictor::reverse(&mut packed, stored_row_bytes, spp);
-        }
-    }
 
     // Unpack the stored bytes into output samples per the photometric mode. 16-bit samples are
     // deserialised from the file's byte order here — after the predictor, which by §14 operates on
@@ -886,6 +916,20 @@ fn decode_page_samples(data: &[u8], page: usize, limits: DecodeLimits) -> Result
             }
             (PixelFormat::Gray8, Samples::U8(px))
         }
+        Mode::Gray { white_is_zero } if bps == 4 => {
+            // Two samples a byte, the high nibble first (§3 `BitsPerSample`), each scaled to the
+            // 8-bit range exactly: 255 = 15 × 17. Twice the packed page, reserved as below.
+            let mut px = reserve_expansion(width.checked_mul(height))?;
+            for row in packed.chunks_exact(stored_row_bytes) {
+                px.extend(
+                    row.iter()
+                        .flat_map(|byte| [byte / 16, byte % 16])
+                        .take(width)
+                        .map(|v| if white_is_zero { 15 - v } else { v } * 17),
+                );
+            }
+            (PixelFormat::Gray8, Samples::U8(px))
+        }
         Mode::Gray { white_is_zero } => {
             // bps == 1: expand each MSB-first bit to a 0/255 sample. The output is eight times
             // the packed page, which `stored_total` bounds, so its count is checked and reserved
@@ -933,34 +977,48 @@ fn straight<P: Pixel>(
     Ok(image.into_samples())
 }
 
-/// The decoded image's storage parameters, shared by the strip and tile readers.
+/// The storage parameters of one plane of the page, shared by the strip and tile readers: the whole
+/// page when it is chunky, one of its components under `PlanarConfiguration = 2`.
 struct Layout {
     width: usize,
     height: usize,
+    /// Samples per pixel within the plane.
     spp: usize,
     bps: u32,
     stored_row_bytes: usize,
-    compression: Compression,
+    codec: BlockReader,
+    /// How many planes the page's strips or tiles are divided between, all of one plane before
+    /// those of the next (TIFF 6.0 §8 `PlanarConfiguration`).
+    planes: usize,
+    /// The plane to read.
+    plane: usize,
     /// The file's byte order — how 16-bit samples and the 16-bit predictor read and write them.
     order: ByteOrder,
     /// The page's [`DecodeLimits`]: they bound each tile the tile reader reserves, too.
     limits: DecodeLimits,
 }
 
-/// Decompresses one strip/tile of byte-level data (`None`/PackBits/LZW/Deflate) to `want` bytes.
-fn decompress_simple(raw: &[u8], want: usize, compression: Compression) -> Result<Vec<u8>> {
-    match compression {
-        Compression::None => raw.get(..want).map(<[u8]>::to_vec).ok_or_else(|| {
-            Error::invalid_input(env!("CARGO_PKG_NAME"), "TIFF: block shorter than expected")
-        }),
-        Compression::PackBits => packbits::decode(raw, want),
-        Compression::Lzw => lzw::decode(raw, want),
-        Compression::Deflate => deflate::decode(raw, want),
-        _ => Err(Error::unsupported(
-            env!("CARGO_PKG_NAME"),
-            "TIFF: compression not supported for this layout",
-        )),
+/// Reassembles one plane's stored row bytes and reverses the predictor over them.
+fn decode_plane(
+    ifd: &Ifd,
+    data: &[u8],
+    l: &Layout,
+    tiled: bool,
+    use_predictor: bool,
+) -> Result<Vec<u8>> {
+    // Each tile is predicted independently, so `decode_tiles` reverses the predictor itself.
+    if tiled {
+        return decode_tiles(ifd, data, l, use_predictor);
     }
+    let mut packed = decode_strips(ifd, data, l)?;
+    if use_predictor {
+        if l.bps == 16 {
+            predictor::reverse16(&mut packed, l.stored_row_bytes, l.spp, l.order);
+        } else {
+            predictor::reverse(&mut packed, l.stored_row_bytes, l.spp);
+        }
+    }
+    Ok(packed)
 }
 
 /// Reassembles the stored row bytes from strips.
@@ -979,13 +1037,15 @@ fn decode_strips(ifd: &Ifd, data: &[u8], l: &Layout) -> Result<Vec<u8>> {
         Error::invalid_input(env!("CARGO_PKG_NAME"), "TIFF: missing StripByteCounts")
     })?;
     let strips = l.height.div_ceil(rows_per_strip);
-    if offsets.len() != strips || counts.len() != strips {
+    // `strips × planes` is at most the page's stored bytes, a product already taken checked.
+    if offsets.len() != strips * l.planes || counts.len() != strips * l.planes {
         return Err(Error::invalid_input(
             env!("CARGO_PKG_NAME"),
             "TIFF: strip count mismatch",
         ));
     }
     let raws = extent_slices(&offsets, &counts, data, env!("CARGO_PKG_NAME"))?;
+    let raws = raws.into_iter().skip(l.plane * strips).take(strips);
     // The page grows as its strips decompress rather than being reserved from the header: with no
     // byte budget set, the default limits still admit a 16384² RGBA16 page (2 GiB), which a
     // few-hundred-byte file would otherwise reserve up front — past `isize::MAX` on a 32-bit
@@ -993,18 +1053,14 @@ fn decode_strips(ifd: &Ifd, data: &[u8], l: &Layout) -> Result<Vec<u8>> {
     // a row per row their bits code (#1261), so a tiny strip claiming a huge height fails on
     // truncation without reserving `rows * stored_row_bytes` first.
     let mut packed = Vec::new();
-    for (i, raw) in raws.into_iter().enumerate() {
-        let rows = rows_per_strip.min(l.height - i * rows_per_strip);
-        let want = rows * l.stored_row_bytes;
-        match l.compression {
-            Compression::CcittRle => {
-                packed.extend_from_slice(&ccitt::mh_decode_strip(raw, rows, l.width)?);
-            }
-            Compression::CcittGroup4Fax => {
-                packed.extend_from_slice(&ccitt::g4_decode_strip(raw, rows, l.width)?);
-            }
-            other => packed.extend_from_slice(&decompress_simple(raw, want, other)?),
-        }
+    for (i, raw) in raws.enumerate() {
+        let block = Block {
+            columns: l.width,
+            rows: rows_per_strip.min(l.height - i * rows_per_strip),
+            spp: l.spp,
+            croppable: i + 1 == strips,
+        };
+        packed.extend_from_slice(&l.codec.decode(raw, block, l.stored_row_bytes)?);
     }
     Ok(packed)
 }
@@ -1046,7 +1102,8 @@ fn decode_tiles(ifd: &Ifd, data: &[u8], l: &Layout, use_predictor: bool) -> Resu
     })?;
     let across = l.width.div_ceil(tw);
     let down = l.height.div_ceil(th);
-    if offsets.len() != across * down || counts.len() != across * down {
+    let tiles = across * down;
+    if offsets.len() != tiles * l.planes || counts.len() != tiles * l.planes {
         return Err(Error::invalid_input(
             env!("CARGO_PKG_NAME"),
             "TIFF: tile count mismatch",
@@ -1069,10 +1126,18 @@ fn decode_tiles(ifd: &Ifd, data: &[u8], l: &Layout, use_predictor: bool) -> Resu
     // limits on its own, but `across` of them did not have to, and a 32768 × 1 RGBA16 page in
     // 1 × 32768 tiles held 8 GiB at once for a 256 KiB page.
     //
-    // `raws` holds `across × down` tiles (checked above), so `chunks` yields `down` bands and
+    // `raws` holds the plane's `across × down` tiles (checked above), so `chunks` yields `down` bands and
     // `ty < down`: `ty * th < height`. Likewise `tx < across` gives `tx * tw < width`.
-    // `across × down` itself cannot overflow: tiles need 8- or 16-bit samples, so it is at most
-    // `width × height ≤ stored_total`, a product already taken with `checked_mul`.
+    // `across × down` itself cannot overflow, times the planes included: tiles need 8- or 16-bit
+    // samples, so it is at most `width × height × planes ≤ stored_total`, a product already taken
+    // with `checked_mul`.
+    let raws = &raws[l.plane * tiles..(l.plane + 1) * tiles];
+    let block = Block {
+        columns: tw,
+        rows: th,
+        spp: l.spp,
+        croppable: false,
+    };
     let mut packed = Vec::new();
     for (ty, band) in raws.chunks(across).enumerate() {
         let band_rows = th.min(l.height - ty * th);
@@ -1080,7 +1145,7 @@ fn decode_tiles(ifd: &Ifd, data: &[u8], l: &Layout, use_predictor: bool) -> Resu
             .iter()
             .enumerate()
             .map(|(tx, raw)| {
-                let mut tile = decompress_simple(raw, tile_size, l.compression)?;
+                let mut tile = l.codec.decode(raw, block, tile_row_bytes)?;
                 // Each tile is predicted independently, so the predictor is reversed here —
                 // before the crop, while the tile's own rows are still intact.
                 if use_predictor {
@@ -1090,7 +1155,7 @@ fn decode_tiles(ifd: &Ifd, data: &[u8], l: &Layout, use_predictor: bool) -> Resu
                         predictor::reverse(&mut tile, tile_row_bytes, l.spp);
                     }
                 }
-                // `decompress_simple` returns exactly `tile_size = th × tile_row_bytes` bytes, so
+                // `BlockReader::decode` returns exactly `tile_size = th × tile_row_bytes` bytes, so
                 // the tile has `th ≥ band_rows` whole rows of `tile_row_bytes ≥ copy_bytes ≥ 1`
                 // (`tile_row_bytes ≥ 1` too: `tw ≥ 1`, and `pixel_bytes ≥ 1` since `spp ≥ 1`).
                 let copy_bytes = tw.min(l.width - tx * tw) * pixel_bytes;
@@ -1157,7 +1222,9 @@ mod tests {
             spp: 1,
             bps: 8,
             stored_row_bytes: 2,
-            compression: Compression::None,
+            codec: BlockReader::Bytes(Compression::None),
+            planes: 1,
+            plane: 0,
             order: ByteOrder::LittleEndian,
             limits: DecodeLimits::new(),
         }

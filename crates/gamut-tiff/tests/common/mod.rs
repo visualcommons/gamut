@@ -105,3 +105,41 @@ pub fn write_image(
 ) -> gamut_core::Result<Vec<u8>> {
     write_pages(order, variant, &[(ifd.clone(), strips.to_vec())])
 }
+
+/// `tiff`'s one page again under the directory `ifd`: the strips or tiles it holds, laid out anew.
+pub fn relabelled(tiff: &[u8], ifd: &gamut_ifd::Ifd) -> Vec<u8> {
+    use gamut_tiff::tags;
+    let tiled = ifd.get(tags::TILE_OFFSETS).is_some();
+    let (offsets, counts) = if tiled {
+        (tags::TILE_OFFSETS, tags::TILE_BYTE_COUNTS)
+    } else {
+        (tags::STRIP_OFFSETS, tags::STRIP_BYTE_COUNTS)
+    };
+    let of = |tag| ifd.get_u32_vec(tag).expect("the page's own extents");
+    let blocks: Vec<Vec<u8>> = of(offsets)
+        .into_iter()
+        .zip(of(counts))
+        .map(|(at, len)| tiff[at as usize..(at + len) as usize].to_vec())
+        .collect();
+    let run = if tiled {
+        gamut_ifd::BlockRun::tiles(&blocks)
+    } else {
+        gamut_ifd::BlockRun::strips(&blocks)
+    };
+    gamut_ifd::write_with_blocks(
+        gamut_ifd::ByteOrder::LittleEndian,
+        gamut_ifd::Variant::Classic,
+        &[run],
+        |placed| {
+            placed
+                .iter()
+                .map(|run| {
+                    let mut ifd = ifd.clone();
+                    run.install(&mut ifd);
+                    ifd
+                })
+                .collect()
+        },
+    )
+    .expect("write fixture")
+}

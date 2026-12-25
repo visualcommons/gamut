@@ -1151,6 +1151,7 @@ dependencies = [
  "gamut-deflate",
  "gamut-exif",
  "gamut-ifd",
+ "gamut-jpeg",
 ]
 
 [[package]]

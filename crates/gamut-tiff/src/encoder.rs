@@ -13,19 +13,22 @@ use gamut_ifd::{
     ByteOrder, C2paExclusions, Ifd, Value, Variant, append_c2pa_store, c2pa_exclusions,
     reserve_c2pa_entry,
 };
+use gamut_jpeg::ChromaSubsampling;
 
-use crate::compression::{Compression, ccitt, deflate, lzw, packbits, predictor};
+use crate::codec::{BlockWriter, Options};
+use crate::compression::{Compression, predictor};
 use crate::ifd::{PhotometricInterpretation, Predictor};
 use crate::info::ExtraSample;
 use crate::metadata::{MetadataNotice, TiffMetadata};
 use crate::palette::Palette8;
-use crate::{tags, writer};
+use crate::{planes, tags, writer};
 
 /// The refusal [`TiffEncoder::encode_indexed8`] returns for an index past the palette's last
 /// entry, which would select a colour the caller never gave.
 pub(crate) const INDEX_OUT_OF_RANGE: &str = "TIFF: palette index out of range";
 
 /// The on-disk sample layout of an image, shared by every encode path.
+#[derive(Clone, Copy)]
 struct SampleLayout {
     spp: usize,
     bits_per_sample: u16,
@@ -172,10 +175,10 @@ mod sealed {
 
 /// Encoder for baseline TIFF images.
 ///
-/// Writes chunky (`PlanarConfiguration = 1`) strips or tiles using the compression selected by
-/// [`Self::with_compression`]. Supports 8- and 16-bit grayscale/grey + alpha/RGB/RGBA (alpha always
-/// written unassociated, `ExtraSamples = 2`), 8-bit CMYK/palette, and
-/// 1-bit bilevel. 16-bit samples are written in this encoder's byte order; no `SampleFormat` tag is
+/// Writes strips or tiles using the compression selected by [`Self::with_compression`], chunky
+/// (`PlanarConfiguration = 1`) unless [`Self::with_separate_planes`] asks otherwise. Supports 8- and 16-bit grayscale/grey + alpha/RGB/RGBA (alpha always
+/// written unassociated, `ExtraSamples = 2`), 8-bit CMYK/palette, 4-bit grayscale
+/// ([`Self::encode_gray4`]), and 1-bit bilevel. 16-bit samples are written in this encoder's byte order; no `SampleFormat` tag is
 /// emitted, since unsigned integer is the TIFF default and the only format written.
 /// Emits classic TIFF by default, or BigTIFF (64-bit offsets) when [`Self::with_variant`] selects
 /// [`Variant::Big`].
@@ -187,6 +190,9 @@ pub struct TiffEncoder {
     predictor: Predictor,
     tiling: Option<(u32, u32)>,
     variant: Variant,
+    separate_planes: bool,
+    jpeg_quality: u8,
+    jpeg_subsampling: ChromaSubsampling,
     metadata: TiffMetadata,
     c2pa: Option<Vec<u8>>,
     c2pa_reserve: Option<usize>,
@@ -220,6 +226,10 @@ impl Default for TiffEncoder {
             predictor: Predictor::None,
             tiling: None,
             variant: Variant::Classic,
+            separate_planes: false,
+            // gamut-jpeg's own defaults.
+            jpeg_quality: 75,
+            jpeg_subsampling: ChromaSubsampling::Cs420,
             metadata: TiffMetadata::new(),
             c2pa: None,
             c2pa_reserve: None,
@@ -259,6 +269,62 @@ impl TiffEncoder {
     #[must_use]
     pub fn with_deflate_level(mut self, level: Level) -> Self {
         self.deflate_level = level;
+        self
+    }
+
+    /// Returns a copy of this encoder that runs [`Compression::Jpeg`] at `quality` on the IJG
+    /// scale, clamped to 1..=100 (default 75).
+    ///
+    /// JPEG is **lossy**. It is written as TIFF Technical Note 2 lays out: baseline streams in
+    /// strips or tiles that share their tables through `JPEGTables`. [`Gray8`] is stored as
+    /// grey, and [`Rgb8`] as YCbCr. The other 8-bit layouts are coded only under
+    /// [`with_separate_planes`](Self::with_separate_planes), each component as a grey plane;
+    /// everything else, a predictor included, is refused at the encode.
+    ///
+    /// Read only when [`with_compression`](Self::with_compression) selects JPEG, as
+    /// [`with_deflate_level`](Self::with_deflate_level) is for Deflate.
+    ///
+    /// ```
+    /// use gamut_core::{DecodeImage, Dimensions, EncodeImage, ImageBuf, ImageRef, Rgb8};
+    /// use gamut_tiff::{Compression, TiffDecoder, TiffEncoder};
+    ///
+    /// let pixels = [180u8, 90, 40].repeat(64 * 48);
+    /// let image = ImageRef::<Rgb8>::new(&pixels, Dimensions::new(64, 48)?)?;
+    /// let tiff = TiffEncoder::new()
+    ///     .with_compression(Compression::Jpeg)
+    ///     .with_jpeg_quality(90)
+    ///     .encode_to_vec(image)?;
+    /// let decoded: ImageBuf<Rgb8> = TiffDecoder::new().decode_image(&tiff)?;
+    /// let error = decoded.as_samples().iter().zip(&pixels).map(|(a, b)| a.abs_diff(*b)).max();
+    /// assert!(error <= Some(3));
+    /// # Ok::<(), gamut_core::Error>(())
+    /// ```
+    #[must_use]
+    pub fn with_jpeg_quality(mut self, quality: u8) -> Self {
+        self.jpeg_quality = quality;
+        self
+    }
+
+    /// Returns a copy of this encoder that codes the chroma of a [`Compression::Jpeg`] colour page
+    /// at `subsampling` (default 4:2:0). 4:4:4, 4:2:2 and 4:2:0 are written; 4:4:0 is refused at
+    /// the encode, because `YCbCrSubSampling` may not subsample more vertically than horizontally
+    /// (TIFF 6.0 §21).
+    #[must_use]
+    pub fn with_jpeg_subsampling(mut self, subsampling: ChromaSubsampling) -> Self {
+        self.jpeg_subsampling = subsampling;
+        self
+    }
+
+    /// Returns a copy of this encoder that stores each component in its own plane
+    /// (`PlanarConfiguration = 2`, TIFF 6.0 §8) when `separate`, rather than interleaved.
+    ///
+    /// The planes take the same strip or tile layout, predictor and compression, each applied to
+    /// one component alone. An image of one component has no planes to separate and is written
+    /// unchanged. Chunky is the default and what baseline readers must support; not all of them
+    /// read planes.
+    #[must_use]
+    pub fn with_separate_planes(mut self, separate: bool) -> Self {
+        self.separate_planes = separate;
         self
     }
 
@@ -676,6 +742,66 @@ impl TiffEncoder {
         )
     }
 
+    /// Encodes `image` as 4-bit grayscale, two pixels a byte (TIFF 6.0 §4), the depth
+    /// [`TiffDecoder`](crate::TiffDecoder) reads back as the same [`Gray8`] samples.
+    ///
+    /// The 16 levels a 4-bit sample holds are the multiples of 17, `0, 17, …, 255`, and `image` may
+    /// hold no other value: reducing depth is the caller's choice to make, not something an encoder
+    /// does unasked. Strips only, under any compression but JPEG and the fax schemes.
+    ///
+    /// ```
+    /// use gamut_core::{DecodeImage, Dimensions, Gray8, ImageBuf, ImageRef};
+    /// use gamut_tiff::{TiffDecoder, TiffEncoder};
+    ///
+    /// let pixels = [0u8, 17, 238, 255, 136, 85];
+    /// let image = ImageRef::<Gray8>::new(&pixels, Dimensions::new(3, 2)?)?;
+    /// let mut tiff = Vec::new();
+    /// TiffEncoder::new().encode_gray4(image, &mut tiff)?;
+    ///
+    /// assert_eq!(TiffDecoder::new().info(&tiff)?.bits_per_sample, 4);
+    /// let decoded: ImageBuf<Gray8> = TiffDecoder::new().decode_image(&tiff)?;
+    /// assert_eq!(decoded.as_samples(), &pixels);
+    /// # Ok::<(), gamut_core::Error>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Returns an [`ErrorKind::InvalidInput`](gamut_core::ErrorKind::InvalidInput) error for a
+    /// sample that is no multiple of 17, on any of the configuration refusals
+    /// [`encode_with_report`](Self::encode_with_report) lists, and an
+    /// [`ErrorKind::Unsupported`](gamut_core::ErrorKind::Unsupported) error for tiling, a
+    /// predictor, or a compression that does not code 4-bit samples.
+    pub fn encode_gray4(&self, image: ImageRef<'_, Gray8>, out: &mut Vec<u8>) -> Result<usize> {
+        let store = self.checked_store()?;
+        if image.as_samples().iter().any(|v| v % 17 != 0) {
+            return Err(Error::invalid_input(
+                env!("CARGO_PKG_NAME"),
+                "TIFF: a 4-bit grey level is a multiple of 17",
+            ));
+        }
+        let packed: Vec<u8> = image
+            .rows()
+            .flat_map(|row| {
+                row.chunks(2)
+                    .map(|pair| pair[0] / 17 * 16 + pair.get(1).map_or(0, |low| low / 17))
+            })
+            .collect();
+        self.encode_packed(
+            &packed,
+            image.dimensions(),
+            &SampleLayout {
+                spp: 1,
+                bits_per_sample: 4,
+                stored_row_bytes: (image.width() as usize).div_ceil(2),
+                photometric: PhotometricInterpretation::BlackIsZero,
+                alpha: false,
+            },
+            &[],
+            store,
+            out,
+        )
+    }
+
     /// Encodes one image of a [`TiffPixel`] layout: every [`EncodeImage`] impl.
     ///
     /// No `SampleFormat` tag is written: unsigned integer is the TIFF 6.0 default and the only
@@ -734,9 +860,6 @@ impl TiffEncoder {
         layout: &SampleLayout,
         extra_fields: &[(u16, Value)],
     ) -> Result<(Ifd, Vec<Vec<u8>>)> {
-        let h = dims.height() as usize;
-        let stored_row_bytes = layout.stored_row_bytes;
-
         // Apply the horizontal-differencing predictor before compression. §14 differences sample
         // values, so 16-bit samples are differenced as `u16` lanes in the file's byte order — the
         // order they are already packed in here.
@@ -747,29 +870,107 @@ impl TiffEncoder {
                 "TIFF: predictor requires 8- or 16-bit samples",
             ));
         }
-        let predicted = predicting.then(|| {
-            let mut buf = packed.to_vec();
-            if layout.bits_per_sample == 16 {
-                predictor::forward16(&mut buf, stored_row_bytes, layout.spp, self.order);
-            } else {
-                predictor::forward(&mut buf, stored_row_bytes, layout.spp);
-            }
-            buf
-        });
-        let packed: &[u8] = predicted.as_deref().unwrap_or(packed);
+        let (planes, plane_layout) = self.planes(packed, layout);
+        let writer = self.block_writer(&plane_layout, predicting)?;
+        let row_bytes = plane_layout.stored_row_bytes;
 
-        // Partition rows into strips of roughly 8 KB (TIFF 6.0 §7), then apply the strip codec.
-        let rows_per_strip = (8192 / stored_row_bytes.max(1)).clamp(1, h);
+        // Partition rows into strips of roughly 8 KB (TIFF 6.0 §7), then apply the strip codec. A
+        // JPEG strip is coded in rows of blocks 8 or 16 lines tall, so it takes whole ones, and at
+        // least one however wide the row.
+        let mut rows_per_strip = 8192 / row_bytes.max(1);
+        if writer.is_jpeg() {
+            rows_per_strip = rows_per_strip.max(16).next_multiple_of(16);
+        }
+        let rows_per_strip = rows_per_strip.clamp(1, dims.height() as usize);
         let mut strips: Vec<Vec<u8>> = Vec::new();
-        let mut row = 0;
-        while row < h {
-            let rows = rows_per_strip.min(h - row);
-            let start = row * stored_row_bytes;
-            let raw = &packed[start..start + rows * stored_row_bytes];
-            strips.push(self.compress_strip(raw, dims, layout)?);
-            row += rows;
+        for plane in planes {
+            let mut plane = plane;
+            if predicting {
+                self.difference(plane.to_mut(), row_bytes, &plane_layout);
+            }
+            for raw in plane.chunks(rows_per_strip * row_bytes) {
+                strips.push(writer.encode(raw, dims.width() as usize, row_bytes)?);
+            }
         }
 
+        let mut ifd = self.directory(dims, layout, &writer, predicting, extra_fields);
+        ifd.set(tags::ROWS_PER_STRIP, dim_value(rows_per_strip as u32));
+        Ok((ifd, strips))
+    }
+
+    /// The planes `packed` is stored as and the layout of each: `packed` itself when chunky, one
+    /// single-sample plane per component under [`with_separate_planes`](Self::with_separate_planes).
+    fn planes<'p>(
+        &self,
+        packed: &'p [u8],
+        layout: &SampleLayout,
+    ) -> (Vec<Cow<'p, [u8]>>, SampleLayout) {
+        if !self.stores_planes(layout) {
+            return (vec![Cow::Borrowed(packed)], *layout);
+        }
+        // Every layout of several components is 8- or 16-bit, so both divisions are exact.
+        let planes = planes::split(packed, layout.spp, usize::from(layout.bits_per_sample / 8));
+        (
+            planes.into_iter().map(Cow::Owned).collect(),
+            SampleLayout {
+                spp: 1,
+                stored_row_bytes: layout.stored_row_bytes / layout.spp,
+                ..*layout
+            },
+        )
+    }
+
+    /// Whether an image of `layout` is stored as separate planes.
+    fn stores_planes(&self, layout: &SampleLayout) -> bool {
+        self.separate_planes && layout.spp > 1
+    }
+
+    /// The codec for strips or tiles of `plane`.
+    ///
+    /// # Errors
+    ///
+    /// As [`BlockWriter::new`], and an
+    /// [`ErrorKind::Unsupported`](gamut_core::ErrorKind::Unsupported) error for JPEG with a
+    /// predictor: differencing would wrap across the image and be lossily coded.
+    fn block_writer(&self, plane: &SampleLayout, predicting: bool) -> Result<BlockWriter> {
+        let writer = BlockWriter::new(
+            self.compression,
+            plane.spp,
+            plane.bits_per_sample,
+            plane.photometric,
+            Options {
+                deflate_level: self.deflate_level,
+                jpeg_quality: self.jpeg_quality,
+                jpeg_subsampling: self.jpeg_subsampling,
+            },
+        )?;
+        if predicting && writer.is_jpeg() {
+            return Err(Error::unsupported(
+                env!("CARGO_PKG_NAME"),
+                "TIFF: predictor does not apply to JPEG compression",
+            ));
+        }
+        Ok(writer)
+    }
+
+    /// Differences whole rows of `row_bytes` in place (TIFF 6.0 §14).
+    fn difference(&self, rows: &mut [u8], row_bytes: usize, layout: &SampleLayout) {
+        if layout.bits_per_sample == 16 {
+            predictor::forward16(rows, row_bytes, layout.spp, self.order);
+        } else {
+            predictor::forward(rows, row_bytes, layout.spp);
+        }
+    }
+
+    /// The page's directory, less its strip or tile geometry.
+    fn directory(
+        &self,
+        dims: Dimensions,
+        layout: &SampleLayout,
+        writer: &BlockWriter,
+        predicting: bool,
+        extra_fields: &[(u16, Value)],
+    ) -> Ifd {
         let mut ifd = Ifd::new();
         ifd.set(tags::IMAGE_WIDTH, dim_value(dims.width()));
         ifd.set(tags::IMAGE_LENGTH, dim_value(dims.height()));
@@ -781,18 +982,22 @@ impl TiffEncoder {
             tags::COMPRESSION,
             Value::Short(vec![u16::from(self.compression)]),
         );
+        let photometric = writer.photometric().unwrap_or(layout.photometric);
         ifd.set(
             tags::PHOTOMETRIC_INTERPRETATION,
-            Value::Short(vec![u16::from(layout.photometric)]),
+            Value::Short(vec![u16::from(photometric)]),
         );
         ifd.set(
             tags::SAMPLES_PER_PIXEL,
             Value::Short(vec![layout.spp as u16]),
         );
-        ifd.set(tags::ROWS_PER_STRIP, dim_value(rows_per_strip as u32));
         ifd.set(tags::X_RESOLUTION, Value::Rational(vec![(72, 1)]));
         ifd.set(tags::Y_RESOLUTION, Value::Rational(vec![(72, 1)]));
         ifd.set(tags::RESOLUTION_UNIT, Value::Short(vec![2])); // inch
+        // Chunky is the tag's default, so it is written only for planes.
+        if self.stores_planes(layout) {
+            ifd.set(tags::PLANAR_CONFIGURATION, Value::Short(vec![2]));
+        }
         set_extra_samples(&mut ifd, layout);
         if predicting {
             ifd.set(
@@ -800,10 +1005,10 @@ impl TiffEncoder {
                 Value::Short(vec![u16::from(self.predictor)]),
             );
         }
-        for (tag, value) in extra_fields {
+        for (tag, value) in writer.fields().iter().chain(extra_fields) {
             ifd.set(*tag, value.clone());
         }
-        Ok((ifd, strips))
+        ifd
     }
 
     /// Encodes several images of one [`TiffPixel`] layout as the pages of one multi-page TIFF.
@@ -883,58 +1088,6 @@ impl TiffEncoder {
         self.emit(bytes, store, out)
     }
 
-    /// Applies the selected compression to one strip's already-packed bytes.
-    fn compress_strip(
-        &self,
-        raw: &[u8],
-        dims: Dimensions,
-        layout: &SampleLayout,
-    ) -> Result<Vec<u8>> {
-        let row_bytes = layout.stored_row_bytes;
-        match self.compression {
-            Compression::CcittRle => {
-                if layout.bits_per_sample != 1 {
-                    return Err(Error::unsupported(
-                        env!("CARGO_PKG_NAME"),
-                        "TIFF: Modified Huffman requires a bilevel image",
-                    ));
-                }
-                ccitt::mh_encode_strip(raw, row_bytes, dims.width() as usize)
-            }
-            Compression::CcittGroup4Fax => {
-                if layout.bits_per_sample != 1 {
-                    return Err(Error::unsupported(
-                        env!("CARGO_PKG_NAME"),
-                        "TIFF: Group 4 fax requires a bilevel image",
-                    ));
-                }
-                let rows = raw.len() / row_bytes;
-                ccitt::g4_encode_strip(raw, row_bytes, rows, dims.width() as usize)
-            }
-            _ => self.compress_bytes(raw, row_bytes),
-        }
-    }
-
-    /// Byte-level compression of one strip/tile (the schemes that work on raw bytes).
-    fn compress_bytes(&self, raw: &[u8], row_bytes: usize) -> Result<Vec<u8>> {
-        match self.compression {
-            Compression::None => Ok(raw.to_vec()),
-            Compression::PackBits => {
-                let mut out = Vec::new();
-                for row in raw.chunks(row_bytes) {
-                    packbits::encode_row(row, &mut out);
-                }
-                Ok(out)
-            }
-            Compression::Lzw => Ok(lzw::encode(raw)),
-            Compression::Deflate => Ok(deflate::encode(raw, self.deflate_level)),
-            _ => Err(Error::unsupported(
-                env!("CARGO_PKG_NAME"),
-                "TIFF: unsupported compression for encoding",
-            )),
-        }
-    }
-
     /// Lays out an 8-bit image as a grid of `tile_w × tile_h` tiles (edge tiles zero-padded).
     #[allow(clippy::too_many_arguments)]
     fn encode_tiled<'a>(
@@ -968,71 +1121,45 @@ impl TiffEncoder {
                 "TIFF: tile dimensions must be positive multiples of 16",
             ));
         }
-        let (w, h, spp) = (dims.width() as usize, dims.height() as usize, layout.spp);
-        let stored_row_bytes = layout.stored_row_bytes;
+        let (w, h) = (dims.width() as usize, dims.height() as usize);
+        let (planes, plane_layout) = self.planes(packed, layout);
+        let writer = self.block_writer(&plane_layout, predicting)?;
+        let stored_row_bytes = plane_layout.stored_row_bytes;
         // Every offset below is a byte offset, so the per-pixel stride carries the sample width too.
-        let pixel_bytes = spp * (layout.bits_per_sample as usize / 8);
+        let pixel_bytes = plane_layout.spp * (layout.bits_per_sample as usize / 8);
         let tile_row_bytes = tw * pixel_bytes;
         let tiles_across = w.div_ceil(tw);
         let tiles_down = h.div_ceil(th);
 
-        let mut tiles: Vec<Vec<u8>> = Vec::with_capacity(tiles_across * tiles_down);
-        for ty in 0..tiles_down {
-            for tx in 0..tiles_across {
-                let mut tile = vec![0u8; th * tile_row_bytes];
-                for r in 0..th {
-                    let src_row = ty * th + r;
-                    if src_row >= h {
-                        break;
+        let mut tiles: Vec<Vec<u8>> = Vec::with_capacity(planes.len() * tiles_across * tiles_down);
+        for packed in &planes {
+            for ty in 0..tiles_down {
+                for tx in 0..tiles_across {
+                    let mut tile = vec![0u8; th * tile_row_bytes];
+                    let copy_bytes = tw.min(w - tx * tw) * pixel_bytes;
+                    let band = packed
+                        .chunks_exact(stored_row_bytes)
+                        .skip(ty * th)
+                        .zip(tile.chunks_exact_mut(tile_row_bytes));
+                    for (src, dst) in band {
+                        dst[..copy_bytes]
+                            .copy_from_slice(&src[tx * tile_row_bytes..][..copy_bytes]);
                     }
-                    let copy_cols = tw.min(w - tx * tw);
-                    let src = (src_row * stored_row_bytes) + (tx * tw) * pixel_bytes;
-                    let dst = r * tile_row_bytes;
-                    tile[dst..dst + copy_cols * pixel_bytes]
-                        .copy_from_slice(&packed[src..src + copy_cols * pixel_bytes]);
-                }
-                if predicting {
-                    if layout.bits_per_sample == 16 {
-                        predictor::forward16(&mut tile, tile_row_bytes, spp, self.order);
-                    } else {
-                        predictor::forward(&mut tile, tile_row_bytes, spp);
+                    if writer.is_jpeg() {
+                        let rows = th.min(h - ty * th);
+                        extend_edges(&mut tile, tile_row_bytes, copy_bytes, rows, pixel_bytes);
                     }
+                    if predicting {
+                        self.difference(&mut tile, tile_row_bytes, &plane_layout);
+                    }
+                    tiles.push(writer.encode(&tile, tw, tile_row_bytes)?);
                 }
-                tiles.push(self.compress_bytes(&tile, tile_row_bytes)?);
             }
         }
 
-        let mut ifd = Ifd::new();
-        ifd.set(tags::IMAGE_WIDTH, dim_value(dims.width()));
-        ifd.set(tags::IMAGE_LENGTH, dim_value(dims.height()));
-        ifd.set(
-            tags::BITS_PER_SAMPLE,
-            Value::Short(vec![layout.bits_per_sample; spp]),
-        );
-        ifd.set(
-            tags::COMPRESSION,
-            Value::Short(vec![u16::from(self.compression)]),
-        );
-        ifd.set(
-            tags::PHOTOMETRIC_INTERPRETATION,
-            Value::Short(vec![u16::from(layout.photometric)]),
-        );
-        ifd.set(tags::SAMPLES_PER_PIXEL, Value::Short(vec![spp as u16]));
+        let mut ifd = self.directory(dims, layout, &writer, predicting, extra_fields);
         ifd.set(tags::TILE_WIDTH, dim_value(tile_w));
         ifd.set(tags::TILE_LENGTH, dim_value(tile_h));
-        ifd.set(tags::X_RESOLUTION, Value::Rational(vec![(72, 1)]));
-        ifd.set(tags::Y_RESOLUTION, Value::Rational(vec![(72, 1)]));
-        ifd.set(tags::RESOLUTION_UNIT, Value::Short(vec![2])); // inch
-        set_extra_samples(&mut ifd, layout);
-        if predicting {
-            ifd.set(
-                tags::PREDICTOR,
-                Value::Short(vec![u16::from(self.predictor)]),
-            );
-        }
-        for (tag, value) in extra_fields {
-            ifd.set(*tag, value.clone());
-        }
         self.metadata.apply(&mut ifd);
         if store.is_some() {
             reserve_c2pa_entry(&mut ifd);
@@ -1111,6 +1238,28 @@ fn zeroed(len: usize) -> Result<Vec<u8>> {
     })?;
     store.resize(len, 0);
     Ok(store)
+}
+
+/// Fills the padding of an edge tile, past the first `columns` bytes of its rows and past its first
+/// `rows` rows, with the nearest pixel of the image.
+///
+/// The padding's content is free (TIFF 6.0 §15) and lossless schemes keep it zero, but JPEG codes
+/// 8×8 blocks across the image's edge, where a step to zero would ring back into visible pixels.
+fn extend_edges(
+    tile: &mut [u8],
+    row_bytes: usize,
+    columns: usize,
+    rows: usize,
+    pixel_bytes: usize,
+) {
+    for row in tile.chunks_exact_mut(row_bytes).take(rows) {
+        for at in columns..row_bytes {
+            row[at] = row[at - pixel_bytes];
+        }
+    }
+    for at in rows * row_bytes..tile.len() {
+        tile[at] = tile[at - row_bytes];
+    }
 }
 
 /// Declares `layout`'s alpha sample, when it has one, as unassociated (`ExtraSamples = 2`, §18):

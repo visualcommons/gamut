@@ -1,17 +1,19 @@
 //! CCITT bilevel coding.
 //!
-//! This phase implements **Modified Huffman** (TIFF 6.0 §10, `Compression = 2`): each row is
+//! This module implements **Modified Huffman** (TIFF 6.0 §10, `Compression = 2`): each row is
 //! coded as alternating white/black runs using the T.4 run-length tables ([`tables`]). A row
 //! always begins with a (possibly zero-length) white run; a run is zero or more make-up codes
 //! followed by exactly one terminating code; and each row starts on a byte boundary (no EOL, no
-//! fill bits, no RTC). T.4/T.6 (Group 3/4) reuse these tables in a later phase.
+//! fill bits, no RTC). [`g3`] (T.4) and [`g4`] (T.6) reuse these tables, and [`g3`] these rows.
 
+mod g3;
 mod g4;
 mod tables;
 
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
+pub use g3::{ENCODED_OPTIONS, g3_decode_strip, g3_encode_strip};
 pub use g4::{g4_decode_strip, g4_encode_strip};
 use gamut_bitstream::{BitReader, BitWriter};
 use gamut_core::{Error, Result};
@@ -96,7 +98,7 @@ fn encode_run(out: &mut BitWriter, length: usize, white: bool) -> Result<()> {
     put(out, r as u16)
 }
 
-/// Modified-Huffman-encodes one packed bilevel row of `width` pixels into `out`, then byte-aligns.
+/// Codes one packed bilevel row of `width` pixels into `out` as alternating runs, unaligned.
 ///
 /// Following the CCITT convention (and libtiff), a `0` bit is a white pixel; the image's
 /// photometric interpretation is applied separately when the bits become samples.
@@ -105,7 +107,7 @@ fn encode_run(out: &mut BitWriter, length: usize, white: bool) -> Result<()> {
 /// bounded by the pixels it reads, where the former nested `while x < width { … x += 1 }` hung
 /// under its `<`/`+=` mutations (#585). `width` is never zero (an image edge is non-zero), so the
 /// final run is always a real one.
-fn encode_row(out: &mut BitWriter, row: &[u8], width: usize) -> Result<()> {
+fn encode_runs(out: &mut BitWriter, row: &[u8], width: usize) -> Result<()> {
     let white_bit = 0u8;
     // A row starts with a white run; a row that starts black opens with a zero-length one.
     let mut white = true;
@@ -118,9 +120,7 @@ fn encode_row(out: &mut BitWriter, row: &[u8], width: usize) -> Result<()> {
         }
         run += 1;
     }
-    encode_run(out, run, white)?;
-    out.align();
-    Ok(())
+    encode_run(out, run, white)
 }
 
 /// Modified-Huffman-encodes a strip of `packed` bilevel rows (`stored_row_bytes` each).
@@ -132,7 +132,8 @@ fn encode_row(out: &mut BitWriter, row: &[u8], width: usize) -> Result<()> {
 pub fn mh_encode_strip(packed: &[u8], stored_row_bytes: usize, width: usize) -> Result<Vec<u8>> {
     let mut out = BitWriter::new();
     for row in packed.chunks(stored_row_bytes) {
-        encode_row(&mut out, row, width)?;
+        encode_runs(&mut out, row, width)?;
+        out.align();
     }
     Ok(out.into_bytes())
 }
@@ -203,6 +204,53 @@ fn decode_run(r: &mut BitReader, white: bool, limit: usize) -> Result<usize> {
     }
 }
 
+/// Decodes one row of alternating runs into `dst`, which starts all white.
+///
+/// # Errors
+///
+/// Returns an [`ErrorKind::InvalidInput`](gamut_core::ErrorKind::InvalidInput) error if the stream
+/// is truncated, a code is invalid, or the runs do not sum to `width`.
+fn decode_runs(r: &mut BitReader, width: usize, dst: &mut [u8]) -> Result<()> {
+    let white_bit = 0u8;
+    let mut pos = 0;
+    let mut white = true;
+    let mut previous_run_was_zero = false;
+    while pos < width {
+        // `pos < width` here, so the remainder cannot underflow, and a run held to it keeps
+        // `pos + run` within `width` on every pointer width (#1314).
+        let run = decode_run(r, white, width - pos)?;
+        if run == 0 {
+            if previous_run_was_zero {
+                return Err(Error::invalid_input(
+                    env!("CARGO_PKG_NAME"),
+                    "CCITT: consecutive zero-length runs make no row progress",
+                )
+                .with_byte_offset((r.bit_position() / 8) as u64));
+            }
+            previous_run_was_zero = true;
+        } else {
+            previous_run_was_zero = false;
+        }
+        // Asked as a bool, not as a colour code compared against 1. With `white_bit` in
+        // {0, 1}, `1 - white_bit` yields {1, 0} and the mutation `1 + white_bit` yields
+        // {1, 2}; since the test below was `== 1`, and neither 0 nor 2 is 1, the two behaved
+        // identically and the mutant was unkillable (#110). Same shape as `g4::fill`.
+        let set = if white {
+            white_bit == 1
+        } else {
+            white_bit != 1
+        };
+        if set {
+            for p in pos..pos + run {
+                dst[p / 8] |= 0x80 >> (p % 8);
+            }
+        }
+        pos += run;
+        white = !white;
+    }
+    Ok(())
+}
+
 /// Modified-Huffman-decodes a strip into `rows` packed bilevel rows of `width` pixels each.
 ///
 /// # Errors
@@ -216,49 +264,12 @@ fn decode_run(r: &mut BitReader, white: bool, limit: usize) -> Result<usize> {
 /// row of a non-zero `width` consumes at least one byte, its codes padded to a byte boundary).
 pub fn mh_decode_strip(data: &[u8], rows: usize, width: usize) -> Result<Vec<u8>> {
     let stored_row_bytes = width.div_ceil(8);
-    let white_bit = 0u8;
     let mut reader = BitReader::new(data);
     let mut out = Vec::new();
     for _ in 0..rows {
         let start = out.len();
         out.resize(start + stored_row_bytes, 0u8);
-        let dst = &mut out[start..];
-        let mut pos = 0;
-        let mut white = true;
-        let mut previous_run_was_zero = false;
-        while pos < width {
-            // `pos < width` here, so the remainder cannot underflow, and a run held to it keeps
-            // `pos + run` within `width` on every pointer width (#1314).
-            let run = decode_run(&mut reader, white, width - pos)?;
-            if run == 0 {
-                if previous_run_was_zero {
-                    return Err(Error::invalid_input(
-                        env!("CARGO_PKG_NAME"),
-                        "CCITT: consecutive zero-length runs make no row progress",
-                    )
-                    .with_byte_offset((reader.bit_position() / 8) as u64));
-                }
-                previous_run_was_zero = true;
-            } else {
-                previous_run_was_zero = false;
-            }
-            // Asked as a bool, not as a colour code compared against 1. With `white_bit` in
-            // {0, 1}, `1 - white_bit` yields {1, 0} and the mutation `1 + white_bit` yields
-            // {1, 2}; since the test below was `== 1`, and neither 0 nor 2 is 1, the two behaved
-            // identically and the mutant was unkillable (#110). Same shape as `g4::fill`.
-            let set = if white {
-                white_bit == 1
-            } else {
-                white_bit != 1
-            };
-            if set {
-                for p in pos..pos + run {
-                    dst[p / 8] |= 0x80 >> (p % 8);
-                }
-            }
-            pos += run;
-            white = !white;
-        }
+        decode_runs(&mut reader, width, &mut out[start..])?;
         skip_to_byte_boundary(&mut reader)?;
     }
     Ok(out)

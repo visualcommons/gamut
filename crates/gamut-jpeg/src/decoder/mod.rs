@@ -87,11 +87,11 @@ use gamut_core::{Cmyk8, DecodeImage, Gray8, Rgb8};
 use gamut_core::{DecodeLimits, Error, RawMetadata, Result};
 
 pub(crate) use self::segments::{expect_soi, frame_header, read_marker, read_segment, trunc_sof};
-use crate::appmeta;
 use crate::backend::{self, DecodedJpeg, DecoderRegistry, JpegCodestreamDecoder, JpegStreamInfo};
 use crate::marker::code;
 use crate::scan::McuRowLimit;
-use crate::syntax::{ColorInfo, Frame};
+use crate::syntax::{ColorInfo, Frame, Tables};
+use crate::{abbreviated, appmeta};
 
 /// A decoder for sequential (baseline SOF0 / extended SOF1) 8-bit Huffman JPEG streams.
 ///
@@ -137,6 +137,10 @@ pub struct JpegDecoder {
     policy: ConvertPolicy,
     /// How the built-in decoder reconstructs subsampled components.
     upsampling: ChromaUpsampling,
+    /// Tables a table-specification stream supplied, in force before the image stream's own.
+    tables: Option<Arc<Tables>>,
+    /// Which colour transform the components take.
+    color: JpegColorInterpretation,
 }
 
 impl fmt::Debug for JpegDecoder {
@@ -146,6 +150,8 @@ impl fmt::Debug for JpegDecoder {
             .field("limits", &self.limits)
             .field("backends", &self.backends.len())
             .field("upsampling", &self.upsampling)
+            .field("tables", &self.tables.is_some())
+            .field("color", &self.color)
             .finish()
     }
 }
@@ -168,6 +174,8 @@ impl JpegDecoder {
             backends: DecoderRegistry::new(),
             policy: ConvertPolicy::lossless(),
             upsampling: ChromaUpsampling::Interpolated,
+            tables: None,
+            color: JpegColorInterpretation::Declared,
         }
     }
 
@@ -226,6 +234,38 @@ impl JpegDecoder {
         self
     }
 
+    /// Supplies the tables of an abbreviated table-specification datastream (T.81 §B.5: SOI, DQT
+    /// and DHT segments, EOI), such as the `JPEGTables` field of a TIFF or DNG, so that this
+    /// decoder reads abbreviated image datastreams (§B.4) that leave them out. The tables, and a
+    /// restart interval if the stream defines one, are in force at the start of every image
+    /// decoded; a segment in the image stream itself supersedes them. A later call replaces the
+    /// earlier tables whole.
+    ///
+    /// While set, pushed backends are not consulted: they are handed the image stream alone, which
+    /// an abbreviated one does not suffice to decode.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorKind::InvalidInput`](gamut_core::ErrorKind::InvalidInput) if `stream` is malformed or
+    /// holds anything but tables and miscellaneous segments, and
+    /// [`ErrorKind::Unsupported`](gamut_core::ErrorKind::Unsupported) if it conditions arithmetic
+    /// coding.
+    pub fn with_tables(mut self, stream: &[u8]) -> Result<Self> {
+        self.tables = Some(Arc::new(abbreviated::parse_tables(stream)?));
+        Ok(self)
+    }
+
+    /// Selects where the colour space of the components comes from: the stream's own markers (the
+    /// default) or the caller, for a container such as TIFF that states it outside the stream.
+    ///
+    /// Any setting but [`JpegColorInterpretation::Declared`] keeps pushed backends out of the
+    /// decode: a [`JpegStreamInfo`] cannot carry it.
+    #[must_use]
+    pub fn with_color_interpretation(mut self, color: JpegColorInterpretation) -> Self {
+        self.color = color;
+        self
+    }
+
     /// Appends a [`JpegCodestreamDecoder`] backend to this decoder's registry and returns the
     /// decoder.
     ///
@@ -255,7 +295,10 @@ impl JpegDecoder {
     ///
     /// The marker layer is parsed **here**, crate-side, before any backend is consulted.
     fn decode_via_backend(&self, data: &[u8]) -> Result<Option<DecodedJpeg>> {
-        if self.backends.is_empty() {
+        if self.backends.is_empty()
+            || self.tables.is_some()
+            || self.color != JpegColorInterpretation::Declared
+        {
             return Ok(None);
         }
         let info = JpegStreamInfo::parse(data)?;
@@ -357,6 +400,27 @@ fn scan_mcu_rows(frame: &Frame, scan: &crate::syntax::ScanHeader, height: usize)
         let comp_h = (height * usize::from(fc.v)).div_ceil(vmax);
         comp_h.div_ceil(8)
     }
+}
+
+/// Which colour transform a decode applies to the stream's components
+/// ([`JpegDecoder::with_color_interpretation`]).
+///
+/// The discriminants are permanent and append-only (the workspace C-ABI contract for fieldless
+/// enums).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[repr(u8)]
+#[non_exhaustive]
+pub enum JpegColorInterpretation {
+    /// What the stream's JFIF and Adobe segments and component ids say, by libjpeg's rules.
+    #[default]
+    Declared = 0,
+    /// None: the components are handed over as coded, whatever the stream says. Three-component
+    /// samples are presented as [`Rgb8`](gamut_core::Rgb8) and four-component ones as
+    /// [`Cmyk8`](gamut_core::Cmyk8), by count alone.
+    Stored = 1,
+    /// A three-component stream is full-range BT.601 YCbCr (T.871 §7) and is converted to RGB,
+    /// whatever the stream says. Other component counts are as [`Stored`](Self::Stored).
+    Ycbcr = 2,
 }
 
 /// The DCT process a JPEG stream uses, as reported by [`JpegDecoder::info`].

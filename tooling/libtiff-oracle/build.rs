@@ -1,8 +1,9 @@
 //! Builds a static `libtiff` from the `third_party/libtiff` submodule and generates FFI bindings
 //! for its public API.
 //!
-//! A vendored static zlib enables Deflate; every other optional codec (JPEG, JBIG, LZMA, ZSTD,
-//! WebP, LERC, PixarLog) is disabled. Everything lands under `OUT_DIR`, so the oracle remains
+//! A vendored static zlib enables Deflate and the static libjpeg-turbo of `libjpeg-oracle` (through
+//! its `links = "jpeg"` metadata) enables JPEG; every other optional codec (old-style JPEG, JBIG,
+//! LZMA, ZSTD, WebP, LERC, PixarLog) is disabled. Everything lands under `OUT_DIR`, so the oracle remains
 //! hermetic and `cargo clean` fully resets the build.
 
 use std::fs;
@@ -57,7 +58,9 @@ fn main() {
         "install",
     ]));
 
-    // ---- CMake-build a static libtiff with only the vendored zlib codec enabled. ------------
+    // ---- CMake-build a static libtiff with the vendored zlib and libjpeg-turbo. ---------------
+    let jpeg_include = env("DEP_JPEG_INCLUDE");
+    let jpeg_library = env("DEP_JPEG_LIBRARY");
     let build = out_dir.join("libtiff-build");
     // Always configure: changing the oracle's codec matrix must update an existing OUT_DIR cache.
     build_env::configure(
@@ -74,14 +77,17 @@ fn main() {
                 // not enable PIC (unlike the vendored libavif), so we set it here; it is a no-op
                 // on platforms that don't produce PIE executables.
                 "-DCMAKE_POSITION_INDEPENDENT_CODE=ON",
-                // Deflate uses the vendored static zlib. Disable every other optional codec/dependency
+                // Deflate uses the vendored static zlib, JPEG the oracle's libjpeg-turbo. Disable every other optional codec/dependency
                 // and auxiliary target so the archive remains self-contained.
                 "-Dzlib=ON",
                 &format!("-DZLIB_ROOT={}", path_str(&zlib_prefix)),
                 &format!("-DCMAKE_PREFIX_PATH={}", path_str(&zlib_prefix)),
                 "-Dlibdeflate=OFF",
                 "-Dpixarlog=OFF",
-                "-Djpeg=OFF",
+                "-Djpeg=ON",
+                &format!("-DJPEG_INCLUDE_DIR={jpeg_include}"),
+                &format!("-DJPEG_LIBRARY={jpeg_library}"),
+                &format!("-DJPEG_LIBRARY_RELEASE={jpeg_library}"),
                 "-Dold-jpeg=OFF",
                 "-Djbig=OFF",
                 "-Dlzma=OFF",
@@ -134,6 +140,7 @@ fn main() {
         .allowlist_var("ORIENTATION_.*")
         .allowlist_var("FILLORDER_.*")
         .allowlist_var("EXTRASAMPLE_.*")
+        .allowlist_var("JPEG.*MODE_.*")
         .prepend_enum_name(false)
         .layout_tests(false)
         .generate()
@@ -143,6 +150,7 @@ fn main() {
         .expect("write libtiff bindings");
 
     println!("cargo:rerun-if-changed=wrapper.h");
+    println!("cargo:rerun-if-changed={jpeg_library}");
     println!("cargo:rerun-if-changed=build.rs");
     println!(
         "cargo:rerun-if-changed={}",

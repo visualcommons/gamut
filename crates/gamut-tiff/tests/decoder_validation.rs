@@ -311,10 +311,10 @@ fn rejects_thirty_two_bit_samples() {
 
 #[test]
 fn rejects_an_unsupported_bit_depth() {
-    // 4-bit grayscale is a real TIFF layout this crate has not implemented; it must be refused by
-    // depth rather than falling through to a colour-mode complaint.
+    // 2-bit grayscale is a depth TIFF 6.0 baseline does not have; it must be refused by depth
+    // rather than falling through to a colour-mode complaint.
     assert_eq!(
-        err_message(&declared_page(8, 4, 4, None)),
+        err_message(&declared_page(8, 4, 2, None)),
         Some("TIFF: unsupported bits per sample")
     );
 }

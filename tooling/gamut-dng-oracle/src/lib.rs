@@ -13,6 +13,8 @@ use std::path::{Path, PathBuf};
 // the real libjxl the SDK's JPEG XL reader calls, and publishes the matching header path to
 // build.rs (`links = "jxl"`).
 use gamut_jxl_sys as _;
+// And the libjpeg-turbo its baseline and lossy JPEG readers call (`links = "jpeg"`).
+use libjpeg_oracle as _;
 // Never called from Rust either, and required for the same reason: it statically builds the
 // stock zlib the SDK's Deflate reader calls and publishes its headers (`links = "z"`). Naming it
 // is what makes rustc link its `libz.a` after this crate's archive (issue #618).
@@ -38,6 +40,18 @@ unsafe extern "C" {
     /// (active-area `width * height * planes`, `0..=65535` encoding linear `0.0..=1.0`);
     /// `0` on success, else the SDK error code. Free with `gdng_free`.
     fn gdng_read_linear(
+        path: *const c_char,
+        out_w: *mut u32,
+        out_h: *mut u32,
+        out_planes: *mut u32,
+        out_data: *mut *mut u16,
+        out_len: *mut usize,
+    ) -> c_int;
+
+    /// Reads the first image of the DNG at `path` with `NewSubFileType = 1` (the main preview) into
+    /// a freshly allocated `uint16` buffer (`width * height * planes`); `0` on success, else the
+    /// SDK error code. Free with `gdng_free`.
+    fn gdng_read_preview(
         path: *const c_char,
         out_w: *mut u32,
         out_h: *mut u32,
@@ -100,7 +114,7 @@ unsafe extern "C" {
         out_neutral: *mut f64,
     ) -> c_int;
 
-    /// Releases a buffer returned by [`gdng_read_raw`] / [`gdng_read_linear`] /
+    /// Releases a buffer returned by [`gdng_read_raw`] / [`gdng_read_preview`] / [`gdng_read_linear`] /
     /// [`gdng_decode_lossless_jpeg`].
     fn gdng_free(data: *mut u16);
 }
@@ -290,6 +304,17 @@ pub fn camera_neutral_from_white_xy(bytes: &[u8]) -> Result<Vec<f64>, String> {
 /// cannot read the raw image (with its numeric error code).
 pub fn read_raw_dng(bytes: &[u8]) -> Result<AdobeRaw, String> {
     read_image(bytes, gdng_read_raw, "raw")
+}
+
+/// Reads the main preview (`NewSubFileType = 1`) of the DNG in `bytes` with the Adobe DNG SDK, as
+/// samples: a YCbCr JPEG preview comes back as RGB.
+///
+/// # Errors
+///
+/// Returns an error message if the bytes cannot be written to a temporary file, or if the SDK
+/// finds no preview or cannot read it (with its numeric error code).
+pub fn read_preview_dng(bytes: &[u8]) -> Result<AdobeRaw, String> {
+    read_image(bytes, gdng_read_preview, "preview")
 }
 
 /// Reads `bytes` as a DNG with the Adobe DNG SDK and returns its **stage-2 (linearized)** image:

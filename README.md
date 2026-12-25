@@ -74,7 +74,7 @@ compatibility tradeoff today:
   encode, the pure-Rust jxl-rs for decode) rather than clean-slate, a maintainer decision
   documented in `gamut-jxl`.
 - **TIFF 6.0** and **DNG 1.7.1** — encoder + decoder pairs on the shared `gamut-ifd` container
-  core, DNG as a TIFF/EP raw profile. TIFF's YCbCr/Lab photometrics and JPEG-in-TIFF are deferred.
+  core, DNG as a TIFF/EP raw profile. TIFF's YCbCr/Lab photometrics are deferred.
 - **HEIC** — decode-only by charter: the HEIF container is parsed here, the HEVC bitstream is left
   to a pluggable backend.
 

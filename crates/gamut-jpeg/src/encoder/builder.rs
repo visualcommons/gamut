@@ -90,6 +90,20 @@ impl JpegEncoder {
         }
     }
 
+    /// Whether the tables this configuration writes are independent of the image, so an
+    /// abbreviated table stream can describe every image it encodes ([`crate::abbreviated`]).
+    pub(crate) fn has_fixed_tables(&self) -> bool {
+        self.process == Process::Baseline && self.color_mode == JpegColorMode::Ycbcr
+    }
+
+    /// This configuration with no pushed backends: every encode is the built-in encoder's.
+    pub(crate) fn without_backends(&self) -> Self {
+        Self {
+            backends: EncoderRegistry::new(),
+            ..self.clone()
+        }
+    }
+
     /// Appends a [`JpegCodestreamEncoder`] backend to this encoder's registry and returns the
     /// encoder.
     ///

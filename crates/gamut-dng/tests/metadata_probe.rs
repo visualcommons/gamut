@@ -97,10 +97,10 @@ fn metadata_probe_and_full_decode_preserve_nan_bits() {
     }
 }
 
-/// A DNG whose raw image is lossy JPEG (34892), which the full decode refuses as unsupported,
+/// A DNG whose raw image is 12-bit lossy JPEG (34892), which the full decode refuses as unsupported,
 /// still yields its metadata.
 #[test]
-fn metadata_probe_reads_a_lossy_jpeg_dng_the_full_decode_refuses() {
+fn metadata_probe_reads_a_dng_the_full_decode_refuses() {
     let (mut dng, meta) = metadata_rich_dng();
     // Relabel every uncompressed directory as lossy JPEG in place: the little-endian IFD entry
     // `Compression` (259), `SHORT`, count 1, value 1 becomes value 34892. The strip bytes stay
@@ -119,7 +119,7 @@ fn metadata_probe_reads_a_lossy_jpeg_dng_the_full_decode_refuses() {
 
     let err = DngDecoder::new()
         .decode(&dng)
-        .expect_err("lossy JPEG is not decodable");
+        .expect_err("12-bit lossy JPEG is not decodable");
     assert_eq!(err.kind(), ErrorKind::Unsupported, "{err}");
     let probed = DngDecoder::new().metadata(&dng).expect("metadata");
     assert_eq!(probed.xmp, meta.xmp);

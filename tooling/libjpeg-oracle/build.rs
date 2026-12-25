@@ -7,6 +7,7 @@
 //! declares those few functions (as the exiv2/iptc/dng shim oracles do), which is leaner than
 //! generating the entire `jpeg_*` header and then reaching around it for the error handling.
 
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -77,6 +78,24 @@ fn main() {
     if env("CARGO_CFG_TARGET_OS") != "macos" {
         println!("cargo:rustc-link-lib=dylib=m");
     }
+
+    // ---- Publish the build to the oracles that link it (`DEP_JPEG_INCLUDE`/`DEP_JPEG_LIBRARY`). --
+    // A directory holding the public headers alone, so a dependent never picks up the build tree's
+    // private ones.
+    let include = out_dir.join("include");
+    fs::create_dir_all(&include).expect("create the public header dir");
+    for header in [
+        src.join("src/jpeglib.h"),
+        src.join("src/jmorecfg.h"),
+        src.join("src/jerror.h"),
+        build.join("jconfig.h"),
+    ] {
+        let name = header.file_name().expect("a header has a name");
+        fs::copy(&header, include.join(name))
+            .unwrap_or_else(|e| panic!("copy {}: {e}", header.display()));
+    }
+    println!("cargo:include={}", path_str(&include));
+    println!("cargo:library={}", path_str(&jpeg_lib));
 
     println!("cargo:rerun-if-changed=src/shim.c");
     println!("cargo:rerun-if-changed=build.rs");

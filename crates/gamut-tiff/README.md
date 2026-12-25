@@ -17,8 +17,9 @@ is:
   [`gamut-webp`](../gamut-webp) (RIFF) — there is no separate box/chunk container. That IFD core
   is the shared [`gamut-ifd`](../gamut-ifd) primitive (also the basis for EXIF and DNG), consumed
   with its `bigtiff` feature; codec primitives come from [`gamut-core`](../gamut-core),
-  [`gamut-bitstream`](../gamut-bitstream), and [`gamut-deflate`](../gamut-deflate) — its encoder,
-  and its bounded `inflate_zlib` over the pure-Rust `miniz_oxide` inflater.
+  [`gamut-bitstream`](../gamut-bitstream), [`gamut-jpeg`](../gamut-jpeg), and
+  [`gamut-deflate`](../gamut-deflate) — its encoder, and its bounded `inflate_zlib` over the
+  pure-Rust `miniz_oxide` inflater.
 - **Permissively licensed**, matching the royalty-free TIFF format.
 
 Unlike the video-derived still-image codecs in the workspace, TIFF is **natively a still-image
@@ -27,7 +28,7 @@ format** — a good long-term fit for gamut's image-first focus.
 ## Usage
 
 [`TiffEncoder`] (implementing [`gamut_core::EncodeImage`] per pixel layout) writes 8-bit grayscale,
-RGB, RGBA, CMYK, palette, and 1-bit bilevel images, and [`TiffDecoder`] (implementing
+RGB, RGBA, CMYK, palette, and 1-bit bilevel images (and more; see Status), and [`TiffDecoder`] (implementing
 [`gamut_core::DecodeImage`]) reads them back — both reachable through the umbrella crate's `tiff`
 feature:
 
@@ -56,10 +57,12 @@ compression schemes land additively on this frozen surface (see Status).
 
 **Implemented and conformance-checked against libtiff** (issue #107):
 
-- **Structure** — byte-order header, IFD/tag read & write, strips and tiles, multi-page documents
+- **Structure** — byte-order header, IFD/tag read & write, strips and tiles, chunky or separate
+  planes (`PlanarConfiguration` 1 or 2, `with_separate_planes`), multi-page documents
   of any encodable pixel layout (`TiffEncoder::encode_pages`).
 - **Colour modes** — grayscale, grey + alpha, RGB and RGBA at 8 and 16 bits;
-  CMYK (8-bit encode, 8- or 16-bit decode); 8-bit palette; 1-bit bilevel. Alpha is
+  CMYK (8-bit encode, 8- or 16-bit decode); 8-bit palette; 4-bit grayscale (`encode_gray4`);
+  1-bit bilevel. Alpha is
   read by its `ExtraSamples` code and presented unassociated: premultiplied alpha is
   un-premultiplied, as libtiff's RGBA reader reads it. Cross-depth requests resolve rather than fail: 8-bit
   widens to 16-bit exactly (`×257`), 16-bit narrows to 8-bit by truncation (lossy).
@@ -68,8 +71,12 @@ compression schemes land additively on this frozen surface (see Status).
   reinterpreted. `TiffDecoder::info` reports a page's declared depth and format from tags alone —
   including for pages the decoder declines — so callers can dispatch before decoding.
 - **Compression** — uncompressed, PackBits, LZW (+ strip predictor), and Adobe Deflate
-  (+ horizontal differencing on strips or tiles), plus the bilevel CCITT schemes Modified Huffman
-  (Group 3 1-D) and Group 4 (T.6).
+  (+ horizontal differencing on strips or tiles), plus the bilevel CCITT schemes Modified Huffman,
+  Group 3 (T.4, one- and two-dimensional) and Group 4 (T.6).
+- **JPEG** (`Compression = 7`, TIFF Technical Note 2, lossy) — reads 8-bit grey, YCbCr (presented
+  as RGB), RGB and CMYK pages with shared or per-strip tables; writes grey, and RGB as YCbCr
+  (`with_jpeg_quality`, `with_jpeg_subsampling`), or any 8-bit layout as separate planes. gamut and
+  libtiff decode each other's files to identical samples.
 - **Metadata** — `TiffEncoder::with_tiff_metadata` / `TiffDecoder::metadata` carry the EXIF as
   the shared `Exif` model (`TiffMetadata::exif`, gamut-exif's type, as `gamut-dng` holds it): its
   Exif sub-IFD as `ExifIFD` (34665), its GPS sub-IFD as `GPSInfo` (34853) and its 0th-IFD fields
@@ -123,10 +130,10 @@ compression schemes land additively on this frozen surface (see Status).
 - The decoder is hardened against hostile input (`#![forbid(unsafe_code)]`, a size cap, and a
   byte-flip fuzz corpus).
 
-**Deferred — planned, additive** (see the [STATUS.md](STATUS.md) scope ledger): YCbCr (§21),
-CIE L\*a\*b\* / RGB colorimetry (§20, §23), new-style JPEG-in-TIFF (§22, `Compression = 7`), and
-smaller items (CCITT Group 3 2-D, planar config, IEEE-float and 32-bit samples, 4-bit grayscale,
-halftone hints). The byte payloads are carried as raw bytes rather than parsed here; the optional
+**Deferred — planned, additive** (see the [STATUS.md](STATUS.md) scope ledger): YCbCr (§21)
+outside JPEG,
+CIE L\*a\*b\* / RGB colorimetry (§20, §23), and smaller items (IEEE-float and 32-bit samples,
+`FillOrder = 2`, halftone hints). The byte payloads are carried as raw bytes rather than parsed here; the optional
 `metadata` feature wires them to the typed [`gamut-metadata`](../gamut-metadata) facade
 (`TiffMetadata` implements `TypedMetadata`, and `TiffEncoder` is a `MetadataSink`, whose
 `with_metadata` / `with_encoded_metadata` embed a facade `Metadata` through the raw setters).
@@ -137,9 +144,7 @@ unimplementable-as-specified per TIFF Technical Note 2.
 
 The deferred TIFF 6.0 features each land as a follow-up PR that plugs into the same strip/tile
 pipeline and libtiff oracle: the colour spaces (YCbCr, L\*a\*b\*) need `gamut-color` conversions
-matched to libtiff's integer math; JPEG-in-TIFF's DCT codec now exists in the workspace
-([`gamut-jpeg`](../gamut-jpeg), issue #28) — the remaining work is the Technical Note 2 strip/tile
-wiring and a `libjpeg`-enabled oracle build.
+matched to libtiff's integer math.
 
 Correctness is pinned with a differential oracle against **libtiff**: gamut-encode → libtiff-decode
 and libtiff-encode → gamut-decode must agree pixel-for-pixel on every lossless path.

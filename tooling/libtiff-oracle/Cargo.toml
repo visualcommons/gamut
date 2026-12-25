@@ -1,8 +1,8 @@
 # Dev-only oracle: NOT a member of the gamut workspace (listed under
 # `[workspace].exclude` in the root manifest, pulled in only as a path
 # `dev-dependency`). It statically links libtiff (built from the
-# `third_party/libtiff` submodule against a static vendored zlib; every other
-# optional codec is disabled. Used by gamut-tiff's differential cross-checks.
+# `third_party/libtiff` submodule against a static vendored zlib and the static
+# libjpeg-turbo `libjpeg-oracle` builds; every other optional codec is disabled). Used by gamut-tiff's differential cross-checks.
 [package]
 name = "libtiff-oracle"
 version = "0.0.0"
@@ -19,6 +19,9 @@ doctest = false
 
 [dependencies]
 tempfile = "3"
+# The libjpeg-turbo libtiff's JPEG codec calls: the same static build gamut-jpeg is checked against,
+# plus (via `links = "jpeg"` metadata) its header and library paths for `build.rs`.
+libjpeg-oracle = { path = "../libjpeg-oracle" }
 
 [build-dependencies]
 bindgen = "0.71"

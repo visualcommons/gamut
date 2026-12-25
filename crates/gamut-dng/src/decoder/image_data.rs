@@ -4,7 +4,8 @@
 use gamut_core::{DecodeLimits, Error, Result};
 use gamut_ifd::{ByteOrder, ZeroRowsPerStrip, extent_slices, rows_per_strip};
 
-use super::TrackedIfd;
+use super::interleave::{deinterleave, interleave_factor};
+use super::{TrackedIfd, dct_jpeg};
 use crate::values::{Compression, SampleFormat, dng_compression};
 use crate::{bitpack, compression, tags};
 
@@ -124,6 +125,16 @@ fn within_limits(
     Ok(())
 }
 
+/// An image IFD's decoded pixel data.
+#[derive(Debug)]
+pub(super) struct DecodedSamples {
+    /// `width * height * spp` unpacked, interleaved samples.
+    pub(super) samples: Vec<u16>,
+    /// Whether the samples are RGB although the IFD declares YCbCr: DCT-coded JPEG, whose YCbCr is
+    /// the codec's internal coding.
+    pub(super) rgb_from_ycbcr: bool,
+}
+
 /// Decodes an image IFD's chunked pixel data (strips or tiles, any supported compression) into
 /// `width * height * spp` unpacked u16 samples. Shared by the raw image and sub-image paths.
 ///
@@ -146,7 +157,7 @@ pub(super) fn decode_image_data(
     height: u32,
     spp: usize,
     bits: u16,
-) -> Result<Vec<u16>> {
+) -> Result<DecodedSamples> {
     let compression = compression_code(ifd)
         .and_then(dng_compression)
         .ok_or_else(|| Error::unsupported(env!("CARGO_PKG_NAME"), "DNG: unknown compression"))?;
@@ -216,13 +227,6 @@ pub(super) fn decode_image_data(
     let row_factor = interleave_factor(ifd, tags::ROW_INTERLEAVE_FACTOR, height)?;
     let col_factor = interleave_factor(ifd, tags::COLUMN_INTERLEAVE_FACTOR, width)?;
 
-    let layout = ChunkLayout {
-        compression,
-        spp,
-        bits,
-        order,
-        predictor,
-    };
     within_limits(
         limits,
         (width, height, spp),
@@ -248,6 +252,16 @@ pub(super) fn decode_image_data(
         )?;
     }
     let chunks = grid_chunks(ifd, data, &grid)?;
+    let dct = dct_jpeg::Reader::for_ifd(ifd, compression, spp, bits, chunks.first().copied())?;
+    let layout = ChunkLayout {
+        compression,
+        dct: dct.as_ref(),
+        limits,
+        spp,
+        bits,
+        order,
+        predictor,
+    };
     // The output buffer is never reserved from the declared geometry. `ImageWidth`/`ImageLength`
     // are two tag values a few-hundred-byte file can set to 60000 each (#564), so the buffer
     // grows only by samples a chunk has already decoded from bytes the file actually holds. That
@@ -348,75 +362,27 @@ pub(super) fn decode_image_data(
     // stored image concatenates the interleave fields; the logical image re-interleaves them.
     // Applied to the whole assembled image, matching the SDK (dng_read_image::Read reads a full
     // temporary image, then runs Interleave2D over it).
-    if row_factor > 1 || col_factor > 1 {
-        Ok(deinterleave(
-            &samples, width, height, spp, row_factor, col_factor,
-        ))
+    let samples = if row_factor > 1 || col_factor > 1 {
+        deinterleave(&samples, width, height, spp, row_factor, col_factor)
     } else {
-        Ok(samples)
-    }
-}
-
-/// Reads a `RowInterleaveFactor`/`ColumnInterleaveFactor` tag, validating it against the image
-/// extent (the SDK rejects factors of 0 or beyond the axis length).
-fn interleave_factor(ifd: &TrackedIfd, tag: u16, limit: usize) -> Result<usize> {
-    match ifd.get_u32(tag) {
-        None => Ok(1),
-        Some(f) => {
-            let f = f as usize;
-            if f == 0 || f > limit {
-                return Err(Error::invalid_input(
-                    env!("CARGO_PKG_NAME"),
-                    "DNG: interleave factor out of valid range",
-                ));
-            }
-            Ok(f)
-        }
-    }
-}
-
-/// Re-interleaves a stored field-concatenated image into logical pixel order (the decode
-/// direction of the SDK's `Interleave2D`).
-///
-/// With factors `(rf, cf)`, the stored image stacks `rf` row fields (field `i` holds logical
-/// rows `r` with `r % rf == i`) and, within each, `cf` column fields likewise; field `i` gets
-/// `len / factor` rows/columns, with the first `len % factor` fields one longer. The logical
-/// pixel `(r, c)` therefore lives at stored row `offset(r % rf) + r / rf`, column
-/// `offset(c % cf) + c / cf`.
-///
-/// `samples` is exactly `width × height × spp` long — the strip path checks it, the tile path
-/// assembles exactly that — and the field offsets map `0..height` and `0..width` onto themselves,
-/// so every index below is inside both buffers.
-fn deinterleave(
-    samples: &[u16],
-    width: usize,
-    height: usize,
-    spp: usize,
-    row_factor: usize,
-    col_factor: usize,
-) -> Vec<u16> {
-    let field_offset = |index: usize, len: usize, factor: usize| -> usize {
-        index * (len / factor) + index.min(len % factor)
+        samples
     };
-    let mut out = vec![0u16; samples.len()];
-    for r in 0..height {
-        let src_r = field_offset(r % row_factor, height, row_factor) + r / row_factor;
-        for c in 0..width {
-            let src_c = field_offset(c % col_factor, width, col_factor) + c / col_factor;
-            let src = (src_r * width + src_c) * spp;
-            let dst = (r * width + c) * spp;
-            out[dst..dst + spp].copy_from_slice(&samples[src..src + spp]);
-        }
-    }
-    out
+    Ok(DecodedSamples {
+        samples,
+        rgb_from_ycbcr: dct.is_some_and(|dct| dct.converts_ycbcr()),
+    })
 }
 
 /// How one chunk's samples are stored: everything but the bytes themselves. Bundled so the
 /// per-chunk decode takes a layout rather than a long positional argument list.
 #[derive(Debug, Clone, Copy)]
-struct ChunkLayout {
+struct ChunkLayout<'a> {
     /// The chunk's compression scheme.
     compression: Compression,
+    /// The reader of the scheme's DCT-coded JPEG streams, when that is what the chunks are.
+    dct: Option<&'a dct_jpeg::Reader>,
+    /// The caller's limits, which the image and each tile passed.
+    limits: DecodeLimits,
     /// Samples per pixel.
     spp: usize,
     /// Bits per sample.
@@ -430,13 +396,15 @@ struct ChunkLayout {
 /// Decodes one chunk (a strip or tile) of `cols x rows` pixels, returning exactly
 /// `cols * rows * layout.spp` samples.
 fn decode_chunk_samples(
-    layout: ChunkLayout,
+    layout: ChunkLayout<'_>,
     chunk: &[u8],
     cols: usize,
     rows: usize,
 ) -> Result<Vec<u16>> {
     let ChunkLayout {
         compression,
+        dct,
+        limits,
         spp,
         bits,
         order,
@@ -446,6 +414,9 @@ fn decode_chunk_samples(
         .checked_mul(rows)
         .and_then(|n| n.checked_mul(spp))
         .ok_or_else(|| Error::invalid_input(env!("CARGO_PKG_NAME"), "DNG: dimensions overflow"))?;
+    if let Some(dct) = dct {
+        return dct.decode(chunk, limits, (cols, rows, spp));
+    }
     match compression {
         Compression::None | Compression::Deflate => {
             // Cap inflation at the packed length this chunk's geometry implies: a Deflate chunk
@@ -535,6 +506,22 @@ mod tests {
     use gamut_ifd::{Ifd, Value};
 
     use super::*;
+
+    /// [`super::decode_image_data`]'s samples, which are all these tests read.
+    #[expect(clippy::too_many_arguments, reason = "the signature it wraps")]
+    fn decode_image_data(
+        ifd: &TrackedIfd,
+        data: &[u8],
+        order: ByteOrder,
+        limits: DecodeLimits,
+        width: u32,
+        height: u32,
+        spp: usize,
+        bits: u16,
+    ) -> Result<Vec<u16>> {
+        super::decode_image_data(ifd, data, order, limits, width, height, spp, bits)
+            .map(|decoded| decoded.samples)
+    }
 
     /// The sample shapes the `u16` model decodes are exactly 1..=16 bits and 1..=5 samples per
     /// pixel, each bound inclusive; outside them nothing is sized.
@@ -889,46 +876,6 @@ mod tests {
             matches!(err, ref error if error.kind() == gamut_core::ErrorKind::InvalidInput && error.static_message().is_some_and(|message| message.contains("truncated"))),
             "{err:?}"
         );
-    }
-
-    /// Hand-computed golden for the SDK's `Interleave2D` decode mapping: fields are concatenated
-    /// in storage, with the first `len % factor` fields one row/column longer.
-    #[test]
-    fn deinterleave_reassembles_fields_row_major() {
-        // 4x4, both factors 2: stored rows are [row-field 0 | row-field 1], each with column
-        // fields likewise. The stored image below maps back to the logical 0..16 raster.
-        let stored = [
-            0u16, 2, 1, 3, //
-            8, 10, 9, 11, //
-            4, 6, 5, 7, //
-            12, 14, 13, 15,
-        ];
-        let logical: Vec<u16> = (0..16).collect();
-        assert_eq!(deinterleave(&stored, 4, 4, 1, 2, 2), logical);
-
-        // Uneven split: width 3, column factor 2 — field 0 gets two columns, field 1 one.
-        assert_eq!(deinterleave(&[10, 30, 20], 3, 1, 1, 1, 2), vec![10, 20, 30]);
-
-        // Factor 1 on both axes is the identity.
-        assert_eq!(deinterleave(&[1, 2, 3, 4], 2, 2, 1, 1, 1), vec![1, 2, 3, 4]);
-    }
-
-    #[test]
-    fn interleave_factor_validates_range() {
-        let mut ifd = Ifd::new();
-        assert_eq!(
-            interleave_factor(&TrackedIfd::new(&ifd), tags::ROW_INTERLEAVE_FACTOR, 8).unwrap(),
-            1
-        );
-        ifd.set(tags::ROW_INTERLEAVE_FACTOR, Value::Short(vec![2]));
-        assert_eq!(
-            interleave_factor(&TrackedIfd::new(&ifd), tags::ROW_INTERLEAVE_FACTOR, 8).unwrap(),
-            2
-        );
-        ifd.set(tags::ROW_INTERLEAVE_FACTOR, Value::Short(vec![0]));
-        assert!(interleave_factor(&TrackedIfd::new(&ifd), tags::ROW_INTERLEAVE_FACTOR, 8).is_err());
-        ifd.set(tags::ROW_INTERLEAVE_FACTOR, Value::Short(vec![9]));
-        assert!(interleave_factor(&TrackedIfd::new(&ifd), tags::ROW_INTERLEAVE_FACTOR, 8).is_err());
     }
 
     /// Hand-computed golden for tile reassembly (the counterpart of the encoder's splitter

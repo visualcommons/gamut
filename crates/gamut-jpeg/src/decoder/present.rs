@@ -10,7 +10,8 @@ use gamut_core::{
 };
 
 use super::upsample::Filter;
-use super::{DecodedImage, JpegDecoder};
+use super::{DecodedImage, JpegColorInterpretation, JpegDecoder};
+use crate::backend::DecodedJpeg;
 use crate::scan::buffer_len;
 
 /// Converts one row of full-range YCbCr (T.871 §7) to interleaved RGB in `out`, three samples per
@@ -61,10 +62,14 @@ enum Transform {
     Ycck,
 }
 
-/// The colour-interpretation decision tree (see the module docs).
-fn decide_transform(img: &DecodedImage) -> Result<Transform> {
+/// The colour-interpretation decision tree (see the module docs), which a caller's
+/// [`JpegColorInterpretation`] overrides for three and four components.
+fn decide_transform(img: &DecodedImage, color: JpegColorInterpretation) -> Result<Transform> {
     match img.comps.len() {
         1 => Ok(Transform::Gray),
+        3 if color == JpegColorInterpretation::Stored => Ok(Transform::Rgb),
+        3 if color == JpegColorInterpretation::Ycbcr => Ok(Transform::YCbCr),
+        4 if color != JpegColorInterpretation::Declared => Ok(Transform::Cmyk),
         3 => Ok(match img.color.adobe_transform {
             Some(0) => Transform::Rgb,
             Some(_) => Transform::YCbCr, // 1 = YCbCr; any other Adobe value defaults to YCbCr
@@ -178,8 +183,11 @@ fn present_native(
 
 /// The colour transform `img` needs and the pixel layout it presents natively, decided before any
 /// sample is written: Gray8 for one component, Rgb8 for three, Cmyk8 for four.
-fn native_layout(img: &DecodedImage) -> Result<(Transform, PixelFormat)> {
-    let transform = decide_transform(img)?;
+fn native_layout(
+    img: &DecodedImage,
+    color: JpegColorInterpretation,
+) -> Result<(Transform, PixelFormat)> {
+    let transform = decide_transform(img, color)?;
     let format = match transform {
         Transform::Gray => PixelFormat::Gray8,
         Transform::Rgb | Transform::YCbCr => PixelFormat::Rgb8,
@@ -189,6 +197,26 @@ fn native_layout(img: &DecodedImage) -> Result<(Transform, PixelFormat)> {
 }
 
 impl JpegDecoder {
+    /// Decodes `data` to the layout its components describe: one component as
+    /// [`PixelFormat::Gray8`], three as [`PixelFormat::Rgb8`], four as [`PixelFormat::Cmyk8`],
+    /// after the colour transform [`with_color_interpretation`](Self::with_color_interpretation)
+    /// selects. Nothing is replicated, dropped or converted beyond it, so the convert policy has no
+    /// part, and a caller that knows how many components a container promised can check them.
+    ///
+    /// # Errors
+    ///
+    /// As [`decode_image`](DecodeImage::decode_image), save for the layout conversions this
+    /// method does not make.
+    pub fn decode_native(&self, data: &[u8]) -> Result<DecodedJpeg> {
+        if let Some(img) = self.decode_via_backend(data)? {
+            return Ok(img);
+        }
+        let img = self.decode_internal(data)?;
+        let (transform, format) = native_layout(&img, self.color)?;
+        let samples = native_samples(&img, self.upsampling, transform, format)?;
+        DecodedJpeg::new(img.width, img.height, format, samples)
+    }
+
     /// Decodes `data`, through a backend when one accepts it, and presents it as layout `P`.
     fn present<P: Pixel<Sample = u8>>(&self, data: &[u8]) -> Result<ImageBuf<P>> {
         if let Some(img) = self.decode_via_backend(data)? {
@@ -198,7 +226,7 @@ impl JpegDecoder {
         }
         let img = self.decode_internal(data)?;
         let dims = Dimensions::new(img.width, img.height)?;
-        let (transform, format) = native_layout(&img)?;
+        let (transform, format) = native_layout(&img, self.color)?;
         self.present_decoded(&img, dims, transform, format)
     }
 
@@ -243,7 +271,7 @@ impl JpegDecoder {
         }
         let img = self.decode_internal(data)?;
         let dims = Dimensions::new(img.width, img.height)?;
-        let (transform, format) = native_layout(&img)?;
+        let (transform, format) = native_layout(&img, self.color)?;
         if format != P::FORMAT {
             let samples = native_samples(&img, self.upsampling, transform, format)?;
             return self.convert_into(RawImage::new(&samples, format, dims)?, dst);

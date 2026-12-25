@@ -191,6 +191,12 @@ predictors, the point transform, and a restart interval) and `lossless::decode`,
 16-bit samples, the coder DNG's `Compression = 7` uses — differentially tested against the Adobe
 DNG SDK's codec and libjpeg-turbo's SOF3 decoder.
 
+Containers that store one image as many JPEG streams share their tables between them (T.81 §B.5, the
+`JPEGTables` field of TIFF Technical Note 2). `JpegDecoder::with_tables` and
+`with_color_interpretation` read such abbreviated streams, `JpegEncoder::table_specification` and
+`encode_abbreviated` write them, and `JpegDecoder::decode_native` returns a stream in the layout its
+components describe. `gamut-tiff` and `gamut-dng` are the consumers.
+
 Quantization tables are 16-bit capable: `QuantTables` entries are `u16`, and a table with any
 entry above 255 is written with `Pq = 1` under an extended-sequential (SOF1) frame, as libjpeg
 does; `QuantTables::scaled_extended` is `cjpeg`'s default (non-`-baseline`) quality mapping.
