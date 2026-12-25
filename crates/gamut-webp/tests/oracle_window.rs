@@ -9,13 +9,17 @@ use libwebp_oracle::libwebp_decode_rgba;
 const WIDTH: usize = 1100;
 const HEIGHT: usize = 1000;
 
-/// An opaque black image whose only detail is one 64-pixel run of noise, in row 10 and again in row
+/// An opaque black image whose only detail is one 320-pixel run of noise, in row 10 and again in row
 /// 986: 1,073,600 pixels apart, past the window. `paint` writes each noise word into its pixel.
+///
+/// The run is longer than 256 pixels so that RGB noise has too many colours for a palette. Effort 0
+/// tries nothing but the palette where one exists, and a short run's palette indices nearly all hash
+/// alike, so its search spends its 32 candidates before it reaches the far copy.
 fn far_repeat(paint: impl Fn(&mut [u8; 4], [u8; 4])) -> Vec<u8> {
     let mut rgba = [0, 0, 0, 0xff].repeat(WIDTH * HEIGHT);
     let pixels = rgba.as_chunks_mut::<4>().0;
     let mut state = 0x1365_u32;
-    for x in 500..564 {
+    for x in 500..820 {
         state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
         for row in [10, 986] {
             paint(&mut pixels[row * WIDTH + x], state.to_be_bytes());
