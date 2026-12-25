@@ -35,6 +35,10 @@ gamut-jxl-sys = { path = "../../crates/gamut-jxl-sys" }
 # statically rather than resolved by the loader, so the same commit runs the same inflate on every
 # machine and under every launcher (issue #618). Never called from Rust.
 zlib-oracle = { path = "../zlib-oracle" }
+# The libjpeg the SDK's baseline and lossy JPEG paths call: the static libjpeg-turbo built from the
+# `third_party/libjpeg-turbo` submodule, plus (via `links = "jpeg"` metadata) its header path for
+# `build.rs`. Never called from Rust.
+libjpeg-oracle = { path = "../libjpeg-oracle" }
 
 [build-dependencies]
 cc = "1"

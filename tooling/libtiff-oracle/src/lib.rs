@@ -2,9 +2,10 @@
 //!
 //! gamut's TIFF encoder must produce files that the canonical reference reader decodes back to the
 //! same pixels, and its decoder must read files the reference writer produces. This crate wraps a
-//! libtiff built from the `third_party/libtiff` submodule against vendored zlib (all other optional
-//! codecs disabled) behind a small, safe API:
-//! [`decode_tiff`], [`encode_rgb8`], and [`encode_gray8`].
+//! libtiff built from the `third_party/libtiff` submodule against vendored zlib and libjpeg-turbo (all
+//! other optional codecs disabled) behind a small, safe API: [`decode_tiff`], [`encode_rgb8`] and
+//! their siblings for one layout each, and the [`spec`] module for every other strip, tile, plane
+//! and codec combination.
 //!
 //! libtiff's public API is file-based, so each call round-trips through a temporary file. All
 //! `unsafe` FFI is confined to this crate.
@@ -14,6 +15,11 @@
 use std::ffi::CString;
 use std::os::raw::{c_int, c_void};
 use std::path::Path;
+
+// Links the libjpeg-turbo libtiff's JPEG codec calls (see `build.rs`).
+use libjpeg_oracle as _;
+
+pub mod spec;
 
 mod sys {
     #![allow(dead_code)]

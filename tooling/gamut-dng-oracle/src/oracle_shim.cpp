@@ -16,6 +16,7 @@
 #include "dng_file_stream.h"
 #include "dng_fingerprint.h"
 #include "dng_host.h"
+#include "dng_ifd.h"
 #include "dng_image.h"
 #include "dng_info.h"
 #include "dng_lossless_jpeg.h"
@@ -62,14 +63,15 @@ dng_error_code read_negative(const char *path, dng_host &host, dng_info &info,
   return read_negative(stream, host, info, negative);
 }
 
-// Copies a 16-bit-typed `dng_image` into a freshly `malloc`d interleaved `uint16` buffer,
+// Copies an 8- or 16-bit-typed `dng_image` (the SDK widens 8-bit samples on the way out; a lossy
+// JPEG raw is 8-bit) into a freshly `malloc`d interleaved `uint16` buffer,
 // filling the out-parameters. Returns `dng_error_none` on success.
 dng_error_code copy_short_image(const dng_image *image, uint32_t *out_w, uint32_t *out_h,
                                 uint32_t *out_planes, uint16_t **out_data, size_t *out_len) {
   if (image == nullptr) {
     return dng_error_unknown;
   }
-  if (image->PixelType() != ttShort) {
+  if (image->PixelType() != ttShort && image->PixelType() != ttByte) {
     return dng_error_unsupported_dng;
   }
   dng_rect bounds = image->Bounds();
@@ -194,7 +196,7 @@ extern "C" int gdng_validate(const char *path) {
 // Reads the DNG at `path` and returns its stage-1 (raw) image samples — the sensor values as
 // stored, before linearisation/black-subtraction — as a freshly `malloc`d interleaved `uint16`
 // buffer (`width * height * planes`), which the caller must release with `gdng_free`. Returns
-// `dng_error_none` on success, or the SDK error code (the raw must be a 16-bit-typed image).
+// `dng_error_none` on success, or the SDK error code (the raw must be an 8- or 16-bit-typed image).
 extern "C" int gdng_read_raw(const char *path, uint32_t *out_w, uint32_t *out_h,
                              uint32_t *out_planes, uint16_t **out_data, size_t *out_len) {
   *out_data = nullptr;
@@ -211,6 +213,45 @@ extern "C" int gdng_read_raw(const char *path, uint32_t *out_w, uint32_t *out_h,
       return rc;
     }
     return copy_short_image(negative->Stage1Image(), out_w, out_h, out_planes, out_data, out_len);
+  } catch (const dng_exception &except) {
+    return except.ErrorCode();
+  } catch (...) {
+    return dng_error_unknown;
+  }
+}
+
+// Reads the first image of the DNG at `path` whose `NewSubFileType` is 1 (the main preview) with the
+// SDK's own `dng_ifd::ReadImage`, returning its samples as `gdng_read_raw` does. The SDK decodes a
+// YCbCr JPEG preview to RGB. Returns `dng_error_bad_format` if the file carries no preview.
+extern "C" int gdng_read_preview(const char *path, uint32_t *out_w, uint32_t *out_h,
+                                 uint32_t *out_planes, uint16_t **out_data, size_t *out_len) {
+  *out_data = nullptr;
+  *out_w = 0;
+  *out_h = 0;
+  *out_planes = 0;
+  *out_len = 0;
+  try {
+    dng_host host;
+    dng_info info;
+    dng_file_stream stream(path);
+    info.Parse(host, stream);
+    info.PostParse(host);
+    if (!info.IsValidDNG()) {
+      return dng_error_bad_format;
+    }
+    for (const dng_ifd *ifd : info.fIFD) {
+      if (ifd->fNewSubFileType != sfPreviewImage) {
+        continue;
+      }
+      if (!ifd->CanRead()) {
+        return dng_error_unsupported_dng;
+      }
+      AutoPtr<dng_image> image(
+          host.Make_dng_image(ifd->Bounds(), ifd->fSamplesPerPixel, ifd->PixelType()));
+      ifd->ReadImage(host, stream, *image);
+      return copy_short_image(image.Get(), out_w, out_h, out_planes, out_data, out_len);
+    }
+    return dng_error_bad_format;
   } catch (const dng_exception &except) {
     return except.ErrorCode();
   } catch (...) {

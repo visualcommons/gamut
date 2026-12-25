@@ -921,6 +921,7 @@ version = "0.0.0"
 dependencies = [
  "cc",
  "gamut-jxl-sys",
+ "libjpeg-oracle",
  "tempfile",
  "zip",
  "zlib-oracle",
@@ -1478,6 +1479,7 @@ version = "0.0.0"
 dependencies = [
  "bindgen 0.71.1",
  "build-env",
+ "libjpeg-oracle",
  "tempfile",
 ]
 

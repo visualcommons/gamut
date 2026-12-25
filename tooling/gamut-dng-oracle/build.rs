@@ -10,7 +10,9 @@
 //!   stay complete and every SDK unit compiles), but its toolkit bridge `dng_xmp_sdk.cpp` is
 //!   excluded and replaced by the no-op `src/dng_xmp_sdk_stub.cpp`. The XMP files/doc-ops layers
 //!   are off.
-//! - **libjpeg** — off (`qDNGUseLibJPEG=0`); lossless JPEG is the SDK's own codec.
+//! - **libjpeg** — on (`qDNGUseLibJPEG=1`), for the lossy JPEG and preview paths; lossless JPEG is
+//!   the SDK's own codec. It is the static libjpeg-turbo the `libjpeg-oracle` dependency builds from
+//!   the `third_party/libjpeg-turbo` submodule, found through `DEP_JPEG_INCLUDE`.
 //! - **libjxl** — wired in unconditionally by 1.7.1; satisfied by the **real libjxl 0.12.0** that
 //!   the `gamut-jxl-sys` dependency statically builds. The SDK is compiled against that exact
 //!   build's installed headers (`DEP_JXL_INCLUDE`, published by gamut-jxl-sys's `links = "jxl"`
@@ -32,8 +34,8 @@
 //! benches, so they could not link different oracles anyway.
 //!
 //! Everything lands under `OUT_DIR`, so `cargo clean` fully resets the build. CI needs the ZIP
-//! (committed under `references/dng/`), the `third_party/zlib` submodule and a C++ toolchain
-//! with cmake; nothing else.
+//! (committed under `references/dng/`), the `third_party/zlib` and `third_party/libjpeg-turbo`
+//! submodules and a C++ toolchain with cmake; nothing else.
 
 use std::collections::HashSet;
 use std::fs;
@@ -111,17 +113,18 @@ fn main() {
     for dir in std::env::split_paths(&zlib_include) {
         build.include(dir);
     }
+    build.include(env("DEP_JPEG_INCLUDE"));
     // Headless Linux, little-endian. XMP is *enabled* (so `dng_metadata`/`dng_xmp` stay complete
     // and the SDK source compiles cleanly) but its toolkit bridge is the no-op
     // `src/dng_xmp_sdk_stub.cpp`; the XMP files/doc-ops layers are off (nothing references them).
-    // libjpeg and threading are off (lossless JPEG is the SDK's own codec). The
+    // Threading is off. The
     // platform/endianness/64-bit macros resolve automatically once qLinux=1 is set.
     for (k, v) in [
         ("qLinux", "1"),
         ("qDNGUseXMP", "1"),
         ("qDNGXMPFiles", "0"),
         ("qDNGXMPDocOps", "0"),
-        ("qDNGUseLibJPEG", "0"),
+        ("qDNGUseLibJPEG", "1"),
         ("qDNGThreadSafe", "0"),
         ("qDNGValidate", "0"),
         ("qDNGValidateTarget", "0"),
