@@ -567,10 +567,10 @@ the input (`encoded_size_is_deterministic`). Where the platform cannot create a 
 caller takes the candidates that thread would have. That is how `wasm32`, whose `std` refuses thread creation, runs all
 eight serially.
 
-**It is 5.4x faster, measured with seven candidates.** That is a thread per candidate on `photo_rgb8` at
-256x256 and `Level::Best`, from `cargo bench -p gamut-png --bench encode -- brute_force_trials`, before
-[#480] added the eighth. The one eight-candidate run was taken on an overloaded host and is not used;
-re-measuring on a quiet one is [#1363]. The runs are in
+**It is 5.1x faster** with a thread per candidate, on `photo_rgb8` at 256x256 and `Level::Best`: a median
+of 1.621 s against 8.303 s for the eight one after another. It comes from
+`cargo bench -p gamut-png --bench encode -- brute_force_trials`, on a 24-thread host whose load average
+stayed below 24 throughout. The runs are in
 [`experiments/624`](../../experiments/624/RESULTS.md). The wall time is the slowest single candidate, so
 a machine with fewer free cores than candidates gets proportionally less.
 
@@ -687,4 +687,3 @@ dropped entries also take the index stream from 8 bits per pixel to 2.
 [#612]: https://github.com/visualcommons/gamut/issues/612
 [#624]: https://github.com/visualcommons/gamut/issues/624
 [#887]: https://github.com/visualcommons/gamut/issues/887
-[#1363]: https://github.com/visualcommons/gamut/issues/1363
