@@ -1,0 +1,48 @@
+diff --git a/crates/gamut-webp/src/vp8l/plan.rs b/crates/gamut-webp/src/vp8l/plan.rs
+index 980c096a..8a4aef9c 100644
+--- a/crates/gamut-webp/src/vp8l/plan.rs
++++ b/crates/gamut-webp/src/vp8l/plan.rs
+@@ -177,6 +177,43 @@ pub(crate) fn enumerate(effort: Effort, quality: u8) -> Vec<Vp8lPlan> {
+                 .filter(|plan| min_quality(plan) <= quality),
+         );
+     }
++    // Experiment #1367: one candidate beside the spine, given by the environment variable
++    // GAMUT_CANDIDATE as `subtract-green/predictor/color/grouping/cache-delta/lazy-chain`, where 0
++    // means no transform or the spine's own parse, and a cache delta of `off` no cache.
++    if let Ok(candidate) = std::env::var("GAMUT_CANDIDATE") {
++        let fields: Vec<&str> = candidate.split('/').collect();
++        let number = |i: usize| fields[i].parse::<usize>().expect("a number");
++        let bits = |i| Some(number(i) as u8).filter(|&bits| bits > 0);
++        let prefix_bits = DEFAULT_PREFIX_BITS;
++        plans = vec![
++            SPINE,
++            Vp8lPlan {
++                structure: Structure::Spatial {
++                    subtract_green: fields[0] == "1",
++                    predictor: bits(1),
++                    color: bits(2),
++                },
++                grouping: match fields[3] {
++                    "single" => Grouping::Single,
++                    "signature" => Grouping::Signature { prefix_bits },
++                    "clustered" => Grouping::Clustered { prefix_bits },
++                    other => panic!("no grouping {other}"),
++                },
++                cache: match fields[4] {
++                    "0" => CacheBits::Auto,
++                    "off" => CacheBits::Off,
++                    delta => CacheBits::AutoDelta(delta.parse().expect("a delta")),
++                },
++                lz77: match number(5) {
++                    0 => SPINE.lz77,
++                    max_chain => Lz77Params {
++                        max_chain,
++                        lazy: true,
++                    },
++                },
++            },
++        ];
++    }
+     debug_assert!(
+         plans.len() <= MAX_PLANS[effort.level() as usize],
+         "effort {} enumerated {} plans, over its ceiling",
