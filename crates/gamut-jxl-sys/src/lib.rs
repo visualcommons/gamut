@@ -1,4 +1,4 @@
-//! Hand-written FFI declarations for the reference **libjxl v0.13.0**, statically built by this
+//! Hand-written FFI declarations for the reference **libjxl** ([`LIBJXL_VERSION`]), statically built by this
 //! crate's `build.rs` (via the BSD-3-Clause [`jpegxl-src`] crate). This is the native foundation of
 //! [`gamut-jxl`]'s JPEG XL *encoder*: libjxl is the ISO/IEC 18181 reference implementation and the
 //! only reference-quality JXL encoder available to Rust.
@@ -74,3 +74,9 @@ struct ReadmeDoctests;
 pub mod decode;
 pub mod encode;
 pub mod types;
+
+/// The version of the libjxl this crate builds and declares, as `MAJOR.MINOR.PATCH`.
+///
+/// It is set even where the native build is skipped and nothing is linked (see
+/// [Building without a C toolchain](crate#building-without-a-c-toolchain)).
+pub const LIBJXL_VERSION: &str = env!("GAMUT_JXL_SYS_LIBJXL_VERSION");

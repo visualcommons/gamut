@@ -1,4 +1,4 @@
-//! Statically builds the reference libjxl v0.13.0 (via the `jpegxl-src` crate) and emits the link
+//! Statically builds the reference libjxl (via the `jpegxl-src` crate) and emits the link
 //! directives that let downstream crates call the FFI declarations in `src/`.
 //!
 //! `jpegxl-src` vendors the complete libjxl source (highway/brotli/skcms) inside its published
@@ -17,13 +17,17 @@
 //!   unconditionally: no C/C++ toolchain can produce archives linkable into those targets, and
 //!   `gamut-jxl` compiles its encoder out there anyway, so nothing ever references the symbols.
 
-/// Must match the exact `jpegxl-src = "=0.13.0"` pin in Cargo.toml: the emscripten lane locates
-/// jpegxl-src's vendored libjxl tree by this version string. If the pin is bumped without this
-/// constant, [`vendored_libjxl_dir`] panics loudly — bump both together (and re-verify the FFI
-/// declarations plus the cmake define mirror in [`build_emscripten`]).
+/// The `jpegxl-src` pin in Cargo.toml, which is also the version of the libjxl it vendors. The crate
+/// exposes it as `LIBJXL_VERSION`, and the emscripten lane locates the vendored tree by it.
+///
+/// Bump both together, then re-verify the FFI declarations and the cmake define mirror in
+/// [`build_emscripten`]. [`check_libjxl_version`] fails every native build where they disagree.
 const JPEGXL_SRC_VERSION: &str = "0.13.0";
 
 fn main() {
+    // First, so that the crate also compiles where the native build is skipped.
+    println!("cargo:rustc-env=GAMUT_JXL_SYS_LIBJXL_VERSION={JPEGXL_SRC_VERSION}");
+
     // Escape hatch for `cargo check`-only environments (the CI boxes that run `check-cross` and
     // `check-msrv`) that lack cmake or a cross C++ toolchain. This is safe because `cargo check`
     // compiles but never *links*, so the absent native library is never referenced. When set, we
@@ -108,7 +112,32 @@ fn emit_include_metadata() {
         "libjxl build did not install headers under {}",
         include.display()
     );
+    check_libjxl_version(&include.join("jxl").join("version.h"));
     println!("cargo:include={}", include.display());
+}
+
+/// Panics unless the libjxl just built reports [`JPEGXL_SRC_VERSION`] in its `version.h`, so a
+/// `jpegxl-src` bump that forgets the constant fails every native build and not only the tests.
+fn check_libjxl_version(header: &std::path::Path) {
+    let text = std::fs::read_to_string(header)
+        .unwrap_or_else(|err| panic!("cannot read {}: {err}", header.display()));
+    let part = |name: &str| {
+        text.lines()
+            .find_map(|line| line.strip_prefix("#define ")?.strip_prefix(name))
+            .and_then(|rest| rest.split_whitespace().next())
+            .unwrap_or_else(|| panic!("{} does not define {name}", header.display()))
+    };
+    let built = [
+        part("JPEGXL_MAJOR_VERSION "),
+        part("JPEGXL_MINOR_VERSION "),
+        part("JPEGXL_PATCH_VERSION "),
+    ]
+    .join(".");
+    assert!(
+        built == JPEGXL_SRC_VERSION,
+        "built libjxl {built}, but JPEGXL_SRC_VERSION in build.rs is {JPEGXL_SRC_VERSION}: set it \
+         to the jpegxl-src pin, and re-verify the FFI declarations against the new headers"
+    );
 }
 
 /// Reads a required build-time env var, panicking (this is a build script) if absent.

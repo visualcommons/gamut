@@ -1,4 +1,4 @@
-//! Encoder API subset of libjxl v0.13.0 (`jxl/encode.h`), the reference JPEG XL encoder that backs
+//! Encoder API subset of libjxl (`jxl/encode.h`), the reference JPEG XL encoder that backs
 //! [`gamut-jxl`](https://crates.io/crates/gamut-jxl).
 //!
 //! Declarations only. The function names keep libjxl's exact spelling, hence the module-level

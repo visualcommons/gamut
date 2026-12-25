@@ -1,6 +1,6 @@
 //! Drift guard for the declared `JxlEncoderFrameSettingId` values.
 //!
-//! The ids are hand-transcribed from libjxl 0.13.0's `jxl/encode.h`, and a wrong one would not fail
+//! The ids are hand-transcribed from libjxl's `jxl/encode.h`, and a wrong one would not fail
 //! to link: it would silently set a different option. libjxl validates each option's value range
 //! per id inside `JxlEncoderFrameSettingsSetOption`, so the accepted range narrows down which
 //! option an id names: it singles out `DECODING_SPEED`, `BROTLI_EFFORT`, `MODULAR_COLOR_SPACE` and
