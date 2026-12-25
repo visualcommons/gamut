@@ -656,6 +656,10 @@ fn tiled_rgba(w: u32, h: u32) -> Vec<u8> {
 ///
 /// Issue #1284 moved the lossy columns at rungs 4-6 only: rungs 4 and 5 now choose modes by rate and
 /// distortion instead of prediction error, and rung 6 adds trellis quantization on top.
+///
+/// Issue #1367 moved the lossless columns, and the `ALPH` chunk of the lossy RGBA ones, from rung 1
+/// up: each rung also races plans that cluster block histograms by estimated cost. Every digest that
+/// moved is of a smaller file. Rung 0 did not move.
 #[test]
 fn every_effort_rung_pins_its_output_bytes() {
     let d = dims(32, 24);
@@ -665,21 +669,21 @@ fn every_effort_rung_pins_its_output_bytes() {
     // Indexed by effort level 0..=6.
     const LOSSLESS_RGB: [(usize, u64); 7] = [
         (354, 0x73f6_5a70_5f83_090f),
-        (314, 0x78f8_05cc_0245_d9ff),
+        (280, 0xc2f3_d968_c66c_7cd4),
         (244, 0xffe4_2036_c125_47dc),
         (240, 0x84c5_1f6b_3460_7770),
         (240, 0x84c5_1f6b_3460_7770),
         (240, 0x84c5_1f6b_3460_7770),
-        (224, 0xcc01_b0ff_f924_fc02),
+        (200, 0x177e_cc28_6dbb_7a16),
     ];
     const LOSSLESS_RGBA: [(usize, u64); 7] = [
         (348, 0x8c73_bdb3_57b6_6710),
-        (324, 0x318e_a962_4829_8dab),
+        (290, 0xbd27_2d2b_b09a_c778),
         (252, 0xaebd_b52e_45a9_f819),
         (246, 0x6f7c_d692_613c_775e),
         (246, 0x6f7c_d692_613c_775e),
         (246, 0x6f7c_d692_613c_775e),
-        (216, 0xb770_b826_a8e4_1754),
+        (208, 0xf17f_b12f_3046_8d3d),
     ];
     const LOSSY33_RGB: [(usize, u64); 7] = [
         (130, 0xe662_2e95_5b87_95b1),
@@ -692,7 +696,7 @@ fn every_effort_rung_pins_its_output_bytes() {
     ];
     const LOSSY33_RGBA: [(usize, u64); 7] = [
         (926, 0xc46d_840f_a3ee_95b1),
-        (228, 0x0099_d560_831b_0201),
+        (216, 0x4d8f_fc78_a079_ba93),
         (202, 0xf596_feba_0ac3_bbc3),
         (190, 0x1ad1_7a39_d43e_0dc3),
         (160, 0x27ff_9a87_7d3b_01f3),
@@ -706,21 +710,21 @@ fn every_effort_rung_pins_its_output_bytes() {
     let brgba = busy(96, 80, 4);
     const BUSY_LOSSLESS_RGB: [(usize, u64); 7] = [
         (14372, 0x0699_b1a7_3d00_db45),
-        (14372, 0x0699_b1a7_3d00_db45),
-        (14372, 0x0699_b1a7_3d00_db45),
-        (14242, 0x56f2_1de9_92fd_9c49),
-        (13434, 0xc295_20d5_69cc_56e6),
-        (13434, 0xc295_20d5_69cc_56e6),
-        (13280, 0xff8c_c0b5_1326_359e),
+        (13008, 0xc11c_c832_24f0_c5d5),
+        (13008, 0xc11c_c832_24f0_c5d5),
+        (12998, 0xfae6_c618_1f70_6fcc),
+        (10948, 0xb7b1_2c14_64aa_ecf0),
+        (10948, 0xb7b1_2c14_64aa_ecf0),
+        (10948, 0xb7b1_2c14_64aa_ecf0),
     ];
     const BUSY_LOSSLESS_RGBA: [(usize, u64); 7] = [
         (14690, 0x0c41_f16b_2ac5_700b),
-        (14536, 0x87cc_4cc4_4171_3c60),
-        (14536, 0x87cc_4cc4_4171_3c60),
-        (14452, 0xb2b7_d34b_b003_56c8),
-        (13992, 0x49a2_7f5d_23b1_5e29),
-        (13202, 0x9f43_8822_8cf0_0d09),
-        (13202, 0x9f43_8822_8cf0_0d09),
+        (12816, 0x52dd_0da6_da91_bae0),
+        (12816, 0x52dd_0da6_da91_bae0),
+        (12744, 0x36e6_5627_755c_7bf5),
+        (10848, 0x14fc_2497_40c8_b830),
+        (10848, 0x14fc_2497_40c8_b830),
+        (10848, 0x14fc_2497_40c8_b830),
     ];
     const BUSY_LOSSY33_RGB: [(usize, u64); 7] = [
         (1912, 0x6442_b54d_8c9d_88d8),
@@ -733,10 +737,10 @@ fn every_effort_rung_pins_its_output_bytes() {
     ];
     const BUSY_LOSSY33_RGBA: [(usize, u64); 7] = [
         (8398, 0x4d19_c98b_fe3e_02c0),
-        (1918, 0xfd26_75ed_38cb_98e1),
-        (1918, 0x90d9_0fa4_8216_dfb5),
-        (1692, 0x11ac_63b1_f7d4_dd21),
-        (1370, 0x57c2_712e_8047_2a8f),
+        (1884, 0xacff_abf8_49f6_f4fd),
+        (1884, 0x58fe_a174_2939_4111),
+        (1658, 0xec44_a30b_02d2_ad39),
+        (1336, 0x821c_f232_4447_7569),
         (1312, 0x5b64_b642_3fb5_339c),
         (1144, 0xf307_e1b1_3e63_ad7c),
     ];
@@ -794,12 +798,12 @@ fn every_effort_rung_pins_its_output_bytes() {
     let trgba = tiled_rgba(96, 80);
     const TILED_LOSSLESS_RGBA: [(usize, u64); 7] = [
         (8074, 0x9e59_e894_c56f_1018),
-        (1230, 0x20f1_a6a8_6fa1_96b1),
-        (1230, 0x20f1_a6a8_6fa1_96b1),
-        (1202, 0xa513_d6d8_bd3f_44f3),
-        (1202, 0xa513_d6d8_bd3f_44f3),
-        (1202, 0xa513_d6d8_bd3f_44f3),
-        (1100, 0xaaec_4438_b319_d2a5),
+        (1012, 0xc2d7_6884_bd63_6f43),
+        (1012, 0xc2d7_6884_bd63_6f43),
+        (1012, 0xc2d7_6884_bd63_6f43),
+        (850, 0x1b5d_66cd_384d_d6ad),
+        (762, 0x46f9_78cb_0a5b_f382),
+        (762, 0x46f9_78cb_0a5b_f382),
     ];
 
     for (level, effort) in all_efforts().into_iter().enumerate() {

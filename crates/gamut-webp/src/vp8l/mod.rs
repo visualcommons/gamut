@@ -16,6 +16,7 @@
 pub mod decoder;
 
 pub(crate) mod bit_io;
+pub(crate) mod cluster;
 pub(crate) mod color_cache;
 pub(crate) mod encoder;
 pub(crate) mod header;
