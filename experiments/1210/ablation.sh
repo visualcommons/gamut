@@ -19,8 +19,8 @@ cd "$(git rev-parse --show-toplevel)"
 exp=experiments/1210
 work=target/experiments/1210
 jobs=${EXPERIMENT_JOBS:-4}
-git diff --quiet HEAD -- crates "$exp/window.patch" "$exp/plans.patch" || {
-  echo "refusing: crates/ or a patch has uncommitted changes; commit them first" >&2
+git diff --quiet HEAD -- crates "$exp/plans.patch" || {
+  echo "refusing: crates/ or plans.patch has uncommitted changes; commit them first" >&2
   exit 1
 }
 [ -x "$work/libwebp/dwebp" ] || {
@@ -41,11 +41,11 @@ env -u CC -u CXX -u CFLAGS -u CXXFLAGS cmake -S "$work/ablated-src" -B "$work/ab
   -DCMAKE_BUILD_TYPE=Release "${off[@]}" >"$work/ablated.log"
 cmake --build "$work/ablated" --parallel "$jobs" >>"$work/ablated.log"
 
-git apply "$exp/window.patch" "$exp/plans.patch"
-trap 'git apply -R "$exp/plans.patch" "$exp/window.patch"' EXIT
+git apply "$exp/plans.patch"
+trap 'git apply -R "$exp/plans.patch"' EXIT
 cargo build --release --quiet -p gamut-cli
 cp target/release/gamut "$work/gamut-plans"
-git apply -R "$exp/plans.patch" "$exp/window.patch"
+git apply -R "$exp/plans.patch"
 trap - EXIT
 
 export work
