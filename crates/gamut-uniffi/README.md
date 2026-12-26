@@ -51,11 +51,13 @@ except gamut.GamutError.InvalidInput as error:
 ### Swift
 
 The module is `Gamut`, and it compiles in the Swift 6 language mode. mise fetches the Swift compiler
-(about 1 GB) the first time.
+(about 1 GB) the first time. It does not put `swiftc` on `PATH`, so the command below asks mise for the
+version `mise.toml` pins; with a compiler of your own, call its `swiftc` directly.
 
 ```sh
 mise run gen-swift-bindings   # writes the module and the native library to target/swift/
-swiftc main.swift -I target/swift -Xcc -fmodule-map-file=target/swift/GamutFFI.modulemap \
+mise exec "$(mise config get vars.swift)" -- \
+  swiftc main.swift -I target/swift -Xcc -fmodule-map-file=target/swift/GamutFFI.modulemap \
   -L target/swift -lGamut -lgamut_uniffi -Xlinker -rpath -Xlinker "$PWD/target/swift"
 ```
 
@@ -86,12 +88,15 @@ do {
 
 The package is `io.github.visualcommons.gamut`, for the JVM. It calls the native library through
 [JNA](https://github.com/java-native-access/jna), which must be on the classpath at run time. mise
-fetches the JDK, the Kotlin compiler and JNA the first time.
+fetches the JDK, the Kotlin compiler and JNA the first time. It does not put the first two on `PATH`,
+so the commands below ask mise for the versions `mise.toml` pins; with a JDK and compiler of your own,
+call `kotlinc` and `kotlin` directly.
 
 ```sh
 mise run gen-kotlin-bindings   # writes gamut.jar, native library included, and jna.jar to target/kotlin/
-kotlinc Main.kt -cp target/kotlin/gamut.jar -d classes
-kotlin -cp classes:target/kotlin/gamut.jar:target/kotlin/jna.jar MainKt
+java="$(mise config get vars.java)" kotlin="$(mise config get vars.kotlin)"
+mise exec "$java" "$kotlin" -- kotlinc Main.kt -cp target/kotlin/gamut.jar -d classes
+mise exec "$java" "$kotlin" -- kotlin -cp classes:target/kotlin/gamut.jar:target/kotlin/jna.jar MainKt
 ```
 
 ```kotlin
