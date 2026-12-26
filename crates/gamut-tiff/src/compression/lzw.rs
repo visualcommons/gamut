@@ -71,7 +71,14 @@ pub fn encode(data: &[u8]) -> Vec<u8> {
 }
 
 /// The most strings the table defines: one for every code from [`FIRST`] that fits [`MAX_WIDTH`].
-const MAX_STRINGS: usize = ((1 << MAX_WIDTH) - FIRST) as usize;
+const MAX_STRINGS: usize = 3838;
+
+/// The cap is exactly the codes from [`FIRST`] up that [`MAX_WIDTH`] bits can name.
+///
+/// No test can see a cap that is too high: `decode` stops widening at [`MAX_WIDTH`], so a string
+/// past the last 12-bit code is stored and never named. Only memory use would change. So the count
+/// is written out and this assertion holds it to the width: a wrong one does not build (#1394).
+const _: () = assert!(FIRST as usize + MAX_STRINGS == 1 << MAX_WIDTH);
 
 /// LZW-decodes a strip into exactly `expected` bytes.
 ///
