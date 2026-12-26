@@ -1,7 +1,8 @@
 name: Coverage
 
 # The workspace's test gate: `cargo llvm-cov` runs the whole suite instrumented, fails on any test
-# failure, and enforces the 80% line floor. It is the only workflow that runs the tests.
+# failure, and enforces the 80% line floor. It is the only workflow that runs the tests; the
+# `bindings` job adds the Swift and Kotlin ones, which `cargo test` does not reach.
 #
 # Not run per pull request (issue #956). The job takes ~2 h, and gamut-av1's oracle sweeps are
 # ~90 min of that. As a PR check it held every merge for that long, and again for every master
@@ -191,3 +192,39 @@ jobs:
         with:
           name: coverage-report
           path: lcov.info
+
+  bindings:
+    name: Swift & Kotlin bindings
+    needs: quiet
+    # The same trees as `coverage` above, for the same reasons; both conditions are explained there.
+    if: >-
+      !cancelled() && (
+        startsWith(github.ref_name, 'release-plz-') ||
+        needs.quiet.outputs.run == 'true'
+      )
+    concurrency:
+      group: bindings-run-${{ startsWith(github.ref_name, 'release-plz-') && github.ref || 'master' }}
+      cancel-in-progress: ${{ startsWith(github.ref_name, 'release-plz-') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      # The tasks fetch the Swift and Kotlin toolchains they pin themselves (mise.toml's `[vars]`);
+      # nothing in `[tools]` is needed. No submodules and no C toolchain either: gamut-uniffi is
+      # pure Rust.
+      MISE_TASK_RUN_AUTO_INSTALL: false
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.quiet.outputs.sha || github.sha }}
+      - uses: jdx/mise-action@v4
+        with:
+          install_args: jq
+      - name: Clear pre-installed Rust toolchain
+        # Same rustup `bin/cargo-fmt` conflict guard as ci.yml's lint job.
+        run: rustup toolchain uninstall stable || true
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Swift round trip and README example
+        run: mise run test-swift-bindings
+      - name: Kotlin round trip and README example
+        run: mise run test-kotlin-bindings
