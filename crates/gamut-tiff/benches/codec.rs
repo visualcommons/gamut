@@ -102,7 +102,7 @@ fn noisy_gradient_rgb16() -> Vec<u16> {
         .collect()
 }
 
-/// The 16-bit image as an LZW TIFF: `gamut` writes a strip of about 8 KiB, `tiff` one of about
+/// The 16-bit image as an LZW TIFF: `gamut` writes a strip of about 6 KB, `tiff` one of about
 /// 1 MB, so between them the string table starts over often and fills completely.
 fn lzw_rgb16(writer: &str) -> Vec<u8> {
     let rgb = noisy_gradient_rgb16();
