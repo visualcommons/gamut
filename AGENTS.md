@@ -122,9 +122,9 @@ The list is the one place edges are written; each crate's oracle is kept in the 
   subcommands. ← gamut, `clap`, `image`, `thiserror`,
   `tracing`, `tracing-subscriber`.
 - **gamut-ffi** (cdylib/staticlib). ← gamut, codec-abi, color.
-- **gamut-uniffi** (cdylib) — UniFFI bindings over the umbrella, generated for Python.
-  `publish = false`, so `uniffi` (MPL-2.0) reaches no published crate, and `forbid(unsafe_code)`
-  holds: only UniFFI's macros emit any. ← gamut, color, `thiserror`, `uniffi`.
+- **gamut-uniffi** (cdylib) — UniFFI bindings over the umbrella, generated for Python, Swift
+  and Kotlin. `publish = false`, so `uniffi` (MPL-2.0) reaches no published crate, and
+  `forbid(unsafe_code)` holds: only UniFFI's macros emit any. ← gamut, color, `thiserror`, `uniffi`.
 
 ## Code correctness
 

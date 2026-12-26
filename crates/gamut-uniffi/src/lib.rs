@@ -1,5 +1,5 @@
-//! UniFFI bindings for the gamut image codecs. Python is the supported target language; the
-//! generated module is `gamut`.
+//! UniFFI bindings for the gamut image codecs. Python, Swift and Kotlin are the supported target
+//! languages; `uniffi.toml` names what each one imports.
 //!
 //! The surface is the one `gamut-ffi` gives C callers for running codecs today: AVIF encode and
 //! AVIF container parse (the `avif` module, behind the feature of that name). It is stated in
@@ -14,7 +14,8 @@
 #![forbid(unsafe_code)]
 
 // Compiles README.md's Rust code blocks as doctests; exists only while rustdoc collects them. Its
-// Python block is run by `tests/python_smoke.rs`.
+// Python block is run by `tests/python_smoke.rs`, its Swift and Kotlin blocks by `mise run
+// test-swift-bindings` and `mise run test-kotlin-bindings`.
 #[cfg(doctest)]
 #[doc = include_str!("../README.md")]
 struct ReadmeDoctests;

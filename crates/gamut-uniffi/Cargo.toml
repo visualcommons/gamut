@@ -1,6 +1,6 @@
 [package]
 name = "gamut-uniffi"
-description = "UniFFI bindings for the gamut image codecs; Python is the supported target language."
+description = "UniFFI bindings for the gamut image codecs; Python, Swift and Kotlin are the supported target languages."
 version = "0.1.0"
 edition.workspace = true
 rust-version.workspace = true
@@ -32,9 +32,10 @@ uniffi = { workspace = true }
 
 [dev-dependencies]
 # The bindings generator: `examples/uniffi-bindgen.rs` and the Python smoke test. A dev-dependency
-# so that building the library never compiles it. It does not compile under a symlinked `CARGO_HOME`
-# (askama's derive mixes resolved and unresolved paths); README.md's "Usage" has the workaround.
-uniffi = { workspace = true, features = ["cli"] }
+# so that building the library never compiles it. Without `cargo-metadata` it ignores uniffi.toml.
+# It does not compile under a symlinked `CARGO_HOME` (askama's derive mixes resolved and unresolved
+# paths); README.md's "Usage" has the workaround.
+uniffi = { workspace = true, features = ["cargo-metadata", "cli"] }
 
 # A subset of the `gamut` umbrella's table, each feature forwarding the same-named one (enforced by
 # `mise run check-ffi-features`). A format is listed once it has a surface here.

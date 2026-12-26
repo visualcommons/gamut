@@ -294,7 +294,7 @@ cover it.
 | gamut-xmp | exiv2 XMPCore | differential + golden | `parse` ☑ |
 | gamut-iptc | exiv2; IPTC tech reference | differential + drift guard | `read_irb` ☑ |
 | gamut-metadata | exiv2 `copyExifToXmp`/`copyXmpToExif` for the EXIF ↔ XMP mapping; otherwise *facade* | differential + law (round-trip through the facade) | `MetadataExtractor::extract` ☑ |
-| gamut-uniffi | gamut-avif's Rust API, which each binding wraps | differential (same bytes) + the generated Python module run by `python3` | — (`AvifImage` is `AvifContainer::parse`, on gamut-avif's row) |
+| gamut-uniffi | gamut-avif's Rust API, which each binding wraps | differential (same bytes) + the generated Python module run by `python3`, and the Swift and Kotlin ones by `mise run test-{swift,kotlin}-bindings` | — (`AvifImage` is `AvifContainer::parse`, on gamut-avif's row) |
 
 Nine crates hold no oracle dev-dependency of their own: `gamut-core`, `gamut-ifd`,
 `gamut-tonemap`, `gamut-bitstream`, `gamut-dsp`, `gamut-codec-abi`, `gamut-isobmff`,
