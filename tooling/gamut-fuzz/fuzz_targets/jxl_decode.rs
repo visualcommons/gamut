@@ -21,7 +21,9 @@
 //! - [`JxlDecoder::embedded_icc_profile`] — the header parse through the colour encoding, which
 //!   decompresses an embedded ICC profile;
 //! - [`JxlDecoder::metadata_boxes`] — gamut-jxl's own walk of the ISOBMFF container's top-level
-//!   boxes (`Exif`, `xml `, and the `brob` wrapper it refuses), which never touches the codestream;
+//!   boxes (`Exif`, `xml `, and the `brob` boxes wrapping either, which it decompresses with
+//!   `brotli-decompressor` up to the smaller of the byte budget and a fixed 16 MiB), which never
+//!   touches the codestream;
 //! - `decode_image` to `Rgba8`, with the `permissive` policy so every coded layout converts rather
 //!   than being refused at the layout check, through a decoder carrying one [`Decline`] backend, so
 //!   every decode also runs the backend dispatch: the header probe and the caller's limits checked
