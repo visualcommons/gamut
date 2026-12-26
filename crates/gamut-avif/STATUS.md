@@ -541,6 +541,26 @@ group, and decoder-model info are refused where they are read: each would need r
 sequence machinery the charter puts permanently out of scope, and parsing past them would desync
 the bitstream rather than fail cleanly.
 
+## Perceptual rate–distortion baseline (issue #1216)
+
+The encoder's own curve on 21 held-out photographs at 4:2:0 and the default effort, for 8-bit SDR only.
+`mise run experiment 1216` regenerates it. Sizes and scores are deterministic. The time is CPU seconds
+per megapixel with seven encodes at once, up to a fifth above a serial encode at this effort.
+
+| quality | bpp | SSIMULACRA 2 | PSNR dB | s/MP |
+| ---: | ---: | ---: | ---: | ---: |
+| 25 | 0.208 | 26.7 | 31.2 | 54 |
+| 35 | 0.349 | 48.0 | 33.4 | 56 |
+| 45 | 0.535 | 62.5 | 35.3 | 57 |
+| 55 | 0.770 | 72.7 | 37.2 | 58 |
+| 70 | 1.146 | 81.0 | 39.3 | 59 |
+| 88 | 2.008 | 88.0 | 42.0 | 61 |
+
+At equal SSIMULACRA 2, `Fastest` needs 10.0% more bits than `Balanced`, `Fast` 2.1% more and `Thorough`
+2.8% fewer. Coded serially, they take 0.27, 0.70 and 1.64 times as long. The method, the 4:4:4 and
+tuning-set curves, and how an experiment is compared with this are in
+[`experiments/1216/RESULTS.md`](../../experiments/1216/RESULTS.md).
+
 ## What the current major guarantees
 
 Every emitted file is a conformant MIAF/AVIF still image (brands `avif`/`mif1`/`miaf`, plus

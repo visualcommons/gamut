@@ -56,6 +56,13 @@ dav1d-oracle = { path = "../../tooling/dav1d-oracle" }
 # what the `metadata` feature embeds. Dev-only, excluded from the workspace; see
 # tooling/exiv2-oracle.
 exiv2-oracle = { path = "../../tooling/exiv2-oracle" }
+# Rate–distortion toolkit (issue #1215) for the quality experiment arm
+# (`examples/experiment_1216.rs`): the shared BD-rate definition, PSNR, and SSIMULACRA 2. Dev-only
+# and excluded from the workspace; it depends on no gamut crate.
+rd-harness = { path = "../../tooling/rd-harness" }
+# Reads that arm's PNG corpus. Not gamut-png: a dev-only edge to a publishable workspace crate has
+# no release order (`mise run check-release-deps`).
+image.workspace = true
 divan.workspace = true
 proptest.workspace = true
 
