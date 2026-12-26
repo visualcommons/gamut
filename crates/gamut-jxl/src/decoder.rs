@@ -135,15 +135,17 @@ fn container_metadata_boxes(data: &[u8], max_decompressed: usize) -> Result<Meta
 #[cfg(feature = "decode")]
 const MAX_DECOMPRESSED_METADATA: usize = 16 << 20;
 
-/// The output buffer [`decompress_brotli`] starts from, doubled as the stream fills it.
+/// The most bytes [`decompress_brotli`] takes from the Brotli decoder at a time.
 #[cfg(feature = "decode")]
 const DECOMPRESS_CHUNK: usize = 4096;
 
 /// Decompresses a complete Brotli stream (RFC 7932) of at most `max_len` decompressed bytes.
 ///
-/// The output buffer grows with what the stream has actually produced, never with what it
-/// declares, and never past `max_len`. The decoder's own window is at most RFC 7932's 16 MiB: the
-/// large-window extension, whose window can be 1 GiB, is refused, as libjxl refuses it.
+/// The output grows with what the stream has actually produced, never with what it declares, and
+/// never past `max_len`. The passes are the chunks `max_len` divides into, so the limit is what runs
+/// out rather than a check that could be wrong: a stream that still has output after the last of
+/// them is over it. The decoder's own window is at most RFC 7932's 16 MiB: the large-window
+/// extension, whose window can be 1 GiB, is refused, as libjxl refuses it.
 ///
 /// # Errors
 ///
@@ -158,35 +160,27 @@ fn decompress_brotli(data: &[u8], max_len: usize) -> Result<Vec<u8>> {
         StandardAlloc::default(),
         StandardAlloc::default(),
     );
-    let mut out = vec![0; DECOMPRESS_CHUNK.min(max_len)];
-    let (mut unread, mut read) = (data.len(), 0);
-    let (mut written, mut total) = (0, 0);
-    loop {
-        let mut free = out.len() - written;
+    let mut out = Vec::new();
+    let mut chunk = [0; DECOMPRESS_CHUNK];
+    let (mut unread, mut read, mut total) = (data.len(), 0, 0);
+    // A pass that asks for more room has filled its chunk, so `start` is always `out.len()`. The
+    // `max` keeps one pass for a limit of 0, which an empty stream meets and a corrupt one fails.
+    for start in (0..max_len.max(1)).step_by(DECOMPRESS_CHUNK) {
+        let (mut free, mut written) = (chunk.len().min(max_len - start), 0);
         let status = BrotliDecompressStream(
             &mut unread,
             &mut read,
             data,
             &mut free,
             &mut written,
-            &mut out,
+            &mut chunk,
             &mut total,
             &mut state,
         );
+        out.extend_from_slice(&chunk[..written]);
         match status {
-            BrotliResult::ResultSuccess if unread == 0 => {
-                out.truncate(written);
-                return Ok(out);
-            }
-            BrotliResult::NeedsMoreOutput if out.len() < max_len => {
-                out.resize(out.len().saturating_mul(2).min(max_len), 0);
-            }
-            BrotliResult::NeedsMoreOutput => {
-                return Err(Error::unsupported(
-                    env!("CARGO_PKG_NAME"),
-                    "JXL: decompressed metadata exceeds the size limit",
-                ));
-            }
+            BrotliResult::ResultSuccess if unread == 0 => return Ok(out),
+            BrotliResult::NeedsMoreOutput => {}
             // `NeedsMoreInput` is a truncated stream: all of `data` was offered.
             BrotliResult::ResultSuccess
             | BrotliResult::NeedsMoreInput
@@ -198,6 +192,10 @@ fn decompress_brotli(data: &[u8], max_len: usize) -> Result<Vec<u8>> {
             }
         }
     }
+    Err(Error::unsupported(
+        env!("CARGO_PKG_NAME"),
+        "JXL: decompressed metadata exceeds the size limit",
+    ))
 }
 
 /// The located `Exif` TIFF stream and `xml ` payload of a container, each `None` when absent.
@@ -1267,7 +1265,10 @@ mod tests {
 /// Unit tests for the container box walk behind [`JxlDecoder::metadata`]: the located payloads,
 /// the three box-size forms, and the hostile-input refusals. `container_metadata_boxes` is
 /// private, so these live beside it.
-#[cfg(all(test, feature = "decode"))]
+// Two attributes, not `all(test, …)`: cargo-mutants skips a module only for a bare `cfg(test)`, and
+// would otherwise mutate the helpers here.
+#[cfg(test)]
+#[cfg(feature = "decode")]
 mod box_tests {
     use gamut_core::ErrorKind;
 
@@ -1459,6 +1460,40 @@ mod box_tests {
             assert_over_limit(container_metadata_boxes(&data, 47));
             boxes.reverse();
         }
+    }
+
+    #[test]
+    fn brob_expansion_is_held_to_a_limit_that_ends_inside_a_later_chunk() {
+        // RFC 7932 §9.1-9.2: one uncompressed meta-block of 5001 bytes, then an empty last one.
+        let header = 0x0080_000F_u32 | (5001 - 1) << 7;
+        let stream = [&header.to_le_bytes()[..3], &[b'<'; 5001], b"\x03"].concat();
+        let data = container(&[brob(b"xml ", &stream)]);
+        let (_, xmp) = container_metadata_boxes(&data, 5001).unwrap();
+        assert_eq!(xmp, Some(vec![b'<'; 5001]));
+        assert_over_limit(container_metadata_boxes(&data, 5000));
+    }
+
+    #[test]
+    fn a_truncated_brob_stream_past_the_limit_is_reported_as_truncated() {
+        // All 28 bytes are there and only the last meta-block is missing.
+        let truncated = &XMP_BROTLI[..XMP_BROTLI.len() - 1];
+        let data = container(&[brob(b"xml ", truncated)]);
+        for limit in [27, 0] {
+            let err = container_metadata_boxes(&data, limit).unwrap_err();
+            assert_eq!(err.kind(), ErrorKind::InvalidInput, "limit {limit}");
+            assert_eq!(
+                err.static_message(),
+                Some("JXL: corrupt Brotli stream in a brob box")
+            );
+        }
+    }
+
+    #[test]
+    fn an_empty_brob_stream_meets_a_limit_of_zero() {
+        // RFC 7932 §9.1: a window of 16 bits and an empty last meta-block.
+        let data = container(&[brob(b"xml ", b"\x06")]);
+        let (_, xmp) = container_metadata_boxes(&data, 0).unwrap();
+        assert_eq!(xmp, Some(Vec::new()));
     }
 
     #[test]
