@@ -179,7 +179,7 @@ it supports and what it defers.
 | `gamut-png`       | PNG encoder and decoder                                                | stable                                 |
 | `gamut-cli`       | The `gamut` command: convert, inspect, and try the primitives          | 0.x                                    |
 | `gamut-ffi`       | C API                                                                  | 0.x; codecs beyond AVIF encode pending (#242) |
-| `gamut-uniffi`    | UniFFI bindings, generated for Python                                  | not published; Swift and Kotlin pending (#1347) |
+| `gamut-uniffi`    | UniFFI bindings, generated for Python, Swift and Kotlin                | not published                          |
 
 ## Prerequisites
 
