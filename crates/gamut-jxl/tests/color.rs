@@ -504,18 +504,22 @@ fn info_reports_an_icc_profile_only_while_the_stream_holds_one() {
 
 #[test]
 fn lossy_stream_with_an_icc_profile_decodes_to_srgb() {
-    // An sRGB profile whose exponent is 2.0 instead of 2.4 (`s15Fixed16Number`), in every curve:
-    // no structured transfer function expresses that curve, so libjxl keeps the profile.
+    // An sRGB profile whose curves have the exponent 2.0 instead of 2.4 (`s15Fixed16Number`), and
+    // whose `cicp` tag, which libjxl would believe over the curves, is renamed to an unknown one.
+    // No structured encoding expresses it, so libjxl keeps the profile.
     let mut icc = srgb_icc();
-    let (exponent, replacement) = ([0x00, 0x02, 0x66, 0x66], [0x00, 0x02, 0x00, 0x00]);
-    let mut replaced = 0;
-    for at in 0..icc.len() - 4 {
-        if icc[at..at + 4] == exponent {
-            icc[at..at + 4].copy_from_slice(&replacement);
-            replaced += 1;
+    let edits: [([u8; 4], [u8; 4]); 2] = [
+        ([0x00, 0x02, 0x66, 0x66], [0x00, 0x02, 0x00, 0x00]),
+        (*b"cicp", *b"xxxx"),
+    ];
+    for (from, to) in edits {
+        assert!(icc.windows(4).any(|bytes| bytes == from), "no {from:x?}");
+        for at in 0..icc.len() - 3 {
+            if icc[at..at + 4] == from {
+                icc[at..at + 4].copy_from_slice(&to);
+            }
         }
     }
-    assert!(replaced > 0, "the profile must hold the sRGB exponent");
 
     let jxl = encode_flat_lossy_with_icc(128, &icc);
     assert_eq!(reported(&jxl), JxlColorEncoding::Icc);

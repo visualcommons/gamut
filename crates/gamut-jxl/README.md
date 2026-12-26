@@ -232,9 +232,10 @@ match info.color_encoding {
 ```
 
 Pixel decoding applies no ICC transform (see [STATUS.md](STATUS.md) for the decode-side CMS
-deferral), so the samples are in the signalled colour space, with one exception: a lossy (XYB)
-stream that holds an ICC profile decodes to **sRGB**, not to the space the profile describes.
-`JxlInfo::uses_original_profile` is `false` for such a stream.
+deferral). The samples are in the signalled colour space, except that a lossy (XYB) stream that
+holds an ICC profile decodes to **sRGB**, not to the space the profile describes.
+`JxlInfo::uses_original_profile` is `false` for a lossy stream. The `JxlDecoder` documentation
+lists every case.
 
 ### Pluggable codestream backends
 
