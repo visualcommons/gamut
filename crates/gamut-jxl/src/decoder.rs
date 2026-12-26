@@ -1378,7 +1378,7 @@ mod box_tests {
     /// `exif_payload(6, 6)`, 20 bytes.
     const EXIF_BROTLI: &[u8] =
         b"\x8f\x09\x80\0\0\0\x06\xee\xee\xee\xee\xee\xeeII\x2a\0\x08\0\0\0\0\0\x03";
-    /// 1000 `<` bytes: more than the output buffer's first size once two are read.
+    /// 1000 `<` bytes, from 11.
     const THOUSAND_BROTLI: &[u8] = b"\x1f\xe7\x03\xf8\x25\x78\xa2\xb1\x40\x20\x34";
     /// 16 MiB of spaces.
     const SIXTEEN_MIB_BROTLI: &[u8] = b"\x9f\xff\xff\xff\xf8\x25\x40\xe2\xb1\x40\x20\xf7\xfe\x1f";
