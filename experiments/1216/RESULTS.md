@@ -3,9 +3,6 @@
 **Every number here is 8-bit SDR.** The SSIMULACRA 2 port scores 8-bit sRGB only, so nothing below
 says anything about 10-bit, 12-bit, PQ or HLG output.
 
-**Encode time is not recorded yet.** It needs a quiet machine; `run.sh time` adds `raw/times.csv` and
-`time.json`.
-
 ## Corpus
 
 The [CID22](https://cloudinary.com/labs/cid22) validation set's 49 pristine 512×512 images. The
@@ -37,8 +34,9 @@ BD-rate is `rd_harness::bd_rate`: the mean rate difference at equal score, over 
 curves cover. Negative is smaller. Rates at a fixed score are geometric means over the images, and
 are never extrapolated.
 
-`run.sh time` times one encode at a time, on one thread, on three images of each set, and refuses to
-start on a loaded machine.
+`run.sh time` times one encode at a time, on one thread, on the first three images of each set, and
+refuses to start on a loaded machine. It makes three passes and keeps each point's fastest and
+slowest.
 
 ## Results
 
@@ -80,6 +78,32 @@ and [`raw/measurements.csv`](raw/measurements.csv) every point.
   held-out set by SSIMULACRA 2, so this is not a reason to change the default.
 - **4:2:0 has a ceiling.** Its mean SSIMULACRA 2 at quality 93 is 88.9, against 92.3 at 4:4:4.
 
+## Encode time
+
+Mean seconds for one 512×512 encode at each quality, and the mean over all six against `Balanced`
+4:2:0:
+
+| configuration | 30 | 45 | 60 | 75 | 87 | 93 | relative |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `Fastest` 4:2:0 | 2.1 | 2.1 | 2.2 | 2.2 | 2.2 | 2.3 | 0.27× |
+| `Fast` 4:2:0 | 5.1 | 5.2 | 5.4 | 5.5 | 5.7 | 6.0 | 0.67× |
+| `Balanced` 4:2:0 | 7.5 | 7.7 | 8.0 | 8.2 | 8.7 | 9.1 | 1.00× |
+| `Thorough` 4:2:0 | 14.3 | 14.8 | 15.3 | 15.7 | 16.4 | 17.2 | 1.90× |
+| `Fastest` 4:4:4 | 3.0 | 3.0 | 3.1 | 3.1 | 3.2 | 3.3 | 0.38× |
+| `Fast` 4:4:4 | 7.0 | 7.1 | 7.3 | 7.5 | 7.8 | 8.2 | 0.91× |
+| `Balanced` 4:4:4 | 11.1 | 11.4 | 11.8 | 12.1 | 12.7 | 13.4 | 1.48× |
+| `Thorough` 4:4:4 | 17.9 | 18.5 | 19.1 | 19.6 | 20.5 | 21.5 | 2.38× |
+
+These are the fastest of three passes over six images, on one thread of a Ryzen 9 7900X. One machine
+means the ratios are the result. The load average was 0.93 before and 1.00 after, which is the
+encoder itself. The slowest pass was within 0.3% of the fastest at the median point and 2.1% at the
+worst of 288, so a difference of a few percent between two builds is measurable this way.
+[`raw/times.csv`](raw/times.csv) has every point.
+
+- **`Thorough` takes 1.9× the time of `Balanced` for 4.4% less rate.** `Fast` saves a third of the
+  time for 1.5% more, and `Fastest` nearly three quarters for 11.5% more.
+- **4:4:4 costs 1.25 to 1.5× the time of 4:2:0** at the same preset.
+
 ## Measuring a change against this
 
 `quality` numbers mean nothing across encoders or across tunings, so compare curves, never equal
@@ -90,6 +114,8 @@ settings:
    chroma format with itself here. Read both metrics: a large PSNR loss beside an SSIMULACRA 2 gain
    is something to investigate, since tuning to one metric can find its blind spots.
 3. Repeat on the held-out images once, for the design that won.
+4. For time, run `time` for both builds on the same quiet machine; do not compare with the times above
+   from another one.
 
-These files are deterministic, so they hold until the encoder's lossy output changes on `master`.
+The quality files are deterministic, so they hold until the encoder's lossy output changes on `master`.
 After that, run `run.sh quality` again before comparing.

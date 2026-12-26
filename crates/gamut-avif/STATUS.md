@@ -545,24 +545,24 @@ the bitstream rather than fail cleanly.
 
 BD-rate in percent against the lossy default, `Balanced` at 4:2:0, over the 22 held-out photographs
 of [`experiments/1216`](../../experiments/1216/RESULTS.md). Negative is a smaller file at equal
-score. **8-bit SDR only**: the SSIMULACRA 2 port scores 8-bit sRGB. Regenerate with
-`mise run fetch-cid22` and `experiments/1216/run.sh quality`; the output does not depend on the
-machine's load.
+score. **8-bit SDR only**: the SSIMULACRA 2 port scores 8-bit sRGB. Time is relative to the same
+anchor, for one 512×512 encode on one thread, over six of the photographs; one machine means the
+ratios are the result. Regenerate with `mise run fetch-cid22` and `mise run experiment 1216` on a
+quiet machine.
 
-| preset and chroma | SSIMULACRA 2 | PSNR |
-| --- | ---: | ---: |
-| `Fastest` 4:2:0 | +11.5 | +16.6 |
-| `Fast` 4:2:0 | +1.5 | +2.6 |
-| `Balanced` 4:2:0 | 0.0 | 0.0 |
-| `Thorough` 4:2:0 | −4.4 | −4.0 |
-| `Fastest` 4:4:4 | +15.8 | −3.2 |
-| `Fast` 4:4:4 | +3.0 | −18.6 |
-| `Balanced` 4:4:4 | +2.0 | −20.6 |
-| `Thorough` 4:4:4 | −2.4 | −24.0 |
+| preset and chroma | SSIMULACRA 2 | PSNR | time |
+| --- | ---: | ---: | ---: |
+| `Fastest` 4:2:0 | +11.5 | +16.6 | 0.27× |
+| `Fast` 4:2:0 | +1.5 | +2.6 | 0.67× |
+| `Balanced` 4:2:0 | 0.0 | 0.0 | 1.00× |
+| `Thorough` 4:2:0 | −4.4 | −4.0 | 1.90× |
+| `Fastest` 4:4:4 | +15.8 | −3.2 | 0.38× |
+| `Fast` 4:4:4 | +3.0 | −18.6 | 0.91× |
+| `Balanced` 4:4:4 | +2.0 | −20.6 | 1.48× |
+| `Thorough` 4:4:4 | −2.4 | −24.0 | 2.38× |
 
 An encoder tuning experiment compares itself with these curves: it chooses on the tuning set and
-scores the held-out set once. Encode time beside each point is ☐, waiting for a quiet machine
-(`run.sh time`).
+scores the held-out set once.
 
 ## What the current major guarantees
 
