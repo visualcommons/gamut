@@ -7,15 +7,18 @@
 //!
 //! A configuration is `EFFORT-CHROMA`, e.g. `balanced-420`: every [`Effort`] preset at 4:2:0 (what
 //! `AvifEncoder::lossy` codes by default) and at 4:4:4, every other setting at its default, so 8-bit
-//! full-range BT.709 on one thread. Every CSV is keyed by `set,image,config,quality`.
+//! full-range BT.709 on one thread. `--configs` limits a sweep to the ones it names.
+//! Every sweep's CSV is keyed by `set,image,config,quality`.
 //!
-//! - `measure [--jobs N] SET=PATH...` prints
+//! - `measure [--configs A,B] SET=PATH...` prints
 //!   `set,image,config,quality,bytes,bpp,ssimulacra2,psnr_rgb`. `bytes` is the whole file. Each file
 //!   is decoded by libavif with its default (bilinear) chroma upsampling and scored in 8-bit sRGB
 //!   against the source, so a score includes the RGB -> YCbCr conversion and the chroma
-//!   subsampling, and no defect shared by gamut's encoder and decoder can flatter it.
-//! - `time [--repeats N] SET=PATH...` prints `set,image,config,quality,min_ms,max_ms`: wall-clock
-//!   time of `encode_image` alone, one encode at a time. A repeat is a whole pass over the corpus,
+//!   subsampling, and no defect shared by gamut's encoder and decoder can flatter it. Deterministic: `run.sh` runs
+//!   one process per image, several at once.
+//! - `time [--repeats N] [--configs A,B] SET=PATH...` prints
+//!   `set,image,config,quality,min_ms,max_ms`: wall-clock time of `encode_image` alone, one encode
+//!   at a time. A repeat is a whole pass over the corpus,
 //!   so the spread between `min_ms` and `max_ms` shows drift as well as jitter. Needs a quiet
 //!   machine to mean anything.
 //! - `bdrate [--anchor-config CONFIG] ANCHOR.csv TEST.csv` prints
@@ -31,8 +34,6 @@
 use std::collections::BTreeMap;
 use std::error::Error;
 use std::path::Path;
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
 use gamut_avif::{AvifEncoder, ChromaSubsampling, Effort};
@@ -42,12 +43,12 @@ use rd_harness::{RdCurve, RdPoint, bd_rate, psnr_planes, ssimulacra2_srgb8};
 
 type Result<T> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
 
-/// The quality ladder each curve is sampled at.
-const QUALITIES: [u8; 9] = [20, 35, 50, 60, 70, 80, 87, 93, 97];
+/// The quality ladder each curve is sampled at: SSIMULACRA 2 from about 45 to where 4:2:0 saturates.
+const QUALITIES: [u8; 6] = [30, 45, 60, 75, 87, 93];
 
 /// The scored columns of a `measure` file, and the scores `matched` reports the rate at.
 const METRICS: [(&str, [f64; 5]); 2] = [
-    ("ssimulacra2", [50.0, 60.0, 70.0, 80.0, 90.0]),
+    ("ssimulacra2", [50.0, 60.0, 70.0, 80.0, 85.0]),
     ("psnr_rgb", [30.0, 33.0, 36.0, 39.0, 42.0]),
 ];
 
@@ -67,6 +68,21 @@ impl Config {
                     .iter()
                     .map(move |&effort| Self { effort, chroma })
             })
+    }
+
+    /// The configurations `--configs A,B,...` names, or all of them.
+    fn take(args: &mut Vec<String>) -> Result<Vec<Self>> {
+        let Some(names) = take_option(args, "--configs")? else {
+            return Ok(Self::all().collect());
+        };
+        names
+            .split(',')
+            .map(|name| {
+                Self::all()
+                    .find(|c| c.name() == name)
+                    .ok_or_else(|| format!("unknown configuration {name}").into())
+            })
+            .collect()
     }
 
     fn name(self) -> String {
@@ -110,11 +126,11 @@ impl Source {
 }
 
 /// One image's `measure` rows, in configuration then quality order.
-fn measure_image(arg: &str) -> Result<String> {
+fn measure_image(arg: &str, configs: &[Config]) -> Result<String> {
     let source = Source::open(arg)?;
     let (w, h) = (source.dims.width(), source.dims.height());
     let mut rows = String::new();
-    for config in Config::all() {
+    for config in configs {
         for quality in QUALITIES {
             let file = config.encode(&source, quality)?;
             let (dw, dh, rgba) = decode_rgba_default_upsampling(&file)?;
@@ -144,34 +160,17 @@ fn measure_image(arg: &str) -> Result<String> {
 }
 
 fn measure(mut args: Vec<String>) -> Result<()> {
-    let jobs = take_option(&mut args, "--jobs")?.map_or(Ok(4), |v| v.parse())?;
-    let next = AtomicUsize::new(0);
-    let done: Mutex<BTreeMap<usize, Result<String>>> = Mutex::new(BTreeMap::new());
-    std::thread::scope(|scope| {
-        for _ in 0..jobs {
-            scope.spawn(|| {
-                while let Some((i, arg)) = {
-                    let i = next.fetch_add(1, Ordering::Relaxed);
-                    args.get(i).map(|a| (i, a))
-                } {
-                    let rows = measure_image(arg);
-                    if let Ok(mut done) = done.lock() {
-                        done.insert(i, rows);
-                    }
-                }
-            });
-        }
-    });
-    let done = done.into_inner().map_err(|_| "a worker panicked")?;
+    let configs = Config::take(&mut args)?;
     println!("set,image,config,quality,bytes,bpp,ssimulacra2,psnr_rgb");
-    for rows in done.into_values() {
-        print!("{}", rows?);
+    for arg in &args {
+        print!("{}", measure_image(arg, &configs)?);
     }
     Ok(())
 }
 
 fn time(mut args: Vec<String>) -> Result<()> {
     let repeats = take_option(&mut args, "--repeats")?.map_or(Ok(3u32), |v| v.parse())?;
+    let configs = Config::take(&mut args)?;
     let sources = args
         .iter()
         .map(|a| Source::open(a))
@@ -181,7 +180,7 @@ fn time(mut args: Vec<String>) -> Result<()> {
     for repeat in 0..repeats {
         let mut row = 0;
         for source in &sources {
-            for config in Config::all() {
+            for config in &configs {
                 for quality in QUALITIES {
                     let start = Instant::now();
                     std::hint::black_box(config.encode(source, quality)?);
