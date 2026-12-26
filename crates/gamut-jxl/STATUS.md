@@ -119,6 +119,10 @@ on a hand-written golden bitstream.
   verbatim embedded **ICC profile** through `with_icc_profile(&[u8])` (`SetICCProfile`, with a
   structural gray/RGB pre-check), which replaces the `ColorSpec` while set (issue #1080). Signalling only — the encoder never
   converts pixels. The decoder surfaces embedded ICC bytes via `JxlDecoder::embedded_icc_profile`.
+- **Colour reporting** (issue #1388). `JxlInfo::color_encoding` is a `JxlColorEncoding`: `Cicp` (the
+  shared `gamut_core::Cicp`, primaries 2 for grayscale), `NotCicp` for a structured encoding that
+  H.273 code points cannot state (custom primaries, an unpaired white point, a pure gamma; the values
+  themselves are not reported), or `Icc`.
 - **Orientation.** `gamut_core::Orientation` (all eight EXIF values) via `with_orientation`; metadata-only
   (samples stay in coded order, decoders apply the transform).
 - **Exif / XMP container boxes.** `with_exif` (raw EXIF; the 4-byte tiff-offset prefix is added
@@ -205,7 +209,7 @@ Each is a self-contained follow-up that plugs into the existing wrapper; the one
 unlocks it.
 
 - **Decode-side colour management (CMS transforms).** The decoder returns samples in the stream's
-  own colour encoding and surfaces embedded ICC bytes, but applies no ICC transform and no HDR→SDR
+  own colour encoding (sRGB for an XYB stream with an ICC profile) and surfaces embedded ICC bytes, but applies no ICC transform and no HDR→SDR
   tone mapping (PQ/HLG intensity handling); unlocks with a CMS/tone-mapping stage (see
   `gamut-tonemap`) once jxl-rs's HDR render stages settle (ledger below).
 - **JPEG reconstruction on decode.** gamut writes `jbrd` streams whose original JPEG the *libjxl*
@@ -364,7 +368,9 @@ says so. The upstream issues' own open/closed state has not been re-read since 2
   errors that restore the output buffer.
 - **Colour — signal pinned via oracle.** Every `ColorSpec` variant's structured encoding is read
   back field-by-field through `JxlDecoderGetColorAsEncodedProfile`; attached ICC bytes round-trip
-  byte-exactly (and suppress the structured encoding); lossless stays bit-exact under every
+  byte-exactly (and suppress the structured encoding); `JxlInfo::color_encoding` reports sRGB, linear
+  sRGB, Display P3, PQ and HLG, lossless and lossy, for streams whose encoding libjxl confirms; a
+  lossy stream with an ICC profile is pinned to decode to sRGB; lossless stays bit-exact under every
   built-in spec; lossy XYB+PQ decodes back in the PQ domain at a sane PSNR.
 - **Orientation — all eight exercised.** gamut and the oracle decode every EXIF orientation
   bit-identically (display-oriented); the four transposing values swap dimensions; Rotate180 is
