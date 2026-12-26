@@ -774,16 +774,12 @@ impl<'f, 'd> TileDecoder<'f, 'd> {
     /// `residual` (§5.11.34) for an intra block.
     fn residual(&mut self, b: &mut Block) -> Result<()> {
         let (bw, bh) = (4 * w4(b.size), 4 * h4(b.size));
-        let width_chunks = (bw >> 6).max(1);
-        let height_chunks = (bh >> 6).max(1);
-        let chunk_size = if width_chunks > 1 || height_chunks > 1 {
-            BLOCK_64X64
-        } else {
-            b.size
-        };
+        // The spec's `sizeChunk`: a side past 64 has the other at 64 or more, so capping both
+        // yields `BLOCK_64X64` exactly where the block exceeds it.
+        let (chunk_w, chunk_h) = (bw.min(64), bh.min(64));
         let sub = self.subsampling();
-        for chunk_y in 0..height_chunks {
-            for chunk_x in 0..width_chunks {
+        for chunk_y in (0..bh).step_by(64) {
+            for chunk_x in (0..bw).step_by(64) {
                 for plane in 0..if b.has_chroma { 3 } else { 1 } {
                     let (sx, sy) = self.sub(plane);
                     let tx = if plane == 0 || b.lossless {
@@ -791,21 +787,19 @@ impl<'f, 'd> TileDecoder<'f, 'd> {
                         // luma `TxSize` is already `TX_4X4` (`read_tx_size`).
                         b.tx_size
                     } else {
-                        let (rw, rh) =
-                            plane_residual_size(4 * w4(b.size), 4 * h4(b.size), plane, sub)
-                                .ok_or_else(invalid_chroma_block)?;
+                        let (rw, rh) = plane_residual_size(bw, bh, plane, sub)
+                            .ok_or_else(invalid_chroma_block)?;
                         chroma_tx_size(rw, rh)
                     };
                     let (step_x, step_y) = (tx.width() >> 2, tx.height() >> 2);
-                    let (pw, ph) =
-                        plane_residual_size(4 * w4(chunk_size), 4 * h4(chunk_size), plane, sub)
-                            .ok_or_else(invalid_chroma_block)?;
+                    let (pw, ph) = plane_residual_size(chunk_w, chunk_h, plane, sub)
+                        .ok_or_else(invalid_chroma_block)?;
                     let base_x = (b.c >> sx) * 4;
                     let base_y = (b.r >> sy) * 4;
                     for y in (0..ph / 4).step_by(step_y) {
                         for x in (0..pw / 4).step_by(step_x) {
-                            let x = x + ((chunk_x << 4) >> sx);
-                            let y = y + ((chunk_y << 4) >> sy);
+                            let x = x + ((chunk_x / 4) >> sx);
+                            let y = y + ((chunk_y / 4) >> sy);
                             self.transform_block(b, plane, (base_x, base_y), tx, (x, y))?;
                         }
                     }
