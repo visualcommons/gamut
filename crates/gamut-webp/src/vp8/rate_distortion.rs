@@ -20,9 +20,8 @@ use gamut_dsp::math::round_div_nearest;
 use super::cost::{LevelCosts, bit_cost, tree_cost};
 use super::encoder::{MbRecord, read_block};
 use super::frame::{EntropyCtx, MbLevels, bmode_context, mb_has_coeffs};
-use super::prediction::{
-    self, B_DC_PRED, B_PRED, B_TM_PRED, DC_PRED, H_PRED, NUM_BMODES, TM_PRED, V_PRED,
-};
+use super::mode_limit::ModeLimit;
+use super::prediction::{self, B_DC_PRED, B_PRED, B_TM_PRED, DC_PRED, NUM_BMODES};
 use super::quant::{self, MatrixKind, QuantFactors, QuantMatrix};
 use super::reconstruct::{
     FrameBuffers, above_right_source, predict_chroma, predict_luma, reconstruct_chroma,
@@ -141,6 +140,7 @@ pub(super) struct Search<'a> {
     /// `[above][left][submode]` signalling costs.
     bmode_costs: Vec<[[u32; NUM_BMODES]; NUM_BMODES]>,
     trellis: bool,
+    limit: ModeLimit,
     /// The errors each macroblock column hands down.
     above_errors: Vec<DcErrors>,
     /// The errors the macroblock to the left hands on.
@@ -155,12 +155,13 @@ struct BpredChoice {
 
 impl<'a> Search<'a> {
     /// A search over `src` at the segments' dequantization `factors`. `trellis` chooses every luma
-    /// level outside Y2 by trellis instead of by rounding.
+    /// level outside Y2 by trellis instead of by rounding, and `limit` bounds the modes.
     pub(super) fn new(
         src: SourcePlanes<'a>,
         factors: &[QuantFactors; 4],
         sns_strength: u8,
         trellis: bool,
+        limit: ModeLimit,
     ) -> Self {
         let bmode_costs = prediction::KF_BMODE_PROB
             .iter()
@@ -178,6 +179,7 @@ impl<'a> Search<'a> {
             costs: LevelCosts::new(&tokens::DEFAULT_COEFF_PROBS),
             bmode_costs,
             trellis,
+            limit,
             above_errors: vec![DcErrors::default(); src.c_stride / 8],
             left_errors: DcErrors::default(),
         }
@@ -272,7 +274,7 @@ impl<'a> Search<'a> {
             (mode, levels, Score { distortion, rate })
         };
         let mut best = candidate(DC_PRED);
-        for mode in [TM_PRED, V_PRED, H_PRED] {
+        for &mode in self.limit.dc_rivals() {
             let rival = candidate(mode);
             if rival.2.beats(best.2, params.lambda_i16) {
                 best = rival;
@@ -340,14 +342,8 @@ impl<'a> Search<'a> {
     }
 
     /// The best submode of every subblock, reconstructed in place, or `None` as soon as the
-    /// running score reaches `rival` (`PickBestIntra4`).
-    ///
-    /// libwebp also gives up past a cap on the mode cost (`max_i4_header_bits_`), which gamut leaves
-    /// out. At its initial 65536 the cap never fires: over every arrangement of the key-frame
-    /// submode contexts the dearest sixteen submodes come to 54960. But when partition 0 outgrows
-    /// its size field `VP8EncTokenLoop` halves the cap and codes the frame again, until the modes
-    /// fit. gamut has no such fallback: that frame is the partition-size error
-    /// [`encode_frame_filtered`](super::encoder::encode_frame_filtered) documents.
+    /// running score reaches `rival` or the submodes outgrow the frame's [`ModeLimit`]
+    /// (`PickBestIntra4`, whose `max_i4_header_bits_` is the same cap).
     fn pick_bpred(
         &self,
         recon: &mut FrameBuffers,
@@ -367,6 +363,7 @@ impl<'a> Search<'a> {
             distortion: 0,
             rate: bit_cost(false, prediction::KF_YMODE_PROB[0]),
         };
+        let mut mode_rate = 0;
         for i in 0..16 {
             let (r, c) = (i / 4, i % 4);
             let (x, y) = (mb_x * 16 + c * 4, mb_y * 16 + r * 4);
@@ -382,7 +379,8 @@ impl<'a> Search<'a> {
             (above[c], left[r]) = (has_coeffs(&best.levels), has_coeffs(&best.levels));
             total.distortion += best.score.distortion;
             total.rate += best.score.rate;
-            if total.weigh(params.lambda_mode) >= rival {
+            mode_rate += mode_costs[best.mode];
+            if mode_rate > self.limit.bpred_cap() || total.weigh(params.lambda_mode) >= rival {
                 return None;
             }
         }
@@ -493,7 +491,7 @@ impl<'a> Search<'a> {
             (mode, levels, score, errors)
         };
         let mut best = candidate(DC_PRED);
-        for mode in [TM_PRED, V_PRED, H_PRED] {
+        for &mode in self.limit.dc_rivals() {
             let rival = candidate(mode);
             if rival.2.beats(best.2, params.lambda_uv) {
                 best = rival;
@@ -737,7 +735,7 @@ mod tests {
                 y_stride: 16,
                 c_stride: 8,
             };
-            let search = Search::new(src, &[factors(127); 4], 50, false);
+            let search = Search::new(src, &[factors(127); 4], 50, false, ModeLimit::NONE);
             let params = &search.segments[0];
             let mut recon = FrameBuffers::new(16, 16);
             let (mode, levels, score) = search.pick_whole_block(&mut recon, 0, 0, params, &near);

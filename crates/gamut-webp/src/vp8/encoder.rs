@@ -14,7 +14,7 @@
 #![allow(clippy::needless_range_loop)]
 
 use gamut_color::ChromaSubsampling;
-use gamut_core::{Error, Result};
+use gamut_core::{Dimensions, Error, Result};
 
 use super::bool_coder::BoolEncoder;
 use super::cost::bit_cost;
@@ -26,6 +26,7 @@ use super::frame::{
 use super::header::{
     self, LoopFilterDeltas, LoopFilterParams, QuantIndices, Segmentation, Vp8FrameHeader,
 };
+use super::mode_limit::ModeLimit;
 use super::prediction::{self, B_DC_PRED, B_PRED, DC_PRED, H_PRED, NUM_BMODES, TM_PRED, V_PRED};
 use super::quant::{self, QuantFactors};
 use super::rate_distortion::{Neighbors, Search, SourcePlanes};
@@ -36,7 +37,7 @@ use super::reconstruct::{
 };
 use super::tokens::{self, CoeffProbs};
 use super::transform::{fdct4x4, fwht4x4, idct4x4};
-use super::{analysis, autofilter};
+use super::{analysis, autofilter, mode_limit};
 use crate::backend::Vp8Planes;
 use crate::config::Effort;
 
@@ -615,8 +616,8 @@ fn encode_chroma_tokens(
 
 /// How a frame's macroblocks are decided.
 enum Decider<'a> {
-    /// By lowest prediction error, admitting `B_PRED` as told.
-    Sad(Bpred),
+    /// By lowest prediction error.
+    Sad(SadDecider<'a>),
     /// By rate–distortion search.
     Search(Box<Search<'a>>),
 }
@@ -627,71 +628,100 @@ fn refresh_interval(macroblocks: usize) -> usize {
     (macroblocks / 8).max(96)
 }
 
-/// Decides one macroblock by lowest prediction error and leaves its reconstruction in `recon`: the
-/// closest whole-block luma mode, `B_PRED` where `bpred` admits it and it predicts better by a
-/// margin, and the closest chroma mode, every coefficient rounded to nearest.
-fn decide_by_sad(
-    recon: &mut FrameBuffers,
-    src: &SourcePlanes<'_>,
-    mb_x: usize,
-    mb_y: usize,
-    segment: usize,
-    qf: &QuantFactors,
+/// The lowest-prediction-error decision of the fast effort rungs.
+struct SadDecider<'a> {
+    src: SourcePlanes<'a>,
+    /// The segments' dequantization factors.
+    factors: &'a [QuantFactors; 4],
+    /// When the rung considers `B_PRED`.
     bpred: Bpred,
-) -> MbRecord {
-    let (yw, cw) = (src.y_stride, src.c_stride);
-    let uv_mode = select_chroma_mode(recon, src.u, src.v, cw, mb_x, mb_y);
-    let u_pred = predict_chroma(&recon.u, cw, mb_x, mb_y, uv_mode);
-    let v_pred = predict_chroma(&recon.v, cw, mb_x, mb_y, uv_mode);
+    limit: ModeLimit,
+}
 
-    // Whole-block luma candidate and its prediction SAD.
-    let wb_mode = select_luma_mode(recon, src.y, yw, mb_x, mb_y);
-    let wb_pred = predict_luma(recon, mb_x, mb_y, wb_mode);
-    let wb_sad = block_sad(&wb_pred, src.y, yw, mb_x, mb_y, 16);
+impl SadDecider<'_> {
+    /// Decides macroblock `(mb_x, mb_y)` of `segment` and leaves its reconstruction in `recon`: the
+    /// closest whole-block luma mode, `B_PRED` where the rung and the [`ModeLimit`] admit it and it
+    /// predicts better by a margin, and the closest chroma mode, every coefficient rounded to
+    /// nearest.
+    fn decide(
+        &self,
+        recon: &mut FrameBuffers,
+        mb_x: usize,
+        mb_y: usize,
+        segment: usize,
+        near: &Neighbors<'_>,
+    ) -> MbRecord {
+        let (src, qf) = (&self.src, &self.factors[segment]);
+        let (yw, cw) = (src.y_stride, src.c_stride);
+        let dc_only = self.limit.dc_rivals().is_empty();
+        let uv_mode = if dc_only {
+            DC_PRED
+        } else {
+            select_chroma_mode(recon, src.u, src.v, cw, mb_x, mb_y)
+        };
+        let u_pred = predict_chroma(&recon.u, cw, mb_x, mb_y, uv_mode);
+        let v_pred = predict_chroma(&recon.v, cw, mb_x, mb_y, uv_mode);
 
-    // B_PRED candidate — scribbles its reconstruction into recon.y while selecting submodes, so it
-    // is only run when the rung allows it. Searching ten submodes across sixteen subblocks is the
-    // most expensive thing this decision does, and the fast rungs buy their speed almost entirely
-    // by skipping it.
-    let consider_bpred = match bpred {
-        Bpred::Off => false,
-        // A macroblock the whole-block modes already predict well is very unlikely to profit from
-        // 4x4 prediction, so the gate skips the search there.
-        Bpred::Gated => bpred_gate_admits(wb_sad),
-        Bpred::Always => true,
-    };
-    let bpred = consider_bpred
-        .then(|| {
-            let above_right = above_right_source(recon, mb_x, mb_y);
-            encode_bpred_luma(recon, src.y, yw, mb_x, mb_y, qf, &above_right)
-        })
-        .filter(|&(_, _, sad)| bpred_beats_whole_block(sad, wb_sad));
+        // Whole-block luma candidate and its prediction SAD.
+        let wb_mode = if dc_only {
+            DC_PRED
+        } else {
+            select_luma_mode(recon, src.y, yw, mb_x, mb_y)
+        };
+        let wb_pred = predict_luma(recon, mb_x, mb_y, wb_mode);
+        let wb_sad = block_sad(&wb_pred, src.y, yw, mb_x, mb_y, 16);
 
-    let mut levels = MbLevels {
-        u: quantize_chroma(src.u, cw, mb_x, mb_y, &u_pred, qf),
-        v: quantize_chroma(src.v, cw, mb_x, mb_y, &v_pred, qf),
-        ..Default::default()
-    };
-    let (y_mode, sub_modes) = if let Some((sub_modes, bpred_levels, _)) = bpred {
-        // Already reconstructed during submode selection.
-        levels.y = bpred_levels;
-        (B_PRED, sub_modes)
-    } else {
-        quantize_luma(src.y, yw, mb_x, mb_y, &wb_pred, qf, &mut levels);
-        reconstruct_luma(recon, mb_x, mb_y, &wb_pred, &levels, qf);
-        (wb_mode, [B_DC_PRED; 16])
-    };
-    reconstruct_chroma(&mut recon.u, cw, mb_x, mb_y, &u_pred, &levels.u, qf);
-    reconstruct_chroma(&mut recon.v, cw, mb_x, mb_y, &v_pred, &levels.v, qf);
-    let skip = !mb_has_coeffs(&levels);
-    MbRecord {
-        levels,
-        sub_modes,
-        y_mode,
-        wb_mode,
-        uv_mode,
-        segment,
-        skip,
+        // B_PRED candidate — scribbles its reconstruction into recon.y while selecting submodes, so
+        // it is only run when the rung and the limit allow it. Searching ten submodes across
+        // sixteen subblocks is the most expensive thing this decision does, and the fast rungs buy
+        // their speed almost entirely by skipping it.
+        let cap = self.limit.bpred_cap();
+        let consider_bpred = cap > 0
+            && match self.bpred {
+                Bpred::Off => false,
+                // A macroblock the whole-block modes already predict well is very unlikely to
+                // profit from 4x4 prediction, so the gate skips the search there.
+                Bpred::Gated => bpred_gate_admits(wb_sad),
+                Bpred::Always => true,
+            };
+        let bpred = consider_bpred
+            .then(|| {
+                let above_right = above_right_source(recon, mb_x, mb_y);
+                encode_bpred_luma(recon, src.y, yw, mb_x, mb_y, qf, &above_right)
+            })
+            .filter(|(sub_modes, _, sad)| {
+                bpred_beats_whole_block(*sad, wb_sad)
+                    && (cap == u32::MAX
+                        || mode_limit::bmodes_cost(sub_modes, near.above_bmodes, near.left_bmodes)
+                            <= cap)
+            });
+
+        let mut levels = MbLevels {
+            u: quantize_chroma(src.u, cw, mb_x, mb_y, &u_pred, qf),
+            v: quantize_chroma(src.v, cw, mb_x, mb_y, &v_pred, qf),
+            ..Default::default()
+        };
+        let (y_mode, sub_modes) = if let Some((sub_modes, bpred_levels, _)) = bpred {
+            // Already reconstructed during submode selection.
+            levels.y = bpred_levels;
+            (B_PRED, sub_modes)
+        } else {
+            quantize_luma(src.y, yw, mb_x, mb_y, &wb_pred, qf, &mut levels);
+            reconstruct_luma(recon, mb_x, mb_y, &wb_pred, &levels, qf);
+            (wb_mode, [B_DC_PRED; 16])
+        };
+        reconstruct_chroma(&mut recon.u, cw, mb_x, mb_y, &u_pred, &levels.u, qf);
+        reconstruct_chroma(&mut recon.v, cw, mb_x, mb_y, &v_pred, &levels.v, qf);
+        let skip = !mb_has_coeffs(&levels);
+        MbRecord {
+            levels,
+            sub_modes,
+            y_mode,
+            wb_mode,
+            uv_mode,
+            segment,
+            skip,
+        }
     }
 }
 
@@ -714,18 +744,13 @@ pub fn encode_frame(yuv: &Vp8Planes, quant_index: u8) -> Result<(Vec<u8>, FrameB
 ///
 /// # Errors
 ///
-/// Returns an [`ErrorKind::InvalidInput`](gamut_core::ErrorKind::InvalidInput) error when the coded
-/// frame outgrows one of the bitstream's own partition-size fields: the control partition past
-/// `MAX_FIRST_PARTITION_SIZE` (19 bits, RFC 6386 §9.1),
-/// or a non-final token partition past [`MAX_TOKEN_PARTITION_SIZE`] (24 bits, §9.5). Both are
-/// format ceilings a large, highly detailed frame can genuinely reach — the mode records of a
-/// `B_PRED`-heavy frame are what fill the control partition — and neither can be encoded, so the
-/// alternative to reporting them is emitting a stream no decoder accepts. libwebp first codes the
-/// frame again with fewer `B_PRED` macroblocks (`VP8EncTokenLoop` halves `max_i4_header_bits_`) and
-/// reports `VP8_ENC_ERROR_PARTITION0_OVERFLOW` only when that fails; this encoder has no such
-/// fallback and reports the overflow at once. The lever is [`EncodeOptions::effort`]: `B_PRED` is
-/// what fills partition 0, so [`Effort::Fastest`] (which never emits it) encodes the whole WebP
-/// canvas range, up to 16383x16383, at any detail level.
+/// Returns an [`ErrorKind::InvalidInput`](gamut_core::ErrorKind::InvalidInput) error when a
+/// non-final token partition outgrows its 24-bit size field ([`MAX_TOKEN_PARTITION_SIZE`], RFC 6386
+/// §9.5). One partition, the default, has no such field.
+///
+/// The control partition has a size field too, of 19 bits ([`header::MAX_FIRST_PARTITION_SIZE`],
+/// §9.1), but no frame fails on it: one whose modes outgrow it is coded again under a tighter
+/// [`ModeLimit`], down to one no canvas outgrows.
 ///
 /// `yuv` is 4:2:0, the only layout VP8 codes (RFC 6386 §9.2), by the construction of
 /// [`Vp8Planes`], so its chroma planes are read at that geometry without a check here.
@@ -734,35 +759,88 @@ pub fn encode_frame_filtered(
     quant: impl Into<FrameQuant>,
     opts: EncodeOptions,
 ) -> Result<(Vec<u8>, FrameBuffers)> {
-    let (width, height) = (yuv.dimensions().width(), yuv.dimensions().height());
-    let tools = EFFORT_TABLE[opts.effort.level() as usize];
-    let mut recon = FrameBuffers::new(width, height);
+    encode_within(yuv, quant.into(), opts, header::MAX_FIRST_PARTITION_SIZE)
+}
 
-    let (yw, yh) = (recon.y_stride(), recon.mb_rows * 16);
-    let (cw, ch) = (recon.c_stride(), recon.mb_rows * 8);
+/// [`encode_frame_filtered`] with a control partition of at most `max_modes` bytes. Split out so a
+/// test can overflow it without a frame of tens of megapixels.
+pub(super) fn encode_within(
+    yuv: &Vp8Planes,
+    quant: FrameQuant,
+    opts: EncodeOptions,
+    max_modes: u32,
+) -> Result<(Vec<u8>, FrameBuffers)> {
+    let dimensions = yuv.dimensions();
+    let (width, height) = (dimensions.width(), dimensions.height());
+    let (mb_cols, mb_rows) = (width.div_ceil(16) as usize, height.div_ceil(16) as usize);
+    let (yw, yh, cw, ch) = (mb_cols * 16, mb_rows * 16, mb_cols * 8, mb_rows * 8);
     let [y_plane, u_plane, v_plane] = yuv.planes();
     let src_y = pad_plane(y_plane, width as usize, height as usize, yw, yh);
     let (vcw, vch) = ChromaSubsampling::Cs420.chroma_dimensions(width, height);
     let (vcw, vch) = (vcw as usize, vch as usize);
     let src_u = pad_plane(u_plane, vcw, vch, cw, ch);
     let src_v = pad_plane(v_plane, vcw, vch, cw, ch);
-
-    let quant = quant.into();
-    let sns_strength = match quant {
-        FrameQuant::Fixed(_) => 0,
-        FrameQuant::Shaped(sns) => sns.strength.min(100),
+    let source = SourcePlanes {
+        y: &src_y,
+        u: &src_u,
+        v: &src_v,
+        y_stride: yw,
+        c_stride: cw,
     };
+
+    let mut limit = ModeLimit::NONE;
+    let (mut header, mut segment_map) = plan_frame(&source, dimensions, quant, &opts);
+    // How far under `max_modes` a repeat aims. Dropping `B_PRED` from one macroblock changes what
+    // its neighbours choose and pay, so the aim is not exact; a miss doubles the margin, which
+    // bounds the repeats.
+    let mut margin = max_modes / 32;
+    loop {
+        let coded = code_frame(
+            &source,
+            dimensions,
+            header,
+            &segment_map,
+            quant,
+            &opts,
+            limit,
+        );
+        if coded.modes.len() <= max_modes as usize || limit == ModeLimit::DcOnly {
+            return coded.assemble(&segment_map);
+        }
+        let excess = coded.modes.len() - max_modes.saturating_sub(margin) as usize;
+        margin = margin.saturating_mul(2);
+        limit = mode_limit::tighten(&coded.records, mb_cols, excess);
+        if limit == ModeLimit::DcOnly {
+            let one_segment = EncodeOptions {
+                segments: 1,
+                ..opts
+            };
+            (header, segment_map) = plan_frame(&source, dimensions, quant, &one_segment);
+            header.mb_no_skip_coeff = false;
+        }
+    }
+}
+
+/// The frame header `opts` and `quant` ask for, and the segment of every macroblock.
+fn plan_frame(
+    src: &SourcePlanes<'_>,
+    dimensions: Dimensions,
+    quant: FrameQuant,
+    opts: &EncodeOptions,
+) -> (Vp8FrameHeader, Vec<usize>) {
+    let mb_cols = dimensions.width().div_ceil(16) as usize;
+    let mb_rows = dimensions.height().div_ceil(16) as usize;
     let plan = match quant {
         FrameQuant::Fixed(quant_index) => Err(quant_index),
         FrameQuant::Shaped(sns) => {
             let source = analysis::Source {
-                y: &src_y,
-                u: &src_u,
-                v: &src_v,
-                y_stride: yw,
-                c_stride: cw,
-                mb_cols: recon.mb_cols,
-                mb_rows: recon.mb_rows,
+                y: src.y,
+                u: src.u,
+                v: src.v,
+                y_stride: src.y_stride,
+                c_stride: src.c_stride,
+                mb_cols,
+                mb_rows,
             };
             // libwebp's `method <= 1` analysis skips the luma predictors.
             let fast = opts.effort.level() <= 1;
@@ -785,8 +863,8 @@ pub fn encode_frame_filtered(
         |p| p.filter.into_iter().fold(0, u8::max),
     );
     let mut header = frame_header(
-        width,
-        height,
+        dimensions.width(),
+        dimensions.height(),
         base_q,
         opts.simple_filter,
         level,
@@ -823,30 +901,60 @@ pub fn encode_frame_filtered(
             }
             map
         }
-        Err(_) => vec![0; recon.mb_rows * recon.mb_cols],
+        Err(_) => vec![0; mb_rows * mb_cols],
     };
     header.token_partitions = opts.partitions.max(1);
     header.loop_filter.deltas = opts.loop_filter_deltas;
-    let n = header.token_partitions as usize;
-    let seg_qf = segment_quant_factors(&header);
+    (header, segment_map)
+}
 
-    let source = SourcePlanes {
-        y: &src_y,
-        u: &src_u,
-        v: &src_v,
-        y_stride: yw,
-        c_stride: cw,
+/// A frame decided and its modes written: what is left is its tokens and its loop filter.
+struct CodedFrame {
+    header: Vp8FrameHeader,
+    records: Vec<MbRecord>,
+    /// The reconstruction before the loop filter.
+    recon: FrameBuffers,
+    probs: CoeffProbs,
+    filter_interior: Vec<bool>,
+    is_bpred_map: Vec<bool>,
+    /// The control partition.
+    modes: Vec<u8>,
+}
+
+/// Decides and reconstructs every macroblock under `limit` and writes the control partition. The
+/// frame's own header is `header` with what only the decided frame can tell it filled in.
+fn code_frame(
+    source: &SourcePlanes<'_>,
+    dimensions: Dimensions,
+    mut header: Vp8FrameHeader,
+    segment_map: &[usize],
+    quant: FrameQuant,
+    opts: &EncodeOptions,
+    limit: ModeLimit,
+) -> CodedFrame {
+    let tools = EFFORT_TABLE[opts.effort.level() as usize];
+    let mut recon = FrameBuffers::new(dimensions.width(), dimensions.height());
+    let seg_qf = segment_quant_factors(&header);
+    let sns_strength = match quant {
+        FrameQuant::Fixed(_) => 0,
+        FrameQuant::Shaped(sns) => sns.strength.min(100),
     };
     let search = |trellis| {
         Decider::Search(Box::new(Search::new(
-            source,
+            *source,
             &seg_qf,
             sns_strength,
             trellis,
+            limit,
         )))
     };
     let mut decider = match tools.search {
-        ModeSearch::Sad(bpred) => Decider::Sad(bpred),
+        ModeSearch::Sad(bpred) => Decider::Sad(SadDecider {
+            src: *source,
+            factors: &seg_qf,
+            bpred,
+            limit,
+        }),
         ModeSearch::RateDistortion => search(false),
         ModeSearch::Trellis => search(true),
     };
@@ -868,25 +976,20 @@ pub fn encode_frame_filtered(
         for mb_x in 0..recon.mb_cols {
             let mb = mb_y * recon.mb_cols + mb_x;
             let segment = segment_map[mb];
+            let near = Neighbors {
+                above: &above[mb_x],
+                left: &left,
+                above_bmodes: &above_bmodes[mb_x],
+                left_bmodes: &left_bmodes,
+            };
             let record = match &mut decider {
-                Decider::Sad(bpred) => {
-                    let qf = &seg_qf[segment];
-                    decide_by_sad(&mut recon, &source, mb_x, mb_y, segment, qf, *bpred)
-                }
-                Decider::Search(search) => {
-                    let near = Neighbors {
-                        above: &above[mb_x],
-                        left: &left,
-                        above_bmodes: &above_bmodes[mb_x],
-                        left_bmodes: &left_bmodes,
-                    };
-                    search.decide(&mut recon, mb_x, mb_y, segment, &near)
-                }
+                Decider::Sad(sad) => sad.decide(&mut recon, mb_x, mb_y, segment, &near),
+                Decider::Search(search) => search.decide(&mut recon, mb_x, mb_y, segment, &near),
             };
             let use_bpred = record.y_mode == B_PRED;
             filter_interior[mb] = use_bpred || !record.skip;
             is_bpred_map[mb] = use_bpred;
-            if record.skip {
+            if header.mb_no_skip_coeff && record.skip {
                 clear_mb_context(&mut above[mb_x], &mut left, use_bpred);
             } else {
                 let (above, levels) = (&mut above[mb_x], &record.levels);
@@ -906,9 +1009,9 @@ pub fn encode_frame_filtered(
     // Between the passes: measure what pass 1 actually produced, so the header can describe it.
     if opts.autofilter {
         let frame = autofilter::Frame {
-            source: [&src_y, &src_u, &src_v],
-            size: (width as usize, height as usize),
-            segment_map: &segment_map,
+            source: [source.y, source.u, source.v],
+            size: (dimensions.width() as usize, dimensions.height() as usize),
+            segment_map,
             filter_interior: &filter_interior,
             is_bpred: &is_bpred_map,
         };
@@ -924,20 +1027,33 @@ pub fn encode_frame_filtered(
         tokens::DEFAULT_COEFF_PROBS
     };
 
-    // Pass 2 writes. The header goes first because it carries the probabilities and the skip
-    // probability the mode and token bits are coded against.
-    let mut modes = BoolEncoder::new();
-    header::write_frame_header(&mut modes, &header, &probs);
-    let mut residuals: Vec<BoolEncoder> = (0..n).map(|_| BoolEncoder::new()).collect();
-    let mut above = vec![EntropyCtx::default(); recon.mb_cols];
-    let mut above_bmodes = vec![[B_DC_PRED; 4]; recon.mb_cols];
-    for mb_y in 0..recon.mb_rows {
-        let mut left = EntropyCtx::default();
-        let mut left_bmodes = [B_DC_PRED; 4];
-        for mb_x in 0..recon.mb_cols {
-            let record = &records[mb_y * recon.mb_cols + mb_x];
-            let use_bpred = record.y_mode == B_PRED;
+    let modes = write_modes(&header, &probs, &records, recon.mb_cols);
+    CodedFrame {
+        header,
+        records,
+        recon,
+        probs,
+        filter_interior,
+        is_bpred_map,
+        modes,
+    }
+}
 
+/// Writes the control partition: the frame header, which carries the probabilities the mode and
+/// token bits are coded against, then every macroblock's segment, skip flag and modes.
+fn write_modes(
+    header: &Vp8FrameHeader,
+    probs: &CoeffProbs,
+    records: &[MbRecord],
+    mb_cols: usize,
+) -> Vec<u8> {
+    let mut modes = BoolEncoder::new();
+    header::write_frame_header(&mut modes, header, probs);
+    let mut above_bmodes = vec![[B_DC_PRED; 4]; mb_cols];
+    for row in records.chunks(mb_cols) {
+        let mut left_bmodes = [B_DC_PRED; 4];
+        for (above_bmodes, record) in above_bmodes.iter_mut().zip(row) {
+            let use_bpred = record.y_mode == B_PRED;
             if header.segmentation.update_map {
                 modes.put_tree(
                     MB_SEGMENT_TREE,
@@ -945,74 +1061,83 @@ pub fn encode_frame_filtered(
                     record.segment,
                 );
             }
-            modes.put_bool(header.prob_skip_false, record.skip);
+            if header.mb_no_skip_coeff {
+                modes.put_bool(header.prob_skip_false, record.skip);
+            }
             modes.put_tree(
                 prediction::KF_YMODE_TREE,
                 &prediction::KF_YMODE_PROB,
                 record.y_mode,
             );
             if use_bpred {
-                write_bmodes(
-                    &mut modes,
-                    &record.sub_modes,
-                    &above_bmodes[mb_x],
-                    &left_bmodes,
-                );
+                write_bmodes(&mut modes, &record.sub_modes, above_bmodes, &left_bmodes);
             }
             modes.put_tree(
                 prediction::KF_UV_MODE_TREE,
                 &prediction::KF_UV_MODE_PROB,
                 record.uv_mode,
             );
-
-            if record.skip {
-                clear_mb_context(&mut above[mb_x], &mut left, use_bpred);
-            } else {
-                encode_mb_tokens(
-                    &mut residuals[mb_y % n],
-                    &mut above[mb_x],
-                    &mut left,
-                    &probs,
-                    &record.levels,
-                    use_bpred,
-                );
-            }
-
-            (above_bmodes[mb_x], left_bmodes) =
+            (*above_bmodes, left_bmodes) =
                 bmode_propagation(use_bpred, record.wb_mode, &record.sub_modes);
         }
     }
+    modes.finish()
+}
 
-    apply_loop_filter(
-        &mut recon,
-        &header.loop_filter,
-        &header.segmentation,
-        &segment_map,
-        &filter_interior,
-        &is_bpred_map,
-    );
+impl CodedFrame {
+    /// Codes the tokens, filters the reconstruction, and joins the partitions into the bitstream.
+    ///
+    /// # Errors
+    ///
+    /// As [`encode_frame_filtered`].
+    fn assemble(self, segment_map: &[usize]) -> Result<(Vec<u8>, FrameBuffers)> {
+        let (header, mut recon) = (&self.header, self.recon);
+        let n = header.token_partitions as usize;
+        let mut residuals: Vec<BoolEncoder> = (0..n).map(|_| BoolEncoder::new()).collect();
+        let mut above = vec![EntropyCtx::default(); recon.mb_cols];
+        for (mb_y, row) in self.records.chunks(recon.mb_cols).enumerate() {
+            let mut left = EntropyCtx::default();
+            for (above, record) in above.iter_mut().zip(row) {
+                let use_bpred = record.y_mode == B_PRED;
+                if header.mb_no_skip_coeff && record.skip {
+                    clear_mb_context(above, &mut left, use_bpred);
+                } else {
+                    let (enc, levels) = (&mut residuals[mb_y % n], &record.levels);
+                    encode_mb_tokens(enc, above, &mut left, &self.probs, levels, use_bpred);
+                }
+            }
+        }
 
-    let part0 = modes.finish();
-    let token_parts: Vec<Vec<u8>> = residuals.into_iter().map(BoolEncoder::finish).collect();
-    let mut out = Vec::new();
-    let part0_len = u32::try_from(part0.len()).unwrap_or(u32::MAX);
-    header::write_uncompressed_chunk(&header, part0_len, &mut out)?;
-    out.extend_from_slice(&part0);
-    // The first N-1 token-partition sizes are stored as 3-byte little-endian prefixes (§9.5); the
-    // last partition's size is implied by the remainder — which is why only the first N-1 are
-    // bounded here.
-    for part in &token_parts[..n - 1] {
-        let len = token_partition_size(part.len())?;
-        // The low three bytes of the little-endian `u32`, rather than three hand-cut shifts. The
-        // shifted form put each byte in its own lane, where the operator has slack no test could
-        // see: with every partition under 64 KiB the top byte is zero either way (#110). This is
-        // `split_token_partitions`' read, spelled the same way round.
-        out.extend_from_slice(&len.to_le_bytes()[..3]);
+        apply_loop_filter(
+            &mut recon,
+            &header.loop_filter,
+            &header.segmentation,
+            segment_map,
+            &self.filter_interior,
+            &self.is_bpred_map,
+        );
+
+        let token_parts: Vec<Vec<u8>> = residuals.into_iter().map(BoolEncoder::finish).collect();
+        let mut out = Vec::new();
+        let part0_len = u32::try_from(self.modes.len()).unwrap_or(u32::MAX);
+        header::write_uncompressed_chunk(header, part0_len, &mut out)?;
+        out.extend_from_slice(&self.modes);
+        // The first N-1 token-partition sizes are stored as 3-byte little-endian prefixes (§9.5); the
+        // last partition's size is implied by the remainder — which is why only the first N-1 are
+        // bounded here.
+        for part in &token_parts[..n - 1] {
+            let len = token_partition_size(part.len())?;
+            // The low three bytes of the little-endian `u32`, rather than three hand-cut shifts. The
+            // shifted form put each byte in its own lane, where the operator has slack no test could
+            // see: with every partition under 64 KiB the top byte is zero either way (#110). This is
+            // `split_token_partitions`' read, spelled the same way round.
+            out.extend_from_slice(&len.to_le_bytes()[..3]);
+        }
+        for part in &token_parts {
+            out.extend_from_slice(part);
+        }
+        Ok((out, recon))
     }
-    for part in &token_parts {
-        out.extend_from_slice(part);
-    }
-    Ok((out, recon))
 }
 
 /// The 3-byte little-endian size prefix for a non-final token partition (RFC 6386 §9.5).
