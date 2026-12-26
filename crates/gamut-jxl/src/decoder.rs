@@ -1267,7 +1267,10 @@ mod tests {
 /// Unit tests for the container box walk behind [`JxlDecoder::metadata`]: the located payloads,
 /// the three box-size forms, and the hostile-input refusals. `container_metadata_boxes` is
 /// private, so these live beside it.
-#[cfg(all(test, feature = "decode"))]
+// Two attributes, not `all(test, …)`: cargo-mutants skips a module only for a bare `cfg(test)`, and
+// would otherwise mutate the helpers here.
+#[cfg(test)]
+#[cfg(feature = "decode")]
 mod box_tests {
     use gamut_core::ErrorKind;
 
