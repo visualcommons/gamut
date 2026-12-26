@@ -22,8 +22,8 @@ use crate::backend::HevcCodestreamDecoder;
 use crate::container::HeifContainer;
 use crate::hvcc::HevcConfig;
 
-/// The colour an HEVC item presents with when it carries no `colr`: BT.601 matrix coefficients
-/// at limited range, primaries and transfer unspecified.
+/// The colour an HEVC item presents with when it carries no `nclx` `colr`: BT.601 matrix
+/// coefficients at limited range, primaries and transfer unspecified.
 ///
 /// With no `nclx` the matrix is undefined, and libheif assumes BT.601 for an undefined or
 /// unspecified matrix; the range is limited because the HEVC VUI `video_full_range_flag` defaults
@@ -150,8 +150,15 @@ impl Codestream for Hevc {
 /// returned as coded, as libheif does, unless [`with_unpremultiply`](Self::with_unpremultiply)
 /// divides it out),
 /// `iovl` compositing and `clap`/`irot`/`imir` (skipped under
-/// [`with_ignore_transformations`](Self::with_ignore_transformations)). An item with no `colr`
-/// presents as BT.601 at limited range.
+/// [`with_ignore_transformations`](Self::with_ignore_transformations)). An item with no
+/// `nclx` `colr`, an ICC-only one included, presents with the colour the backend reported
+/// ([`DecodedFrame::colour`]), else as BT.601 at limited range.
+///
+/// Samples are never converted through an ICC profile: they stay in the colour space it describes.
+/// [`metadata`](Self::metadata) returns only the profile the primary item itself carries. When the
+/// primary item is derived (a `grid`, say) and only a source of it carries one, `metadata` reports
+/// none; read it with [`HeifItem::icc_profile`](crate::HeifItem::icc_profile) on that source, from
+/// [`HeifImage::derivation_sources`].
 ///
 /// # Resource limits
 ///

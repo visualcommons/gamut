@@ -1433,22 +1433,6 @@ fn unsupported_colour_falls_back_to_planar_only() {
             "matrix {matrix} rgba16"
         );
     }
-
-    // An ICC-only colr likewise: planar delivers, RGBA refuses.
-    let icc = Property::new(
-        false,
-        PropertyKind::Colour(gamut_isobmff::ColourInformation::RestrictedIcc(vec![
-            1, 2, 3, 4,
-        ])),
-    );
-    let item = coded_item(1, 1, 8, 10, 4, 4, vec![icc]);
-    let bytes = file(1, vec![item]);
-    let container = AvifContainer::parse(&bytes).unwrap();
-    assert!(container.planar(1, &mut Mock::default()).is_ok());
-    assert!(matches!(
-        container.rgba8(1, &mut Mock::default()),
-        Err(error) if error.kind() == ErrorKind::Unsupported
-    ));
 }
 
 #[test]
@@ -2176,7 +2160,7 @@ fn rgba16_of_item(item: Item) -> Result<Vec<u16>> {
     Ok(container.rgba16(1, &mut Mock::default())?.into_samples())
 }
 
-/// An ICC `colr` (`rICC`) carrying `profile`.
+/// An ICC `colr` (`prof`) carrying `profile`.
 fn icc_colr(profile: &[u8]) -> Property {
     Property::new(
         false,
@@ -2382,6 +2366,25 @@ fn colr_less_iden_takes_its_colour_from_its_sources_header() {
         rgba_of(iden(vec![], SEQ_BT709_FULL)),
         rgba_of(iden(vec![colr(1, true)], SEQ_UNSPECIFIED_LIMITED)),
     );
+}
+
+#[test]
+fn icc_only_colr_presents_with_the_sequence_headers_matrix_and_range() {
+    // On a coded item, and on the source of an `iden` and the tile of a `grid`: the header's
+    // colour, exactly as an `nclx` stating it over a header that does not.
+    let coded = |id, seq, colr| seq_coloured_item(id, seq, vec![colr]);
+    let below = |top: Item, source: Item| vec![top, source.with_hidden(true)];
+    let iden = || base_item(1, *b"iden").with_references(vec![dimg(&[2])]);
+    let grid = || grid_item(1, 1, 1, 4, 4, &[2]);
+    let icc = |id| coded(id, SEQ_BT709_FULL, icc_colr(b"only"));
+    let nclx = |id| coded(id, SEQ_UNSPECIFIED_LIMITED, colr(1, true));
+    assert_eq!(rgba_of(vec![icc(1)]), rgba_of(vec![nclx(1)]));
+    for top in [iden(), grid()] {
+        assert_eq!(
+            rgba_of(below(top.clone(), icc(2))),
+            rgba_of(below(top, nclx(2)))
+        );
+    }
 }
 
 #[test]

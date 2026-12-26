@@ -112,9 +112,9 @@ pub trait HevcCodestreamDecoder {
 ///   is seeded with [`ImageDesc::UNSIGNALLED`] — CICP `2/2/2`, limited range, the HEVC VUI
 ///   defaults (ITU-T H.265 §E.3.1) — for the backend to overwrite with the VUI it decoded, and
 ///   what it holds after the call is carried into the frame as its
-///   [`colour`](DecodedFrame::colour). An item without `colr` presents with it on the RGBA
-///   surfaces; a backend that leaves the seed untouched presents exactly as the HEIC no-`colr`
-///   default, since an unspecified matrix de-matrixes as BT.601.
+///   [`colour`](DecodedFrame::colour). An item with no `nclx` `colr` presents with it on the
+///   RGBA surfaces; a backend that leaves the seed untouched presents exactly as the HEIC default
+///   for such an item, since an unspecified matrix de-matrixes as BT.601.
 ///
 /// # Where the picture size comes from
 ///
@@ -343,7 +343,7 @@ impl<D: Decoder> HevcCodestreamDecoder for AbiHevcDecoder<D> {
         }
         // The adapter built `out` itself with `ImageDesc::new`, whose `struct_size` covers the
         // colour group and seeded it with `UNSIGNALLED`, so it holds the VUI the backend decoded
-        // or, untouched, the HEVC defaults — which present exactly as the HEIC no-`colr` default
+        // or, untouched, the HEVC defaults — which present exactly as the HEIC no-`nclx` default
         // (an unspecified matrix de-matrixes as BT.601).
         let colour = Cicp {
             color_primaries: out.color_primaries,
