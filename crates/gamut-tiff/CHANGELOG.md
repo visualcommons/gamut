@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.1.0](https://github.com/visualcommons/gamut/compare/gamut-tiff-v2.0.0...gamut-tiff-v2.1.0) - 2026-12-26
+
+### Added
+
+- *(tiff,dng)* add JPEG-in-TIFF, separate planes, Group 3 2-D, 4-bit grey and DNG lossy JPEG
+
+### Other
+
+- *(gamut-tiff)* decode LZW without allocating per code
+
 ## [2.0.0](https://github.com/visualcommons/gamut/compare/gamut-tiff-v1.0.0...gamut-tiff-v2.0.0) - 2026-10-12
 
 ### Added

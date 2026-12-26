@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.1](https://github.com/visualcommons/gamut/compare/gamut-png-v1.0.0...gamut-png-v1.0.1) - 2026-12-26
+
+### Other
+
+- *(deps)* update quick-xml to 0.43, md-5 to 0.11 and miniz_oxide to 0.9
+- *(png)* re-measure the concurrent brute-force trials with eight candidates
+- correct stale riff, isobmff and color STATUS rows and move the PNG bench re-run to #1363
+
 ## [1.0.0](https://github.com/visualcommons/gamut/compare/gamut-png-v0.1.0...gamut-png-v1.0.0) - 2026-12-25
 
 ### Added

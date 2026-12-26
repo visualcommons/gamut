@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.1](https://github.com/visualcommons/gamut/compare/gamut-deflate-v1.0.0...gamut-deflate-v1.0.1) - 2026-12-26
+
+### Other
+
+- *(deps)* update quick-xml to 0.43, md-5 to 0.11 and miniz_oxide to 0.9
+
 ## [1.0.0](https://github.com/visualcommons/gamut/compare/gamut-deflate-v0.1.1...gamut-deflate-v1.0.0) - 2026-12-25
 
 ### Added

@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.0.1](https://github.com/visualcommons/gamut/compare/gamut-icc-v3.0.0...gamut-icc-v3.0.1) - 2026-12-26
+
+### Other
+
+- update Cargo.toml dependencies
+
 ## [3.0.0](https://github.com/visualcommons/gamut/compare/gamut-icc-v2.0.0...gamut-icc-v3.0.0) - 2026-12-25
 
 ### Added

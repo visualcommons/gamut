@@ -436,9 +436,9 @@ dependencies = [
 
 [[package]]
 name = "cc"
-version = "1.15.0"
+version = "1.16.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6bcc41d6ea6a5a81790848dd0b869637a838ca83a3947105d9d9e415cb25f915"
+checksum = "7739e4728d64ba8d226aaa7b43327ae0f9c96845bd55e846e2611132900b3be4"
 dependencies = [
  "find-msvc-tools",
  "jobserver",
@@ -839,7 +839,7 @@ dependencies = [
 
 [[package]]
 name = "gamut"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "gamut-av1",
  "gamut-av2",
@@ -873,7 +873,7 @@ dependencies = [
 
 [[package]]
 name = "gamut-av1"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "aom-oracle",
  "dav1d-oracle",
@@ -891,7 +891,7 @@ version = "0.2.0"
 
 [[package]]
 name = "gamut-avif"
-version = "3.0.0"
+version = "3.1.0"
 dependencies = [
  "dav1d-oracle",
  "divan",
@@ -910,7 +910,7 @@ dependencies = [
 
 [[package]]
 name = "gamut-bitstream"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "divan",
  "gamut-core",
@@ -918,7 +918,7 @@ dependencies = [
 
 [[package]]
 name = "gamut-cli"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "clap",
  "gamut",
@@ -931,7 +931,7 @@ dependencies = [
 
 [[package]]
 name = "gamut-cmm"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "divan",
  "gamut-color",
@@ -947,7 +947,7 @@ version = "1.0.0"
 
 [[package]]
 name = "gamut-color"
-version = "4.0.0"
+version = "4.1.0"
 dependencies = [
  "divan",
  "gamut-core",
@@ -970,7 +970,7 @@ dependencies = [
 
 [[package]]
 name = "gamut-deflate"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "divan",
  "gamut-core",
@@ -982,7 +982,7 @@ dependencies = [
 
 [[package]]
 name = "gamut-dng"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "divan",
  "gamut-bitstream",
@@ -1015,7 +1015,7 @@ dependencies = [
 
 [[package]]
 name = "gamut-dsp"
-version = "3.0.0"
+version = "3.1.0"
 dependencies = [
  "divan",
 ]
@@ -1033,7 +1033,7 @@ dependencies = [
 
 [[package]]
 name = "gamut-ffi"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "gamut",
  "gamut-codec-abi",
@@ -1042,7 +1042,7 @@ dependencies = [
 
 [[package]]
 name = "gamut-heic"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "gamut-bitstream",
  "gamut-codec-abi",
@@ -1056,7 +1056,7 @@ dependencies = [
 
 [[package]]
 name = "gamut-heif"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "gamut-codec-abi",
  "gamut-color",
@@ -1068,7 +1068,7 @@ dependencies = [
 
 [[package]]
 name = "gamut-icc"
-version = "3.0.0"
+version = "3.0.1"
 dependencies = [
  "gamut-color",
  "gamut-core",
@@ -1088,7 +1088,7 @@ dependencies = [
 
 [[package]]
 name = "gamut-iptc"
-version = "3.0.0"
+version = "3.0.1"
 dependencies = [
  "divan",
  "gamut-core",
@@ -1108,7 +1108,7 @@ dependencies = [
 
 [[package]]
 name = "gamut-isobmff"
-version = "4.0.0"
+version = "4.0.1"
 dependencies = [
  "divan",
  "gamut-core",
@@ -1116,7 +1116,7 @@ dependencies = [
 
 [[package]]
 name = "gamut-jpeg"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "divan",
  "gamut-bitstream",
@@ -1137,7 +1137,7 @@ dependencies = [
 
 [[package]]
 name = "gamut-jxl"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "brotli-decompressor",
  "gamut-codec-abi",
@@ -1158,7 +1158,7 @@ dependencies = [
 
 [[package]]
 name = "gamut-metadata"
-version = "3.0.0"
+version = "3.0.1"
 dependencies = [
  "exiv2-oracle",
  "gamut-core",
@@ -1171,7 +1171,7 @@ dependencies = [
 
 [[package]]
 name = "gamut-png"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "crc32fast",
  "divan",
@@ -1187,7 +1187,7 @@ dependencies = [
 
 [[package]]
 name = "gamut-riff"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "divan",
  "gamut-core",
@@ -1196,7 +1196,7 @@ dependencies = [
 
 [[package]]
 name = "gamut-tiff"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "divan",
  "exiv2-oracle",
@@ -1213,7 +1213,7 @@ dependencies = [
 
 [[package]]
 name = "gamut-tonemap"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "divan",
  "gamut-color",
@@ -1237,7 +1237,7 @@ version = "0.2.2"
 
 [[package]]
 name = "gamut-webp"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "divan",
  "exiv2-oracle",
@@ -1255,7 +1255,7 @@ dependencies = [
 
 [[package]]
 name = "gamut-xmp"
-version = "3.0.0"
+version = "3.0.1"
 dependencies = [
  "exiv2-oracle",
  "gamut-core",
@@ -1889,9 +1889,9 @@ dependencies = [
 
 [[package]]
 name = "proc-macro2"
-version = "1.0.107"
+version = "1.0.109"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "985e7ec9bb745e6ce6535b544d84d6cd6f7ad8bd711c398938ae983b91a766d9"
+checksum = "34611df00ec4384840ce3db3961b9140195898b223594a99760834a95c39a2b0"
 dependencies = [
  "unicode-ident",
 ]
@@ -1916,9 +1916,9 @@ dependencies = [
 
 [[package]]
 name = "pxfm"
-version = "0.2.3"
+version = "0.2.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ea015e6c901a4b227b5ac92585b059d1720fe90df351638af4557da4823a5aca"
+checksum = "26c301690eb006f320690710c034b16ae9951e083276b5c0adc6dce26be3d1ae"
 
 [[package]]
 name = "quick-error"

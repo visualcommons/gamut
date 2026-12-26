@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.1](https://github.com/visualcommons/gamut/compare/gamut-v0.4.0...gamut-v0.4.1) - 2026-12-26
+
+### Added
+
+- *(tonemap)* add HdrToSdr, a linearize, map and re-encode helper
+
 ## [0.4.0](https://github.com/visualcommons/gamut/compare/gamut-v0.3.2...gamut-v0.4.0) - 2026-10-12
 
 ### Added

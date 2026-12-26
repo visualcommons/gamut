@@ -1,7 +1,7 @@
 [package]
 name = "gamut-heif"
 description = "The shared HEIF/MIAF still-image layer under gamut-avif and gamut-heic: the role-typed item model, the derivation walk, decode limits, planar-to-RGBA presentation and the C2PA summary, generic over a codec binding."
-version = "0.1.0"
+version = "0.1.1"
 edition.workspace = true
 rust-version.workspace = true
 authors.workspace = true

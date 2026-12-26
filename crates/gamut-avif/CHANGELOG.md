@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.1.0](https://github.com/visualcommons/gamut/compare/gamut-avif-v3.0.0...gamut-avif-v3.1.0) - 2026-12-26
+
+### Added
+
+- *(gamut-heif)* decode ICC-only colr items to RGBA
+- *(gamut-avif)* add AbiAv1Decoder, write pasp, clap and thumbnails, and honour chroma for RGBA
+
 ## [3.0.0](https://github.com/visualcommons/gamut/compare/gamut-avif-v2.0.0...gamut-avif-v3.0.0) - 2026-12-25
 
 ### Added

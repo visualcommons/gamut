@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.1.0](https://github.com/visualcommons/gamut/compare/gamut-color-v4.0.0...gamut-color-v4.1.0) - 2026-12-26
+
+### Added
+
+- *(gamut-avif)* add AbiAv1Decoder, write pasp, clap and thumbnails, and honour chroma for RGBA
+
+### Fixed
+
+- *(gamut-jxl)* update libjxl to 0.13.0 and keep opaque alpha
+
+### Other
+
+- *(color)* cite the existing lcms2 Lab oracle tests
+- correct stale riff, isobmff and color STATUS rows and move the PNG bench re-run to #1363
+
 ## [4.0.0](https://github.com/visualcommons/gamut/compare/gamut-color-v3.0.0...gamut-color-v4.0.0) - 2026-12-25
 
 ### Added

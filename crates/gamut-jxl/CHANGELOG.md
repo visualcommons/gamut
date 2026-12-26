@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.1.0](https://github.com/visualcommons/gamut/compare/gamut-jxl-v1.0.0...gamut-jxl-v1.1.0) - 2026-12-26
+
+### Added
+
+- *(gamut-jxl)* report the signalled colour encoding from the header probe
+- *(gamut-jxl)* read EXIF and XMP from Brotli-compressed boxes
+- *(gamut-jxl)* expose the linked libjxl version as LIBJXL_VERSION
+- *(jxl)* expose group order, resampling, modular tuning and coding-tool frame settings
+
+### Fixed
+
+- *(gamut-jxl)* keep lossless alpha exact from colour distance 10
+- *(gamut-jxl)* update libjxl to 0.13.0 and keep opaque alpha
+
+### Other
+
+- *(gamut-jxl)* decompress brob boxes in passes the limit bounds
+- *(gamut-jxl)* describe how lossless alpha now avoids downsampling
+
 ## [1.0.0](https://github.com/visualcommons/gamut/compare/gamut-jxl-v0.5.0...gamut-jxl-v1.0.0) - 2026-12-25
 
 ### Added

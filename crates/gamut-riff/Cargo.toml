@@ -1,7 +1,7 @@
 [package]
 name = "gamut-riff"
 description = "The WebP RIFF container: chunk read/write, the VP8X feature header, and spec-checked still-image layout."
-version = "1.0.0"
+version = "1.0.1"
 edition.workspace = true
 rust-version.workspace = true
 authors.workspace = true

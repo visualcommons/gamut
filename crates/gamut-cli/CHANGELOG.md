@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.1](https://github.com/visualcommons/gamut/compare/gamut-cli-v0.4.0...gamut-cli-v0.4.1) - 2026-12-26
+
+### Added
+
+- *(gamut-avif)* add AbiAv1Decoder, write pasp, clap and thumbnails, and honour chroma for RGBA
+- *(gamut-cli)* expose every gamut-webp encoder option in gamut convert and compare lossless size with cwebp
+
+### Other
+
+- *(gamut-webp)* quantize the predictor residual for near-lossless
+
 ## [0.4.0](https://github.com/visualcommons/gamut/compare/gamut-cli-v0.3.1...gamut-cli-v0.4.0) - 2026-10-12
 
 ### Added
