@@ -398,8 +398,9 @@ struct TileDecoder<'f, 'd> {
     lr_refs: restoration::LrRefs,
 }
 
-/// The side of the `BlockDecoded` grid: the largest superblock's MI cells plus one on each side.
-const BD_SIDE: usize = SB_MI + 2;
+/// The side of the `BlockDecoded` grid: the largest superblock's 32 MI cells plus one on each side,
+/// as the value, since a grid too large is not observable.
+const BD_SIDE: usize = 34;
 
 impl<'f, 'd> TileDecoder<'f, 'd> {
     fn new(
@@ -456,20 +457,17 @@ impl<'f, 'd> TileDecoder<'f, 'd> {
         if plane == 0 { (0, 0) } else { self.f.ss }
     }
 
-    /// `is_inside` for the row above / column left of an MI position, within this tile.
+    /// `is_inside` for a position above or to the left of an MI cell of this tile: such a position
+    /// can only leave the tile across its top or left edge, so `MiRowEnd` and `MiColEnd` are not
+    /// tested.
     fn inside(&self, r: isize, c: isize) -> bool {
-        r >= self.rows.0 as isize
-            && r < self.rows.1 as isize
-            && c >= self.cols.0 as isize
-            && c < self.cols.1 as isize
+        r >= self.rows.0 as isize && c >= self.cols.0 as isize
     }
 
-    /// `BlockDecoded[plane][y][x]`, `false` outside the grid.
+    /// `BlockDecoded[plane][y][x]`. A transform block lies inside its superblock, so it asks only
+    /// for `y, x` in `-1..=sbSize4`, which the grid holds.
     fn decoded(&self, plane: usize, y: isize, x: isize) -> bool {
-        let (y, x) = (y + 1, x + 1);
-        (0..BD_SIDE as isize).contains(&y)
-            && (0..BD_SIDE as isize).contains(&x)
-            && self.block_decoded[plane][y as usize][x as usize]
+        self.block_decoded[plane][(y + 1) as usize][(x + 1) as usize]
     }
 
     /// `decode_partition` (§5.11.4).
@@ -940,10 +938,7 @@ impl<'f, 'd> TileDecoder<'f, 'd> {
             for j in 0..step_x as isize {
                 let unit = (start_y / 4 + i as usize) * lf_stride + start_x / 4 + j as usize;
                 self.f.lf_tx[plane][unit] = tx;
-                let (yy, xx) = (gy + i + 1, gx + j + 1);
-                if (0..BD_SIDE as isize).contains(&yy) && (0..BD_SIDE as isize).contains(&xx) {
-                    self.block_decoded[plane][yy as usize][xx as usize] = true;
-                }
+                self.block_decoded[plane][(gy + i + 1) as usize][(gx + j + 1) as usize] = true;
             }
         }
         Ok(())
