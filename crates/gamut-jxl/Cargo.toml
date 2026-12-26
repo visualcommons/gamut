@@ -30,6 +30,8 @@ gamut-core.workspace = true
 # every target, wasm32 included, so the `decode` feature works even where the native encoder cannot
 # build.
 jxl = { workspace = true, optional = true }
+# Decompresses the `brob` boxes `JxlDecoder::metadata` reads. Pure safe Rust, as the decoder is.
+brotli-decompressor = { workspace = true, optional = true }
 
 # Typed metadata (issue #420): the unified `Metadata` model over the `Exif` / `xml ` boxes and the
 # codestream ICC profile this crate writes and reads. Optional and off by default, and a *normal*
@@ -57,9 +59,10 @@ default = ["decode", "encode"]
 # emscripten the underlying target-conditional dep is absent, so enabling `encode` is inert there
 # (it pulls in nothing and gates out the encoder modules) rather than a build error.
 encode = ["dep:gamut-jxl-sys"]
-# The pure-Rust JPEG XL decoder wrapping the `jxl` crate (jxl-rs). Pure safe Rust with no native
+# The pure-Rust JPEG XL decoder wrapping the `jxl` crate (jxl-rs), and the Brotli decoder for its
+# compressed metadata boxes. Pure safe Rust with no native
 # build, so — unlike `encode` — it is available on every target, wasm32 included.
-decode = ["dep:jxl"]
+decode = ["dep:jxl", "dep:brotli-decompressor"]
 # Typed metadata wiring: `JxlEncoder` as a `gamut_metadata::MetadataSink` (`with_metadata` /
 # `with_encoded_metadata`) and the facade re-exports that read a `RawMetadata` as a `Metadata`. Pure
 # Rust, target-independent; reading the boxes back (`JxlDecoder::metadata`) needs `decode`.

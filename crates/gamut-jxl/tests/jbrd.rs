@@ -6,6 +6,8 @@
 //!   the configured [`Container`];
 //! - the recompressed stream still decodes as ordinary pixels, and gamut's pure-Rust decoder and
 //!   the libjxl oracle agree on them within the established lossy tolerance;
+//! - a JPEG's own EXIF and XMP, which libjxl stores in Brotli-compressed boxes, read back through
+//!   [`JxlDecoder::metadata`];
 //! - robustness: malformed and truncated JPEG inputs are typed errors that leave the output buffer
 //!   exactly as it was.
 //!
@@ -21,7 +23,7 @@ mod common;
 
 use common::{DecodedSamples, decode, recompress_direct, reconstruct_jpeg};
 use gamut_core::{DecodeImage, ErrorKind, Rgb8};
-use gamut_jxl::{Container, JxlDecoder, JxlEncoder};
+use gamut_jxl::{Container, FrameSettings, JxlDecoder, JxlEncoder, Toggle};
 use gamut_jxl_sys::encode::JxlEncoderFrameSettingId as Id;
 
 /// A tiny deterministic 16x16 baseline JPEG (see `fixtures/README.md` for provenance).
@@ -34,6 +36,9 @@ const SMOOTH_444_JPEG: &[u8] = include_bytes!("fixtures/smooth_444.jpg");
 /// `JXL_ENC_FRAME_SETTING_JPEG_RECON_LFS` in libjxl's `jxl/encode.h`, written as a literal so that a
 /// mistyped gamut-jxl-sys constant cannot cancel out of the comparison.
 const JPEG_RECON_LFS: Id = Id(42);
+
+/// `JXL_ENC_FRAME_SETTING_JPEG_COMPRESS_BOXES`, a literal for the same reason.
+const JPEG_COMPRESS_BOXES: Id = Id(33);
 
 /// The 12-byte ISO BMFF `.jxl` signature box that must open every container-framed stream.
 const CONTAINER_SIGNATURE: [u8; 12] = [
@@ -75,6 +80,83 @@ fn recompress_never_marks_the_dc_for_smoothing() {
     assert!(jxl == recompress_direct(SMOOTH_444_JPEG, &[(JPEG_RECON_LFS, 0)]));
     assert!(jxl != recompress_direct(SMOOTH_444_JPEG, &[]));
     assert_eq!(reconstruct_jpeg(&jxl), SMOOTH_444_JPEG);
+}
+
+/// The EXIF (a TIFF stream) and XMP that [`jpeg_with_metadata`] carries.
+const EXIF: &[u8] = b"II\x2A\x00\x08\x00\x00\x00\x00\x00\x00\x00\x00\x00";
+const XMP: &[u8] = br#"<x:xmpmeta xmlns:x="adobe:ns:meta/">gamut-jxl jbrd</x:xmpmeta>"#;
+
+/// [`TINY_BASELINE_JPEG`] with [`EXIF`] and [`XMP`] in APP1 segments after its SOI marker.
+fn jpeg_with_metadata() -> Vec<u8> {
+    let (soi, rest) = TINY_BASELINE_JPEG.split_at(2);
+    let mut jpeg = soi.to_vec();
+    for (signature, payload) in [
+        (&b"Exif\0\0"[..], EXIF),
+        (b"http://ns.adobe.com/xap/1.0/\0", XMP),
+    ] {
+        let length = u16::try_from(2 + signature.len() + payload.len()).unwrap();
+        jpeg.extend([0xFF, 0xE1]);
+        jpeg.extend(length.to_be_bytes());
+        jpeg.extend_from_slice(signature);
+        jpeg.extend_from_slice(payload);
+    }
+    jpeg.extend_from_slice(rest);
+    jpeg
+}
+
+/// The types of a container's top-level boxes, in order; all of them use the 32-bit size form.
+fn box_types(mut data: &[u8]) -> Vec<[u8; 4]> {
+    let mut types = Vec::new();
+    while !data.is_empty() {
+        types.push(data[4..8].try_into().unwrap());
+        match u32::from_be_bytes(data[..4].try_into().unwrap()) {
+            0 => break,
+            size => data = &data[size as usize..],
+        }
+    }
+    types
+}
+
+#[test]
+fn a_recompressed_jpegs_exif_and_xmp_read_back_from_compressed_boxes() {
+    let jpeg = jpeg_with_metadata();
+    let mut jxl = Vec::new();
+    JxlEncoder::new()
+        .recompress_jpeg(&jpeg, &mut jxl)
+        .expect("recompression failed");
+    let brob = box_types(&jxl).iter().filter(|ty| *ty == b"brob").count();
+    assert_eq!(brob, 2, "libjxl compresses both boxes by default");
+
+    let metadata = JxlDecoder::new().metadata(&jxl).expect("metadata");
+    assert_eq!(metadata.exif.as_deref(), Some(EXIF));
+    assert_eq!(metadata.xmp.as_deref(), Some(XMP));
+    assert_eq!(reconstruct_jpeg(&jxl), jpeg);
+}
+
+#[test]
+fn box_compression_follows_the_setting_and_reconstruction_survives_either() {
+    let jpeg = jpeg_with_metadata();
+    for (toggle, value, types) in [
+        (Toggle::Off, 0, [b"Exif", b"xml "]),
+        (Toggle::On, 1, [b"brob", b"brob"]),
+    ] {
+        let mut jxl = Vec::new();
+        JxlEncoder::new()
+            .with_frame_settings(FrameSettings::default().with_jpeg_compress_boxes(toggle))
+            .recompress_jpeg(&jpeg, &mut jxl)
+            .expect("recompression failed");
+        let direct = [(JPEG_RECON_LFS, 0), (JPEG_COMPRESS_BOXES, value)];
+        assert!(jxl == recompress_direct(&jpeg, &direct), "{toggle:?}");
+
+        let mut metadata_boxes = box_types(&jxl);
+        metadata_boxes.retain(|ty| [b"Exif", b"xml ", b"brob"].contains(&ty));
+        assert_eq!(metadata_boxes, types.map(|ty| *ty), "{toggle:?}");
+
+        let metadata = JxlDecoder::new().metadata(&jxl).expect("metadata");
+        assert_eq!(metadata.exif.as_deref(), Some(EXIF), "{toggle:?}");
+        assert_eq!(metadata.xmp.as_deref(), Some(XMP), "{toggle:?}");
+        assert_eq!(reconstruct_jpeg(&jxl), jpeg, "{toggle:?}");
+    }
 }
 
 #[test]

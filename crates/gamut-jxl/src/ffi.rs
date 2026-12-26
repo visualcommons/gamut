@@ -457,7 +457,7 @@ fn add_box(enc: &Encoder, box_type: &[u8; 4], contents: &[u8]) -> Result<()> {
 /// The output is always ISO BMFF container framing: `JxlEncoderStoreJPEGMetadata` requires the
 /// container to carry the `jbrd` box, so the caller's [`crate::Container`] choice does not apply
 /// here. Image parameters (dimensions, bit depth, colour encoding) are implied by libjxl from the
-/// JPEG itself; only the configured [`crate::Effort`] and Brotli effort are forwarded.
+/// JPEG itself; only the configured [`crate::Effort`], Brotli effort and box compression are forwarded.
 ///
 /// # Errors
 ///
@@ -522,18 +522,27 @@ pub(crate) fn recompress(cfg: &JxlEncoder, jpeg: &[u8], out: &mut Vec<u8>) -> Re
         )
     })?;
 
-    // BROTLI_EFFORT is the one caller-set frame setting that shapes this path — it compresses the `jbrd`
-    // reconstruction data — so it is forwarded here when set; the others do not apply.
-    if let Some(brotli_effort) = cfg.frame_settings().brotli_effort() {
-        // SAFETY: `frame_settings` is valid; `FrameSettings::validate` has held the value to
-        // 0..=11, the range libjxl accepts.
-        enc.check(unsafe {
-            sys_enc::JxlEncoderFrameSettingsSetOption(
-                frame_settings,
-                sys_enc::JxlEncoderFrameSettingId::BROTLI_EFFORT,
-                i64::from(brotli_effort),
-            )
-        })?;
+    // The two caller-set frame settings that shape this path, each forwarded only when set; the
+    // others do not apply. BROTLI_EFFORT compresses the `jbrd` reconstruction data and the metadata
+    // boxes, and JPEG_COMPRESS_BOXES says whether those boxes are compressed at all.
+    let fs = cfg.frame_settings();
+    for (id, value) in [
+        (
+            sys_enc::JxlEncoderFrameSettingId::BROTLI_EFFORT,
+            fs.brotli_effort().map(i32::from),
+        ),
+        (
+            sys_enc::JxlEncoderFrameSettingId::JPEG_COMPRESS_BOXES,
+            fs.jpeg_compress_boxes().option_value(),
+        ),
+    ] {
+        if let Some(value) = value {
+            // SAFETY: `frame_settings` is valid; `FrameSettings::validate` has held the effort to
+            // 0..=11, and a `Toggle` is 0 or 1, the ranges libjxl accepts.
+            enc.check(unsafe {
+                sys_enc::JxlEncoderFrameSettingsSetOption(frame_settings, id, i64::from(value))
+            })?;
+        }
     }
 
     // Basic info and colour encoding are implied from the JPEG frame by libjxl.

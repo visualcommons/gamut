@@ -112,6 +112,10 @@ image = { version = "0.25.10", default-features = false, features = ["png", "jpe
 # nightly-adjacent paths; the listed per-arch features are cfg-gated internally and safe to enable
 # on every target (including wasm32, where they compile out).
 jxl = { version = "0.8.0", default-features = false, features = ["sse42", "avx", "neon"] }
+# Pure-Rust Brotli decoder (BSD-3-Clause OR MIT), for the Brotli-compressed (`brob`) metadata boxes
+# gamut-jxl reads. Decode-only. It is `forbid(unsafe_code)` unless its `unsafe`, `seccomp` or
+# `ffi-api` features are on, none of which `std` enables.
+brotli-decompressor = { version = "6.4", default-features = false, features = ["std"] }
 # libwebp FFI — used ONLY as a dev-dependency oracle, never in shipped code: gamut-riff's container
 # differential takes it from here, and gamut-webp's through `tooling/libwebp-oracle`, which, being
 # excluded from the workspace, declares its own requirement — keep the two versions in step.

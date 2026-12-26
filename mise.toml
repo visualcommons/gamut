@@ -31,6 +31,14 @@ cmake                         = "4.3.3"
 ninja                         = "1.13.2"
 meson                         = "1.11.1"  # pipx backend — needs a python3 on PATH
 
+# What the Swift and Kotlin binding tasks fetch on demand (see `gen-swift-bindings`). JNA is the
+# library UniFFI's Kotlin calls the native one through.
+[vars]
+swift  = "swift@6.4.4"
+java   = "java@temurin-21.0.13.1+2.0.LTS"
+kotlin = "kotlin@2.5.0"
+jna    = "http:jna[url=https://repo1.maven.org/maven2/net/java/dev/jna/jna/5.19.1/jna-5.19.1.jar,checksum=sha256:4fb141dd8ef6b0585ffceea4bc49602fbc6312fa977e2c488794ea3e6aafecae]@5.19.1"
+
 # ── Dev tasks (ported from the former justfile) ──────────────────────────────
 # Run with `mise run <task>` (or `mise <task>`); list them with `mise tasks`.
 # The fmt/lint/test/coverage tasks are the single source of truth for those
@@ -749,22 +757,104 @@ run = '''cargo metadata --no-deps --format-version 1 | jq -e '
     then error("gamut-uniffi features are not a subset of gamut:\nwant \($subset)\ngot  \($u)")
     else "gamut-ffi and gamut-uniffi features in sync with gamut" end' '''
 
-# The Python module is generated from the built library, so it is never committed: it cannot drift
-# from a source it is not kept beside. The generator is gamut-uniffi's own example, which pins it to
-# the `uniffi` the library links. gamut-uniffi's `python_smoke` test runs what this produces.
-[tasks.gen-python-bindings]
-description = "Build gamut-uniffi and generate its Python module into target/python/ (import it with PYTHONPATH=target/python)"
-run = """
-set -e
+# The bindings are generated from the built library, so they are never committed: they cannot drift
+# from a source they are not kept beside. The generator is gamut-uniffi's own example, which pins it
+# to the `uniffi` the library links; crates/gamut-uniffi/uniffi.toml holds the names it is told.
+# Each `gen-<language>-bindings` task below starts from this one.
+[tasks.gen-uniffi-bindings]
+hide = true
+usage = 'arg "<language>" help="python, swift or kotlin"'
+run = '''
+set -eu
+language="${usage_language:?}"
 target="$(cargo metadata --no-deps --format-version 1 | jq -r .target_directory)"
 cargo build -p gamut-uniffi --all-features --release
 for name in libgamut_uniffi.so libgamut_uniffi.dylib gamut_uniffi.dll; do
   test ! -f "$target/release/$name" || library="$target/release/$name"
 done
-mkdir -p "$target/python"
-cp "$library" "$target/python/"
-cargo run -p gamut-uniffi --example uniffi-bindgen -- generate "$library" --language python --out-dir "$target/python"
-"""
+rm -rf "${target:?}/$language"
+mkdir -p "$target/$language"
+cp "$library" "$target/$language/"
+cargo run -p gamut-uniffi --example uniffi-bindgen -- generate --no-format "$library" --language "$language" --out-dir "$target/$language"
+'''
+
+# gamut-uniffi's `python_smoke` test generates and runs the same module.
+[tasks.gen-python-bindings]
+description = "Build gamut-uniffi and generate its Python module into target/python/ (import it with PYTHONPATH=target/python)"
+depends = ["gen-uniffi-bindings python"]
+
+# The Swift and Kotlin toolchains are pinned in `[vars]` and fetched on demand by `mise exec`, not
+# listed in `[tools]`, so `mise install` never downloads Swift's ~1 GB for contributors who do not
+# build these bindings.
+[tasks.gen-swift-bindings]
+description = "Build gamut-uniffi and its Swift module `Gamut` into target/swift/"
+depends = ["gen-uniffi-bindings swift"]
+run = '''
+set -eu
+cd "$(cargo metadata --no-deps --format-version 1 | jq -r .target_directory)/swift"
+mise exec "{{vars.swift}}" -- swiftc -swift-version 6 -warnings-as-errors -module-name Gamut \
+  -emit-module -emit-library Gamut.swift -Xcc -fmodule-map-file=GamutFFI.modulemap -L . -lgamut_uniffi
+'''
+
+# The smoke test and the README's Swift example, each compiled as a program that imports `Gamut`.
+[tasks.test-swift-bindings]
+description = "Build the Swift bindings, then compile and run their round trip and the README's Swift example"
+depends = ["gen-swift-bindings"]
+run = '''
+set -eu
+swift="$(cargo metadata --no-deps --format-version 1 | jq -r .target_directory)/swift"
+for case in smoke readme; do
+  mkdir -p "$swift/$case"
+done
+cp crates/gamut-uniffi/tests/swift_smoke.swift "$swift/smoke/main.swift"
+awk '/^```swift$/ { on = 1; next } /^```$/ { on = 0 } on' crates/gamut-uniffi/README.md > "$swift/readme/main.swift"
+test -s "$swift/readme/main.swift" || { echo "crates/gamut-uniffi/README.md has no swift block"; exit 1; }
+for case in smoke readme; do
+  mise exec "{{vars.swift}}" -- swiftc -swift-version 6 -warnings-as-errors "$swift/$case/main.swift" -o "$swift/$case/main" \
+    -I "$swift" -Xcc "-fmodule-map-file=$swift/GamutFFI.modulemap" -L "$swift" -lGamut -lgamut_uniffi \
+    -Xlinker -rpath -Xlinker "$swift"
+  "$swift/$case/main"
+  echo "swift $case: ok"
+done
+'''
+
+# The JAR carries the native library where JNA looks for it on the classpath: a directory named for
+# the platform, as JNA's `Platform.RESOURCE_PREFIX` spells it.
+[tasks.gen-kotlin-bindings]
+description = "Build gamut-uniffi and its Kotlin package into target/kotlin/gamut.jar, with the native library inside and the JNA it needs beside it"
+depends = ["gen-uniffi-bindings kotlin"]
+run = '''
+set -eu
+cd "$(cargo metadata --no-deps --format-version 1 | jq -r .target_directory)/kotlin"
+mise install "{{vars.jna}}"
+cp "$(mise where "{{vars.jna}}")"/jna-*.jar jna.jar
+mise exec "{{vars.java}}" "{{vars.kotlin}}" -- kotlinc -Werror -cp jna.jar -d gamut.jar io
+case "$(uname -s)" in Darwin) os=darwin ;; *) os=linux ;; esac
+case "$(uname -m)" in x86_64) arch=x86-64 ;; arm64) arch=aarch64 ;; *) arch="$(uname -m)" ;; esac
+mkdir -p "native/$os-$arch"
+mv libgamut_uniffi.* "native/$os-$arch/"
+mise exec "{{vars.java}}" -- jar --update --file gamut.jar -C native .
+'''
+
+# The smoke test and the README's Kotlin example, each compiled against the JAR and run with it.
+[tasks.test-kotlin-bindings]
+description = "Build the Kotlin bindings, then compile and run their round trip and the README's Kotlin example"
+depends = ["gen-kotlin-bindings"]
+run = '''
+set -eu
+kotlin="$(cargo metadata --no-deps --format-version 1 | jq -r .target_directory)/kotlin"
+for case in smoke readme; do
+  mkdir -p "$kotlin/$case"
+done
+cp crates/gamut-uniffi/tests/kotlin_smoke.kt "$kotlin/smoke/Main.kt"
+awk '/^```kotlin$/ { on = 1; next } /^```$/ { on = 0 } on' crates/gamut-uniffi/README.md > "$kotlin/readme/Main.kt"
+test -s "$kotlin/readme/Main.kt" || { echo "crates/gamut-uniffi/README.md has no kotlin block"; exit 1; }
+for case in smoke readme; do
+  mise exec "{{vars.java}}" "{{vars.kotlin}}" -- kotlinc -Werror -cp "$kotlin/gamut.jar" -d "$kotlin/$case/classes" "$kotlin/$case/Main.kt"
+  mise exec "{{vars.java}}" "{{vars.kotlin}}" -- kotlin -cp "$kotlin/$case/classes:$kotlin/gamut.jar:$kotlin/jna.jar" MainKt
+  echo "kotlin $case: ok"
+done
+'''
 
 # The committed C header (crates/gamut-ffi/include/gamut.h) is generated from the Rust source
 # of truth by cbindgen — plain parse on the pinned stable toolchain, never handwritten, never

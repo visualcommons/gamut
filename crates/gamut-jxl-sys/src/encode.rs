@@ -186,6 +186,11 @@ impl JxlEncoderFrameSettingId {
     /// or `0` (fastest) to `11` (slowest) (`JXL_ENC_FRAME_SETTING_BROTLI_EFFORT`).
     pub const BROTLI_EFFORT: Self = Self(32);
 
+    /// Brotli compression of the metadata boxes taken from a recompressed JPEG: `-1` encoder
+    /// default (on), `0` off, `1` on (`JXL_ENC_FRAME_SETTING_JPEG_COMPRESS_BOXES`). Boxes added with
+    /// [`JxlEncoderAddBox`] do not read it.
+    pub const JPEG_COMPRESS_BOXES: Self = Self(33);
+
     /// Dropping the alpha channel of an image whose one extra channel it is: `-1` encoder default
     /// (drop a fully opaque one when lossy, keep it when lossless), `0` never, `1` always, `2` when
     /// fully opaque (`JXL_ENC_FRAME_SETTING_STRIP_ALPHA`).

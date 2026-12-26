@@ -1,0 +1,11 @@
+# Names the generators cannot derive for a language; the rest follow from the Rust names. Python
+# needs nothing here: its module takes the UniFFI namespace, `gamut`.
+
+[bindings.swift]
+# Swift modules are UpperCamelCase. Unset, this is the namespace. `GamutError`'s cases stay
+# UpperCamelCase, unlike Swift's own: UniFFI 0.33 recases an error's cases even after a `rename`.
+module_name = "Gamut"
+
+[bindings.kotlin]
+# The reverse-domain name the project's GitHub organisation gives it. Unset, it is `uniffi.gamut`.
+package_name = "io.github.visualcommons.gamut"

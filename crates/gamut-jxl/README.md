@@ -145,8 +145,9 @@ let stream = JxlEncoder::lossy(Distance::new(1.0).expect("valid distance"))
 ```
 
 `FrameSettings` also carries `with_keep_invisible` (`KEEP_INVISIBLE`), `with_brotli_effort`
-(`BROTLI_EFFORT`, which shapes `recompress_jpeg`'s reconstruction data) and `with_photon_noise_iso`
-(`PHOTON_NOISE`, lossy only). The rest of its settings shape the stream more finely:
+(`BROTLI_EFFORT`, which shapes `recompress_jpeg`'s reconstruction data and compressed metadata boxes),
+`with_jpeg_compress_boxes` (`JPEG_COMPRESS_BOXES`; `Off` makes `recompress_jpeg` write plain metadata
+boxes) and `with_photon_noise_iso` (`PHOTON_NOISE`, lossy only). The rest of its settings shape the stream more finely:
 
 - `with_group_order`, `with_group_order_center_x` and `_y`: which part of the image comes first.
 - `with_resampling`: downsample before compression and upsample in the decoder (lossy only).
@@ -241,7 +242,7 @@ a backend. Giving gamut-jxl its own container writer is a recorded follow-up ([S
 | Feature  | Default | What it pulls in | Toolchain / targets |
 | -------- | ------- | ---------------- | ------------------- |
 | `encode` | yes | the built-in **libjxl** encode tail (`gamut-jxl-sys`) | needs **cmake + a C++ toolchain** (emsdk on `wasm32-unknown-emscripten`); inert — not a build error — on other `wasm32` targets |
-| `decode` | yes | the built-in **jxl-rs** decode tail (the pure-Rust `jxl` crate), plus the header-only accessors `JxlDecoder::info` / `embedded_icc_profile` and the best-effort `JxlDecoder::decode_partial` | pure safe Rust; builds **everywhere**, every `wasm32` target included |
+| `decode` | yes | the built-in **jxl-rs** decode tail (the pure-Rust `jxl` crate, with `brotli-decompressor` for compressed metadata boxes), plus the header-only accessors `JxlDecoder::info` / `embedded_icc_profile` and the best-effort `JxlDecoder::decode_partial` | pure safe Rust; builds **everywhere**, every `wasm32` target included |
 
 Each feature means "**include the built-in tail**", not "enable the direction": without `encode`,
 `JxlEncoder` still exists and still encodes through any backend added with `with_backend`; without
@@ -268,7 +269,9 @@ Oversized streams are bounded by the workspace's `DecodeLimits`, set with `JxlDe
 by default 32768 per side and 16384 × 16384 pixels with no byte budget, checked against the parsed header
 before any pixel buffer is sized (and against an added backend's raster), beneath a fixed jxl-rs
 pixel limit of `1 << 28` samples that no setting raises. The header-only `info` / `embedded_icc_profile` /
-`metadata` accessors do not apply them. Truncated or malformed input returns a typed `Error`,
+`metadata` accessors do not apply those image caps. `metadata` and `metadata_boxes` also read EXIF
+and XMP from Brotli-compressed (`brob`) boxes, which together may decompress to at most 16 MiB, or to
+the byte budget of the limits where that is smaller. Truncated or malformed input returns a typed `Error`,
 never a panic.
 
 ### Truncated and partial decode
@@ -318,7 +321,8 @@ Rust **1.92**, workspace-wide (inherited via `rust-version.workspace = true`; se
 gamut-jxl's own source is **MIT OR Apache-2.0** (the workspace default). Building the `encode`
 feature statically links libjxl and its bundled libraries, each under its own permissive licence —
 **libjxl** (BSD-3-Clause), **highway** (Apache-2.0), **brotli** (MIT), **skcms** (BSD-3-Clause) —
-plus the platform C++ runtime. The `decode` feature adds the BSD-3-Clause `jxl` crate. Redistributing
+plus the platform C++ runtime. The `decode` feature adds the BSD-3-Clause `jxl` crate and
+`brotli-decompressor` (BSD-3-Clause or MIT). Redistributing
 a binary that links the encoder therefore means honouring those upstream notices; the details live in
 [`gamut-jxl-sys/README.md`](../gamut-jxl-sys/README.md#licensing). A decode-only build
 (`default-features = false, features = ["decode"]`) links no C.
