@@ -214,8 +214,28 @@ axis *is* a quality converts with `Distance::from_quality`, which returns exactl
 libjxl's `JxlEncoderDistanceFromQuality` (`cjxl -q`) gives and refuses `100` and above — libjxl's
 lossless — in favour of `JxlEncoder::lossless`. On the decode side,
 `JxlDecoder::embedded_icc_profile` surfaces the exact ICC bytes a stream embeds (`None` for
-structured encodings like sRGB/PQ) without decoding pixels; pixel decoding applies no colour
-transform (see [STATUS.md](STATUS.md) for the decode-side CMS deferral).
+structured encodings like sRGB/PQ) without decoding pixels, and `JxlInfo::color_encoding`, from
+`JxlDecoder::info`, reports a structured encoding as CICP code points:
+
+```rust,no_run
+use gamut_jxl::{JxlColorEncoding, JxlDecoder};
+
+let info = JxlDecoder::new().info(&std::fs::read("photo.jxl")?)?;
+match info.color_encoding {
+    // Primaries 1 with transfer 13 is sRGB, 12 with 13 Display P3, 9 with 16 PQ, 9 with 18 HLG.
+    JxlColorEncoding::Cicp(cicp) => println!("CICP {cicp:?}"),
+    JxlColorEncoding::NotCicp => println!("custom primaries, or a pure gamma"),
+    JxlColorEncoding::Icc => println!("an ICC profile"),
+    _ => {}
+}
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+Pixel decoding applies no ICC transform (see [STATUS.md](STATUS.md) for the decode-side CMS
+deferral). The samples are in the signalled colour space, except that a lossy (XYB) stream that
+holds an ICC profile decodes to **sRGB**, not to the space the profile describes.
+`JxlInfo::uses_original_profile` is `false` for a lossy stream. The `JxlDecoder` documentation
+lists every case.
 
 ### Pluggable codestream backends
 
@@ -242,7 +262,7 @@ a backend. Giving gamut-jxl its own container writer is a recorded follow-up ([S
 | Feature  | Default | What it pulls in | Toolchain / targets |
 | -------- | ------- | ---------------- | ------------------- |
 | `encode` | yes | the built-in **libjxl** encode tail (`gamut-jxl-sys`) | needs **cmake + a C++ toolchain** (emsdk on `wasm32-unknown-emscripten`); inert — not a build error — on other `wasm32` targets |
-| `decode` | yes | the built-in **jxl-rs** decode tail (the pure-Rust `jxl` crate, with `brotli-decompressor` for compressed metadata boxes), plus the header-only accessors `JxlDecoder::info` / `embedded_icc_profile` and the best-effort `JxlDecoder::decode_partial` | pure safe Rust; builds **everywhere**, every `wasm32` target included |
+| `decode` | yes | the built-in **jxl-rs** decode tail (the pure-Rust `jxl` crate, with `brotli-decompressor` for compressed metadata boxes), plus the header-only accessors `JxlDecoder::info` (with the signalled colour encoding) / `embedded_icc_profile` and the best-effort `JxlDecoder::decode_partial` | pure safe Rust; builds **everywhere**, every `wasm32` target included |
 
 Each feature means "**include the built-in tail**", not "enable the direction": without `encode`,
 `JxlEncoder` still exists and still encodes through any backend added with `with_backend`; without

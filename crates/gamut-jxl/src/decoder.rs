@@ -296,6 +296,22 @@ fn exif_box_tiff_stream(payload: &[u8]) -> Result<&[u8]> {
 /// workspace's 32768 per side and 16384 × 16384 pixels with no byte budget, beneath a fixed
 /// `1 << 28`-sample ceiling in the built-in tail).
 ///
+/// # Colour of the decoded samples
+///
+/// No ICC transform is applied, so the space the built-in decoder returns samples in depends on how
+/// the stream is coded. With the `decode` feature, `JxlDecoder::info` reports both properties, as
+/// `JxlInfo::uses_original_profile` and `JxlInfo::color_encoding`:
+///
+/// - `uses_original_profile` is `true` (lossless): the samples are in the colour the stream
+///   signals, whether a structured encoding or an ICC profile.
+/// - It is `false` (lossy, XYB) and the colour is a structured encoding: the samples are rendered
+///   to that encoding.
+/// - It is `false` and the colour is an ICC profile: the samples are rendered to **sRGB**, not to
+///   the space the profile describes.
+///
+/// One corner of the second case also renders to sRGB: a grayscale encoding whose white point is
+/// not D65. An added backend answers for its own output.
+///
 /// # Backends
 ///
 /// The codestream itself is decoded by a [`JxlCodestreamDecoder`]. With the `decode` feature the
@@ -475,7 +491,8 @@ impl JxlDecoder {
         self
     }
 
-    /// Parses the stream's headers and returns its basic properties without decoding any pixels.
+    /// Parses the stream's headers and returns its basic properties, the signalled colour encoding
+    /// included, without decoding any pixels.
     ///
     /// Always uses the built-in jxl-rs header parser — an added backend is not consulted, so the
     /// answer is the crate's own reading of the stream.
@@ -491,7 +508,7 @@ impl JxlDecoder {
 
     /// Returns the ICC profile **embedded** in the stream's metadata, or `None` when the stream
     /// signals its colour as a structured (enumerated) encoding — sRGB, PQ, HLG, and friends —
-    /// instead of carrying profile bytes.
+    /// instead of carrying profile bytes. [`JxlInfo::color_encoding`] says which encoding.
     ///
     /// Only the stream's headers are parsed; no pixels are decoded. The returned bytes are exactly
     /// the attached profile (what
