@@ -5,6 +5,8 @@
 use std::sync::{Arc, Mutex};
 
 #[cfg(feature = "decode")]
+use brotli_decompressor::{BrotliDecompressStream, BrotliResult, BrotliState, StandardAlloc};
+#[cfg(feature = "decode")]
 use gamut_core::RawMetadata;
 use gamut_core::convert::ConvertPolicy;
 use gamut_core::{
@@ -50,17 +52,23 @@ fn wrong_backend_layout() -> Error {
 /// interpreted beyond the two metadata types, so a codestream (`jxlc`/`jxlp`), `jbrd`, or unknown
 /// box is stepped over by length.
 ///
+/// A `brob` box wraps another box: the wrapped type, then that box's payload as a Brotli stream
+/// (RFC 7932). One wrapping `Exif` or `xml ` is read exactly as the plain box would be, once
+/// decompressed; `max_decompressed` bounds the bytes the two may expand to **together**. One the
+/// walk has no use for — another type, or a duplicate — is stepped over without decompressing it.
+///
 /// # Errors
 ///
 /// Returns an [`ErrorKind::InvalidInput`](gamut_core::ErrorKind::InvalidInput) error for a
 /// truncated or malformed box header, a box overrunning the stream, or an `Exif` payload shorter
-/// than its offset field or with the offset past its end; an
-/// [`ErrorKind::Unsupported`](gamut_core::ErrorKind::Unsupported) error for a Brotli-compressed (`brob`) `Exif`/`xml ` box, which this crate
-/// cannot decompress. Any other `brob` box is skipped.
+/// than its offset field or with the offset past its end, or a corrupt Brotli stream; an
+/// [`ErrorKind::Unsupported`](gamut_core::ErrorKind::Unsupported) error for one that expands past
+/// `max_decompressed`.
 #[cfg(feature = "decode")]
-fn container_metadata_boxes(data: &[u8]) -> Result<MetadataBoxes> {
+fn container_metadata_boxes(data: &[u8], max_decompressed: usize) -> Result<MetadataBoxes> {
     let mut exif = None;
     let mut xmp = None;
+    let mut budget = max_decompressed;
     let mut rest = data;
     while !rest.is_empty() {
         let (box_type, header_len, box_len) = parse_box_header(rest)?;
@@ -92,17 +100,24 @@ fn container_metadata_boxes(data: &[u8]) -> Result<MetadataBoxes> {
         };
         match &box_type {
             b"brob" => {
-                let Some(inner) = body.get(..4) else {
+                let Some((inner, compressed)) = body.split_at_checked(4) else {
                     return Err(Error::invalid_input(
                         env!("CARGO_PKG_NAME"),
                         "JXL: truncated brob box",
                     ));
                 };
-                if inner == b"Exif" || inner == b"xml " {
-                    return Err(Error::unsupported(
-                        env!("CARGO_PKG_NAME"),
-                        "JXL: Brotli-compressed metadata box (brob) is not supported",
-                    ));
+                match inner {
+                    b"Exif" if exif.is_none() => {
+                        let payload = decompress_brotli(compressed, budget)?;
+                        budget -= payload.len();
+                        exif = Some(exif_box_tiff_stream(&payload)?.to_vec());
+                    }
+                    b"xml " if xmp.is_none() => {
+                        let payload = decompress_brotli(compressed, budget)?;
+                        budget -= payload.len();
+                        xmp = Some(payload);
+                    }
+                    _ => {}
                 }
             }
             b"Exif" if exif.is_none() => exif = Some(exif_box_tiff_stream(body)?.to_vec()),
@@ -112,6 +127,77 @@ fn container_metadata_boxes(data: &[u8]) -> Result<MetadataBoxes> {
         rest = tail;
     }
     Ok((exif, xmp))
+}
+
+/// The most bytes the `brob` boxes of one file may decompress to, however wide the caller's
+/// [`DecodeLimits`]: 16 MiB, gamut-png's default metadata budget. The limits' own byte budget is
+/// unbounded unless set, and Brotli can expand a few dozen bytes into gigabytes.
+#[cfg(feature = "decode")]
+const MAX_DECOMPRESSED_METADATA: usize = 16 << 20;
+
+/// The output buffer [`decompress_brotli`] starts from, doubled as the stream fills it.
+#[cfg(feature = "decode")]
+const DECOMPRESS_CHUNK: usize = 4096;
+
+/// Decompresses a complete Brotli stream (RFC 7932) of at most `max_len` decompressed bytes.
+///
+/// The output buffer grows with what the stream has actually produced, never with what it
+/// declares, and never past `max_len`. The decoder's own window is at most RFC 7932's 16 MiB: the
+/// large-window extension, whose window can be 1 GiB, is refused, as libjxl refuses it.
+///
+/// # Errors
+///
+/// Returns an [`ErrorKind::InvalidInput`](gamut_core::ErrorKind::InvalidInput) error for a corrupt
+/// or truncated stream or one followed by further bytes, and an
+/// [`ErrorKind::Unsupported`](gamut_core::ErrorKind::Unsupported) error for one longer than
+/// `max_len`.
+#[cfg(feature = "decode")]
+fn decompress_brotli(data: &[u8], max_len: usize) -> Result<Vec<u8>> {
+    let mut state = BrotliState::new_strict(
+        StandardAlloc::default(),
+        StandardAlloc::default(),
+        StandardAlloc::default(),
+    );
+    let mut out = vec![0; DECOMPRESS_CHUNK.min(max_len)];
+    let (mut unread, mut read) = (data.len(), 0);
+    let (mut written, mut total) = (0, 0);
+    loop {
+        let mut free = out.len() - written;
+        let status = BrotliDecompressStream(
+            &mut unread,
+            &mut read,
+            data,
+            &mut free,
+            &mut written,
+            &mut out,
+            &mut total,
+            &mut state,
+        );
+        match status {
+            BrotliResult::ResultSuccess if unread == 0 => {
+                out.truncate(written);
+                return Ok(out);
+            }
+            BrotliResult::NeedsMoreOutput if out.len() < max_len => {
+                out.resize(out.len().saturating_mul(2).min(max_len), 0);
+            }
+            BrotliResult::NeedsMoreOutput => {
+                return Err(Error::unsupported(
+                    env!("CARGO_PKG_NAME"),
+                    "JXL: decompressed metadata exceeds the size limit",
+                ));
+            }
+            // `NeedsMoreInput` is a truncated stream: all of `data` was offered.
+            BrotliResult::ResultSuccess
+            | BrotliResult::NeedsMoreInput
+            | BrotliResult::ResultFailure => {
+                return Err(Error::invalid_input(
+                    env!("CARGO_PKG_NAME"),
+                    "JXL: corrupt Brotli stream in a brob box",
+                ));
+            }
+        }
+    }
 }
 
 /// The located `Exif` TIFF stream and `xml ` payload of a container, each `None` when absent.
@@ -308,6 +394,10 @@ impl JxlDecoder {
     /// pixel limit of `1 << 28` samples still applies on top. With an added backend, the header the
     /// built-in parser reads is checked before any backend is asked (a backend sizes its output
     /// from it), and the raster a backend returns is held to the same limits.
+    ///
+    /// The byte budget also bounds what the Brotli-compressed metadata boxes of a file may
+    /// decompress to, when the `decode` feature's `metadata` or `metadata_boxes` reads them. A
+    /// fixed 16 MiB bound applies there on top, as the budget is unbounded unless set.
     #[must_use]
     pub fn with_limits(mut self, limits: DecodeLimits) -> Self {
         self.limits = limits;
@@ -431,8 +521,9 @@ impl JxlDecoder {
     /// `ExifDataBlock`, ISO/IEC 23008-12 §A.2.1; `references/jxl/format_overview.md`), so
     /// [`RawMetadata::exif`] is the TIFF stream itself; for a duplicated box the first wins. The
     /// XMP packet is the `xml ` payload verbatim, and [`RawMetadata::icc`] is `None` for a
-    /// structured colour encoding. A Brotli-compressed (`brob`) `Exif` / `xml ` box is refused
-    /// rather than silently skipped. With the `metadata` feature the facade's `TypedMetadata`
+    /// structured colour encoding. A Brotli-compressed (`brob`) `Exif` / `xml ` box, which
+    /// [`JxlEncoder::recompress_jpeg`](crate::JxlEncoder::recompress_jpeg) writes by default, reads
+    /// as the plain box it wraps. With the `metadata` feature the facade's `TypedMetadata`
     /// impl on [`RawMetadata`] parses the result into a unified `Metadata`.
     ///
     /// # Errors
@@ -440,9 +531,10 @@ impl JxlDecoder {
     /// Returns an [`ErrorKind::InvalidInput`](gamut_core::ErrorKind::InvalidInput) error if the
     /// data carries neither signature, is truncated before the colour metadata, or has a malformed
     /// box sequence (a truncated header, a box overrunning the stream, an `Exif` payload shorter
-    /// than its offset field or with the offset past its end); an
-    /// [`ErrorKind::Unsupported`](gamut_core::ErrorKind::Unsupported) error for a `brob`-wrapped
-    /// `Exif` / `xml ` box.
+    /// than its offset field or with the offset past its end, a corrupt Brotli stream); an
+    /// [`ErrorKind::Unsupported`](gamut_core::ErrorKind::Unsupported) error if the compressed boxes
+    /// together decompress to more than 16 MiB, or than the byte budget of
+    /// [`with_limits`](Self::with_limits) where that is smaller.
     ///
     /// The call is strict: a codestream fault fails it even when the boxes were located, so a
     /// caller recovering what a damaged file still carries reads
@@ -469,12 +561,16 @@ impl JxlDecoder {
     /// Returns an [`ErrorKind::InvalidInput`](gamut_core::ErrorKind::InvalidInput) error if the
     /// data carries neither signature or has a malformed box sequence (a truncated header, a box
     /// overrunning the stream, an `Exif` payload shorter than its offset field or with the offset
-    /// past its end); an [`ErrorKind::Unsupported`](gamut_core::ErrorKind::Unsupported) error for
-    /// a `brob`-wrapped `Exif` / `xml ` box.
+    /// past its end, a corrupt Brotli stream); an
+    /// [`ErrorKind::Unsupported`](gamut_core::ErrorKind::Unsupported) error for compressed boxes
+    /// that expand past the same limit as in [`metadata`](Self::metadata).
     #[cfg(feature = "decode")]
     pub fn metadata_boxes(&self, data: &[u8]) -> Result<RawMetadata> {
         let (exif, xmp) = match JxlFraming::detect(data) {
-            JxlFraming::IsoBmff => container_metadata_boxes(data)?,
+            JxlFraming::IsoBmff => container_metadata_boxes(
+                data,
+                self.limits.max_image_bytes().min(MAX_DECOMPRESSED_METADATA),
+            )?,
             JxlFraming::Codestream => (None, None),
             JxlFraming::Unknown => {
                 return Err(Error::invalid_input(
@@ -1217,7 +1313,7 @@ mod box_tests {
                 bx(b"ftyp", b"jxl "),
                 bx(b"Exif", &exif_payload(offset, gap)),
             ]);
-            let (exif, xmp) = container_metadata_boxes(&data).unwrap();
+            let (exif, xmp) = container_metadata_boxes(&data, usize::MAX).unwrap();
             assert_eq!(exif.as_deref(), Some(TIFF), "offset {offset}");
             assert_eq!(xmp, None);
         }
@@ -1232,7 +1328,7 @@ mod box_tests {
             bx(b"Exif", &exif_payload(0, 0)),
             bx(b"Exif", b"\0\0\0\0MM\0*"),
         ]);
-        let (exif, xmp) = container_metadata_boxes(&data).unwrap();
+        let (exif, xmp) = container_metadata_boxes(&data, usize::MAX).unwrap();
         assert_eq!(xmp.as_deref(), Some(&b"<x:xmpmeta>first</x:xmpmeta>"[..]));
         assert_eq!(exif.as_deref(), Some(TIFF));
     }
@@ -1240,7 +1336,7 @@ mod box_tests {
     #[test]
     fn largesize_and_to_end_of_file_boxes_are_walked() {
         let data = container(&[bx64(b"Exif", &exif_payload(0, 0)), bx0(b"xml ", b"<x/>")]);
-        let (exif, xmp) = container_metadata_boxes(&data).unwrap();
+        let (exif, xmp) = container_metadata_boxes(&data, usize::MAX).unwrap();
         assert_eq!(exif.as_deref(), Some(TIFF));
         assert_eq!(xmp.as_deref(), Some(&b"<x/>"[..]));
     }
@@ -1257,33 +1353,138 @@ mod box_tests {
             bx(b"free", b""),
             bx(b"xml ", b"<x/>"),
         ]);
-        let (exif, xmp) = container_metadata_boxes(&data).unwrap();
+        let (exif, xmp) = container_metadata_boxes(&data, usize::MAX).unwrap();
         assert_eq!(exif.as_deref(), Some(TIFF));
         assert_eq!(xmp.as_deref(), Some(&b"<x/>"[..]));
 
         // An empty box of a kind the walk *does* read is an empty payload, not an absent one.
         let data = container(&[bx(b"xml ", b"")]);
-        let (_, xmp) = container_metadata_boxes(&data).unwrap();
+        let (_, xmp) = container_metadata_boxes(&data, usize::MAX).unwrap();
         assert_eq!(xmp.as_deref(), Some(&b""[..]));
     }
 
     #[test]
     fn a_container_without_metadata_boxes_yields_nothing() {
         let data = container(&[bx(b"ftyp", b"jxl "), bx(b"jxlc", &[0xFF, 0x0A])]);
-        assert_eq!(container_metadata_boxes(&data).unwrap(), (None, None));
+        assert_eq!(
+            container_metadata_boxes(&data, usize::MAX).unwrap(),
+            (None, None)
+        );
+    }
+
+    // Brotli streams written by the reference encoder (libbrotli 1.2.1, quality 11).
+    /// `<x:xmpmeta>first</x:xmpmeta>`.
+    const XMP_BROTLI: &[u8] = b"\x8f\x0d\x80<x:xmpmeta>first</x:xmpmeta>\x03";
+    /// `exif_payload(6, 6)`, 20 bytes.
+    const EXIF_BROTLI: &[u8] =
+        b"\x8f\x09\x80\0\0\0\x06\xee\xee\xee\xee\xee\xeeII\x2a\0\x08\0\0\0\0\0\x03";
+    /// 1000 `<` bytes, from 11.
+    const THOUSAND_BROTLI: &[u8] = b"\x1f\xe7\x03\xf8\x25\x78\xa2\xb1\x40\x20\x34";
+    /// 16 MiB of spaces.
+    const SIXTEEN_MIB_BROTLI: &[u8] = b"\x9f\xff\xff\xff\xf8\x25\x40\xe2\xb1\x40\x20\xf7\xfe\x1f";
+    /// 16 MiB of spaces and one more.
+    const PAST_SIXTEEN_MIB_BROTLI: &[u8] =
+        b"\xcf\xff\xff\x7f\xf8\x25\x40\xe2\xb1\x40\x20\xf7\xfe\x1f\0\0\x01\x20\x03";
+    /// `<x/>` with the large-window extension on, which RFC 7932 does not have.
+    const LARGE_WINDOW_BROTLI: &[u8] = b"\x11\x19\x06\0\x02<x/>\x03";
+
+    /// A `brob` box wrapping a box of type `ty` whose payload `stream` compresses.
+    fn brob(ty: &[u8; 4], stream: &[u8]) -> Vec<u8> {
+        bx(b"brob", &[ty, stream].concat())
+    }
+
+    /// The refusal of a compressed box that expands past the limit.
+    fn assert_over_limit(result: Result<MetadataBoxes>) {
+        let err = result.unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::Unsupported);
+        assert_eq!(
+            err.static_message(),
+            Some("JXL: decompressed metadata exceeds the size limit")
+        );
     }
 
     #[test]
-    fn brob_wrapping_a_metadata_box_is_unsupported() {
-        for inner in [b"Exif", b"xml "] {
-            let mut body = inner.to_vec();
-            body.extend_from_slice(b"\x0b\x02\x80compressed");
-            let data = container(&[bx(b"brob", &body)]);
-            let err = container_metadata_boxes(&data).unwrap_err();
-            assert_eq!(err.kind(), ErrorKind::Unsupported);
+    fn brob_metadata_boxes_read_as_the_boxes_they_wrap() {
+        let data = container(&[brob(b"Exif", EXIF_BROTLI), brob(b"xml ", XMP_BROTLI)]);
+        let (exif, xmp) = container_metadata_boxes(&data, usize::MAX).unwrap();
+        assert_eq!(exif.as_deref(), Some(TIFF));
+        assert_eq!(xmp.as_deref(), Some(&b"<x:xmpmeta>first</x:xmpmeta>"[..]));
+    }
+
+    #[test]
+    fn a_duplicate_brob_box_is_skipped_without_decompressing_it() {
+        // The first of a kind wins whichever form either takes, so a later corrupt one is no fault.
+        let data = container(&[
+            bx(b"Exif", &exif_payload(0, 0)),
+            brob(b"xml ", XMP_BROTLI),
+            brob(b"Exif", b"corrupt"),
+            brob(b"xml ", b"corrupt"),
+            bx(b"xml ", b"<x/>"),
+        ]);
+        let (exif, xmp) = container_metadata_boxes(&data, usize::MAX).unwrap();
+        assert_eq!(exif.as_deref(), Some(TIFF));
+        assert_eq!(xmp.as_deref(), Some(&b"<x:xmpmeta>first</x:xmpmeta>"[..]));
+    }
+
+    #[test]
+    fn brob_expansion_is_admitted_at_the_limit_and_refused_one_past() {
+        let data = container(&[brob(b"xml ", THOUSAND_BROTLI)]);
+        let (_, xmp) = container_metadata_boxes(&data, 1000).unwrap();
+        assert_eq!(xmp, Some(vec![b'<'; 1000]));
+        assert_over_limit(container_metadata_boxes(&data, 999));
+        assert_over_limit(container_metadata_boxes(&data, 0));
+
+        // The two boxes share the limit, in either order: 20 bytes of `Exif` and 28 of `xml `.
+        let mut boxes = [brob(b"Exif", EXIF_BROTLI), brob(b"xml ", XMP_BROTLI)];
+        for _ in 0..2 {
+            let data = container(&boxes);
+            assert!(container_metadata_boxes(&data, 48).is_ok());
+            assert_over_limit(container_metadata_boxes(&data, 47));
+            boxes.reverse();
+        }
+    }
+
+    #[test]
+    fn brob_expansion_is_held_to_the_decoders_limits_and_a_fixed_ceiling() {
+        let read = |stream: &[u8], limits: DecodeLimits| {
+            JxlDecoder::new()
+                .with_limits(limits)
+                .metadata_boxes(&container(&[brob(b"xml ", stream)]))
+        };
+        let limits = DecodeLimits::new();
+        assert!(read(THOUSAND_BROTLI, limits.with_max_image_bytes(1000)).is_ok());
+        assert_eq!(
+            read(THOUSAND_BROTLI, limits.with_max_image_bytes(999))
+                .unwrap_err()
+                .kind(),
+            ErrorKind::Unsupported
+        );
+        // The default limits bound no byte count, so the ceiling is what holds.
+        let xmp = read(SIXTEEN_MIB_BROTLI, limits).unwrap().xmp.unwrap();
+        assert_eq!(xmp.len(), 16_777_216);
+        assert_eq!(
+            read(PAST_SIXTEEN_MIB_BROTLI, limits).unwrap_err().kind(),
+            ErrorKind::Unsupported
+        );
+    }
+
+    #[test]
+    fn a_corrupt_brob_stream_is_invalid_input() {
+        let truncated = &XMP_BROTLI[..XMP_BROTLI.len() - 1];
+        let trailing = [XMP_BROTLI, b"\0"].concat();
+        for stream in [
+            &b""[..],
+            b"\xff\xff\xff\xff",
+            truncated,
+            &trailing,
+            LARGE_WINDOW_BROTLI,
+        ] {
+            let data = container(&[brob(b"xml ", stream)]);
+            let err = container_metadata_boxes(&data, usize::MAX).unwrap_err();
+            assert_eq!(err.kind(), ErrorKind::InvalidInput, "{stream:x?}");
             assert_eq!(
                 err.static_message(),
-                Some("JXL: Brotli-compressed metadata box (brob) is not supported")
+                Some("JXL: corrupt Brotli stream in a brob box")
             );
         }
     }
@@ -1294,7 +1495,7 @@ mod box_tests {
             bx(b"brob", b"jumb\x0b\x02\x80compressed"),
             bx(b"xml ", b"<x/>"),
         ]);
-        let (exif, xmp) = container_metadata_boxes(&data).unwrap();
+        let (exif, xmp) = container_metadata_boxes(&data, usize::MAX).unwrap();
         assert_eq!(exif, None);
         assert_eq!(xmp.as_deref(), Some(&b"<x/>"[..]));
     }
@@ -1343,7 +1544,7 @@ mod box_tests {
             (container(&[bx(b"brob", b"xm")]), "JXL: truncated brob box"),
         ];
         for (data, message) in cases {
-            let err = container_metadata_boxes(&data).unwrap_err();
+            let err = container_metadata_boxes(&data, usize::MAX).unwrap_err();
             assert_eq!(err.kind(), ErrorKind::InvalidInput, "{message}");
             assert_eq!(err.static_message(), Some(message));
         }
@@ -1360,7 +1561,7 @@ mod box_tests {
         ];
         for (payload, message) in cases {
             let data = container(&[bx(b"Exif", payload)]);
-            let err = container_metadata_boxes(&data).unwrap_err();
+            let err = container_metadata_boxes(&data, usize::MAX).unwrap_err();
             assert_eq!(err.kind(), ErrorKind::InvalidInput, "{message}");
             assert_eq!(err.static_message(), Some(message));
         }
