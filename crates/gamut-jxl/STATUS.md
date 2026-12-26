@@ -124,8 +124,10 @@ on a hand-written golden bitstream.
   `Container::IsoBmff` (a typed error otherwise). **Read back** by `JxlDecoder::metadata` →
   the shared `gamut_core::RawMetadata { exif, xmp, icc }` (issue #420; #1080): the crate walks the container's top-level box
   sequence itself (jxl-rs does not expose auxiliary boxes — ledger below), applies the `Exif`
-  payload's tiff-header offset, takes the first box of a kind, refuses a Brotli-compressed
-  (`brob`) `Exif`/`xml ` box as `Unsupported`, and reports the codestream ICC profile alongside.
+  payload's tiff-header offset, takes the first box of a kind, and reports the codestream ICC profile
+  alongside. A Brotli-compressed (`brob`) `Exif`/`xml ` box reads as the box it wraps (issue #1387),
+  decompressed by the pure-Rust `brotli-decompressor`. The two may decompress to 16 MiB together, or
+  to `DecodeLimits::max_image_bytes` where that is smaller; past it → `Unsupported`.
   `metadata` is strict — a codestream fault fails it even once the boxes are located — so
   `JxlDecoder::metadata_boxes` (#627) is the box-only half: the same walk and refusals, never
   parses the codestream, leaves `icc` as `None` (not consulted), and still returns the `Exif` /
@@ -170,8 +172,9 @@ on a hand-written golden bitstream.
   checked against the parsed header before any pixel buffer is sized, on both `DecodeImage` and
   `decode_partial`; with a backend added, against the declared header before any backend runs
   (issue #1291) and again against the raster the accepting backend returns. Over a cap → `Unsupported`. The header-only
-  accessors `info` / `embedded_icc_profile` / `metadata` do not apply them, since they allocate
-  nothing proportional to the dimensions; truncated → `InvalidInput` on the
+  accessors `info` / `embedded_icc_profile` / `metadata` do not apply the image caps, since they allocate
+  nothing proportional to the dimensions (`metadata` holds decompressed `brob` boxes to the byte
+  budget); truncated → `InvalidInput` on the
   default `DecodeImage` path (`decode_partial` above is the opt-in relaxation, and relaxes
   *only* truncation); animation and premultiplied (associated) alpha → `Unsupported` (deliberate
   refusals to guess, additive to relax later). Layout loss (dropping a present alpha channel,
@@ -206,10 +209,6 @@ unlocks it.
 - **JPEG reconstruction on decode.** gamut writes `jbrd` streams whose original JPEG the *libjxl*
   decoder reconstructs bit-for-bit; a pure-Rust reconstruction API is blocked on jxl-rs shipping
   its `jpeg-reconstruction` feature (ledger below).
-- **Brotli-compressed metadata boxes (`brob`).** `JxlDecoder::metadata` locates uncompressed
-  `Exif` / `xml ` boxes (delivered, #420); a `brob`-wrapped one is a typed `Unsupported` because
-  decompressing it needs a Brotli dependency this crate does not carry. Unlocks with that
-  dependency decision (#510).
 - **Premultiplied (associated) alpha decode.** Rejected today; unlocks with an un-premultiply step in
   `convert` (deliberately deferred: an integer un-premultiply is an approximate inverse — alpha = 0
   is unrecoverable — so it belongs behind an explicit opt-in, not a silent default).
@@ -358,7 +357,8 @@ says so. The upstream issues' own open/closed state has not been re-read since 2
   declared option id to the value range libjxl validates for it.
 - **jbrd — bit-exact reconstruction.** The vendored baseline-JPEG fixture recompresses and the
   libjxl oracle reconstructs the **original JPEG bytes exactly**; the stream's pixels also decode
-  within the lossy agreement bound in both decoders; malformed/truncated JPEG inputs are typed
+  within the lossy agreement bound in both decoders; the EXIF and XMP of a recompressed JPEG read back
+  through `JxlDecoder::metadata`; malformed/truncated JPEG inputs are typed
   errors that restore the output buffer.
 - **Colour — signal pinned via oracle.** Every `ColorSpec` variant's structured encoding is read
   back field-by-field through `JxlDecoderGetColorAsEncodedProfile`; attached ICC bytes round-trip
@@ -371,7 +371,7 @@ says so. The upstream issues' own open/closed state has not been re-read since 2
   a raw box scan; pixels stay bit-exact with boxes present; Codestream+metadata and empty payloads
   are typed errors. Read-back: `JxlDecoder::metadata` returns what `with_exif` / `with_xmp` /
   `with_icc_profile` wrote (`tests/metadata.rs`), the box walk's size forms and hostile-input
-  refusals are unit-tested beside it (as is `metadata_boxes` returning the boxes past a codestream
+  refusals are unit-tested beside it, `brob` expansion at and one past each limit included (as is `metadata_boxes` returning the boxes past a codestream
   `metadata` refuses, and an empty result for a bare codestream), and with the `metadata` feature
   the facade's typed extract → embed → extract equality holds through the container
   (`tests/metadata_facade.rs`).

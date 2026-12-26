@@ -117,7 +117,7 @@
 //! - `decode` (default) includes the jxl-rs decode tail, and additionally provides the header-only
 //!   accessors ([`JxlDecoder::info`], [`JxlDecoder::embedded_icc_profile`], [`JxlInfo`]), the
 //!   metadata read-back ([`JxlDecoder::metadata`] → [`RawMetadata`]: the container's `Exif` /
-//!   `xml ` boxes, located by this crate's own box walk, plus the codestream ICC profile; or
+//!   `xml ` boxes, Brotli-compressed ones included, located by this crate's own box walk, plus the codestream ICC profile; or
 //!   [`JxlDecoder::metadata_boxes`] for the boxes alone, which survives a damaged codestream) and the
 //!   best-effort [`JxlDecoder::decode_partial`], all of which are always answered by the built-in
 //!   parser. Without it, [`JxlDecoder`] decodes through an added backend, or returns an

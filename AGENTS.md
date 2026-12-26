@@ -58,8 +58,8 @@ The list is the one place edges are written; each crate's oracle is kept in the 
   libjxl via `gamut-jxl-sys` (off wasm32), decode the pure-Rust external `jxl` crate. Both are
   backend tails over `gamut-codec-abi`, so the `encode`/`decode` features mean "include the
   built-in tail", not "enable the direction". ← core, codec-abi, color, jxl-sys (optional,
-  `encode` feature; off wasm32 except emscripten), `jxl` (optional, `decode` feature), metadata
-  (optional, `metadata` feature).
+  `encode` feature; off wasm32 except emscripten), `jxl` (optional, `decode` feature), `brotli-decompressor`
+  (optional, `decode` feature), metadata (optional, `metadata` feature).
 - **gamut-jxl-sys** — declarations-only `-sys` crate statically building and linking libjxl from
   BSD-3-Clause `jpegxl-src` (`links = "jxl"`). No gamut deps (C/FFI only); honors
   `GAMUT_JXL_SYS_SKIP_NATIVE=1` to skip cmake for check-only (cross/MSRV) jobs.
