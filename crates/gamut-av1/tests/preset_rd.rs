@@ -156,18 +156,13 @@ fn the_full_search_is_not_below_any_pruned_preset_at_the_coarsest_rung() {
 }
 
 /// The `(image, preset)` pairs the full search is known to lose to, each with the largest BD-rate
-/// loss tolerated, in percent. Issue #1036: once every block is coded at the frame quantizer
-/// (#1011), the full search's greedy, pre-filter choices cost it bits against `Balanced` and `Fast`
-/// at the coarsest rungs of the screen image. Each entry is a drift guard, not an allowance: a loss
-/// that grows past its bound fails, and so does one that is gone, so the list cannot outlive the
-/// defect it records. The loss against `Fast` (bound 0.75%) went once the default layout became
-/// one tile (#1227): the 128-sample corpus had been coded in two tile columns, and at one tile the
-/// full search beats `Fast` by 1.02%. Those figures, and the `Balanced` loss of +0.22% the bound
-/// was last measured against (#1227), were computed by this harness's former BD-rate, which
-/// averaged 257 samples including both ends of the overlap; since #1215 it reports the shared
-/// `rd_harness` definition (200 midpoints), which can move a value near zero by a tenth of a
-/// percent or so.
-const KNOWN_LOSSES: [(&str, Effort, f64); 1] = [("screen", Effort::Balanced, 0.5)];
+/// loss tolerated, in percent: none. Each entry is a drift guard, not an allowance: a loss that grows
+/// past its bound fails, and so does one that is gone, so the list cannot outlive the defect it
+/// records. It held the screen image against `Fast` until the default layout became one tile
+/// (#1227), and against `Balanced` until the encoder took up quantizer matrices, which leave `IDTX`
+/// out of the search (#1217): −0.90% since. The greedy, pre-filter choices behind both losses are
+/// still there (#1036).
+const KNOWN_LOSSES: [(&str, Effort, f64); 0] = [];
 
 #[test]
 fn the_full_search_needs_no_more_bits_than_any_pruned_preset() {

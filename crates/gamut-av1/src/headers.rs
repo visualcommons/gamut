@@ -11,6 +11,7 @@
 //! while any other CICP triple codes `color_range` explicitly.
 
 use gamut_bitstream::{BitWriter, write_leb128};
+use gamut_color::ChromaSubsampling;
 use gamut_color::cicp::{ColorPrimaries, ColorRange, MatrixCoefficients, TransferCharacteristics};
 use gamut_core::{Error, Result};
 
@@ -120,7 +121,7 @@ impl Av1StillConfig {
             seq_tier_0: header.seq_tier,
             high_bitdepth: color.bit_depth != gamut_color::BitDepth::Eight,
             twelve_bit: color.bit_depth == gamut_color::BitDepth::Twelve,
-            monochrome: color.subsampling == gamut_color::ChromaSubsampling::Cs400,
+            monochrome: color.subsampling == ChromaSubsampling::Cs400,
             chroma_subsampling_x: factors.width().trailing_zeros() as u8,
             chroma_subsampling_y: factors.height().trailing_zeros() as u8,
             chroma_sample_position: color.chroma_sample_position,
@@ -721,12 +722,13 @@ pub(crate) fn frame_header_payload(
     layout: &TileLayout,
     base_q_idx: u8,
     superres_coded_denom: Option<u8>,
-    monochrome: bool,
+    subsampling: ChromaSubsampling,
     filters: FrameFilters,
     luma_lr: bool,
     policy: EncodePolicy,
 ) -> Vec<u8> {
     let lossless = base_q_idx == 0;
+    let monochrome = subsampling == ChromaSubsampling::Cs400;
     let block_variation = policy.block_variation.exercised(base_q_idx);
     let screen_content_tools = policy.screen_content.allowed(!lossless);
     let mut w = BitWriter::new();
@@ -774,7 +776,14 @@ pub(crate) fn frame_header_payload(
         w.put_bit(0); // DeltaQUDc: delta_coded = 0
         w.put_bit(0); // DeltaQUAc: delta_coded = 0
     }
-    w.put_bit(policy.qmatrix as u8); // using_qmatrix
+    let qm = policy.qmatrix.levels(base_q_idx, subsampling);
+    w.put_bit(u8::from(qm.is_some())); // using_qmatrix
+    if let Some([y, u, _]) = qm {
+        // §5.9.12 codes `qm_u` whatever `NumPlanes` is, and `qm_v` not at all under
+        // `separate_uv_delta_q = 0`: V takes U's level.
+        w.put_bits(u32::from(y), 4); // qm_y
+        w.put_bits(u32::from(u), 4); // qm_u
+    }
 
     // segmentation_params(): only under the block-variation syntax exercise, enable per-segment
     // alternate quantizers (SEG_LVL_ALT_Q) on a couple of segments so blocks carry their own
@@ -1288,7 +1297,7 @@ mod tests {
                 &l,
                 100,
                 None,
-                false,
+                ChromaSubsampling::Cs444,
                 FrameFilters::default(),
                 true,
                 EncodePolicy::default(),

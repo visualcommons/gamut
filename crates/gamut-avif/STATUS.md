@@ -209,7 +209,7 @@ adding it needs no container change.
 | tile_info: single tile | §5.9.15 | ✅ (`gamut-av1`'s default layout, libaom's, #1227) | M0 |
 | multi-tile (uniform spacing, tile_size_bytes, context_update_tile_id, tile group) | §5.9.15/.16 | ✅ in `gamut-av1` (`Tiling`: columns and rows); `AvifEncoder::with_tiling` requests a layout and `with_auto_tiling` picks libavif's (#1233), the one-tile default otherwise | M1 |
 | quantization: base_q_idx=0 ⇒ CodedLossless | §5.9.12 | ✅ | M0 |
-| quantization: base_q_idx>0, delta-Q, using_qmatrix | §5.9.12/.13,§9.5 | ✅ (base_q_idx>0; per-SB delta-Q only as a test-only syntax exercise, #1011; qmatrix ☐) | M1 |
+| quantization: base_q_idx>0, delta-Q, using_qmatrix | §5.9.12/.13,§9.5 | ✅ (base_q_idx>0; per-SB delta-Q only as a test-only syntax exercise, #1011; `using_qmatrix = 1` on every lossy frame, #1217) | M1 |
 | segmentation_params (disabled) | §5.9.14 | ✅ (off; the lossy default since #1011) | M0 |
 | segmentation (8 segments, features, temporal pred) | §5.9.14 | ✅ (SEG_LVL_ALT_Q + spatial segment_id map, as a test-only syntax exercise with a position-only map — default lossy encodes leave it off, #1011; content-driven segments ☐; temporal pred ☐) | M1 |
 | delta_q_params / delta_lf_params | §5.9.17/.18 | ✅ (delta_q + delta_lf as a test-only syntax exercise; default lossy encodes code `delta_q_present = 0`, #1011) | M1 |
@@ -266,7 +266,7 @@ adding it needs no container change.
 | --- | --- | --- | --- |
 | lossless dequant (q_idx 0) feeding WHT reconstruct | §7.12.2/.3 | ✅ | M0 |
 | dc_q/ac_q lookup tables (8/10/12-bit) | §7.12.2 | ✅ (all three rows exercised: 8-bit, and 10/12-bit via `encode_still16`) | M1/M2 |
-| quantizer matrices (qm_y/u/v) | §9.5 | ☐ (encoder; decoded, §N) | M1 |
+| quantizer matrices (qm_y/u/v) | §9.5 | ✅ (encoder: levels by `base_q_idx` and chroma format, #1217, see [below](#quantisation-tuning-on-photographs-issue-1217); `IDTX`, which takes no matrix, is not tried under them; decoded, §N) | M1 |
 | encoder quantization (dead-zone, RDOQ) | (encoder) | ☐ | M1 |
 
 ## G. AV1 — entropy coding & tables (§8, §9)

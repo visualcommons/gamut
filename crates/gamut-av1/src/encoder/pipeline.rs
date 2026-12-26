@@ -238,7 +238,7 @@ pub(super) fn encode16_with(
         &layout,
         qindex,
         None,
-        monochrome,
+        planes.subsampling(),
         frame.filters,
         frame.lr.any(),
         policy,
@@ -382,7 +382,7 @@ pub(super) fn encode_with(
         &layout,
         qindex,
         coded_denom,
-        monochrome,
+        planes.subsampling(),
         frame.filters,
         frame.lr.any(),
         policy,
@@ -559,6 +559,7 @@ mod tests {
     #[cfg(feature = "decode")]
     use crate::encoder::{encode_still, encode_still16};
     use crate::headers::Tiling;
+    mod quantization;
     mod superres_restoration;
 
     #[test]
@@ -642,7 +643,7 @@ mod tests {
         // the Wiener filter brings the middle unit closer to the source and the other two further
         // from it, so only the middle one is restored — and the frame, having one, is coded twice.
         // `recon.rs` decodes the same frame with both oracles.
-        let frame = coded_frame(&planes(640, 64, smooth_field), 110);
+        let frame = coded_frame(&planes(640, 64, smooth_field), 138);
         assert_eq!(
             frame.lr,
             LrUnits {

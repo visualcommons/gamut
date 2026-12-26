@@ -8,8 +8,7 @@
 //! fixing the decision where they use it, so a tuning experiment (#1213) adds a variant of a field
 //! below and touches nothing else to try it.
 //!
-//! [`EncodePolicy::default`] is the policy every public entry point codes with, and it reproduces
-//! the bytes the encoder emitted before the decisions were gathered here. The policy is
+//! [`EncodePolicy::default`] is the policy every public entry point codes with. The policy is
 //! `pub(crate)` on purpose: experiments drive it from in-crate harnesses, so no public item, cargo
 //! feature or `Av1EncodeConfig` knob exists for it (#1214). It is nevertheless shaped as plain
 //! data — a `Copy` struct of fieldless `repr(u8)` enums with append-only discriminants — so it can
@@ -18,14 +17,14 @@
 //! **A decision the format makes conformant only with machinery this crate lacks offers no value
 //! beyond its default.** `loop_filter_sharpness > 0` needs the §7.14.4 sharpness derivation
 //! (`shift`, `limit = Clip3(1, 9 − sharpness, lvl >> shift)`), which `filter::deblock` does not
-//! implement, and `using_qmatrix = 1` needs §7.12.3 step b in the encoder's
-//! reconstruction. [`Sharpness`] and [`QuantMatrix`] therefore have one variant each, and the sites
-//! that would need the machinery destructure that variant irrefutably: a variant added before its
-//! machinery fails to compile exactly there, instead of signalling a header the reconstruction does
-//! not follow.
+//! implement. [`Sharpness`] therefore has one variant, and the site that would need the machinery
+//! destructures it irrefutably: a variant added before its machinery fails to compile exactly there,
+//! instead of signalling a header the reconstruction does not follow.
 //!
 //! Lossless (`base_q_idx = 0`) reads none of this beyond the screen-content gate, which is off
 //! there whatever the policy says.
+
+use gamut_color::ChromaSubsampling;
 
 use crate::tile::BlockVariation;
 
@@ -119,18 +118,42 @@ pub(crate) enum Sharpness {
     Zero = 0,
 }
 
-/// `using_qmatrix` (§5.9.12). Only the flat (no-matrix) quantizer is offered: the encoder's
-/// reconstruction has no §7.12.3 step b, and only the decoder (`decode::dequant`) carries the §9.5
-/// matrices. Adding a variant is a compile error in the reconstruction until step b lands with it.
+/// Which quantizer matrices (§9.5) a lossy frame weighs its coefficients' steps by (§5.9.12).
 ///
-/// The discriminant is the coded flag, which the frame header writes as is, for the reason
-/// [`Sharpness`] gives.
+/// A matrix coarsens the step of the higher frequencies, which are where an error is least visible:
+/// level 0 the most, 14 hardly at all, and 15 is flat.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 #[repr(u8)]
 pub(crate) enum QuantMatrix {
-    /// `using_qmatrix = 0`.
-    #[default]
+    /// `using_qmatrix = 0`: every coefficient at the flat step.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "the baseline experiments compare against")
+    )]
     Off = 0,
+    /// A luma level by quantizer band, steeper the coarser the frame, and a chroma level by chroma
+    /// format, steeper at 4:4:4, whose chroma has frequencies the other formats drop. Chosen on
+    /// photographs (`experiments/1217/RESULTS.md`).
+    #[default]
+    Banded = 1,
+}
+
+impl QuantMatrix {
+    /// `qm_y`, `qm_u` and `qm_v` (§5.9.12) of a lossy frame at `qindex`, or `None` for
+    /// `using_qmatrix = 0`, which a lossless frame always codes.
+    pub(crate) fn levels(self, qindex: u8, subsampling: ChromaSubsampling) -> Option<[u8; 3]> {
+        let luma = match (self, qindex) {
+            (Self::Off, _) | (_, 0) => return None,
+            (Self::Banded, 1..=150) => 8,
+            (Self::Banded, 151..=180) => 6,
+            (Self::Banded, 181..) => 2,
+        };
+        let chroma = match subsampling {
+            ChromaSubsampling::Cs444 => 5,
+            _ => 8,
+        };
+        Some([luma, chroma, chroma])
+    }
 }
 
 /// When `allow_screen_content_tools` (§5.9.2) is set — and with it, when the tiles may code a
@@ -160,6 +183,20 @@ mod tests {
     fn the_default_screen_content_tools_follow_the_lossy_path() {
         assert!(ScreenContent::Lossy.allowed(true));
         assert!(!ScreenContent::Lossy.allowed(false));
+    }
+
+    #[test]
+    fn a_coarser_frame_takes_a_steeper_luma_matrix() {
+        let levels = |qindex| QuantMatrix::default().levels(qindex, ChromaSubsampling::Cs420);
+        assert_eq!(levels(0), None, "a lossless frame codes no matrix");
+        for (band, luma) in [([1, 150], 8), ([151, 180], 6), ([181, 255], 2)] {
+            for qindex in band {
+                assert_eq!(levels(qindex), Some([luma, 8, 8]), "{qindex}");
+            }
+        }
+        let full = QuantMatrix::default().levels(100, ChromaSubsampling::Cs444);
+        assert_eq!(full, Some([8, 5, 5]));
+        assert_eq!(QuantMatrix::Off.levels(255, ChromaSubsampling::Cs420), None);
     }
 
     #[test]

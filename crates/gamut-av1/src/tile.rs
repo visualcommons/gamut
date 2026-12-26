@@ -16,7 +16,8 @@
 //!   `D67` with `angle_delta`, and `SMOOTH`/`SMOOTH_V`/`SMOOTH_H`/`PAETH`, §7.11.2), plus recursive
 //!   **filter-intra** (§7.11.2.3, signaled as `DC_PRED` + `use_filter_intra`) and **palette**
 //!   (§7.11.4); the luma transform type is chosen from `TX_SET_INTRA_2`
-//!   (`{IDTX, DCT_DCT, ADST_ADST, ADST_DCT, DCT_ADST}`) and signaled. Chroma is `DC_PRED` or
+//!   (`{IDTX, DCT_DCT, ADST_ADST, ADST_DCT, DCT_ADST}`, without `IDTX` under quantizer matrices) and
+//!   signaled. Chroma is `DC_PRED` or
 //!   **chroma-from-luma** (`UV_CFL_PRED`, §7.11.5, when it beats DC) + `DCT_DCT`. Prediction reads a
 //!   **reconstruction buffer** that the encoder maintains exactly as the decoder would (predict →
 //!   transform → quantize → dequantize → inverse-transform → add → store), so the encoder's
@@ -68,6 +69,7 @@ use crate::filter::{CdefBlocks, CdefStrengths, FrameFilters, LrUnits};
 use crate::geom::PlaneGeom;
 use crate::headers::TileLayout;
 use crate::policy::{EncodePolicy, Sharpness};
+use crate::quant::matrix::FrameMatrices;
 use crate::quant::{ac_q, dc_q};
 
 mod coder;
@@ -360,6 +362,9 @@ pub(crate) struct FrameEncoder<'a> {
     current_dlf: i32,
     /// The lossy decisions the frame is coded under ([`EncodePolicy::default`] unless replaced).
     policy: EncodePolicy,
+    /// The quantizer matrices the policy gives the frame, or `None` when it codes
+    /// `using_qmatrix = 0`.
+    matrices: Option<Arc<FrameMatrices>>,
     /// Whether the frame codes the position-only block variation ([`BlockVariation::exercised`]):
     /// segmentation is enabled, so every block codes a segment id, and `delta_q_present` /
     /// `delta_lf_present` are set, so the first block of each superblock signals a `delta_q` and a
@@ -540,6 +545,7 @@ impl<'a> FrameEncoder<'a> {
             current_qindex: i32::from(qindex),
             current_dlf: 0,
             policy: EncodePolicy::default(),
+            matrices: None,
             block_variation: false,
             read_deltas: false,
             bit_depth,
@@ -580,6 +586,7 @@ impl<'a> FrameEncoder<'a> {
             lr: None,
             lr_denom: SUPERRES_NUM,
         }
+        .with_policy(EncodePolicy::default())
     }
 
     /// Replaces the mode-decision search (the full one by default).
@@ -594,6 +601,10 @@ impl<'a> FrameEncoder<'a> {
     pub(crate) fn with_policy(mut self, policy: EncodePolicy) -> Self {
         self.policy = policy;
         self.block_variation = policy.block_variation.exercised(self.qindex);
+        self.matrices = policy
+            .qmatrix
+            .levels(self.qindex, self.subsampling)
+            .map(|levels| Arc::new(FrameMatrices::new(levels)));
         self
     }
 

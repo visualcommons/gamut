@@ -10,6 +10,7 @@
 //! `base_q_idx == 0` gives `dc_q == ac_q == 4`, so for the lossless path [`dequant`] reduces to
 //! `level * 4` — matching the `gamut_dsp` Walsh–Hadamard reconstruct.
 
+pub(crate) mod matrix;
 mod tables;
 
 use gamut_dsp::math::round_div_nearest;
@@ -46,9 +47,10 @@ pub fn ac_q(bit_depth: u32, qindex: i32) -> i32 {
     AC_QLOOKUP[bit_depth_row(bit_depth)][qindex.clamp(0, 255) as usize]
 }
 
-/// Dequantize one coefficient (AV1 §7.12.3 steps b–f, without quantizer matrices).
+/// Dequantize one coefficient (AV1 §7.12.3 steps c–f).
 ///
-/// `level` is the coded quantized coefficient, `q` the step from [`dc_q`]/[`ac_q`], `dq_denom` the
+/// `level` is the coded quantized coefficient, `q` the step from [`dc_q`]/[`ac_q`] — weighted by
+/// [`matrix::weighted_step`] (step b) where the block takes a quantizer matrix — `dq_denom` the
 /// transform-size divisor (`1`, `2`, or `4`), and `bit_depth` selects the output clamp range. The
 /// magnitude is masked to 24 bits and the result clamped to `±2^(7 + BitDepth)` exactly as the
 /// decoder does, so this is bit-exact.

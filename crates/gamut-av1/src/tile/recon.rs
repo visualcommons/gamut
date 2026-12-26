@@ -12,7 +12,7 @@ use super::intra::{FILTER_INTRA_MODE_TO_INTRA_DIR, Pred};
 use super::{DC_PRED, FrameEncoder, SbDecisions};
 use crate::filter::FrameFilters;
 use crate::geom::{PlaneGeom, plane_residual_size};
-use crate::policy::QuantMatrix;
+use crate::quant::matrix::weighted_step;
 use crate::quant::{ac_q, dequant, quantize};
 use crate::transform::{TxSize, TxType, forward_transform_2d, inverse_transform_2d};
 
@@ -479,10 +479,14 @@ impl FrameEncoder<'_> {
 
     /// The reconstruction a decoder produces for `levels` coded under `tx` over `pred`: dequantize,
     /// inverse-transform, add, clip (§7.12.3, §7.13).
-    fn reconstruct(&self, pred: &[i32], levels: &[i32], tx_size: TxSize, tx: TxType) -> Vec<u16> {
-        // The dequantization below is §7.12.3 without step b's matrix weighting, so this pattern
-        // is irrefutable until a matrix variant lands with the §9.5 tables and that step.
-        let QuantMatrix::Off = self.policy.qmatrix;
+    fn reconstruct(
+        &self,
+        weights: Option<&[u8]>,
+        pred: &[i32],
+        levels: &[i32],
+        tx_size: TxSize,
+        tx: TxType,
+    ) -> Vec<u16> {
         let tw = tx_size.width();
         // dqDenom (§7.12.3) divides the dequantized coefficient by the transform size class. A
         // conformant decoder applies it, so the encoder reconstruction must.
@@ -493,7 +497,7 @@ impl FrameEncoder<'_> {
         let mut dq = vec![0i32; tw * tx_size.height()];
         for (i, &level) in levels.iter().enumerate() {
             let at = i / coded_w * tw + i % coded_w;
-            dq[at] = dequant(level, self.step(i), dq_denom, self.bit_depth);
+            dq[at] = dequant(level, self.step(weights, i), dq_denom, self.bit_depth);
         }
         let resid = inverse_transform_2d(&dq, tx_size, tx, self.bit_depth);
         pred.iter()
@@ -559,13 +563,21 @@ impl FrameEncoder<'_> {
             .collect()
     }
 
-    /// The step the `at`-th coded coefficient of a block is quantized with: the DC or AC step.
-    fn step(&self, at: usize) -> i32 {
-        if at == 0 {
+    /// The quantizer-matrix weights of a `tx_size`, `tx` block of `plane`, or `None` where its
+    /// coefficients are all quantized at the flat step.
+    fn weights(&self, plane: usize, tx_size: TxSize, tx: TxType) -> Option<&[u8]> {
+        self.matrices.as_ref()?.weights(plane, tx_size, tx)
+    }
+
+    /// The step the `at`-th coded coefficient of a block is quantized with (§7.12.3 `q2`): the DC
+    /// or AC step, scaled by its weight where the block takes a matrix.
+    fn step(&self, weights: Option<&[u8]>, at: usize) -> i32 {
+        let q = if at == 0 {
             self.dc_quant
         } else {
             self.ac_quant
-        }
+        };
+        weights.map_or(q, |w| weighted_step(q, w[at]))
     }
 
     /// The residual `res` of the transform block at `site` coded under transform type `tx` (whose
@@ -589,13 +601,14 @@ impl FrameEncoder<'_> {
             site.intra_dir,
         );
         let coeffs = Self::coefficients(res, site.tx_size, tx);
+        let weights = self.weights(site.plane, site.tx_size, tx);
         let levels: Vec<i32> = coeffs
             .iter()
             .enumerate()
-            .map(|(i, &c)| quantize(c, self.step(i)))
+            .map(|(i, &c)| quantize(c, self.step(weights, i)))
             .collect();
         let (rate, cul, dc) = self.coeff_rate(&job, &levels);
-        let recon = self.reconstruct(pred, &levels, site.tx_size, tx);
+        let recon = self.reconstruct(weights, pred, &levels, site.tx_size, tx);
         let sse = self.sse(site.plane, site.sx, site.sy, site.tx_size.width(), &recon);
         TxChoice {
             symbol,
@@ -627,7 +640,7 @@ impl FrameEncoder<'_> {
     ) -> TxChoice {
         let (tw, th) = (site.tx_size.width(), site.tx_size.height());
         let trials = if all_types && site.plane == 0 && tw == th && tw < 32 {
-            &TX_TYPE_TRIALS[..self.search.tx_type_trials]
+            &TX_TYPE_TRIALS[..self.tx_type_trials()]
         } else {
             &[]
         };
@@ -644,18 +657,38 @@ impl FrameEncoder<'_> {
             })
             .1
     }
+
+    /// How many of [`TX_TYPE_TRIALS`] this frame tries: the search's, less `IDTX` under quantizer
+    /// matrices.
+    ///
+    /// §7.12.3 weighs every type but the identity ones. A squared error counts the high frequencies
+    /// a matrix gives up on purpose, so `IDTX`, whose steps stay flat, would win blocks it only
+    /// codes at a finer quantizer, and undo what the matrices are for: offered it, a frame lost
+    /// most of their gain on photographs (`experiments/1217/RESULTS.md`).
+    fn tx_type_trials(&self) -> usize {
+        let weighed = TX_TYPE_TRIALS.partition_point(|&(tx, _)| tx.takes_matrix());
+        match &self.matrices {
+            Some(_) => self.search.tx_type_trials.min(weighed),
+            None => self.search.tx_type_trials,
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::encoder::Effort;
+    use crate::policy::{EncodePolicy, QuantMatrix};
     use crate::tile::tests::{at_effort, grey4x4, planes_420};
     /// `select_tx_type`'s choice for the luma 4x4 at the origin of a mid-grey frame at `qindex`
-    /// whose residual is `res` (the prediction is the source minus `res`).
-    fn pick_tx(qindex: u8, effort: Effort, res: &[i32; 16]) -> TxChoice {
+    /// whose residual is `res`, under `qmatrix` (the prediction is the source minus `res`).
+    fn pick_tx(qindex: u8, effort: Effort, qmatrix: QuantMatrix, res: &[i32; 16]) -> TxChoice {
         let p = grey4x4();
-        let e = at_effort(&p, qindex, effort);
+        let policy = EncodePolicy {
+            qmatrix,
+            ..EncodePolicy::default()
+        };
+        let e = at_effort(&p, qindex, effort).with_policy(policy);
         let pred: Vec<i32> = res.iter().map(|&r| 128 - r).collect();
         let site = TxSite {
             plane: 0,
@@ -676,9 +709,10 @@ mod tests {
         // `Fastest` DCT_DCT alone, so neither may answer IDTX (symbol 0).
         let mut impulse = [0i32; 16];
         impulse[5] = 220;
-        assert_eq!(pick_tx(48, Effort::Thorough, &impulse).symbol, 0);
-        assert!([1, 2].contains(&pick_tx(48, Effort::Fast, &impulse).symbol));
-        assert_eq!(pick_tx(48, Effort::Fastest, &impulse).symbol, 1);
+        let pick = |effort| pick_tx(48, effort, QuantMatrix::Off, &impulse).symbol;
+        assert_eq!(pick(Effort::Thorough), 0);
+        assert!([1, 2].contains(&pick(Effort::Fast)));
+        assert_eq!(pick(Effort::Fastest), 1);
         // A screening trial prices DCT_DCT alone even under the full search.
         let p = grey4x4();
         let e = at_effort(&p, 48, Effort::Thorough);
@@ -818,15 +852,24 @@ mod tests {
     fn tx_type_selection_matches_set2_mapping() {
         // A flat residual concentrates into the DCT DC bin (one coefficient), so DCT_DCT wins and
         // is signaled as Tx_Type_Intra_Inv_Set2 symbol 1.
-        assert_eq!(pick_tx(48, Effort::Thorough, &[40; 16]).symbol, 1);
+        let pick = |res| pick_tx(48, Effort::Thorough, QuantMatrix::Off, res);
+        assert_eq!(pick(&[40; 16]).symbol, 1);
 
         // A single non-DC impulse stays a single coefficient under the identity transform but
         // spreads across many DCT bins, so IDTX wins and is signaled as symbol 0.
         let mut impulse = [0i32; 16];
         impulse[5] = 220;
-        let idtx = pick_tx(48, Effort::Thorough, &impulse);
+        let idtx = pick(&impulse);
         assert_eq!(idtx.symbol, 0);
         assert_eq!(idtx.levels.iter().filter(|&&l| l != 0).count(), 1);
+
+        // Under quantizer matrices, which never weigh IDTX, it is not offered; the other types are.
+        let weighed = pick_tx(48, Effort::Thorough, QuantMatrix::Banded, &impulse);
+        assert_ne!(weighed.symbol, 0);
+        let p = grey4x4();
+        let trials = |effort| at_effort(&p, 48, effort).tx_type_trials();
+        assert_eq!(trials(Effort::Thorough), TX_TYPE_TRIALS.len() - 1);
+        assert_eq!(trials(Effort::Fast), 1);
     }
 
     #[test]
@@ -857,7 +900,13 @@ mod tests {
                 let c = e.tx_candidate(&site, &pred, &res, (tx, symbol));
                 let job = e.coeff_job(0, 0, 0, 4, 4, TxSize::Tx4x4, symbol, site.intra_dir);
                 assert_eq!(c.rate, e.coeff_rate(&job, &c.levels).0);
-                let recon = e.reconstruct(&pred, &c.levels, TxSize::Tx4x4, tx);
+                let recon = e.reconstruct(
+                    e.weights(0, TxSize::Tx4x4, tx),
+                    &pred,
+                    &c.levels,
+                    TxSize::Tx4x4,
+                    tx,
+                );
                 assert_eq!(c.recon, recon);
                 assert_eq!(c.sse, e.sse(0, 0, 0, 4, &c.recon));
                 (e.rd_cost(c.sse, c.rate), c)

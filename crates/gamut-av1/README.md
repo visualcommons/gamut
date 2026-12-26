@@ -59,7 +59,8 @@ encoder's reconstruction — takes an `Av1EncodeConfig` carrying every knob belo
   `SMOOTH`/`SMOOTH_V`/`SMOOTH_H`/`PAETH`, recursive filter-intra, chroma-from-luma and palette;
   DCT/ADST/identity transforms with variable `tx_depth` and `TX_SET_INTRA_2` type selection;
   recursive partitioning; uniform multi-tile; and the in-loop filters (deblocking, CDEF, loop
-  restoration, superres). Every block is coded at the frame-level quantizer and loop-filter level.
+  restoration, superres). Quantizer matrices (§9.5) coarsen the high frequencies, by a level the
+  quantizer picks. Every block is coded at the frame-level quantizer and loop-filter level.
 - **Adapting CDFs** (`disable_cdf_update = 0`, AV1 §8.2.6): each tile starts from the §9.4
   defaults and nudges every context toward what it codes.
 - **Colour signalling**: `Av1EncodeConfig::with_color` takes an `Av1Color` (the CICP
@@ -88,8 +89,7 @@ let StillWithRecon { still, recon, .. } =
     encode_still16_with_recon(&planes, &Av1EncodeConfig::new(qindex))?;
 ```
 
-The remaining surface (quantizer matrices on the encode side, and the AVIF-level alpha/metadata/container features)
-is tracked row by row in [`gamut-avif/STATUS.md`](../gamut-avif/STATUS.md), whose section N is the
+The remaining surface (the AVIF-level alpha/metadata/container features) is tracked row by row in [`gamut-avif/STATUS.md`](../gamut-avif/STATUS.md), whose section N is the
 decoder's ledger. The crate docs carry the per-tool detail.
 
 ## Decoding
