@@ -94,6 +94,7 @@ impl<'a> BitReader<'a> {
     ///
     /// Returns an [`ErrorKind::InvalidInput`](gamut_core::ErrorKind::InvalidInput) error if fewer
     /// than `n` bits remain, or if `n > 32`.
+    #[inline]
     pub fn get_bits(&mut self, n: u32) -> Result<u32> {
         if n > 32 {
             return Err(Error::invalid_input(ORIGIN, "bit field wider than 32 bits"));
@@ -101,17 +102,18 @@ impl<'a> BitReader<'a> {
         if (n as usize) > self.bits_remaining() {
             return Err(Error::invalid_input(ORIGIN, "bitstream truncated"));
         }
-        let mut x = 0u32;
-        for _ in 0..n {
-            let byte = self.data[self.bit_pos >> 3];
-            let bit = (byte >> (7 - (self.bit_pos & 7))) & 1;
-            // `+`, not `|`: the shift vacates exactly the bit added, so the two agree on every
-            // input, and an `|` here would carry an equivalent `| -> ^` mutant (removed rather
-            // than excluded; the `+` mutants are each killable).
-            x = (x << 1) + u32::from(bit);
-            self.bit_pos += 1;
-        }
-        Ok(x)
+        // `bit_pos <= data.len() * 8`, so the slice starts inside `data` or at its end. The field
+        // starts in the word's first byte, so it ends by bit 7 + 32 of the word's 64.
+        let rest = &self.data[self.bit_pos / 8..];
+        let word = match rest.first_chunk() {
+            Some(chunk) => u64::from_be_bytes(*chunk),
+            None => load_tail(rest),
+        };
+        // The 32 bits at the cursor, then the first `n` of them. Two shifts, because one of
+        // `64 - n` would be the full width of the word at `n == 0`.
+        let next = (word << (self.bit_pos % 8)) >> 32;
+        self.bit_pos += n as usize;
+        Ok((next >> (32 - n)) as u32)
     }
 
     /// The AV1 spelling of [`BitReader::get_bits`]: the `f(n)` descriptor (AV1 §4.10.2), kept so
@@ -138,8 +140,9 @@ impl<'a> BitReader<'a> {
         // At most two reads: the bits above the low 32, then the low `n - high_bits` (<= 32).
         // Straight-line rather than a loop over 32-bit chunks, whose `while left > 0` guard had a
         // non-terminating `>=` mutant that could only score as a TIMEOUT; the rewrite removes that
-        // site and its sibling loop-guard mutants with it. `+`, not `|`, for the reason given in
-        // `get_bits`: the low read is below `2^(n - high_bits)`, so the operands are disjoint.
+        // site and its sibling loop-guard mutants with it. `+`, not `|`: the low read is below
+        // `2^(n - high_bits)`, so the operands are disjoint, the two agree on every input, and an
+        // `|` would carry an equivalent `| -> ^` mutant.
         let high_bits = n.saturating_sub(32);
         let high = u64::from(self.get_bits(high_bits)?);
         let low_bits = n - high_bits;
@@ -340,6 +343,15 @@ impl<'a> BitReader<'a> {
     }
 }
 
+/// Loads fewer than 8 bytes as the leading bytes of a big-endian word, with zeroes after them.
+///
+/// The caller has checked that its field lies inside `tail`, so it never reads the zeroes.
+fn load_tail(tail: &[u8]) -> u64 {
+    let mut word = [0; 8];
+    word[..tail.len()].copy_from_slice(tail);
+    u64::from_be_bytes(word)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -385,6 +397,43 @@ mod tests {
         // The failed reads left the cursor untouched, so the field is still readable.
         assert_eq!(r.get_bits(8).unwrap(), 0xff);
         assert_eq!(r.bits_remaining(), 0);
+    }
+
+    /// §4.10.2's `f(n)` transcribed one bit at a time, independently of the reader under test.
+    fn spec_f(data: &[u8], bit_pos: usize, n: usize) -> u32 {
+        (bit_pos..bit_pos + n).fold(0, |x, i| x * 2 + u32::from(data[i / 8] >> (7 - i % 8) & 1))
+    }
+
+    #[test]
+    fn get_bits_matches_the_spec_definition_at_every_position_and_width() {
+        // 12 bytes hold cursors with a whole 8-byte word ahead and cursors with fewer bytes left.
+        // Every width is tried at every cursor, including past the end, where the read must fail
+        // and leave the cursor alone.
+        let data = [
+            0x9e, 0x37, 0x79, 0xb9, 0x7f, 0x4a, 0x7c, 0x15, 0xf3, 0x9c, 0xc0, 0x65,
+        ];
+        let bits = data.len() * 8;
+        for bit_pos in 0..=bits {
+            for n in 0..=32 {
+                let mut r = BitReader::new(&data);
+                r.skip_bits(bit_pos).unwrap();
+                let read = r.get_bits(n as u32);
+                if bit_pos + n <= bits {
+                    assert_eq!(
+                        read.unwrap(),
+                        spec_f(&data, bit_pos, n),
+                        "{n} bits at {bit_pos}"
+                    );
+                    assert_eq!(r.bit_position(), bit_pos + n, "{n} bits at {bit_pos}");
+                } else {
+                    assert_eq!(
+                        read.unwrap_err().static_message(),
+                        Some("bitstream truncated")
+                    );
+                    assert_eq!(r.bit_position(), bit_pos, "{n} bits at {bit_pos}");
+                }
+            }
+        }
     }
 
     #[test]
