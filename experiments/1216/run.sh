@@ -13,11 +13,11 @@
 #   run.json         -- provenance: git SHA, rustc, lockfile and corpus hashes, CPU, load average
 #
 # The held-out set is coded at every effort, the tuning set at the default one only: the held-out set
-# is what is reported, and a full Thorough pass over the tuning set would cost as much as everything
-# else together. An experiment that tunes another effort codes it with the arm's --effort.
+# is what is reported, and the other three efforts would add about seven CPU hours of tuning set. An
+# experiment that tunes another effort codes it with the arm's --effort.
 #
 # EXPERIMENT_JOBS (default: all cores but one) encodes run at once, each on one thread. Sizes and
-# scores do not depend on it. The run takes about 10 CPU hours.
+# scores do not depend on it. The run takes about 9 CPU hours.
 set -euo pipefail
 
 root=$(git rev-parse --show-toplevel)
