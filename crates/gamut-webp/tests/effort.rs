@@ -945,3 +945,26 @@ fn a_near_lossless_setting_that_buys_nothing_stays_bit_exact() {
     }
     assert!(ties > 0, "the fixtures must actually produce ties to pin");
 }
+
+/// A 24-megapixel noise frame needs more `B_PRED` mode bits than the control partition's 19-bit size
+/// field can describe, which used to be an error at every effort above the lowest (issue #1390).
+/// It has to be this large: the field is the format's. One rung, for the time it takes; the limit
+/// itself is covered at every effort on small frames in `vp8::mode_limit`.
+#[test]
+fn a_frame_too_detailed_for_its_control_partition_still_encodes() {
+    let (w, h) = (6000, 4000);
+    let mut state = 0x9e37_79b9_u32;
+    let px: Vec<u8> = (0..w * h * 3)
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            (state >> 24) as u8
+        })
+        .collect();
+    let file = encode_lossy_rgb(Effort::Faster, 95, &px, dims(w, h));
+    // The `VP8 ` payload starts with the frame tag, whose bits 5-23 are the partition's size.
+    let tag = u32::from_le_bytes([file[20], file[21], file[22], 0]);
+    let share = f64::from(tag >> 5) / f64::from((1 << 19) - 1);
+    assert!(share > 0.75, "the 4x4 modes fill only {share} of the field");
+}

@@ -25,14 +25,14 @@ pub use lossy_preset::LossyPreset;
 ///
 /// The default is [`Effort::Default`] (level 4), matching libwebp's `WebPConfigInit`.
 ///
-/// One interaction is worth knowing about on very large lossy frames. Levels 1 and up emit VP8's
-/// 4x4 (`B_PRED`) modes, whose per-macroblock records fill the control partition, and that
-/// partition's size field is only 19 bits (RFC 6386 §9.1). Past roughly twelve megapixels of
-/// highly detailed content the records no longer fit, and the encode fails with an
-/// [`ErrorKind::InvalidInput`](gamut_core::ErrorKind::InvalidInput) error rather than emitting an
-/// unreadable file — the same
-/// condition libwebp reports as `VP8_ENC_ERROR_PARTITION0_OVERFLOW`. [`Effort::Fastest`] never
-/// emits `B_PRED`, so it covers the whole canvas range (up to 16383x16383) at any detail level.
+/// Every level encodes every lossy frame up to the 16383x16383 canvas limit, but a very large,
+/// highly detailed one may take longer. VP8 keeps all prediction modes in one control partition
+/// whose size field is only 19 bits (RFC 6386 §9.1), and the 4x4 (`B_PRED`) modes of levels 1 and
+/// up can outgrow it past roughly twelve megapixels of detail. The encoder then codes the frame
+/// again, usually once, with 16x16 modes in place of the 4x4 modes that cost the most bits, so the
+/// file comes out somewhat larger than the level would otherwise make it. Past roughly a hundred
+/// megapixels of detail the 16x16 modes alone can outgrow the field, at every level; such a frame
+/// is coded with one quantizer segment and the DC modes only.
 /// Lossless encodes are unaffected: VP8L has no such field.
 ///
 /// The discriminants **are** the libwebp method numbers and are a permanent, append-only part of

@@ -25,6 +25,7 @@ pub(crate) mod effort;
 mod encoder;
 pub(crate) mod header;
 pub(crate) mod loop_filter;
+mod mode_limit;
 pub(crate) mod prediction;
 pub(crate) mod quant;
 mod rate_distortion;
