@@ -675,26 +675,24 @@ impl SadDecider<'_> {
         // it is only run when the rung and the limit allow it. Searching ten submodes across
         // sixteen subblocks is the most expensive thing this decision does, and the fast rungs buy
         // their speed almost entirely by skipping it.
-        let cap = self.limit.bpred_cap();
-        let consider_bpred = cap > 0
-            && match self.bpred {
-                Bpred::Off => false,
-                // A macroblock the whole-block modes already predict well is very unlikely to
-                // profit from 4x4 prediction, so the gate skips the search there.
-                Bpred::Gated => bpred_gate_admits(wb_sad),
-                Bpred::Always => true,
-            };
-        let bpred = consider_bpred
-            .then(|| {
-                let above_right = above_right_source(recon, mb_x, mb_y);
-                encode_bpred_luma(recon, src.y, yw, mb_x, mb_y, qf, &above_right)
-            })
-            .filter(|(sub_modes, _, sad)| {
-                bpred_beats_whole_block(*sad, wb_sad)
-                    && (cap == u32::MAX
-                        || mode_limit::bmodes_cost(sub_modes, near.above_bmodes, near.left_bmodes)
-                            <= cap)
-            });
+        let rung_admits = match self.bpred {
+            Bpred::Off => false,
+            // A macroblock the whole-block modes already predict well is very unlikely to profit
+            // from 4x4 prediction, so the gate skips the search there.
+            Bpred::Gated => bpred_gate_admits(wb_sad),
+            Bpred::Always => true,
+        };
+        let cap = self.limit.bpred_cap().filter(|_| rung_admits);
+        let bpred = cap.and_then(|cap| {
+            let above_right = above_right_source(recon, mb_x, mb_y);
+            let found = encode_bpred_luma(recon, src.y, yw, mb_x, mb_y, qf, &above_right);
+            let (sub_modes, _, sad) = &found;
+            let admitted = bpred_beats_whole_block(*sad, wb_sad)
+                && (cap == u32::MAX
+                    || mode_limit::bmodes_cost(sub_modes, near.above_bmodes, near.left_bmodes)
+                        <= cap);
+            admitted.then_some(found)
+        });
 
         let mut levels = MbLevels {
             u: quantize_chroma(src.u, cw, mb_x, mb_y, &u_pred, qf),
@@ -788,37 +786,41 @@ pub(super) fn encode_within(
         c_stride: cw,
     };
 
-    let mut limit = ModeLimit::NONE;
-    let (mut header, mut segment_map) = plan_frame(&source, dimensions, quant, &opts);
-    // How far under `max_modes` a repeat aims. Dropping `B_PRED` from one macroblock changes what
-    // its neighbours choose and pay, so the aim is not exact; a miss doubles the margin, which
-    // bounds the repeats.
-    let mut margin = max_modes / 32;
-    loop {
-        let coded = code_frame(
+    let (header, segment_map) = plan_frame(&source, dimensions, quant, &opts);
+    let code = |header, segment_map: &[usize], limit| {
+        code_frame(
             &source,
             dimensions,
             header,
-            &segment_map,
+            segment_map,
             quant,
             &opts,
             limit,
-        );
-        if coded.modes.len() <= max_modes as usize || limit == ModeLimit::DcOnly {
-            return coded.assemble(&segment_map);
+        )
+    };
+    let fits = |coded: &CodedFrame| coded.modes.len() <= max_modes as usize;
+    let mut coded = code(header, &segment_map, ModeLimit::NONE);
+    for aim in mode_limit::repeat_aims(max_modes) {
+        if fits(&coded) {
+            break;
         }
-        let excess = coded.modes.len() - max_modes.saturating_sub(margin) as usize;
-        margin = margin.saturating_mul(2);
-        limit = mode_limit::tighten(&coded.records, mb_cols, excess);
+        let excess = coded.modes.len() - aim;
+        let limit = mode_limit::tighten(&coded.records, mb_cols, excess);
         if limit == ModeLimit::DcOnly {
-            let one_segment = EncodeOptions {
-                segments: 1,
-                ..opts
-            };
-            (header, segment_map) = plan_frame(&source, dimensions, quant, &one_segment);
-            header.mb_no_skip_coeff = false;
+            break;
         }
+        coded = code(header, &segment_map, limit);
     }
+    if fits(&coded) {
+        return coded.assemble(&segment_map);
+    }
+    let one_segment = EncodeOptions {
+        segments: 1,
+        ..opts
+    };
+    let (mut header, segment_map) = plan_frame(&source, dimensions, quant, &one_segment);
+    header.mb_no_skip_coeff = false;
+    code(header, &segment_map, ModeLimit::DcOnly).assemble(&segment_map)
 }
 
 /// The frame header `opts` and `quant` ask for, and the segment of every macroblock.

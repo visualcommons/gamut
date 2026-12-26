@@ -19,6 +19,8 @@ pub(super) enum ModeLimit {
     /// Every whole-block mode, and `B_PRED` where its sixteen submodes cost at most this many
     /// 1/256 bits ([`bmodes_cost`]).
     Bpred(u32),
+    /// Every whole-block mode, but no `B_PRED`.
+    WholeBlock,
     /// `DC_PRED` alone, luma and chroma: 3.4 bits per macroblock, and with neither a segment id nor
     /// a skip flag beside it the largest canvas (16383×16383, 2^20 macroblocks) fits.
     DcOnly,
@@ -28,19 +30,19 @@ impl ModeLimit {
     /// Every mode at any cost.
     pub(super) const NONE: Self = Self::Bpred(u32::MAX);
 
-    /// The most the sixteen submodes of a `B_PRED` macroblock may cost, in 1/256 bits. Every
-    /// submode costs something, so `0` rules `B_PRED` out.
-    pub(super) fn bpred_cap(self) -> u32 {
+    /// The most the sixteen submodes of a `B_PRED` macroblock may cost, in 1/256 bits, or `None`
+    /// where `B_PRED` is ruled out and searching for submodes would be wasted.
+    pub(super) fn bpred_cap(self) -> Option<u32> {
         match self {
-            Self::Bpred(cap) => cap,
-            Self::DcOnly => 0,
+            Self::Bpred(cap) => Some(cap),
+            Self::WholeBlock | Self::DcOnly => None,
         }
     }
 
     /// The whole-block modes, luma or chroma, that may replace `DC_PRED`.
     pub(super) fn dc_rivals(self) -> &'static [usize] {
         match self {
-            Self::Bpred(_) => &[TM_PRED, V_PRED, H_PRED],
+            Self::Bpred(_) | Self::WholeBlock => &[TM_PRED, V_PRED, H_PRED],
             Self::DcOnly => &[],
         }
     }
@@ -61,13 +63,23 @@ pub(super) fn bmodes_cost(
         .sum()
 }
 
+/// The control partition sizes that successive repeats of a frame aim for, given the most it may
+/// take.
+///
+/// Dropping `B_PRED` from one macroblock changes what its neighbours choose and pay, so a repeat
+/// can miss its aim. The first aims 1/32 under the maximum and each later one doubles that margin,
+/// so the last asks for next to nothing. The list is what bounds the repeats: a frame that misses
+/// every aim is coded under [`ModeLimit::DcOnly`].
+pub(super) fn repeat_aims(max_modes: u32) -> [usize; 6] {
+    [1, 2, 4, 8, 16, 32].map(|margin| (max_modes - max_modes / 32 * margin) as usize)
+}
+
 /// The limit to code a frame under again, after `records` (raster order, `mb_cols` to a row) came
 /// out `excess` bytes too large.
 ///
 /// Drops `B_PRED` from the macroblocks with the dearest submodes, as many as cover the excess, and
 /// from all of them where even that does not. A frame that overflows with no `B_PRED` left is down
-/// to [`ModeLimit::DcOnly`]. The cap always comes out below the dearest macroblock in `records`, so
-/// it tightens strictly.
+/// to [`ModeLimit::DcOnly`]. A cap always comes out below the dearest macroblock in `records`.
 pub(super) fn tighten(records: &[MbRecord], mb_cols: usize, excess: usize) -> ModeLimit {
     let ymode_cost = |mode| tree_cost(prediction::KF_YMODE_TREE, &prediction::KF_YMODE_PROB, mode);
     // `(submode cost, what a whole-block mode would save)` per `B_PRED` macroblock.
@@ -97,7 +109,7 @@ pub(super) fn tighten(records: &[MbRecord], mb_cols: usize, excess: usize) -> Mo
             return ModeLimit::Bpred(cost - 1);
         }
     }
-    ModeLimit::Bpred(0)
+    ModeLimit::WholeBlock
 }
 
 #[cfg(test)]
@@ -117,7 +129,7 @@ mod tests {
         self, LoopFilterDeltas, LoopFilterParams, MAX_FIRST_PARTITION_SIZE, QuantIndices,
         Segmentation, UNCOMPRESSED_CHUNK_LEN, Vp8FrameHeader,
     };
-    use crate::vp8::prediction::{B_VE_PRED, DC_PRED};
+    use crate::vp8::prediction::{B_TM_PRED, B_VE_PRED, DC_PRED};
     use crate::vp8::tokens::DEFAULT_COEFF_PROBS;
 
     const SHAPED: FrameQuant = FrameQuant::Shaped(Sns {
@@ -251,6 +263,13 @@ mod tests {
         assert!(size <= MAX_FIRST_PARTITION_SIZE as usize, "{size}");
     }
 
+    /// The margin under the maximum starts at 1/32 and doubles until it is all but the remainder.
+    #[test]
+    fn each_repeat_doubles_the_margin() {
+        assert_eq!(repeat_aims(3205), [3105, 3005, 2805, 2405, 1605, 5]);
+        assert_eq!(repeat_aims(1), [1; 6]);
+    }
+
     /// `B_PRED` leaves the macroblocks with the dearest submodes first, and no more of them than
     /// the excess takes.
     #[test]
@@ -265,26 +284,35 @@ mod tests {
             skip: false,
         };
         let cheap = record(B_PRED, B_DC_PRED);
+        let middling = record(B_PRED, B_TM_PRED);
         let dear = record(B_PRED, B_VE_PRED);
         let whole = record(DC_PRED, B_DC_PRED);
         let edge = [B_DC_PRED; 4];
-        let cheap_cost = bmodes_cost(&cheap.sub_modes, &edge, &edge);
-        let dear_cost = bmodes_cost(&dear.sub_modes, &edge, &edge);
-        assert!(cheap_cost < dear_cost);
+        let cost = |record: &MbRecord| bmodes_cost(&record.sub_modes, &edge, &edge);
+        assert!(cost(&cheap) < cost(&middling) && cost(&middling) < cost(&dear));
 
-        // One macroblock to a row; the whole-block one hides the submodes above it.
-        let records = [cheap, whole.clone(), dear];
-        assert_eq!(tighten(&records, 1, 1), ModeLimit::Bpred(dear_cost - 1));
+        // One macroblock to a row; the whole-block ones hide the submodes above them.
+        let records = [
+            cheap,
+            whole.clone(),
+            dear.clone(),
+            whole.clone(),
+            middling.clone(),
+        ];
+        let without_dear = ModeLimit::Bpred(cost(&dear) - 1);
+        assert_eq!(tighten(&records, 1, 1), without_dear);
+        // The most whole bytes the dearest macroblock saves by itself, then one more.
         let ymode_cost =
             |mode| tree_cost(prediction::KF_YMODE_TREE, &prediction::KF_YMODE_PROB, mode);
-        let dear_bytes = (dear_cost + ymode_cost(B_PRED) - ymode_cost(DC_PRED)) / (8 * 256);
-        let dear_bytes = dear_bytes as usize;
+        let saved = cost(&dear) + ymode_cost(B_PRED) - ymode_cost(DC_PRED);
+        let dear_bytes = (saved / (8 * 256)) as usize;
+        assert_eq!(tighten(&records, 1, dear_bytes), without_dear);
         assert_eq!(
-            tighten(&records, 1, dear_bytes),
-            ModeLimit::Bpred(dear_cost - 1)
+            tighten(&records, 1, dear_bytes + 1),
+            ModeLimit::Bpred(cost(&middling) - 1)
         );
-        // More than both can save.
-        assert_eq!(tighten(&records, 1, 1000), ModeLimit::Bpred(0));
+        // More than all three can save.
+        assert_eq!(tighten(&records, 1, 1000), ModeLimit::WholeBlock);
         // No `B_PRED` to give up.
         assert_eq!(tighten(&[whole], 1, 1), ModeLimit::DcOnly);
     }

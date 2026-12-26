@@ -353,6 +353,7 @@ impl<'a> Search<'a> {
         near: &Neighbors<'_>,
         rival: i64,
     ) -> Option<BpredChoice> {
+        let cap = self.limit.bpred_cap()?;
         let stride = self.src.y_stride;
         let above_right = above_right_source(recon, mb_x, mb_y);
         let (mut above, mut left) = (near.above.y, near.left.y);
@@ -380,7 +381,7 @@ impl<'a> Search<'a> {
             total.distortion += best.score.distortion;
             total.rate += best.score.rate;
             mode_rate += mode_costs[best.mode];
-            if mode_rate > self.limit.bpred_cap() || total.weigh(params.lambda_mode) >= rival {
+            if mode_rate > cap || total.weigh(params.lambda_mode) >= rival {
                 return None;
             }
         }
@@ -676,6 +677,7 @@ fn weigh_spectral(strength: i64, distortion: i64) -> i64 {
 mod tests {
     use super::*;
     use crate::vp8::header::QuantIndices;
+    use crate::vp8::mode_limit::bmodes_cost;
 
     fn factors(q: i32) -> QuantFactors {
         QuantFactors::new(q, &QuantIndices::default())
@@ -759,6 +761,38 @@ mod tests {
             };
             assert_eq!(score, want.weigh(params.lambda_mode), "weight {weight}");
         }
+    }
+
+    /// Submodes that cost exactly the frame's cap are kept, and a cap one lower rules them out.
+    #[test]
+    fn submodes_may_cost_as_much_as_the_cap() {
+        let y: [u8; 256] = core::array::from_fn(|i| (i * i * 37 % 251) as u8);
+        let src = SourcePlanes {
+            y: &y,
+            u: &[128; 64],
+            v: &[128; 64],
+            y_stride: 16,
+            c_stride: 8,
+        };
+        let ctx = EntropyCtx::default();
+        let near = Neighbors {
+            above: &ctx,
+            left: &ctx,
+            above_bmodes: &[B_DC_PRED; 4],
+            left_bmodes: &[B_DC_PRED; 4],
+        };
+        // No whole-block score to beat, so only the cap can refuse.
+        let pick = |limit| {
+            let search = Search::new(src, &[factors(20); 4], 50, false, limit);
+            let mut recon = FrameBuffers::new(16, 16);
+            search
+                .pick_bpred(&mut recon, 0, 0, &search.segments[0], &near, i64::MAX)
+                .map(|choice| choice.sub_modes)
+        };
+        let sub_modes = pick(ModeLimit::NONE).expect("no cap");
+        let cost = bmodes_cost(&sub_modes, near.above_bmodes, near.left_bmodes);
+        assert_eq!(pick(ModeLimit::Bpred(cost)), Some(sub_modes));
+        assert_eq!(pick(ModeLimit::Bpred(cost - 1)), None);
     }
 
     /// The trellis is exact: over every choice of rounding each coefficient down or to nearest,
