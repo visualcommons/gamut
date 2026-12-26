@@ -34,10 +34,6 @@ why beside the pin.
 | It is a native library that decides encoded bytes | libjxl, through `jpegxl-src` | A **minor** version of `gamut-jxl-sys` while it is 0.x, so a published `gamut-jxl` never picks it up untested. `gamut-jxl` itself changes as its own behaviour does. |
 | It is internal | `jxl`, `quick-xml`, `miniz_oxide`, `md-5`, `crc32fast` and the rest | A patch, unless behaviour a caller can see changes. |
 
-One compatible release of `geocoordinates` would still not be safe. `gamut-exif` works around a bug in
-0.15.1's altitude codes, so a 0.15.x that fixes it would swap sea-level and ellipsoidal heights
-([#1386](https://github.com/visualcommons/gamut/issues/1386)).
-
 An update that makes a reader refuse input it used to accept is such a change. Compare the old and
 new behaviour, and record what is no longer accepted in the crate's `STATUS.md`, as `AGENTS.md`'s
 rule on narrowing a contract asks.
