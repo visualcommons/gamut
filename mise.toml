@@ -224,6 +224,25 @@ run = "git submodule update --init --checkout third_party/aom third_party/dav1d"
 description = "Fetch the real-camera DNG corpus submodule (~228 MiB; needed by test-dng-real)"
 run = "git submodule update --init --checkout third_party/gamut-dng-samples"
 
+# Real photographs for the AVIF rate-distortion experiments (issue #1216): the 49 pristine images of
+# Cloudinary's CID22 validation set, CC BY-SA 4.0 (https://cloudinary.com/labs/cid22), 17 MB. The
+# licence is share-alike, so the images are downloaded and never committed; the archive's checksum is
+# pinned here and each image's in experiments/1216/corpus.tsv. Needs curl and unzip.
+# GAMUT_CID22_DIR moves the images out of target/, where `cargo clean` deletes them.
+[tasks.fetch-cid22]
+description = "Fetch the CID22 validation photographs (17 MB, CC BY-SA 4.0; needed by `mise run experiment 1216`)"
+run = '''
+set -eu
+dir="${GAMUT_CID22_DIR:-target/corpora/cid22}"
+zip="$(mktemp)"
+trap 'rm -f "$zip"' EXIT
+curl -fsSL -o "$zip" https://cloudinary-marketing-res.cloudinary.com/raw/upload/v1682006008/CID22_validation_set_without_distorted.zip
+echo "daa95777dc8f2abd086449c1eb1e6636ce178bfc5f7346f4bfdb806375319f63  $zip" | sha256sum -c --quiet -
+mkdir -p "$dir"
+unzip -qoj "$zip" 'CID22_validation_set/original/*.png' LICENSE -d "$dir"
+echo "CID22 validation images in $dir"
+'''
+
 # Coverage-guided fuzzing of the `invariants` laws (issues #264, #311). Deliberately NOT in the
 # coverage gate: `coverage` is the only gate that runs tests, so anything in it must be bounded and
 # reproducible, and a corpus-guided engine is neither -- see `docs/testing.md`.
