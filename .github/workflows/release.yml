@@ -48,7 +48,7 @@ jobs:
     outputs:
       run: ${{ steps.gate.outputs.run }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           sparse-checkout: tooling/release-gate
       - name: Check that master's head passed CI
@@ -73,7 +73,7 @@ jobs:
       contents: write # push the release branch
       pull-requests: write # open and update the release PR
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           # The commit CI passed, not master's current tip, which may be newer
           # and not yet green.
@@ -165,7 +165,7 @@ jobs:
     outputs:
       run: ${{ steps.gate.outputs.run }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           sparse-checkout: tooling/release-gate
       - name: Check the pushed commit against the release PRs
@@ -193,7 +193,7 @@ jobs:
       id-token: write # OIDC: mint a short-lived crates.io token (Trusted Publishing)
       pull-requests: read # release-plz looks up the merged release PR
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
       - uses: dtolnay/rust-toolchain@stable
@@ -206,7 +206,7 @@ jobs:
       # a new crate needs one manual `cargo publish` with an owner-scoped token, after
       # which Trusted Publishing takes over. As of 2026-12-24 every crate under `crates/`
       # exists on crates.io except `gamut-heif`.
-      - uses: rust-lang/crates-io-auth-action@v1.0.4
+      - uses: rust-lang/crates-io-auth-action@v1.0.6
         id: auth
       - name: release-plz (release)
         uses: release-plz/action@v0.5
