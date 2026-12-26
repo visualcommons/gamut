@@ -38,7 +38,7 @@ jobs:
           - aarch64-unknown-linux-gnu
           - x86_64-unknown-linux-musl
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         # No submodules: the check is pure Rust (`cargo check`, no test targets), so it never
         # builds the vendored C oracles under third_party/.
       - uses: jdx/mise-action@v4
@@ -71,13 +71,13 @@ jobs:
     if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         # No submodules: only libjxl (vendored by the jpegxl-src crate) is built here, never the
         # third_party/ C oracles.
       - uses: jdx/mise-action@v4
         with:
           install: false
-      - uses: mymindstorm/setup-emsdk@v14
+      - uses: mymindstorm/setup-emsdk@v16
         with:
           # rustc's own CI builds this target's std with `emsdk install latest`, so any recent
           # emsdk matches; too-old emsdks fail at link time (3.1.68's wasm-opt predates the
@@ -152,7 +152,7 @@ jobs:
     env:
       MISE_TASK_RUN_AUTO_INSTALL: false
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - uses: jdx/mise-action@v4
         with:
           # Only put `mise` on PATH; do NOT build every `[tools]` entry. This job needs exactly
@@ -189,7 +189,7 @@ jobs:
         # every run saves under its own id and restores the newest entry for its target by prefix.
         # A miss (first run, or the entry evicted after seven days unused or under the repository's
         # 10 GB cap) is the old cold start, not a failure.
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: tooling/gamut-fuzz/state/${{ matrix.target }}
           key: fuzz-corpus-${{ matrix.target }}-${{ github.run_id }}-${{ github.run_attempt }}
@@ -231,13 +231,13 @@ jobs:
         run: mise run fuzz cmin ${{ matrix.target }} tooling/gamut-fuzz/state/${{ matrix.target }}
       - name: Save the ${{ matrix.target }} search corpus
         if: ${{ !cancelled() }}
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: tooling/gamut-fuzz/state/${{ matrix.target }}
           key: fuzz-corpus-${{ matrix.target }}-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Upload any crash artifacts
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: fuzz-artifacts-${{ matrix.target }}
           path: tooling/gamut-fuzz/artifacts/
@@ -257,7 +257,7 @@ jobs:
       CC: sccache gcc
       CXX: sccache g++
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           # The bench crates dev-depend on the oracle crates, so their release build links the
           # vendored codecs. `aom`/`dav1d` are `update = none` and arrive via the fetch below.
@@ -334,7 +334,7 @@ jobs:
         # Same rustup `bin/cargo-fmt` conflict guard as the jobs above.
         run: rustup toolchain uninstall stable || true
       - uses: dtolnay/rust-toolchain@stable
-      - uses: mozilla-actions/sccache-action@v0.0.10
+      - uses: mozilla-actions/sccache-action@v0.0.11
       - uses: Swatinem/rust-cache@v2
       - name: Run every bench once
         # Not a performance measurement: Divan's `--test` runs each bench a single time to prove it
@@ -363,7 +363,7 @@ jobs:
     env:
       MISE_TASK_RUN_AUTO_INSTALL: false
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - name: Install poppler-utils (pdftotext)
         # Same third-party apt-source guard as ci.yml's `lint` job (issue #517): a broken
         # Chrome/Microsoft source on the runner image makes `apt-get update` exit 100, so drop
@@ -449,7 +449,7 @@ jobs:
       CC: sccache gcc
       CXX: sccache g++
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           # `recursive` honours `update = none`, so the samples submodule is NOT fetched here;
           # the explicit step below is what pulls it. The C oracles under third_party/ are.
@@ -524,7 +524,7 @@ jobs:
         # Same rustup `bin/cargo-fmt` conflict guard as ci.yml's lint job.
         run: rustup toolchain uninstall stable || true
       - uses: dtolnay/rust-toolchain@stable
-      - uses: mozilla-actions/sccache-action@v0.0.10
+      - uses: mozilla-actions/sccache-action@v0.0.11
       - uses: Swatinem/rust-cache@v2
       - name: Fetch the real-camera DNG corpus
         run: mise run fetch-dng-samples
@@ -549,7 +549,7 @@ jobs:
     if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - uses: jdx/mise-action@v4
         with:
           # Only put `mise` on PATH: the task needs rustup + cargo and none of the [tools] entries.
@@ -579,7 +579,7 @@ jobs:
     if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - name: Fetch the Little-CMS submodule
         run: git submodule update --init --depth 1 third_party/lcms2
       - uses: jdx/mise-action@v4

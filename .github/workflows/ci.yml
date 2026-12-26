@@ -48,7 +48,7 @@ jobs:
     env:
       MISE_TASK_RUN_AUTO_INSTALL: false
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0 # convco walks base..head, so it needs full history
       - uses: jdx/mise-action@v4
@@ -167,7 +167,7 @@ jobs:
     name: MSRV
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - uses: jdx/mise-action@v4
         with:
           install: false
@@ -207,7 +207,7 @@ jobs:
       CC: sccache gcc
       CXX: sccache g++
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           # The cross-check tests link the vendored codecs in these submodules. `aom`/`dav1d`
           # are `update = none` and arrive via the explicit fetch step below, not this checkout.
@@ -306,7 +306,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
-      - uses: mozilla-actions/sccache-action@v0.0.10
+      - uses: mozilla-actions/sccache-action@v0.0.11
       # Cache target/ and the cargo registry for the Rust half; sccache (above) covers the native
       # half, which rust-cache structurally cannot. Precedent: mutants.yml. (Same as coverage.yml.)
       # The ICC sandbox is workspace-excluded and builds into its own target dir; it is listed so

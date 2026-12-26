@@ -73,7 +73,7 @@ jobs:
       run: ${{ steps.wait.outputs.run }}
       sha: ${{ steps.wait.outputs.sha }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           sparse-checkout: tooling/ci-quiet
       - name: Wait for an hour without a push to master
@@ -119,7 +119,7 @@ jobs:
         # cargo-mutants numbers shards from zero: `--shard k/n` requires k < n.
         shard: [0, 1, 2, 3]
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           # The cross-check (oracle) tests link the vendored codecs in these submodules; mutants
           # in gamut-av1/avif/webp need them to build a green baseline. `aom`/`dav1d` are
@@ -191,7 +191,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y meson ninja-build cmake pkg-config
       - uses: dtolnay/rust-toolchain@stable
-      - uses: mozilla-actions/sccache-action@v0.0.10
+      - uses: mozilla-actions/sccache-action@v0.0.11
       - uses: Swatinem/rust-cache@v2
       - name: Install cargo-mutants (pinned via mise)
         uses: jdx/mise-action@v4
@@ -238,7 +238,7 @@ jobs:
         run: sccache --show-stats
       - name: Upload mutants report
         if: always()
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: mutants-incremental-shard-${{ matrix.shard }}
           path: mutants.out
@@ -312,7 +312,7 @@ jobs:
       CC: sccache gcc
       CXX: sccache g++
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           submodules: recursive
       - name: Install native build deps (vendored dav1d/libavif oracles; nasm is vendored)
@@ -379,7 +379,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y meson ninja-build cmake pkg-config
       - uses: dtolnay/rust-toolchain@stable
-      - uses: mozilla-actions/sccache-action@v0.0.10
+      - uses: mozilla-actions/sccache-action@v0.0.11
       - uses: Swatinem/rust-cache@v2
       - name: Install cargo-mutants (pinned via mise)
         uses: jdx/mise-action@v4
@@ -417,7 +417,7 @@ jobs:
         run: sccache --show-stats
       - name: Upload mutants report
         if: always()
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: mutants-full-slot-${{ matrix.slot }}
           path: mutants.out
