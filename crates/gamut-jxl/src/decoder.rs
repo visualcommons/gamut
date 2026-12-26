@@ -135,14 +135,17 @@ fn container_metadata_boxes(data: &[u8], max_decompressed: usize) -> Result<Meta
 #[cfg(feature = "decode")]
 const MAX_DECOMPRESSED_METADATA: usize = 16 << 20;
 
-/// The output buffer [`decompress_brotli`] starts from, doubled as the stream fills it.
+/// The bytes [`decompress_brotli`] takes from the Brotli decoder at a time, and so the most it can
+/// hold past its limit before it refuses.
 #[cfg(feature = "decode")]
 const DECOMPRESS_CHUNK: usize = 4096;
 
 /// Decompresses a complete Brotli stream (RFC 7932) of at most `max_len` decompressed bytes.
 ///
-/// The output buffer grows with what the stream has actually produced, never with what it
-/// declares, and never past `max_len`. The decoder's own window is at most RFC 7932's 16 MiB: the
+/// The output grows with what the stream has actually produced, never with what it declares, and
+/// the stream is refused at the first chunk that takes it past `max_len`. Every pass offers the
+/// decoder a whole empty chunk, so each one moves the stream on and the loop is bounded by the
+/// stream rather than by the limit check. The decoder's own window is at most RFC 7932's 16 MiB: the
 /// large-window extension, whose window can be 1 GiB, is refused, as libjxl refuses it.
 ///
 /// # Errors
@@ -158,35 +161,31 @@ fn decompress_brotli(data: &[u8], max_len: usize) -> Result<Vec<u8>> {
         StandardAlloc::default(),
         StandardAlloc::default(),
     );
-    let mut out = vec![0; DECOMPRESS_CHUNK.min(max_len)];
-    let (mut unread, mut read) = (data.len(), 0);
-    let (mut written, mut total) = (0, 0);
+    let mut out = Vec::new();
+    let mut chunk = [0; DECOMPRESS_CHUNK];
+    let (mut unread, mut read, mut total) = (data.len(), 0, 0);
     loop {
-        let mut free = out.len() - written;
+        let (mut free, mut written) = (chunk.len(), 0);
         let status = BrotliDecompressStream(
             &mut unread,
             &mut read,
             data,
             &mut free,
             &mut written,
-            &mut out,
+            &mut chunk,
             &mut total,
             &mut state,
         );
+        out.extend_from_slice(&chunk[..written]);
+        if out.len() > max_len {
+            return Err(Error::unsupported(
+                env!("CARGO_PKG_NAME"),
+                "JXL: decompressed metadata exceeds the size limit",
+            ));
+        }
         match status {
-            BrotliResult::ResultSuccess if unread == 0 => {
-                out.truncate(written);
-                return Ok(out);
-            }
-            BrotliResult::NeedsMoreOutput if out.len() < max_len => {
-                out.resize(out.len().saturating_mul(2).min(max_len), 0);
-            }
-            BrotliResult::NeedsMoreOutput => {
-                return Err(Error::unsupported(
-                    env!("CARGO_PKG_NAME"),
-                    "JXL: decompressed metadata exceeds the size limit",
-                ));
-            }
+            BrotliResult::ResultSuccess if unread == 0 => return Ok(out),
+            BrotliResult::NeedsMoreOutput => {}
             // `NeedsMoreInput` is a truncated stream: all of `data` was offered.
             BrotliResult::ResultSuccess
             | BrotliResult::NeedsMoreInput
