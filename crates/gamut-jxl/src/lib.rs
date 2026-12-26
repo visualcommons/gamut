@@ -115,7 +115,8 @@
 //!   neither, encoding returns an [`ErrorKind::Unsupported`](gamut_core::ErrorKind::Unsupported)
 //!   error.
 //! - `decode` (default) includes the jxl-rs decode tail, and additionally provides the header-only
-//!   accessors ([`JxlDecoder::info`], [`JxlDecoder::embedded_icc_profile`], [`JxlInfo`]), the
+//!   accessors ([`JxlDecoder::info`], [`JxlDecoder::embedded_icc_profile`], [`JxlInfo`], whose
+//!   [`JxlColorEncoding`] reports the signalled colour as code points), the
 //!   metadata read-back ([`JxlDecoder::metadata`] → [`RawMetadata`]: the container's `Exif` /
 //!   `xml ` boxes, Brotli-compressed ones included, located by this crate's own box walk, plus the
 //!   codestream ICC profile; or [`JxlDecoder::metadata_boxes`] for the boxes alone, which survives a
@@ -169,6 +170,8 @@ struct ReadmeDoctests;
 
 mod abi;
 mod backend;
+#[cfg(feature = "decode")]
+mod color;
 mod config;
 #[cfg(feature = "decode")]
 mod convert;
@@ -198,6 +201,8 @@ pub use backend::{
     JxlCodestreamDecoder, JxlCodestreamEncoder, JxlDecoded, JxlEncodeRequest, JxlFraming,
     JxlImageRef, JxlOwnedSamples, JxlSamples, JxlStreamInfo,
 };
+#[cfg(feature = "decode")]
+pub use color::JxlColorEncoding;
 pub use config::{
     AlphaDistance, ColorSpec, Container, DecodingSpeed, Distance, EdgePreservingFilter, Effort,
     FrameSettings, GroupOrder, ModularGroupSize, ModularMode, ModularPredictor, ProgressiveDc,
@@ -210,7 +215,7 @@ pub use encoder::JxlEncoder;
 // The shared core and colour types the public signatures name, so a caller needs no direct
 // dependency to spell them.
 pub use gamut_color::BitDepth;
-pub use gamut_core::{DecodeLimits, Orientation, RawMetadata};
+pub use gamut_core::{Cicp, DecodeLimits, Orientation, RawMetadata};
 // Which libjxl the built-in encoder links.
 #[cfg(all(
     feature = "encode",

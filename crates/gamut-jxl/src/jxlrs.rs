@@ -14,6 +14,7 @@ use jxl::api::{
 };
 
 use crate::backend::layout_of;
+use crate::color::JxlColorEncoding;
 use crate::convert::{ConvSample, native_format, reassemble};
 use crate::decoder::check_limits;
 use crate::error::map_decode_error;
@@ -69,6 +70,7 @@ fn stream_is_gray(decoder: &JxlRsDecoder) -> bool {
 pub(crate) fn info(data: &[u8]) -> Result<JxlInfo> {
     let (decoder, _) = decoder_at_basic_info(data)?;
     let basic = basic_info(&decoder)?;
+    let profile = decoder.embedded_color_profile().ok_or_else(truncated)?;
     let (Ok(width), Ok(height)) = (u32::try_from(basic.size.0), u32::try_from(basic.size.1)) else {
         return Err(Error::invalid_input(
             env!("CARGO_PKG_NAME"),
@@ -87,6 +89,7 @@ pub(crate) fn info(data: &[u8]) -> Result<JxlInfo> {
         has_alpha,
         animated: basic.animation.is_some(),
         uses_original_profile: basic.uses_original_profile,
+        color_encoding: JxlColorEncoding::from_profile(profile),
     })
 }
 
@@ -151,8 +154,12 @@ pub struct JxlInfo {
     /// target: decoded pixels are rendered to the embedded *structured* encoding where it has one,
     /// and to sRGB when it embeds an ICC profile (no colour-management transform is applied), so
     /// that profile describes the original image, not the decoded pixels — re-tagging them with it
-    /// mislabels them.
+    /// mislabels them. [`JxlDecoder`](crate::JxlDecoder#colour-of-the-decoded-samples) states every
+    /// case.
     pub uses_original_profile: bool,
+    /// The colour encoding the image header signals: H.273 code points, a structured encoding they
+    /// cannot state, or an ICC profile.
+    pub color_encoding: JxlColorEncoding,
 }
 
 /// How much of the image a best-effort decode of a possibly-truncated stream produced.

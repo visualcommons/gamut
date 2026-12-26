@@ -6,6 +6,8 @@
 //!   colour spec (colour signalling never touches the samples);
 //! - an ICC profile set with `with_icc_profile` is carried verbatim (byte-exact ICC round-trip through the
 //!   oracle) and replaces the structured encoding;
+//! - `JxlInfo::color_encoding` reports the encoding libjxl wrote, as code points where they can
+//!   state it;
 //! - structural ICC mismatches (wrong colour family, truncated profile) are typed errors.
 //!
 //! Uses both codec halves; compiled only when both are available.
@@ -21,8 +23,8 @@ use common::{DecodedSamples, decode, encoded_color_profile, gen_u8, gen_u16, icc
 use gamut_core::{
     DecodeImage, Dimensions, EncodeImage, ErrorKind, Gray8, Gray16, ImageBuf, ImageRef, Rgb8, Rgb16,
 };
-use gamut_jxl::{ColorSpec, Distance, JxlDecoder, JxlEncoder};
-use gamut_jxl_sys::types as ty;
+use gamut_jxl::{ColorSpec, Distance, JxlColorEncoding, JxlDecoder, JxlEncoder};
+use gamut_jxl_sys::{encode as enc, types as ty};
 
 /// Encodes a deterministic 24x17 RGB8 image losslessly with the given colour spec.
 fn encode_rgb8(color: ColorSpec) -> Vec<u8> {
@@ -339,4 +341,187 @@ fn lossy_pq_encodes_and_decodes() {
     let mse = sse / samples.len() as f64;
     let psnr = 20.0 * 65535.0f64.log10() - 10.0 * mse.log10();
     assert!(psnr >= 30.0, "lossy PQ PSNR too low: {psnr:.1} dB");
+}
+
+/// Encodes a flat mid-grey 24x17 RGB8 image directly through libjxl with a structured `color`,
+/// which `ColorSpec` need not offer; lossless, or at distance 1.
+fn encode_structured(color: &ty::JxlColorEncoding, lossless: bool) -> Vec<u8> {
+    let ok = enc::JxlEncoderStatus::SUCCESS;
+    let format = ty::JxlPixelFormat {
+        num_channels: 3,
+        data_type: ty::JxlDataType::UINT8,
+        endianness: ty::JxlEndianness::NATIVE,
+        align: 0,
+    };
+    let pixels = [128u8; 24 * 17 * 3];
+    let mut out = vec![0u8; 64 * 1024];
+    // SAFETY: every pointer is to a live local of the type the call takes, the pixel and output
+    // lengths are those of the buffers, and the encoder is used only between create and destroy.
+    unsafe {
+        let encoder = enc::JxlEncoderCreate(core::ptr::null());
+        assert!(!encoder.is_null(), "JxlEncoderCreate returned null");
+        let mut info = core::mem::MaybeUninit::<ty::JxlBasicInfo>::zeroed();
+        enc::JxlEncoderInitBasicInfo(info.as_mut_ptr());
+        let mut info = info.assume_init();
+        info.xsize = 24;
+        info.ysize = 17;
+        info.bits_per_sample = 8;
+        info.uses_original_profile = if lossless {
+            ty::JxlBool::TRUE
+        } else {
+            ty::JxlBool::FALSE
+        };
+        assert_eq!(enc::JxlEncoderSetBasicInfo(encoder, &info), ok);
+        assert_eq!(enc::JxlEncoderSetColorEncoding(encoder, color), ok);
+        let settings = enc::JxlEncoderFrameSettingsCreate(encoder, core::ptr::null());
+        assert_eq!(
+            if lossless {
+                enc::JxlEncoderSetFrameLossless(settings, ty::JxlBool::TRUE)
+            } else {
+                enc::JxlEncoderSetFrameDistance(settings, 1.0)
+            },
+            ok
+        );
+        assert_eq!(
+            enc::JxlEncoderAddImageFrame(settings, &format, pixels.as_ptr().cast(), pixels.len()),
+            ok
+        );
+        enc::JxlEncoderCloseInput(encoder);
+        let (mut next, mut available) = (out.as_mut_ptr(), out.len());
+        let status = enc::JxlEncoderProcessOutput(encoder, &mut next, &mut available);
+        enc::JxlEncoderDestroy(encoder);
+        assert_eq!(status, ok, "the stream must fit the output buffer");
+        out.truncate(out.len() - available);
+    }
+    out
+}
+
+/// A D65 RGB encoding with built-in primaries and transfer function.
+fn structured(
+    primaries: ty::JxlPrimaries,
+    transfer_function: ty::JxlTransferFunction,
+) -> ty::JxlColorEncoding {
+    ty::JxlColorEncoding {
+        color_space: ty::JxlColorSpace::RGB,
+        white_point: ty::JxlWhitePoint::D65,
+        white_point_xy: [0.0; 2],
+        primaries,
+        primaries_red_xy: [0.0; 2],
+        primaries_green_xy: [0.0; 2],
+        primaries_blue_xy: [0.0; 2],
+        transfer_function,
+        gamma: 0.0,
+        rendering_intent: ty::JxlRenderingIntent::RELATIVE,
+    }
+}
+
+/// The colour encoding the header probe reports.
+fn reported(jxl: &[u8]) -> JxlColorEncoding {
+    JxlDecoder::new()
+        .info(jxl)
+        .expect("header probe failed")
+        .color_encoding
+}
+
+/// Asserts the probe reports exactly the given primaries and transfer, as full-range RGB.
+fn assert_reports_cicp(jxl: &[u8], primaries: u16, transfer: u16) {
+    let cicp = reported(jxl).cicp().expect("code points");
+    assert_eq!(
+        (cicp.color_primaries, cicp.transfer_characteristics),
+        (primaries, transfer)
+    );
+    assert_eq!((cicp.matrix_coefficients, cicp.full_range), (0, true));
+}
+
+#[test]
+fn info_reports_each_structured_encoding_as_code_points() {
+    use ty::{JxlPrimaries as P, JxlTransferFunction as T};
+    for (primaries, transfer, expected) in [
+        (P::SRGB, T::SRGB, (1, 13)),
+        (P::SRGB, T::LINEAR, (1, 8)),
+        (P::P3, T::SRGB, (12, 13)),
+        (P::BT2100, T::PQ, (9, 16)),
+        (P::BT2100, T::HLG, (9, 18)),
+    ] {
+        for lossless in [true, false] {
+            let jxl = encode_structured(&structured(primaries, transfer), lossless);
+            assert_signalled(&jxl, ty::JxlColorSpace::RGB, transfer, primaries);
+            let info = JxlDecoder::new().info(&jxl).unwrap();
+            assert_eq!(info.uses_original_profile, lossless);
+            assert_reports_cicp(&jxl, expected.0, expected.1);
+        }
+    }
+}
+
+#[test]
+fn info_reports_an_encoding_code_points_cannot_state_as_not_cicp() {
+    let srgb = structured(ty::JxlPrimaries::SRGB, ty::JxlTransferFunction::SRGB);
+    let gamma = ty::JxlColorEncoding {
+        transfer_function: ty::JxlTransferFunction::GAMMA,
+        gamma: 1.0 / 2.2,
+        ..srgb
+    };
+    // Adobe RGB (1998) primaries.
+    let custom_primaries = ty::JxlColorEncoding {
+        primaries: ty::JxlPrimaries::CUSTOM,
+        primaries_red_xy: [0.64, 0.33],
+        primaries_green_xy: [0.21, 0.71],
+        primaries_blue_xy: [0.15, 0.06],
+        ..srgb
+    };
+    for color in [gamma, custom_primaries] {
+        for lossless in [true, false] {
+            let jxl = encode_structured(&color, lossless);
+            assert!(encoded_color_profile(&jxl).is_some(), "must be structured");
+            assert_eq!(reported(&jxl), JxlColorEncoding::NotCicp);
+        }
+    }
+}
+
+/// Encodes a flat RGB8 image of `value` with `icc` attached, at distance 1.
+fn encode_flat_lossy_with_icc(value: u8, icc: &[u8]) -> Vec<u8> {
+    let samples = [value; 24 * 17 * 3];
+    let image = ImageRef::<Rgb8>::new(&samples, Dimensions::new(24, 17).unwrap()).unwrap();
+    JxlEncoder::lossy(Distance::new(1.0).unwrap())
+        .with_icc_profile(icc)
+        .encode_to_vec(image)
+        .expect("lossy ICC encode failed")
+}
+
+#[test]
+fn info_reports_an_icc_profile_only_while_the_stream_holds_one() {
+    // Lossless keeps the profile. Lossy replaces one that a structured encoding expresses.
+    let icc = icc_profile(&encode_structured(
+        &structured(ty::JxlPrimaries::P3, ty::JxlTransferFunction::SRGB),
+        true,
+    ))
+    .expect("oracle should synthesize a Display P3 profile");
+    let lossless = encode_rgb8_with(JxlEncoder::lossless().with_icc_profile(&icc));
+    assert_eq!(reported(&lossless), JxlColorEncoding::Icc);
+    assert_eq!(reported(&lossless).cicp(), None);
+    assert_reports_cicp(&encode_flat_lossy_with_icc(128, &icc), 12, 13);
+}
+
+#[test]
+fn lossy_stream_with_an_icc_profile_decodes_to_srgb() {
+    // An sRGB profile whose exponent is 2.0 instead of 2.4 (`s15Fixed16Number`), in every curve:
+    // no structured transfer function expresses that curve, so libjxl keeps the profile.
+    let mut icc = srgb_icc();
+    let (exponent, replacement) = ([0x00, 0x02, 0x66, 0x66], [0x00, 0x02, 0x00, 0x00]);
+    let mut replaced = 0;
+    for at in 0..icc.len() - 4 {
+        if icc[at..at + 4] == exponent {
+            icc[at..at + 4].copy_from_slice(&replacement);
+            replaced += 1;
+        }
+    }
+    assert!(replaced > 0, "the profile must hold the sRGB exponent");
+
+    let jxl = encode_flat_lossy_with_icc(128, &icc);
+    assert_eq!(reported(&jxl), JxlColorEncoding::Icc);
+    let image: ImageBuf<Rgb8> = JxlDecoder::new().decode_image(&jxl).unwrap();
+    // 128 in the profile is linear 0.279, which sRGB codes as 144.
+    for &sample in image.as_samples() {
+        assert!(sample.abs_diff(144) <= 2, "{sample} is not the sRGB value");
+    }
 }
