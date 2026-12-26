@@ -123,6 +123,7 @@ fn on_off_settings_and_group_order_are_tri_state_options() {
         JxlEncoderFrameSettingId::PATCHES,
         JxlEncoderFrameSettingId::GABORISH,
         JxlEncoderFrameSettingId::GROUP_ORDER,
+        JxlEncoderFrameSettingId::JPEG_COMPRESS_BOXES,
         JxlEncoderFrameSettingId::JPEG_RECON_LFS,
     ] {
         assert!(accepts(id, -1), "{id:?} must accept the encoder default");

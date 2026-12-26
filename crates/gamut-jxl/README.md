@@ -145,8 +145,9 @@ let stream = JxlEncoder::lossy(Distance::new(1.0).expect("valid distance"))
 ```
 
 `FrameSettings` also carries `with_keep_invisible` (`KEEP_INVISIBLE`), `with_brotli_effort`
-(`BROTLI_EFFORT`, which shapes `recompress_jpeg`'s reconstruction data) and `with_photon_noise_iso`
-(`PHOTON_NOISE`, lossy only). The rest of its settings shape the stream more finely:
+(`BROTLI_EFFORT`, which shapes `recompress_jpeg`'s reconstruction data and compressed metadata boxes),
+`with_jpeg_compress_boxes` (`JPEG_COMPRESS_BOXES`; `Off` makes `recompress_jpeg` write plain metadata
+boxes) and `with_photon_noise_iso` (`PHOTON_NOISE`, lossy only). The rest of its settings shape the stream more finely:
 
 - `with_group_order`, `with_group_order_center_x` and `_y`: which part of the image comes first.
 - `with_resampling`: downsample before compression and upsample in the decoder (lossy only).

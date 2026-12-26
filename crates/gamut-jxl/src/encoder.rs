@@ -604,12 +604,13 @@ impl JxlEncoder {
     /// box, the output is **always ISO BMFF container framing** — the configured [`Container`] does
     /// not apply here. The transcode is inherently lossless, so the lossless/lossy mode,
     /// [`Distance`] and [`AlphaDistance`] do not apply either; only the configured [`Effort`] and
-    /// the Brotli effort below are honoured. [`ModularMode`] does not apply: the path re-packs the
+    /// the two settings below are honoured. [`ModularMode`] does not apply: the path re-packs the
     /// JPEG's own DCT coefficients, so there is no coding-tool choice to make, and a non-default
     /// setting is ignored rather than rejected. Of the [`FrameSettings`] only
-    /// [`brotli_effort`](FrameSettings::brotli_effort) is forwarded — it compresses the
-    /// reconstruction data — and is validated as on a pixel encode; every other set field is
-    /// ignored, as the other pixel-encode knobs are. Metadata attached with
+    /// [`brotli_effort`](FrameSettings::brotli_effort), which compresses the reconstruction data and
+    /// the metadata boxes, and [`jpeg_compress_boxes`](FrameSettings::jpeg_compress_boxes), which can
+    /// leave those boxes plain, are forwarded. They are validated as on a pixel encode; every other
+    /// set field is ignored, as the other pixel-encode knobs are. Metadata attached with
     /// [`JxlEncoder::with_exif`]/[`JxlEncoder::with_xmp`] is
     /// **not** applied on this path: libjxl already carries the JPEG's own EXIF/XMP into the
     /// container automatically, and duplicating those boxes would corrupt the reconstruction

@@ -23,6 +23,7 @@ use super::{
 /// | [`decoding_speed`](Self::decoding_speed) | `DECODING_SPEED` (tier `0..=4`) | both |
 /// | [`keep_invisible`](Self::keep_invisible) | `KEEP_INVISIBLE` (colour under alpha `0`) | images with alpha |
 /// | [`brotli_effort`](Self::brotli_effort) | `BROTLI_EFFORT` (`0..=11`) | JPEG recompression data |
+/// | [`jpeg_compress_boxes`](Self::jpeg_compress_boxes) | `JPEG_COMPRESS_BOXES` (compressed metadata boxes) | JPEG recompression |
 /// | [`photon_noise_iso`](Self::photon_noise_iso) | `PHOTON_NOISE` (film-grain synthesis) | VarDCT |
 /// | [`group_order`](Self::group_order) | `GROUP_ORDER` (scanline or centre first) | both |
 /// | [`group_order_center_x`](Self::group_order_center_x), [`_y`](Self::group_order_center_y) | `GROUP_ORDER_CENTER_X`, `_Y` | centre-first frames |
@@ -76,6 +77,8 @@ pub struct FrameSettings {
     keep_invisible: Toggle,
     /// The Brotli effort (`0..=11`), or `None` to leave it to libjxl.
     brotli_effort: Option<u8>,
+    /// Whether a recompressed JPEG's metadata boxes are Brotli-compressed.
+    jpeg_compress_boxes: Toggle,
     /// The photon-noise ISO, or `None` to leave it to libjxl (which adds none).
     photon_noise_iso: Option<u32>,
     /// The order groups are stored in.
@@ -164,14 +167,29 @@ impl FrameSettings {
     /// updated settings.
     ///
     /// libjxl uses Brotli for the JPEG reconstruction data of
-    /// [`JxlEncoder::recompress_jpeg`](crate::JxlEncoder::recompress_jpeg) (the one path where this
-    /// setting is forwarded and observable: unset, libjxl derives it from the
-    /// [`Effort`](super::Effort)) and for compressed metadata boxes, which gamut does not write — so
-    /// a pixel encode's bytes do not depend on it. An effort above `11` is refused with a typed error
-    /// when encoding.
+    /// [`JxlEncoder::recompress_jpeg`](crate::JxlEncoder::recompress_jpeg) and for the metadata boxes
+    /// it writes there unless [`with_jpeg_compress_boxes`](Self::with_jpeg_compress_boxes) is `Off`.
+    /// That is the one path where this setting is forwarded and observable: unset, libjxl derives it
+    /// from the [`Effort`](super::Effort). A pixel encode compresses no box, so its bytes do not
+    /// depend on it. An effort above `11` is refused with a typed error when encoding.
     #[must_use]
     pub fn with_brotli_effort(mut self, brotli_effort: u8) -> Self {
         self.brotli_effort = Some(brotli_effort);
+        self
+    }
+
+    /// Sets whether [`JxlEncoder::recompress_jpeg`](crate::JxlEncoder::recompress_jpeg) stores the
+    /// JPEG's own EXIF, XMP and JUMBF in Brotli-compressed (`brob`) boxes (`JPEG_COMPRESS_BOXES`,
+    /// `cjxl --compress_boxes`). Returns the updated settings.
+    ///
+    /// libjxl compresses them unless told not to. `Off` writes plain `Exif`, `xml ` and `jumb` boxes,
+    /// a little larger, for readers that do not decompress `brob`. The JPEG reconstructs bit for bit
+    /// either way. A pixel encode ignores the setting: the boxes of
+    /// [`with_exif`](crate::JxlEncoder::with_exif) and [`with_xmp`](crate::JxlEncoder::with_xmp) are
+    /// always plain.
+    #[must_use]
+    pub fn with_jpeg_compress_boxes(mut self, jpeg_compress_boxes: Toggle) -> Self {
+        self.jpeg_compress_boxes = jpeg_compress_boxes;
         self
     }
 
@@ -507,6 +525,12 @@ impl FrameSettings {
         self.brotli_effort
     }
 
+    /// Whether a recompressed JPEG's metadata boxes are Brotli-compressed.
+    #[must_use]
+    pub fn jpeg_compress_boxes(&self) -> Toggle {
+        self.jpeg_compress_boxes
+    }
+
     /// The photon-noise ISO, or `None` when left to libjxl.
     #[must_use]
     pub fn photon_noise_iso(&self) -> Option<u32> {
@@ -617,6 +641,7 @@ mod tests {
         assert_eq!(fs.decoding_speed(), DecodingSpeed::EncoderDefault);
         assert_eq!(fs.keep_invisible(), Toggle::EncoderDefault);
         assert_eq!(fs.brotli_effort(), None);
+        assert_eq!(fs.jpeg_compress_boxes(), Toggle::EncoderDefault);
         assert_eq!(fs.photon_noise_iso(), None);
         assert_eq!(fs.group_order(), GroupOrder::EncoderDefault);
         assert_eq!(fs.group_order_center_x(), None);
@@ -692,6 +717,7 @@ mod tests {
             )*};
         }
         assert_builds! {
+            with_jpeg_compress_boxes(Toggle::Off) => jpeg_compress_boxes = Toggle::Off;
             with_group_order(GroupOrder::CenterFirst) => group_order = GroupOrder::CenterFirst;
             with_group_order_center_x(7) => group_order_center_x = Some(7);
             with_group_order_center_y(7) => group_order_center_y = Some(7);

@@ -33,10 +33,12 @@ on a hand-written golden bitstream.
 - **JPEG recompression (jbrd).** `JxlEncoder::recompress_jpeg` losslessly transcodes a JPEG
   codestream via `AddJPEGFrame` + `StoreJPEGMetadata`; the original `.jpg` is reconstructible
   **bit-for-bit** (proven against the libjxl oracle) and the stream still decodes as ordinary
-  pixels. Output is always container-framed (the `jbrd` box requires it); only `Effort` and the
-  `FrameSettings` Brotli effort apply. gamut sends `JPEG_RECON_LFS = 0` (issue #1376): libjxl 0.13.0
-  marks a 4:4:4 JPEG's DC for smoothing by default, and older libjxl decoders then reconstruct
-  different bytes.
+  pixels. Output is always container-framed (the `jbrd` box requires it); only `Effort` and, of the
+  `FrameSettings`, the Brotli effort and `JPEG_COMPRESS_BOXES` (`with_jpeg_compress_boxes`, issue
+  #1387) apply. libjxl stores the JPEG's EXIF, XMP and JUMBF in `brob` boxes by default; `Off` writes
+  plain ones, and the JPEG reconstructs bit for bit either way. gamut sends `JPEG_RECON_LFS = 0`
+  (issue #1376): libjxl 0.13.0 marks a 4:4:4 JPEG's DC for smoothing by default, and older libjxl
+  decoders then reconstruct different bytes.
 - **Effort dial.** `Effort` `Lightning..=Glacier`, mapping libjxl effort `1..=10` (default
   `Squirrel` = 7); `repr(u8)` with the level as discriminant, `#[non_exhaustive]`, and `const`
   `level` / `from_level` (issue #1080). Level 11 ("tectonic plate") is expert-gated and out of scope.
@@ -78,9 +80,9 @@ on a hand-written golden bitstream.
   `0..=11`; above `11` is a typed `InvalidInput` at encode time) and `PHOTON_NOISE`
   (`with_photon_noise_iso`, a `u32` ISO sent through `JxlEncoderFrameSettingsSetFloatOption`), each
   unsent until set and matched byte for byte against a direct libjxl encode in
-  `tests/frame_settings.rs`. Brotli effort only shapes the `jbrd` data of `recompress_jpeg`, the one
-  path besides the pixel encode that forwards it. A non-zero photon-noise ISO on a lossless encoder is
-  refused: libjxl signals the noise in a lossless frame too, so the decode would not be bit-exact.
+  `tests/frame_settings.rs`. Brotli effort only shapes the `jbrd` data and compressed metadata boxes of
+  `recompress_jpeg`, the one path besides the pixel encode that forwards it. A non-zero photon-noise
+  ISO on a lossless encoder is refused: libjxl signals the noise in a lossless frame too, so the decode would not be bit-exact.
 - **Group order, resampling, coding tools and Modular tuning (issue #1359).** `FrameSettings` also
   carries `GROUP_ORDER` (`GroupOrder`) with its centre coordinates, `RESAMPLING` (`Resampling`),
   `NOISE` / `DOTS` / `PATCHES` / `GABORISH` (`Toggle`s), `EPF` (`EdgePreservingFilter`),
@@ -215,8 +217,8 @@ unlocks it.
 - **Frame settings beyond those above.** The palette settings (`CHANNEL_COLORS_GLOBAL_PERCENT`,
   `CHANNEL_COLORS_GROUP_PERCENT`, `PALETTE_COLORS`, `LOSSY_PALETTE`), `EXTRA_CHANNEL_RESAMPLING`,
   `ALREADY_DOWNSAMPLED`, `COLOR_TRANSFORM`, the JPEG-recompression settings other than
-  `BROTLI_EFFORT`, the buffering and output modes, and the two heuristics switches are not exposed.
-  Each unlocks with its `gamut-jxl-sys` enumerant plus a
+  `BROTLI_EFFORT` and `JPEG_COMPRESS_BOXES`, the buffering and output modes, and the two heuristics
+  switches are not exposed. Each unlocks with its `gamut-jxl-sys` enumerant plus a
   field on `FrameSettings` (issue #1018), which the codec-abi adapter then declines automatically,
   since it compares the settings as a whole.
 - **Extra channels beyond alpha.** Depth, thermal, spot, and other extra channels are ignored on
@@ -349,7 +351,7 @@ says so. The upstream issues' own open/closed state has not been re-read since 2
 - **Frame settings — byte-identical to direct libjxl.** `tests/frame_settings.rs` encodes the
   values of every `FrameSettings` field (every variant of an enum, and the ends of a numeric range),
   and requires gamut's stream to equal byte for byte the one a plain libjxl C-API client produces
-  with the same frame setting. Each setting is also shown to change the stream (so the equality
+  with the same frame setting (`tests/jbrd.rs` does so for `JPEG_COMPRESS_BOXES`). Each setting is also shown to change the stream (so the equality
   cannot pass on a dropped option), fields set together must match too, and the all-default settings
   must match a direct encode that sets nothing. The group-order, resampling, coding-tool and
   Modular-tuning streams are also decoded by the libjxl oracle and the built-in decoder: bit-exact
