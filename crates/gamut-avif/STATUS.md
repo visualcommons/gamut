@@ -541,6 +541,29 @@ group, and decoder-model info are refused where they are read: each would need r
 sequence machinery the charter puts permanently out of scope, and parsing past them would desync
 the bitstream rather than fail cleanly.
 
+## O. Rate–distortion on photographs (issue #1216)
+
+BD-rate in percent against the lossy default, `Balanced` at 4:2:0, over the 22 held-out photographs
+of [`experiments/1216`](../../experiments/1216/RESULTS.md). Negative is a smaller file at equal
+score. **8-bit SDR only**: the SSIMULACRA 2 port scores 8-bit sRGB. Regenerate with
+`mise run fetch-cid22` and `experiments/1216/run.sh quality`; the output does not depend on the
+machine's load.
+
+| preset and chroma | SSIMULACRA 2 | PSNR |
+| --- | ---: | ---: |
+| `Fastest` 4:2:0 | +11.5 | +16.6 |
+| `Fast` 4:2:0 | +1.5 | +2.6 |
+| `Balanced` 4:2:0 | 0.0 | 0.0 |
+| `Thorough` 4:2:0 | −4.4 | −4.0 |
+| `Fastest` 4:4:4 | +15.8 | −3.2 |
+| `Fast` 4:4:4 | +3.0 | −18.6 |
+| `Balanced` 4:4:4 | +2.0 | −20.6 |
+| `Thorough` 4:4:4 | −2.4 | −24.0 |
+
+An encoder tuning experiment compares itself with these curves: it chooses on the tuning set and
+scores the held-out set once. Encode time beside each point is ☐, waiting for a quiet machine
+(`run.sh time`).
+
 ## What the current major guarantees
 
 Every emitted file is a conformant MIAF/AVIF still image (brands `avif`/`mif1`/`miaf`, plus
