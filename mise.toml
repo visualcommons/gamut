@@ -224,6 +224,13 @@ run = "git submodule update --init --checkout third_party/aom third_party/dav1d"
 description = "Fetch the real-camera DNG corpus submodule (~228 MiB; needed by test-dng-real)"
 run = "git submodule update --init --checkout third_party/gamut-dng-samples"
 
+# The photographs the AVIF quality experiments tune on and report on (issue #1216): 45 from the CID22
+# validation set (CC BY-SA 4.0) and 21 from GB82 (CC0). Not a submodule: experiments/1216/corpus.tsv
+# pins each one by URL and SHA-256, and they land under target/, so no clone or build fetches them.
+[tasks.fetch-avif-corpus]
+description = "Fetch the hash-pinned photo corpus of the AVIF quality experiments (~27 MB; needed by `mise run experiment 1216`)"
+run = "./experiments/1216/fetch.sh"
+
 # Coverage-guided fuzzing of the `invariants` laws (issues #264, #311). Deliberately NOT in the
 # coverage gate: `coverage` is the only gate that runs tests, so anything in it must be bounded and
 # reproducible, and a corpus-guided engine is neither -- see `docs/testing.md`.
