@@ -179,10 +179,10 @@ impl FrameSettings {
     }
 
     /// Sets whether [`JxlEncoder::recompress_jpeg`](crate::JxlEncoder::recompress_jpeg) stores the
-    /// JPEG's own EXIF, XMP and JUMBF in Brotli-compressed (`brob`) boxes (`JPEG_COMPRESS_BOXES`,
+    /// JPEG's own EXIF and XMP in Brotli-compressed (`brob`) boxes (`JPEG_COMPRESS_BOXES`,
     /// `cjxl --compress_boxes`). Returns the updated settings.
     ///
-    /// libjxl compresses them unless told not to. `Off` writes plain `Exif`, `xml ` and `jumb` boxes,
+    /// libjxl compresses them unless told not to. `Off` writes plain `Exif` and `xml ` boxes,
     /// a little larger, for readers that do not decompress `brob`. The JPEG reconstructs bit for bit
     /// either way. A pixel encode ignores the setting: the boxes of
     /// [`with_exif`](crate::JxlEncoder::with_exif) and [`with_xmp`](crate::JxlEncoder::with_xmp) are

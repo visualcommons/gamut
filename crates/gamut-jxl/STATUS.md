@@ -35,7 +35,7 @@ on a hand-written golden bitstream.
   **bit-for-bit** (proven against the libjxl oracle) and the stream still decodes as ordinary
   pixels. Output is always container-framed (the `jbrd` box requires it); only `Effort` and, of the
   `FrameSettings`, the Brotli effort and `JPEG_COMPRESS_BOXES` (`with_jpeg_compress_boxes`, issue
-  #1387) apply. libjxl stores the JPEG's EXIF, XMP and JUMBF in `brob` boxes by default; `Off` writes
+  #1387) apply. libjxl stores the JPEG's EXIF and XMP in `brob` boxes by default; `Off` writes
   plain ones, and the JPEG reconstructs bit for bit either way. gamut sends `JPEG_RECON_LFS = 0`
   (issue #1376): libjxl 0.13.0 marks a 4:4:4 JPEG's DC for smoothing by default, and older libjxl
   decoders then reconstruct different bytes.
