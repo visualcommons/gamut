@@ -164,6 +164,16 @@ pub fn decode(data: &[u8], expected: usize) -> Result<Vec<u8>> {
 mod tests {
     use super::*;
 
+    /// The width a code occupies, as a function of the table size before it is read.
+    fn width_for(table_len: usize) -> u32 {
+        match table_len {
+            ..=510 => 9,
+            511..=1022 => 10,
+            1023..=2046 => 11,
+            _ => 12,
+        }
+    }
+
     /// The decoder holds the code width at 12 bits when the table fills without a `ClearCode`.
     ///
     /// TIFF 6.0 section 13 steps the width 9 -> 10 -> 11 -> 12 as the table fills and stops there.
@@ -178,16 +188,6 @@ mod tests {
     /// expected bytes.
     #[test]
     fn the_code_width_stops_at_twelve_when_the_table_fills() {
-        /// The width a code occupies, as a function of the table size before it is read.
-        fn width_for(table_len: usize) -> u32 {
-            match table_len {
-                ..=510 => 9,
-                511..=1022 => 10,
-                1023..=2046 => 11,
-                _ => 12,
-            }
-        }
-
         // Enough literal codes to carry the table past 4095 entries -- the boundary the cap
         // guards -- and eight more beyond it.
         const CODES: usize = 3846;
@@ -211,6 +211,28 @@ mod tests {
         let decoded =
             decode(&stream, CODES).expect("a full table without a ClearCode still decodes");
         assert_eq!(decoded, vec![0u8; CODES]);
+    }
+
+    /// The table defines every 12-bit code: the last, 4095, still names its own string.
+    ///
+    /// The literals never repeat side by side, so were the table one string shorter, 4095 would
+    /// read as `KwKwK` and repeat the last literal instead. Our encoder clears at 4094, so no round
+    /// trip reaches this code.
+    #[test]
+    fn the_last_twelve_bit_code_names_its_string() {
+        // Every literal after the first defines a code, from 258; the last one defines 4095.
+        let mut expected: Vec<u8> = (0..=4095 - 257).map(|i| (i % 251) as u8).collect();
+        let mut writer = BitWriter::new();
+        for (i, &literal) in expected.iter().enumerate() {
+            writer.put_bits(u32::from(literal), width_for(258 + i.saturating_sub(1)));
+        }
+        writer.put_bits(4095, 12);
+
+        expected.extend_from_within(expected.len() - 2..);
+        assert_eq!(
+            decode(&writer.into_bytes(), expected.len()).expect("decode"),
+            expected
+        );
     }
 
     fn roundtrip(data: &[u8]) {
