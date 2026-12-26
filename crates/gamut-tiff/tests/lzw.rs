@@ -1,6 +1,6 @@
 //! LZW compression: tier-1 round-trips and libtiff cross-checks (P9).
 
-use gamut_core::{DecodeImage, Dimensions, EncodeImage, Gray8, ImageBuf, ImageRef, Rgb8};
+use gamut_core::{DecodeImage, Dimensions, EncodeImage, Gray8, ImageBuf, ImageRef, Rgb8, Rgb16};
 use gamut_tiff::{Compression, TiffDecoder, TiffEncoder};
 
 const SIZES: &[(u32, u32)] = &[(1, 1), (3, 7), (17, 13), (64, 100), (130, 9)];
@@ -89,4 +89,25 @@ fn libtiff_lzw_is_decoded_by_gamut() {
             .expect("gamut decode");
         assert_eq!(gout.as_samples(), gray.as_slice(), "gray {w}x{h}");
     }
+}
+
+/// One 16-bit RGB tile of libtiff's, 96 KiB of noisy gradient, so its string table fills and
+/// starts over several times. The images above are too small to reach either.
+#[test]
+fn a_libtiff_block_that_refills_the_string_table_is_decoded() {
+    const SIDE: u32 = 128;
+    let mut state = 1u32;
+    let src: Vec<u16> = (0..SIDE * SIDE * 3)
+        .map(|i| {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (i / 3 * 3 + (state >> 26)) as u16
+        })
+        .collect();
+    let compression = libtiff_oracle::Compression::Lzw;
+    let tiff =
+        libtiff_oracle::encode_rgb16_tiled(&src, SIDE, SIDE, SIDE, SIDE, compression, 1).unwrap();
+    let got: ImageBuf<Rgb16> = TiffDecoder::new()
+        .decode_image(&tiff)
+        .expect("gamut decode");
+    assert_eq!(got.as_samples(), src.as_slice());
 }

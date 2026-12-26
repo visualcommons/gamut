@@ -7,6 +7,8 @@
 //! step before the table fills (at 2^width) and the decoder — which lags one entry — widens at
 //! 2^width − 1.
 
+use std::ops::Range;
+
 use gamut_bitstream::{BitReader, BitWriter};
 use gamut_core::{Error, Result};
 
@@ -68,15 +70,14 @@ pub fn encode(data: &[u8]) -> Vec<u8> {
     out.into_bytes()
 }
 
-/// Builds the initial string table: 256 single bytes plus the two reserved codes.
-fn init_table() -> Vec<Vec<u8>> {
-    let mut table: Vec<Vec<u8>> = (0..=255u32).map(|b| vec![b as u8]).collect();
-    table.push(Vec::new()); // 256 ClearCode (unused as a string)
-    table.push(Vec::new()); // 257 EndOfInformation
-    table
-}
+/// The most strings the table defines: one for every code from [`FIRST`] that fits [`MAX_WIDTH`].
+const MAX_STRINGS: usize = ((1 << MAX_WIDTH) - FIRST) as usize;
 
 /// LZW-decodes a strip into exactly `expected` bytes.
+///
+/// The string table holds no bytes of its own. Each string it defines is the previous code's
+/// string and the byte after it, and those are already next to each other in the output, so an
+/// entry is a range of the output and decoding a code allocates nothing.
 ///
 /// # Errors
 ///
@@ -87,9 +88,11 @@ pub fn decode(data: &[u8], expected: usize) -> Result<Vec<u8>> {
     // Cap the pre-allocation so a malformed `expected` can't reserve a huge buffer up front; the
     // buffer still grows as the (input-bounded) decode produces bytes.
     let mut out = Vec::with_capacity(expected.min(1 << 16));
-    let mut table = init_table();
+    // `strings[i]` is the string of code `FIRST + i`.
+    let mut strings: Vec<Range<usize>> = Vec::with_capacity(MAX_STRINGS);
     let mut width = 9u32;
-    let mut prev: Option<u32> = None;
+    // Where the previous code's string starts in `out`; it runs to the end of `out`.
+    let mut prev: Option<usize> = None;
 
     // A final code cut short by the end of the strip ends the decode quietly, as EndOfInformation
     // would: the read fails without moving the cursor, and the length check below decides.
@@ -98,52 +101,52 @@ pub fn decode(data: &[u8], expected: usize) -> Result<Vec<u8>> {
             break;
         }
         if code == CLEAR {
-            table = init_table();
+            strings.clear();
             width = 9;
             prev = None;
             continue;
         }
-        // Indexing invariant: every `table` entry is non-empty — `init_table` seeds the 256
-        // single-byte strings (plus the reserved Clear/EOI slots, which are never reached here:
-        // Clear/EOI are handled above and `prev` is reset to None on Clear, so `p` and the
-        // in-range `code` always name a seeded or appended entry), and every appended entry is a
-        // clone with one byte pushed. `table[p][0]` / `entry[0]` therefore cannot panic.
-        let entry = if (code as usize) < table.len() {
-            table[code as usize].clone()
-        } else if code as usize == table.len() {
-            // `KwKwK`: the code names the entry being defined this step.
+        // Every range in `strings` lay inside `out` when it was pushed, and `out` only grows, so no
+        // copy below can leave `out`. `code - FIRST` cannot wrap: the literals are the first arm,
+        // and the two reserved codes are handled above.
+        let start = out.len();
+        if let Ok(literal) = u8::try_from(code) {
+            out.push(literal);
+        } else if let Some(string) = strings.get((code - FIRST) as usize) {
+            out.extend_from_within(string.clone());
+        } else if (code - FIRST) as usize == strings.len() {
+            // `KwKwK`: the code names the entry being defined this step, the previous string and
+            // that string's own first byte.
             let p = prev.ok_or_else(|| {
                 Error::invalid_input(env!("CARGO_PKG_NAME"), "LZW: code before ClearCode")
                     .with_byte_offset((reader.bit_position() / 8) as u64)
-            })? as usize;
-            let mut s = table[p].clone();
-            s.push(table[p][0]);
-            s
+            })?;
+            out.extend_from_within(p..);
+            out.push(out[p]);
         } else {
             return Err(
                 Error::invalid_input(env!("CARGO_PKG_NAME"), "LZW: code out of range")
                     .with_byte_offset((reader.bit_position() / 8) as u64),
             );
-        };
-        out.extend_from_slice(&entry);
+        }
         // Stop once the strip is satisfied. The trailing bytes are dropped by the `truncate`
         // below either way, so this changes no output -- what it changes is that a hostile stream
-        // can no longer make the decoder run, and grow its string table, past the size the IFD
-        // declared. Without it a stream that never sends EndOfInformation is bounded only by its
-        // own length.
+        // can no longer make the decoder run past the size the IFD declared. Without it a stream
+        // that never sends EndOfInformation is bounded only by its own length.
         if out.len() >= expected {
             break;
         }
 
-        if let Some(p) = prev {
-            let mut s = table[p as usize].clone();
-            s.push(entry[0]);
-            table.push(s);
-            if table.len() == ((1 << width) - 1) as usize && width < MAX_WIDTH {
+        // A full table defines nothing more until a ClearCode: no code could name the entry.
+        if let Some(p) = prev
+            && strings.len() != MAX_STRINGS
+        {
+            strings.push(p..start + 1);
+            if FIRST as usize + strings.len() == (1 << width) - 1 && width < MAX_WIDTH {
                 width += 1;
             }
         }
-        prev = Some(code);
+        prev = Some(start);
     }
 
     if out.len() < expected {
@@ -161,6 +164,16 @@ pub fn decode(data: &[u8], expected: usize) -> Result<Vec<u8>> {
 mod tests {
     use super::*;
 
+    /// The width a code occupies, as a function of the table size before it is read.
+    fn width_for(table_len: usize) -> u32 {
+        match table_len {
+            ..=510 => 9,
+            511..=1022 => 10,
+            1023..=2046 => 11,
+            _ => 12,
+        }
+    }
+
     /// The decoder holds the code width at 12 bits when the table fills without a `ClearCode`.
     ///
     /// TIFF 6.0 section 13 steps the width 9 -> 10 -> 11 -> 12 as the table fills and stops there.
@@ -175,16 +188,6 @@ mod tests {
     /// expected bytes.
     #[test]
     fn the_code_width_stops_at_twelve_when_the_table_fills() {
-        /// The width a code occupies, as a function of the table size before it is read.
-        fn width_for(table_len: usize) -> u32 {
-            match table_len {
-                ..=510 => 9,
-                511..=1022 => 10,
-                1023..=2046 => 11,
-                _ => 12,
-            }
-        }
-
         // Enough literal codes to carry the table past 4095 entries -- the boundary the cap
         // guards -- and eight more beyond it.
         const CODES: usize = 3846;
@@ -208,6 +211,28 @@ mod tests {
         let decoded =
             decode(&stream, CODES).expect("a full table without a ClearCode still decodes");
         assert_eq!(decoded, vec![0u8; CODES]);
+    }
+
+    /// The table defines every 12-bit code: the last, 4095, still names its own string.
+    ///
+    /// The literals never repeat side by side, so were the table one string shorter, 4095 would
+    /// read as `KwKwK` and repeat the last literal instead. Our encoder clears at 4094, so no round
+    /// trip reaches this code.
+    #[test]
+    fn the_last_twelve_bit_code_names_its_string() {
+        // Every literal after the first defines a code, from 258; the last one defines 4095.
+        let mut expected: Vec<u8> = (0..=4095 - 257).map(|i| (i % 251) as u8).collect();
+        let mut writer = BitWriter::new();
+        for (i, &literal) in expected.iter().enumerate() {
+            writer.put_bits(u32::from(literal), width_for(258 + i.saturating_sub(1)));
+        }
+        writer.put_bits(4095, 12);
+
+        expected.extend_from_within(expected.len() - 2..);
+        assert_eq!(
+            decode(&writer.into_bytes(), expected.len()).expect("decode"),
+            expected
+        );
     }
 
     fn roundtrip(data: &[u8]) {
@@ -266,6 +291,27 @@ mod tests {
             writer.put_bits(code, 9);
         }
         writer.into_bytes()
+    }
+
+    /// Each way a code names its string, by hand: a literal, an entry two codes old, the entry the
+    /// code itself completes (`KwKwK`), and a code whose meaning a `ClearCode` has replaced.
+    #[test]
+    fn each_kind_of_code_writes_its_string() {
+        let stream = codes(&[
+            CLEAR,
+            1,
+            2,         // defines 258 = [1, 2]
+            FIRST,     // [1, 2], defines 259 = [2, 1]
+            FIRST + 2, // KwKwK, defines 260 = [1, 2, 1]
+            FIRST + 1, // [2, 1], defines 261 = [1, 2, 1, 2]
+            FIRST + 3, // [1, 2, 1, 2]
+            CLEAR,
+            3,
+            FIRST, // KwKwK, defines 258 = [3, 3]
+            EOI,
+        ]);
+        let expected = [1, 2, 1, 2, 1, 2, 1, 2, 1, 1, 2, 1, 2, 3, 3, 3];
+        assert_eq!(decode(&stream, expected.len()).expect("decode"), expected);
     }
 
     /// A final code cut short by the end of the strip ends the decode quietly, like
