@@ -398,8 +398,9 @@ struct TileDecoder<'f, 'd> {
     lr_refs: restoration::LrRefs,
 }
 
-/// The side of the `BlockDecoded` grid: the largest superblock's MI cells plus one on each side.
-const BD_SIDE: usize = SB_MI + 2;
+/// The side of the `BlockDecoded` grid: the largest superblock's 32 MI cells plus one on each side,
+/// as the value, since a grid too large is not observable.
+const BD_SIDE: usize = 34;
 
 impl<'f, 'd> TileDecoder<'f, 'd> {
     fn new(
@@ -456,20 +457,17 @@ impl<'f, 'd> TileDecoder<'f, 'd> {
         if plane == 0 { (0, 0) } else { self.f.ss }
     }
 
-    /// `is_inside` for the row above / column left of an MI position, within this tile.
+    /// `is_inside` for a position above or to the left of an MI cell of this tile: such a position
+    /// can only leave the tile across its top or left edge, so `MiRowEnd` and `MiColEnd` are not
+    /// tested.
     fn inside(&self, r: isize, c: isize) -> bool {
-        r >= self.rows.0 as isize
-            && r < self.rows.1 as isize
-            && c >= self.cols.0 as isize
-            && c < self.cols.1 as isize
+        r >= self.rows.0 as isize && c >= self.cols.0 as isize
     }
 
-    /// `BlockDecoded[plane][y][x]`, `false` outside the grid.
+    /// `BlockDecoded[plane][y][x]`. A transform block lies inside its superblock, so it asks only
+    /// for `y, x` in `-1..=sbSize4`, which the grid holds.
     fn decoded(&self, plane: usize, y: isize, x: isize) -> bool {
-        let (y, x) = (y + 1, x + 1);
-        (0..BD_SIDE as isize).contains(&y)
-            && (0..BD_SIDE as isize).contains(&x)
-            && self.block_decoded[plane][y as usize][x as usize]
+        self.block_decoded[plane][(y + 1) as usize][(x + 1) as usize]
     }
 
     /// `decode_partition` (§5.11.4).
@@ -557,17 +555,14 @@ impl<'f, 'd> TileDecoder<'f, 'd> {
                 self.decode_block(r + half, c + half, split)?;
             }
             Partition::Horz4 => {
-                for k in 0..4 {
-                    if k < 3 || r + quarter * 3 < mi_rows {
-                        self.decode_block(r + quarter * k, c, sub)?;
-                    }
+                // The spec tests the last strip alone; `hasRows` already holds the others inside.
+                for r in (r..mi_rows).step_by(quarter).take(4) {
+                    self.decode_block(r, c, sub)?;
                 }
             }
             Partition::Vert4 => {
-                for k in 0..4 {
-                    if k < 3 || c + quarter * 3 < mi_cols {
-                        self.decode_block(r, c + quarter * k, sub)?;
-                    }
+                for c in (c..mi_cols).step_by(quarter).take(4) {
+                    self.decode_block(r, c, sub)?;
                 }
             }
         }
@@ -776,16 +771,12 @@ impl<'f, 'd> TileDecoder<'f, 'd> {
     /// `residual` (§5.11.34) for an intra block.
     fn residual(&mut self, b: &mut Block) -> Result<()> {
         let (bw, bh) = (4 * w4(b.size), 4 * h4(b.size));
-        let width_chunks = (bw >> 6).max(1);
-        let height_chunks = (bh >> 6).max(1);
-        let chunk_size = if width_chunks > 1 || height_chunks > 1 {
-            BLOCK_64X64
-        } else {
-            b.size
-        };
+        // The spec's `sizeChunk`: a side past 64 has the other at 64 or more, so capping both
+        // yields `BLOCK_64X64` exactly where the block exceeds it.
+        let (chunk_w, chunk_h) = (bw.min(64), bh.min(64));
         let sub = self.subsampling();
-        for chunk_y in 0..height_chunks {
-            for chunk_x in 0..width_chunks {
+        for chunk_y in (0..bh).step_by(64) {
+            for chunk_x in (0..bw).step_by(64) {
                 for plane in 0..if b.has_chroma { 3 } else { 1 } {
                     let (sx, sy) = self.sub(plane);
                     let tx = if plane == 0 || b.lossless {
@@ -793,21 +784,19 @@ impl<'f, 'd> TileDecoder<'f, 'd> {
                         // luma `TxSize` is already `TX_4X4` (`read_tx_size`).
                         b.tx_size
                     } else {
-                        let (rw, rh) =
-                            plane_residual_size(4 * w4(b.size), 4 * h4(b.size), plane, sub)
-                                .ok_or_else(invalid_chroma_block)?;
+                        let (rw, rh) = plane_residual_size(bw, bh, plane, sub)
+                            .ok_or_else(invalid_chroma_block)?;
                         chroma_tx_size(rw, rh)
                     };
                     let (step_x, step_y) = (tx.width() >> 2, tx.height() >> 2);
-                    let (pw, ph) =
-                        plane_residual_size(4 * w4(chunk_size), 4 * h4(chunk_size), plane, sub)
-                            .ok_or_else(invalid_chroma_block)?;
+                    let (pw, ph) = plane_residual_size(chunk_w, chunk_h, plane, sub)
+                        .ok_or_else(invalid_chroma_block)?;
                     let base_x = (b.c >> sx) * 4;
                     let base_y = (b.r >> sy) * 4;
                     for y in (0..ph / 4).step_by(step_y) {
                         for x in (0..pw / 4).step_by(step_x) {
-                            let x = x + ((chunk_x << 4) >> sx);
-                            let y = y + ((chunk_y << 4) >> sy);
+                            let x = x + ((chunk_x / 4) >> sx);
+                            let y = y + ((chunk_y / 4) >> sy);
                             self.transform_block(b, plane, (base_x, base_y), tx, (x, y))?;
                         }
                     }
@@ -940,10 +929,7 @@ impl<'f, 'd> TileDecoder<'f, 'd> {
             for j in 0..step_x as isize {
                 let unit = (start_y / 4 + i as usize) * lf_stride + start_x / 4 + j as usize;
                 self.f.lf_tx[plane][unit] = tx;
-                let (yy, xx) = (gy + i + 1, gx + j + 1);
-                if (0..BD_SIDE as isize).contains(&yy) && (0..BD_SIDE as isize).contains(&xx) {
-                    self.block_decoded[plane][yy as usize][xx as usize] = true;
-                }
+                self.block_decoded[plane][(gy + i + 1) as usize][(gx + j + 1) as usize] = true;
             }
         }
         Ok(())
@@ -1009,3 +995,6 @@ fn invalid_chroma_block() -> Error {
         "AV1 decode: block size has no chroma residual block at this subsampling",
     )
 }
+
+#[cfg(test)]
+mod tests;

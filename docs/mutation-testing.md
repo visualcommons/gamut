@@ -225,6 +225,20 @@ mise run mutants -- --crate gamut-png -- -F 'replace .* in apply_filter'
 `--iterate` is what makes the loop tight: after the first pass, only survivors are retried, so
 each edit costs one build of one package rather than the whole survey.
 
+A file whose own tests are a small part of a slow suite can be scored against those tests alone.
+What follows the third `--` goes to `cargo test`:
+
+```bash
+mise run mutants --file crates/gamut-av1/src/decode/tile.rs \
+  -- -- --shard 0/4 --sharding round-robin -- --lib --test decode_profile0 -- decode
+```
+
+mise swallows the first `--`, the runner the second and cargo-mutants the third. Pass `--shard` in
+the cargo-mutants group, not as the runner's own flag, which the runner appends after the test
+arguments. The narrowed run only ever misses more: a mutant it catches the whole suite catches,
+and one it misses may still be caught by a test it left out, so name the test filters for every
+caller of the file before calling a survivor real.
+
 ## CI
 
 [`.github/workflows/mutants.yml`](../.github/workflows/mutants.yml) has two surveys, both through

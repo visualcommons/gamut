@@ -209,10 +209,9 @@ impl Edges {
     /// The intra edge upsample process (§7.11.2.11) over `num_px` samples.
     fn upsample(&mut self, num_px: usize, left: bool, bit_depth: u32) {
         let buf = self.buf(left);
-        let mut dup = vec![0i32; num_px + 3];
-        dup[0] = buf[EDGE_ORIGIN - 1];
-        dup[1..num_px + 2].copy_from_slice(&buf[EDGE_ORIGIN - 1..EDGE_ORIGIN + num_px]);
-        dup[num_px + 2] = buf[EDGE_ORIGIN + num_px - 1];
+        // The run from the corner on, its first and last samples doubled.
+        let run = &buf[EDGE_ORIGIN - 1..][..=num_px];
+        let dup: Vec<i32> = [&run[..1], run, &run[num_px..]].concat();
         buf[EDGE_ORIGIN - 2] = dup[0];
         for i in 0..num_px {
             let s = -dup[i] + 9 * dup[i + 1] + 9 * dup[i + 2] - dup[i + 3];
@@ -720,6 +719,7 @@ mod tests {
         let e = Edges::gather(|x, y| p.at(x, y), &both);
         // (40 + 160 + 6) / 12 = 17 (integer division after the half-sum bias).
         assert_eq!(dc(&e, &both), 17);
+        assert_eq!(predict_dc(|x, y| p.at(x, y), &both), 17);
         let left_only = IntraEdges {
             have_above: false,
             ..both
