@@ -904,8 +904,10 @@ dependencies = [
  "gamut-heif",
  "gamut-isobmff",
  "gamut-metadata",
+ "image",
  "libavif-oracle",
  "proptest",
+ "rd-harness",
 ]
 
 [[package]]
