@@ -27,7 +27,10 @@ const ROWS: Fixture = natural("q30-128x24-horz4", (128, 24), 30, 0, (&[0, 32], &
 /// The same down the frame, for `PARTITION_VERT_4`.
 const COLUMNS: Fixture = natural("q30-24x128-vert4", (24, 128), 30, 0, (&[0, 6], &[0, 32]));
 
-const FIXTURES: &[(Fixture, fn(&Fixture) -> [Vec<u8>; 3])] = &[
+/// Draws a fixture's source planes.
+type Source = fn(&Fixture) -> [Vec<u8>; 3];
+
+const FIXTURES: &[(Fixture, Source)] = &[
     (still("q60-192x192-large-blocks", Layout::Yuv420), ramp),
     (still("q60-192x192-444-large-blocks", Layout::Yuv444), ramp),
     (ROWS, strips),
