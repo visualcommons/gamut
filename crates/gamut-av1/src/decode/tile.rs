@@ -555,17 +555,14 @@ impl<'f, 'd> TileDecoder<'f, 'd> {
                 self.decode_block(r + half, c + half, split)?;
             }
             Partition::Horz4 => {
-                for k in 0..4 {
-                    if k < 3 || r + quarter * 3 < mi_rows {
-                        self.decode_block(r + quarter * k, c, sub)?;
-                    }
+                // The spec tests the last strip alone; `hasRows` already holds the others inside.
+                for r in (r..mi_rows).step_by(quarter).take(4) {
+                    self.decode_block(r, c, sub)?;
                 }
             }
             Partition::Vert4 => {
-                for k in 0..4 {
-                    if k < 3 || c + quarter * 3 < mi_cols {
-                        self.decode_block(r, c + quarter * k, sub)?;
-                    }
+                for c in (c..mi_cols).step_by(quarter).take(4) {
+                    self.decode_block(r, c, sub)?;
                 }
             }
         }
@@ -998,3 +995,6 @@ fn invalid_chroma_block() -> Error {
         "AV1 decode: block size has no chroma residual block at this subsampling",
     )
 }
+
+#[cfg(test)]
+mod tests;

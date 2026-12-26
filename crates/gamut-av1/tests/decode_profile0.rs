@@ -36,9 +36,9 @@ use gamut_color::{BitDepth, ChromaSubsampling, Planar16};
 /// The 10- and 12-bit, 4:2:2 and monochrome fixtures.
 #[path = "decode_profile0/formats.rs"]
 mod formats;
-/// The stills of blocks past 64 samples.
-#[path = "decode_profile0/large_blocks.rs"]
-mod large_blocks;
+/// The stills of block shapes the 8-bit ones never code.
+#[path = "decode_profile0/partitions.rs"]
+mod partitions;
 /// The quantizer-matrix stills.
 #[path = "decode_profile0/quantizer_matrix.rs"]
 mod quantizer_matrix;

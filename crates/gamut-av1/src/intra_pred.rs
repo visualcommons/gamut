@@ -719,6 +719,7 @@ mod tests {
         let e = Edges::gather(|x, y| p.at(x, y), &both);
         // (40 + 160 + 6) / 12 = 17 (integer division after the half-sum bias).
         assert_eq!(dc(&e, &both), 17);
+        assert_eq!(predict_dc(|x, y| p.at(x, y), &both), 17);
         let left_only = IntraEdges {
             have_above: false,
             ..both
