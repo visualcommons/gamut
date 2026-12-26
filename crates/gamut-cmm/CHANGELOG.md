@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.1](https://github.com/visualcommons/gamut/compare/gamut-cmm-v0.2.0...gamut-cmm-v0.2.1) - 2026-12-26
+
+### Other
+
+- updated the following local packages: gamut-color, gamut-icc
+
 ## [0.2.0](https://github.com/visualcommons/gamut/compare/gamut-cmm-v0.1.0...gamut-cmm-v0.2.0) - 2026-12-25
 
 ### Added

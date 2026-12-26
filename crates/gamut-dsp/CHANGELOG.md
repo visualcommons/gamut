@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.1.0](https://github.com/visualcommons/gamut/compare/gamut-dsp-v3.0.0...gamut-dsp-v3.1.0) - 2026-12-26
+
+### Added
+
+- *(tiff,dng)* add JPEG-in-TIFF, separate planes, Group 3 2-D, 4-bit grey and DNG lossy JPEG
+
 ## [3.0.0](https://github.com/visualcommons/gamut/compare/gamut-dsp-v2.0.1...gamut-dsp-v3.0.0) - 2026-12-25
 
 ### Added

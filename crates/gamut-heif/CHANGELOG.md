@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.1](https://github.com/visualcommons/gamut/compare/gamut-heif-v0.1.0...gamut-heif-v0.1.1) - 2026-12-26
+
+### Added
+
+- *(gamut-heif)* decode ICC-only colr items to RGBA
+
 ## [0.1.0](https://github.com/visualcommons/gamut/releases/tag/gamut-heif-v0.1.0) - 2026-12-25
 
 ### Added

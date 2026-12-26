@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.1](https://github.com/visualcommons/gamut/compare/gamut-ffi-v0.2.0...gamut-ffi-v0.2.1) - 2026-12-26
+
+### Added
+
+- *(gamut-avif)* add AbiAv1Decoder, write pasp, clap and thumbnails, and honour chroma for RGBA
+
+### Other
+
+- *(gamut-ffi)* state why AVIF decode is not in the C API
+
 ## [0.2.0](https://github.com/visualcommons/gamut/compare/gamut-ffi-v0.1.3...gamut-ffi-v0.2.0) - 2026-10-12
 
 ### Added

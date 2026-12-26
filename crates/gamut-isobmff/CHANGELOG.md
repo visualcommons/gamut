@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.0.1](https://github.com/visualcommons/gamut/compare/gamut-isobmff-v4.0.0...gamut-isobmff-v4.0.1) - 2026-12-26
+
+### Other
+
+- correct stale riff, isobmff and color STATUS rows and move the PNG bench re-run to #1363
+
 ## [4.0.0](https://github.com/visualcommons/gamut/compare/gamut-isobmff-v3.0.0...gamut-isobmff-v4.0.0) - 2026-12-25
 
 ### Added

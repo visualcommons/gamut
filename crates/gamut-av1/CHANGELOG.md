@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.1](https://github.com/visualcommons/gamut/compare/gamut-av1-v0.6.0...gamut-av1-v0.6.1) - 2026-12-26
+
+### Other
+
+- *(gamut-av1)* survey the decoder's tile and predictor mutants
+
 ## [0.6.0](https://github.com/visualcommons/gamut/compare/gamut-av1-v0.5.0...gamut-av1-v0.6.0) - 2026-12-25
 
 ### Added

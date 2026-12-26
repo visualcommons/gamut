@@ -1,7 +1,7 @@
 [package]
 name = "gamut-heic"
 description = "HEIC still-image decoder: the HEVC binding over gamut-heif's shared HEIF layer, with pluggable HEVC codestream-decoder backends."
-version = "0.3.0"
+version = "0.3.1"
 edition.workspace = true
 rust-version.workspace = true
 authors.workspace = true

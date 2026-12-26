@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.0](https://github.com/visualcommons/gamut/compare/gamut-tonemap-v1.1.0...gamut-tonemap-v1.2.0) - 2026-12-26
+
+### Added
+
+- *(tonemap)* add HdrToSdr, a linearize, map and re-encode helper
+
 ### Added
 
 - *(gamut-tonemap)* RGB-aware tone mapping (#1236). The new `ToneMapper` trait sits beside the

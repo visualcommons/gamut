@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0](https://github.com/visualcommons/gamut/compare/gamut-jxl-sys-v0.2.0...gamut-jxl-sys-v0.3.0) - 2026-12-26
+
+### Added
+
+- *(gamut-jxl)* read EXIF and XMP from Brotli-compressed boxes
+- *(gamut-jxl)* expose the linked libjxl version as LIBJXL_VERSION
+- *(jxl)* expose group order, resampling, modular tuning and coding-tool frame settings
+
+### Fixed
+
+- *(gamut-jxl)* update libjxl to 0.13.0 and keep opaque alpha
+
 ## [0.2.0](https://github.com/visualcommons/gamut/compare/gamut-jxl-sys-v0.1.1...gamut-jxl-sys-v0.2.0) - 2026-12-25
 
 ### Added

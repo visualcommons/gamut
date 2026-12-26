@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.1.0](https://github.com/visualcommons/gamut/compare/gamut-dng-v2.0.0...gamut-dng-v2.1.0) - 2026-12-26
+
+### Added
+
+- *(gamut-jxl)* expose the linked libjxl version as LIBJXL_VERSION
+- *(tiff,dng)* add JPEG-in-TIFF, separate planes, Group 3 2-D, 4-bit grey and DNG lossy JPEG
+
+### Fixed
+
+- *(gamut-jxl)* update libjxl to 0.13.0 and keep opaque alpha
+
+### Other
+
+- *(deps)* update quick-xml to 0.43, md-5 to 0.11 and miniz_oxide to 0.9
+
 ### Changed
 
 - *(gamut-dng)* [**breaking**] `DngEncoder::new()` (and `DngCompression::default()`) now

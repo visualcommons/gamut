@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.1.0](https://github.com/visualcommons/gamut/compare/gamut-webp-v1.0.0...gamut-webp-v1.1.0) - 2026-12-26
+
+### Added
+
+- *(gamut-cli)* expose every gamut-webp encoder option in gamut convert and compare lossless size with cwebp
+
+### Fixed
+
+- *(gamut-webp)* encode lossy frames whose modes outgrow the control partition
+- *(gamut-webp)* bound the VP8L LZ77 match distance to 2^20 - 120
+
+### Other
+
+- *(gamut-webp)* quantize the predictor residual for near-lossless
+- *(gamut-webp)* shrink lossless screenshots with unpredicted plans and a cost-model parse
+- *(gamut-webp)* cluster lossless block histograms by cost
+
 ## [1.0.0](https://github.com/visualcommons/gamut/compare/gamut-webp-v0.3.1...gamut-webp-v1.0.0) - 2026-12-25
 
 ### Added
