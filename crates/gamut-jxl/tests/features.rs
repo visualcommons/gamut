@@ -28,7 +28,7 @@ use gamut_jxl::{Container, Effort, JxlDecoder, JxlEncoder};
 const W: u32 = 33;
 const H: u32 = 29;
 
-/// The container framings swept.
+/// The container framings swept at 8 bits. 16-bit lossless is always a container.
 const CONTAINERS: [Container; 2] = [Container::Codestream, Container::IsoBmff];
 
 /// The effort levels swept: the two extremes plus the default.
@@ -76,7 +76,8 @@ macro_rules! grid_u8 {
     };
 }
 
-/// Emits a full-grid lossless differential test for one 16-bit pixel layout.
+/// Emits a lossless differential test for one 16-bit pixel layout, across every effort. It is always
+/// a container, so there is no framing to sweep.
 macro_rules! grid_u16 {
     ($name:ident, $pixel:ty) => {
         #[test]
@@ -86,30 +87,27 @@ macro_rules! grid_u16 {
             let dims = Dimensions::new(W, H).unwrap();
             let img = ImageRef::<$pixel>::new(&px, dims).unwrap();
 
-            for container in CONTAINERS {
-                for effort in EFFORTS {
-                    let bytes = JxlEncoder::lossless()
-                        .with_container(container)
-                        .with_effort(effort)
-                        .encode_to_vec(img)
-                        .unwrap();
+            for effort in EFFORTS {
+                let bytes = JxlEncoder::lossless()
+                    .with_effort(effort)
+                    .encode_to_vec(img)
+                    .unwrap();
 
-                    let gamut: ImageBuf<$pixel> = JxlDecoder::new().decode_image(&bytes).unwrap();
-                    assert_eq!(gamut.dimensions(), dims, "{container:?}/{effort:?} dims");
-                    assert_eq!(
-                        gamut.as_samples(),
-                        px.as_slice(),
-                        "gamut != source {container:?}/{effort:?}"
-                    );
+                let gamut: ImageBuf<$pixel> = JxlDecoder::new().decode_image(&bytes).unwrap();
+                assert_eq!(gamut.dimensions(), dims, "{effort:?} dims");
+                assert_eq!(
+                    gamut.as_samples(),
+                    px.as_slice(),
+                    "gamut != source {effort:?}"
+                );
 
-                    let oracle = decode(&bytes);
-                    assert_eq!((oracle.width, oracle.height), (W, H));
-                    assert_eq!(oracle.num_channels as usize, ch);
-                    let DecodedSamples::U16(oracle) = oracle.samples else {
-                        panic!("oracle produced non-u16 samples {container:?}/{effort:?}");
-                    };
-                    assert_eq!(oracle, px, "oracle != source {container:?}/{effort:?}");
-                }
+                let oracle = decode(&bytes);
+                assert_eq!((oracle.width, oracle.height), (W, H));
+                assert_eq!(oracle.num_channels as usize, ch);
+                let DecodedSamples::U16(oracle) = oracle.samples else {
+                    panic!("oracle produced non-u16 samples {effort:?}");
+                };
+                assert_eq!(oracle, px, "oracle != source {effort:?}");
             }
         }
     };
@@ -122,7 +120,7 @@ macro_rules! grid_u16 {
 //
 // Rgba16 is the cell that was missing: the 8-bit half had a with-alpha grid but the 16-bit half did
 // not, leaving 16-bit-plus-alpha — the widest layout, and the one whose 2-byte output alignment is
-// most stressed — unswept across container × effort (issue #256's 16-bit confirmation).
+// most stressed — unswept across effort (issue #256's 16-bit confirmation).
 grid_u8!(feature_grid_gray8, Gray8);
 grid_u8!(feature_grid_rgba8, Rgba8);
 grid_u16!(feature_grid_rgb16, Rgb16);

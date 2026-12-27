@@ -21,7 +21,8 @@
 //! [`JxlEncoder::with_frame_settings`] for libjxl's progression, decoding-speed, invisible-pixel,
 //! Brotli, photon-noise, group-order, resampling, Modular-tuning and coding-tool settings,
 //! [`JxlEncoder::with_alpha_distance`] to code alpha at its own [`AlphaDistance`],
-//! [`JxlEncoder::with_container`], [`JxlEncoder::with_color`] for sRGB/linear/PQ/HLG signalling or
+//! [`JxlEncoder::with_container`] to fix the framing [`Container::Auto`] otherwise picks,
+//! [`JxlEncoder::with_color`] for sRGB/linear/PQ/HLG signalling or
 //! [`JxlEncoder::with_icc_profile`] for an embedded profile, [`JxlEncoder::with_orientation`], and
 //! [`JxlEncoder::with_exif`] / [`JxlEncoder::with_xmp`] for container metadata boxes), then encode
 //! any of the eight supported
@@ -104,6 +105,11 @@
 //! [`JxlEncoder::with_exif`] / [`JxlEncoder::with_xmp`] embedding, or
 //! [`JxlEncoder::recompress_jpeg`] is requested, the registry is skipped entirely: the seam is the
 //! bare codestream, so a backend has no way to express container framing.
+//!
+//! Under the default [`Container::Auto`], an image that needs the container only for its
+//! [codestream level](Container#which-images-need-the-container) is not vetoed: backends are asked
+//! first, and one that accepts supplies the output as a bare codestream. Only the built-in encoder
+//! adds the container.
 //!
 //! ## What the `encode` / `decode` features mean
 //!

@@ -263,24 +263,46 @@ impl DecodingSpeed {
 
 /// Which JPEG XL byte stream the encoder emits.
 ///
-/// The two share the same coded image but differ in framing:
+/// JPEG XL (ISO/IEC 18181-2) has two framings of the same coded image, and the default leaves the
+/// choice between them to the image:
 ///
 /// - [`Container::Codestream`] — a bare JPEG XL codestream, starting with the 2-byte signature
-///   `0xFF 0x0A`. The smallest option; carries no room for metadata boxes.
+///   `0xFF 0x0A`. The smallest option; carries no room for metadata boxes, nor for the codestream
+///   level below.
 /// - [`Container::IsoBmff`] — the ISO BMFF container (`.jxl` file format), starting with the 12-byte
 ///   box signature `00 00 00 0C 4A 58 4C 20 0D 0A 87 0A`. The framing needed to attach Exif/XMP/JUMBF
 ///   metadata boxes.
+/// - [`Container::Auto`] — a bare codestream unless the image or its metadata needs the container.
 ///
-/// The discriminants are permanent. JPEG XL (ISO/IEC 18181-2) defines exactly these two framings,
-/// so the enum is exhaustive.
+/// # Which images need the container
+///
+/// A bare codestream is read as **level 5**, the profile every decoder supports. An image past its
+/// limits is level 10, which only a container box can say. Those are images with:
+///
+/// - more than 12 [coded bits](crate::JxlEncoder::with_bit_depth) per sample, when the encode is
+///   lossless **or** the layout has alpha (lossy colour has no such limit);
+/// - a width or height above 2<sup>18</sup>, or more than 2<sup>28</sup> pixels;
+/// - an ICC profile above 2<sup>22</sup> bytes (4 MiB). libjxl drops the profile of a lossy image if a
+///   structured encoding can state it; [`Container::Auto`] then stays bare, while
+///   [`Container::Codestream`] counts the profile as given and refuses.
+///
+/// So a 16-bit lossless encode is a container under [`Container::Auto`] and a typed error under
+/// [`Container::Codestream`].
+///
+/// The discriminants are permanent. The enum is exhaustive: JPEG XL defines only the two framings, and
+/// the third variant is the choice between them.
 #[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum Container {
-    /// A bare codestream (signature `0xFF 0x0A`); the default.
-    #[default]
+    /// Always a bare codestream (signature `0xFF 0x0A`). An image that needs the container, or
+    /// attached Exif/XMP, is a typed error when encoding.
     Codestream = 0,
-    /// The ISO BMFF `.jxl` container (12-byte box signature).
+    /// Always the ISO BMFF `.jxl` container (12-byte box signature).
     IsoBmff = 1,
+    /// A bare codestream where the image allows one, and the container where the image needs it or
+    /// Exif/XMP is attached; the default.
+    #[default]
+    Auto = 2,
 }
 
 /// The colour interpretation the encoder signals for the pixel samples.
@@ -493,8 +515,8 @@ mod tests {
     }
 
     #[test]
-    fn container_default_is_codestream() {
-        assert_eq!(Container::default(), Container::Codestream);
+    fn container_default_is_auto() {
+        assert_eq!(Container::default(), Container::Auto);
     }
 
     #[test]
@@ -512,6 +534,7 @@ mod tests {
         assert_eq!(ModularMode::Modular as u8, 2);
         assert_eq!(Container::Codestream as u8, 0);
         assert_eq!(Container::IsoBmff as u8, 1);
+        assert_eq!(Container::Auto as u8, 2);
         assert_eq!(ColorSpec::Srgb as u8, 0);
         assert_eq!(ColorSpec::LinearSrgb as u8, 1);
         assert_eq!(ColorSpec::Pq as u8, 2);
