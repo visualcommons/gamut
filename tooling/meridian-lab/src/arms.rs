@@ -3,6 +3,7 @@
 use gamut_core::{Dimensions, EncodeImage, ImageRef, Rgb8, Rgb16};
 use gamut_jxl::{ColorSpec, Distance, JxlEncoder};
 use gamut_meridian::MeridianEncoder;
+use gamut_meridian::tuning::{Chroma, Masking, Tuning};
 use jixel::{
     ColorEncoding, EncodeConfig, Primaries, RenderingIntent, Speed, TransferFunction, WhitePoint,
 };
@@ -52,9 +53,12 @@ pub struct Arm {
 
 #[derive(Debug, Clone, Copy)]
 enum Encoder {
-    Libjxl { effort: i64 },
+    Libjxl {
+        effort: i64,
+    },
     Jixel(Speed),
-    Meridian,
+    /// With the choices given, or the ones it makes itself.
+    Meridian(Option<Tuning>),
 }
 
 const fn libjxl(name: &'static str, effort: i64) -> Arm {
@@ -68,7 +72,7 @@ const fn libjxl(name: &'static str, effort: i64) -> Arm {
 pub const ARMS: [Arm; 5] = [
     Arm {
         name: "meridian",
-        encoder: Encoder::Meridian,
+        encoder: Encoder::Meridian(None),
     },
     libjxl("libjxl-e7", 7),
     libjxl("libjxl-e5", 5),
@@ -79,8 +83,52 @@ pub const ARMS: [Arm; 5] = [
     },
 ];
 
+/// The arm called `name`: one of [`ARMS`], or `meridian:` and the choices of Meridian's that are not
+/// off, separated by `+`, as in `meridian:smoothing+edge=2/4+masking=libjxl+chroma=search`.
+pub fn arm(name: &str) -> Option<Arm> {
+    if let Some(arm) = ARMS.into_iter().find(|arm| arm.name == name) {
+        return Some(arm);
+    }
+    let mut tuning = Tuning::PLAIN;
+    for choice in name
+        .strip_prefix("meridian:")?
+        .split('+')
+        .filter(|c| *c != "plain")
+    {
+        let (key, value) = choice.split_once('=').unwrap_or((choice, ""));
+        match key {
+            "smoothing" => tuning.smoothing = true,
+            "edge" => {
+                let (passes, strength) = value.split_once('/')?;
+                tuning.edge_passes = passes.parse().ok()?;
+                tuning.edge_strength = strength.parse().ok()?;
+            }
+            "masking" => {
+                tuning.masking = match value {
+                    "libjxl" => Masking::Libjxl,
+                    power => Masking::Contrast(power.parse().ok()?),
+                }
+            }
+            "chroma" => {
+                tuning.chroma = match value {
+                    "squares" => Chroma::LeastSquares,
+                    "search" => Chroma::Search,
+                    _ => return None,
+                }
+            }
+            _ => return None,
+        }
+    }
+    Some(Arm {
+        // Once for each arm of a run.
+        name: name.to_owned().leak(),
+        encoder: Encoder::Meridian(Some(tuning)),
+    })
+}
+
 /// Codes the image with `gamut-meridian`, through the public seam it is made for.
 fn meridian(
+    tuning: Option<Tuning>,
     samples: &Samples,
     (width, height): (usize, usize),
     space: Space,
@@ -92,7 +140,7 @@ fn meridian(
             Space::DisplayP3 => ColorSpec::DisplayP3,
             Space::AdobeRgb => ColorSpec::AdobeRgb,
         })
-        .with_backend(MeridianEncoder::new());
+        .with_backend(tuning.map_or_else(MeridianEncoder::new, MeridianEncoder::with_tuning));
     let size = Dimensions::new(width as u32, height as u32).expect("an image of some size");
     match samples {
         Samples::Eight(v) => ImageRef::<Rgb8>::new(v, size).map(|i| encoder.encode_to_vec(i)),
@@ -144,7 +192,7 @@ impl Arm {
                 }
                 .expect("jixel codes the image")
             }
-            Encoder::Meridian => meridian(samples, size, space, distance),
+            Encoder::Meridian(tuning) => meridian(tuning, samples, size, space, distance),
         }
     }
 }

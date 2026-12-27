@@ -38,7 +38,7 @@ use std::process::{Child, ChildStdin, ChildStdout, Command, ExitCode, Stdio};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use arms::{ARMS, Arm, DISTANCES, SIZES, VARIANTS, Variant};
+use arms::{ARMS, Arm, DISTANCES, SIZES, VARIANTS, Variant, arm};
 use gamut_core::{DecodeImage, Dimensions, EncodeImage, ImageBuf, ImageRef, Rgb8};
 use gamut_png::{Effort, PngDecoder, PngEncoder};
 use picture::{Light, Master, Samples, little_endian};
@@ -358,7 +358,13 @@ fn run(args: &[String]) -> Result<String, String> {
             let selection = Selection {
                 sizes: select(args, "--size", &SIZES, |s| s.0)?,
                 variants: select(args, "--variant", &VARIANTS, |v| v.name)?,
-                arms: select(args, "--arm", &ARMS, |a| a.name)?,
+                arms: match option(args, "--arm") {
+                    Some(list) => list
+                        .split(',')
+                        .map(|name| arm(name).ok_or_else(|| format!("--arm {name}: no such arm")))
+                        .collect::<Result<_, _>>()?,
+                    None => ARMS.to_vec(),
+                },
             };
             let mut images = paths(&["png", "tif"])?;
             if let Some(list) = option(args, "--images") {

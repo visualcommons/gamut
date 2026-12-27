@@ -33,6 +33,9 @@ const SCALE_ONE: f32 = 65536.0;
 /// The classes of the global scale.
 const GLOBAL_SCALE: [(u32, u32); 4] = [(11, 1), (11, 2049), (12, 4097), (16, 8193)];
 
+/// The multiple of the global scale that the middle one of the blocks gets, as in libjxl.
+const MEDIAN: f32 = 5.0;
+
 /// How finely each part is quantised at a distance. The HF number is libjxl's own starting point, and
 /// the LF one its formula (`lib/jxl/enc_adaptive_quantization.cc`), so that a distance means about the
 /// same here.
@@ -48,9 +51,7 @@ pub struct Quantizer {
     global_scale: u32,
     /// The LF image's multiple of it.
     lf: u32,
-    /// Every block's multiple of it.
-    pub hf: u32,
-    /// Steps per unit of each coefficient, for X, Y and B, at this scale.
+    /// Steps per unit of each coefficient, for X, Y and B, at this scale and a multiple of 1.
     weights: [Coefficients; 3],
 }
 
@@ -72,15 +73,25 @@ fn weights([first, falls @ ..]: [f64; 6]) -> Coefficients {
 }
 
 impl Quantizer {
-    /// The quantisers for a Butteraugli distance: the same for every block.
-    pub fn new(distance: f32) -> Self {
-        let hf = 5;
+    /// The quantisers for a Butteraugli distance, and each block's multiple of the global scale, where
+    /// `field` has how much finer than the usual each is to be.
+    pub fn new(distance: f32, field: &[f32]) -> (Self, Vec<u32>) {
+        let mut sorted = field.to_vec();
+        let (_, median, _) = sorted.select_nth_unstable_by(field.len() / 2, f32::total_cmp);
         let hf_scale = HF_AT_ONE / distance;
-        let global_scale = (SCALE_ONE * hf_scale / hf as f32).round();
+        let global_scale = (SCALE_ONE * hf_scale * *median / MEDIAN).round();
+        let multiples = field
+            .iter()
+            .map(|f| {
+                (f * hf_scale * SCALE_ONE / global_scale)
+                    .round()
+                    .clamp(1.0, 256.0) as u32
+            })
+            .collect();
         let knee = LF_KNEE * (distance / LF_KNEE).powf(LF_POWER);
         let lf_scale = LF_AT_ONE / knee.min(distance).max(distance / 2.0);
         let lf = (lf_scale * SCALE_ONE / global_scale).round();
-        let scale = global_scale / SCALE_ONE * hf as f32;
+        let scale = global_scale / SCALE_ONE;
         let factors = [
             1.25f32.powi(X_SCALE as i32 - 2),
             1.0,
@@ -92,12 +103,12 @@ impl Quantizer {
                 *weight *= scale * factor;
             }
         }
-        Self {
+        let quantizer = Self {
             global_scale: global_scale as u32,
             lf: lf as u32,
-            hf,
             weights: tables,
-        }
+        };
+        (quantizer, multiples)
     }
 
     /// Writes the global scale and the LF multiplier.
@@ -115,35 +126,48 @@ impl Quantizer {
 
     /// Quantises the X, Y and B coefficients of a block, the first of each being the LF image's.
     ///
-    /// B is coded as what is left of it after Y, as the decoder will have Y: the default chroma from
-    /// luma. X is coded as it is.
-    pub fn block(&self, [x, y, b]: &[Coefficients; 3]) -> [[i32; BLOCK * BLOCK]; 3] {
-        let quantized = |c: usize, i: usize, value: f32| (value * self.steps(c, i)).round() as i32;
-        let y_steps: [i32; BLOCK * BLOCK] = core::array::from_fn(|i| quantized(1, i, y[i]));
-        [
-            core::array::from_fn(|i| quantized(0, i, x[i])),
-            y_steps,
-            core::array::from_fn(|i| quantized(2, i, b[i] - self.decoded_y(i, y_steps[i]))),
-        ]
+    /// `hf` is the block's multiple of the global scale. X and B are coded as what is left of them
+    /// after their `shares` of Y, as the decoder will have Y; the LF image's are always 0 and 1.
+    pub fn block(
+        &self,
+        block: &[Coefficients; 3],
+        hf: u32,
+        shares: [f32; 2],
+    ) -> [[i32; BLOCK * BLOCK]; 3] {
+        let y: [i32; BLOCK * BLOCK] =
+            core::array::from_fn(|i| self.quantize(1, i, hf, block[1][i]));
+        let rest = |c: usize, share: f32, lf: f32| {
+            core::array::from_fn(|i| {
+                let share = if i == 0 { lf } else { share };
+                let luma = share * self.decoded_y(i, y[i], hf);
+                self.quantize(c, i, hf, block[c][i] - luma)
+            })
+        };
+        [rest(0, shares[0], 0.0), y, rest(2, shares[1], 1.0)]
     }
 
-    /// Steps per unit of coefficient `i` of channel `c`.
-    fn steps(&self, c: usize, i: usize) -> f32 {
+    /// The number of steps nearest to `value`.
+    pub fn quantize(&self, c: usize, i: usize, hf: u32, value: f32) -> i32 {
+        (value * self.steps(c, i, hf)).round() as i32
+    }
+
+    /// Steps per unit of coefficient `i` of channel `c` in a block of multiple `hf`.
+    pub fn steps(&self, c: usize, i: usize, hf: u32) -> f32 {
         if i == 0 {
             self.lf_steps(c)
         } else {
-            self.weights[c][i]
+            self.weights[c][i] * hf as f32
         }
     }
 
     /// What a decoder takes `steps` steps of Y's coefficient `i` for.
-    fn decoded_y(&self, i: usize, steps: i32) -> f32 {
+    pub fn decoded_y(&self, i: usize, steps: i32, hf: u32) -> f32 {
         let value = match (i, steps) {
             (0, _) | (_, 0) => steps as f32,
             (_, 1 | -1) => steps as f32 * Y_ONE,
             _ => steps as f32 - BIAS_NUMERATOR / steps as f32,
         };
-        value / self.steps(1, i)
+        value / self.steps(1, i, hf)
     }
 }
 
@@ -174,31 +198,31 @@ mod tests {
 
     #[test]
     fn a_smaller_distance_takes_smaller_steps() {
-        let [near, one, far] = [0.5, 1.0, 2.0].map(Quantizer::new);
+        let [near, one, far] = [0.5, 1.0, 2.0].map(|distance| Quantizer::new(distance, &[1.0]).0);
         for c in 0..3 {
             for i in 0..64 {
-                assert!(near.steps(c, i) > one.steps(c, i));
-                assert!(one.steps(c, i) > far.steps(c, i));
+                assert!(near.steps(c, i, 5) > one.steps(c, i, 5));
+                assert!(one.steps(c, i, 5) > far.steps(c, i, 5));
             }
         }
         // 0.765 of the table's 560 steps, to within the rounding of the global scale.
         assert!(
-            (one.steps(1, 1) - 428.4).abs() < 0.05,
+            (one.steps(1, 1, 5) - 428.4).abs() < 0.05,
             "{}",
-            one.steps(1, 1)
+            one.steps(1, 1, 5)
         );
         // LF at 1: 1.0959 over 0.3 (1/0.3)^0.83, times 512.
         let expected = 512.0 * 1.095_924 / (0.3 * (1.0f32 / 0.3).powf(0.83));
-        assert!((one.steps(1, 0) - expected).abs() < expected * 0.03);
+        assert!((one.steps(1, 0, 5) - expected).abs() < expected * 0.03);
     }
 
     /// B is what is left after the decoder's Y, bias included.
     #[test]
     fn b_is_coded_against_the_decoded_y() {
-        let q = Quantizer::new(1.0);
+        let q = Quantizer::new(1.0, &[1.0]).0;
         let mut block = [[0.0; 64]; 3];
         for (i, steps) in [(0, 3.0), (1, 1.0), (2, -1.0), (3, 4.0)] {
-            block[1][i] = steps / q.steps(1, i);
+            block[1][i] = steps / q.steps(1, i, 5);
         }
         let decoded = [
             (0, 3.0),
@@ -207,12 +231,12 @@ mod tests {
             (3, 4.0 - 0.145 / 4.0),
         ];
         for (i, value) in decoded {
-            let steps = block[1][i] * q.steps(1, i);
-            let decoded = q.decoded_y(i, steps.round() as i32) * q.steps(1, i);
+            let steps = block[1][i] * q.steps(1, i, 5);
+            let decoded = q.decoded_y(i, steps.round() as i32, 5) * q.steps(1, i, 5);
             assert!((decoded - value).abs() < 1e-5, "{i}: {decoded} {value}");
-            block[2][i] = value / q.steps(1, i) + 7.0 / q.steps(2, i);
+            block[2][i] = value / q.steps(1, i, 5) + 7.0 / q.steps(2, i, 5);
         }
-        let [x, y, b] = q.block(&block);
+        let [x, y, b] = q.block(&block, 5, [0.0, 1.0]);
         assert_eq!(x, [0; 64]);
         assert_eq!(y[..5], [3, 1, -1, 4, 0]);
         assert_eq!(b[..5], [7, 7, 7, 7, 0]);

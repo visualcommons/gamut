@@ -25,19 +25,28 @@
 #[doc = include_str!("../README.md")]
 mod readme {}
 
+mod chroma;
 mod dct;
 mod frame;
 #[cfg(feature = "test-support")]
 #[doc(hidden)]
 pub mod invariants;
+mod masking;
 mod quant;
+mod sharpen;
 mod tokens;
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub mod tuning;
+#[cfg(not(feature = "test-support"))]
+mod tuning;
 mod xyb;
 
 use gamut_core::{PixelFormat, Result};
 use gamut_jxl::codestream::ImageHeader;
 use gamut_jxl::{FrameSettings, JxlCodestreamEncoder, JxlEncodeRequest, JxlImageRef, ModularMode};
 
+use crate::tuning::Tuning;
 use crate::xyb::Xyb;
 
 /// The Butteraugli distances this encoder codes.
@@ -52,18 +61,24 @@ const DISTANCES: core::ops::RangeInclusive<f32> = 0.5..=2.0;
 ///
 /// Time grows linearly with the image, on the calling thread. Memory holds the whole image, at about
 /// 24 bytes for each pixel.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct MeridianEncoder {
-    /// Keeps the type constructible only through [`MeridianEncoder::new`], so that it can gain
-    /// settings.
-    _private: (),
+    tuning: Tuning,
 }
 
 impl MeridianEncoder {
     /// Creates the encoder.
     #[must_use]
-    pub const fn new() -> Self {
-        Self { _private: () }
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The encoder with other choices, for the experiments of `DESIGN.md`.
+    #[cfg(feature = "test-support")]
+    #[doc(hidden)]
+    #[must_use]
+    pub const fn with_tuning(tuning: Tuning) -> Self {
+        Self { tuning }
     }
 }
 
@@ -88,7 +103,7 @@ impl JxlCodestreamEncoder for MeridianEncoder {
         let xyb = Xyb::new(image, req.color(), req.coded_bit_depth())?;
         // `supports` has seen the distance.
         let distance = req.distance().map_or(1.0, |d| d.get());
-        stream.extend(frame::encode(&xyb, distance)?);
+        stream.extend(frame::encode(xyb, distance, &self.tuning)?);
         Ok(stream)
     }
 }

@@ -1,0 +1,40 @@
+amends "../schema/Experiment.pkl"
+
+issue = 1450
+title = "Whether Gaborish lowers the rate at distances 0.5 to 2"
+
+plan {
+  hypothesis = "The decoder's 3 x 3 smoothing hides the edges between blocks. With an approximate inverse before the transforms it lowers the rate at equal quality, even at distances this low."
+  sources {
+    new {
+      reference = "libjxl v0.13.0, lib/jxl/enc_gaborish.cc"
+      url = "https://github.com/libjxl/libjxl/blob/v0.13.0/lib/jxl/enc_gaborish.cc"
+      claim = "The inverse kernel, found by optimising the whole of libjxl under Butteraugli"
+    }
+    new {
+      reference = "The JPEG XL Image Coding System"
+      url = "https://arxiv.org/abs/2506.05987"
+      claim = "Smoothing after the inverse transform reduces blocking"
+    }
+  }
+  arms {
+    ["meridian:plain"] = "The first stage"
+    ["meridian:smoothing"] = "With Gaborish and its inverse"
+  }
+  baseline = "meridian:plain"
+  sets {
+    ["tuning"] = new { role = "tuning"; manifest = "experiments/1440/corpus.tsv"; images = 24 }
+  }
+  metrics {
+    ["ssimulacra2"] = new {
+      role = "primary"
+      definition = "BD-rate against the baseline by SSIMULACRA 2 at distances 0.5, 0.75, 1, 1.4 and 2, at 2048 pixels in 8-bit sRGB. Per image, then the mean, with a paired bootstrap 95% interval"
+    }
+    ["butteraugli"] = new { role = "guard"; definition = "The same by Butteraugli's 3-norm" }
+    ["cvvdp"] = new { role = "guard"; definition = "The same by ColorVideoVDP" }
+  }
+  bar {
+    "The 95% interval of the primary metric lies wholly below 0%"
+    "Neither guard's mean is above +1%"
+  }
+}
