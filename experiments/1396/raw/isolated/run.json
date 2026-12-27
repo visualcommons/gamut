@@ -1,0 +1,14 @@
+{
+  "issue": 1396,
+  "git_sha": "9c526d63bac707e19c4baee0651fa6771f90678c",
+  "before_src_sha": "847e2d6f6ff4bede9b715aec2c222a0d2fb217a1",
+  "head_src_sha": "0c70cfa9f183b3fee2d95717de3d25ad5a9f773e",
+  "arm_before_sha256": "93e4fcfaa9e0fe51f08c752b2af72fff9c7dd2c9aa6afefc76f25fa347d7f543",
+  "arm_head_sha256": "7e1c0f027ea62d487801779d9d860e5f38fb177c9bf0c5d69792419cd28d8b69",
+  "rustc": "rustc 1.100.1 (20ddd0171 2026-11-25);binary: rustc;commit-hash: 20ddd01716a87c0fcf06ae4752d85a4abc15bcdf;commit-date: 2026-11-25;host: x86_64-unknown-linux-gnu;release: 1.100.1;LLVM version: 23.1.5;",
+  "samples_per_decoder_variant_and_stream": 100,
+  "rounds": 10,
+  "max_other_cpus_per_turn": 0.5,
+  "load_average_start": "3.93 3.35 4.30",
+  "load_average_end": "1.01 1.78 3.31"
+}

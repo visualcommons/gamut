@@ -4,9 +4,10 @@
 //! parent module's [progressive coefficient model](super#progressive-coefficient-model-g11).
 
 use gamut_core::{Error, Result};
+use gamut_dsp::jpeg::inverse_dct8x8_int_dc;
 
 use super::reader::{BitReader, decode_coded, decode_symbol, entropy_len};
-use super::{Plane, buffer_len, write_block};
+use super::{Plane, buffer_len, write_block, write_flat};
 use crate::huffman::DecTable;
 use crate::syntax::{Frame, ScanHeader, Tables};
 use crate::zigzag::ZIGZAG;
@@ -26,8 +27,18 @@ pub struct ProgComp {
     /// `bw · bh · 64`, the coefficient count of the whole grid, checked by [`buffer_len`].
     len: usize,
     /// `bw · bh` contiguous 64-coefficient blocks in natural (raster) order, zero-initialised.
-    /// Empty until [`Self::reserve`], which the component's first admitted scan calls.
+    /// Empty until [`Self::reserve`], which the component's first admitted scan calls. Position 0
+    /// of a block is unused: its DC coefficient is in [`Self::dc`].
     coeffs: Vec<i32>,
+    /// One DC coefficient per block, apart from [`Self::coeffs`] so that a DC scan, and the
+    /// reconstruction of a block with no AC coefficient, stays off that much larger grid (issue
+    /// #1396). Reserved with the grid.
+    dc: Vec<i32>,
+    /// One word per block, bit `k` set when the coefficient at zig-zag position `k ≥ 1` is
+    /// non-zero: the history a refinement scan walks (§G.1.2.3), so that a block with nothing to
+    /// refine costs one load rather than a pass over its band (issue #1396). The AC passes keep it
+    /// in step with [`Self::coeffs`]; bit 0 (DC) is unused. Reserved with the grid.
+    nonzero: Vec<u64>,
     /// The dequantization table, bound at the component's **first** scan (§B.2.4.1) and thereafter
     /// immune to DQT redefinition, mirroring the reference decoder's latch.
     quant: [u16; 64],
@@ -48,7 +59,7 @@ impl ProgComp {
     ///
     /// An [`ErrorKind::Unsupported`](gamut_core::ErrorKind::Unsupported) error when the grid's
     /// coefficients do not fit this target's address space ([`buffer_len`]); every block offset
-    /// [`Self::block_mut`] and [`Self::into_plane`] form afterwards is below that checked length.
+    /// [`Self::ac_block_mut`] and [`Self::into_plane`] form afterwards is below that checked length.
     pub fn new(h: u8, v: u8, bw: usize, bh: usize) -> Result<Self> {
         Ok(Self {
             h,
@@ -57,6 +68,8 @@ impl ProgComp {
             bh,
             len: buffer_len::<i32>(&[bw, bh, 64])?,
             coeffs: Vec::new(),
+            dc: Vec::new(),
+            nonzero: Vec::new(),
             quant: [0u16; 64],
             quant_bound: false,
             coded_al: [None; 64],
@@ -69,6 +82,8 @@ impl ProgComp {
     fn reserve(&mut self) {
         if self.coeffs.is_empty() {
             self.coeffs = vec![0i32; self.len];
+            self.dc = vec![0i32; self.len / 64];
+            self.nonzero = vec![0u64; self.len / 64];
         }
     }
 
@@ -79,10 +94,18 @@ impl ProgComp {
         self.coded_al[0].is_some()
     }
 
-    /// The natural-order coefficients of block `(bx, by)`.
-    fn block_mut(&mut self, bx: usize, by: usize) -> &mut [i32] {
-        let off = (by * self.bw + bx) * 64;
-        &mut self.coeffs[off..off + 64]
+    /// The DC coefficient of block `(bx, by)`.
+    fn dc_mut(&mut self, bx: usize, by: usize) -> &mut i32 {
+        &mut self.dc[by * self.bw + bx]
+    }
+
+    /// Block `(bx, by)` as the AC passes read and write it: its coefficients and its history word.
+    fn ac_block_mut(&mut self, bx: usize, by: usize) -> AcBlock<'_> {
+        let index = by * self.bw + bx;
+        AcBlock {
+            coeffs: &mut self.coeffs[index * 64..index * 64 + 64],
+            nonzero: &mut self.nonzero[index],
+        }
     }
 
     /// Dequantizes (§A.3.4), inverse-transforms (§A.3.3) and level-shifts (§A.3.1) every block into
@@ -104,15 +127,40 @@ impl ProgComp {
         };
         for by in 0..self.bh {
             for bx in 0..self.bw {
-                let off = (by * self.bw + bx) * 64;
-                let mut zz = [0i32; 64];
-                for (i, cell) in zz.iter_mut().enumerate() {
-                    *cell = self.coeffs[off + i].wrapping_mul(i32::from(self.quant[i]));
+                let index = by * self.bw + bx;
+                let dc = self.dc[index].wrapping_mul(i32::from(self.quant[0]));
+                if self.nonzero[index] == 0 {
+                    // DC only: every sample is the same.
+                    write_flat(inverse_dct8x8_int_dc(dc), &mut plane, bx, by)?;
+                    continue;
                 }
+                let mut zz = [0i32; 64];
+                // Zipped over the block rather than indexed, so the products vectorise.
+                let coeffs = &self.coeffs[index * 64..index * 64 + 64];
+                for ((cell, &coeff), &q) in zz.iter_mut().zip(coeffs).zip(&self.quant) {
+                    *cell = coeff.wrapping_mul(i32::from(q));
+                }
+                zz[0] = dc;
                 write_block(&mut zz, &mut plane, bx, by)?;
             }
         }
         Ok(plane)
+    }
+}
+
+/// One block of a [`ProgComp`] under an AC pass.
+struct AcBlock<'a> {
+    /// The 64 natural-order coefficients, position 0 unused.
+    coeffs: &'a mut [i32],
+    /// Bit `k` set when the coefficient at zig-zag position `k ≥ 1` is non-zero.
+    nonzero: &'a mut u64,
+}
+
+impl AcBlock<'_> {
+    /// Stores the non-zero `value` at zig-zag position `k` and records it in the history.
+    fn insert(&mut self, k: usize, value: i32) {
+        self.coeffs[ZIGZAG[k]] = value;
+        *self.nonzero |= 1 << k;
     }
 }
 
@@ -304,13 +352,13 @@ pub fn decode_progressive_scan(
                                 preds[si] = preds[si].wrapping_add(diff);
                                 if real {
                                     // First pass: scale by the point transform 2^Al (§A.4, §G.1.2.1).
-                                    c.block_mut(bcol, brow)[0] = preds[si] << al;
+                                    *c.dc_mut(bcol, brow) = preds[si] << al;
                                 }
                             } else {
                                 // Refinement: append the next lower bit of the DC coefficient (§G.1.2.3).
                                 let bit = reader.read_bit()?;
                                 if real && bit != 0 {
-                                    c.block_mut(bcol, brow)[0] |= 1i32 << al;
+                                    *c.dc_mut(bcol, brow) |= 1i32 << al;
                                 }
                             }
                         }
@@ -318,7 +366,7 @@ pub fn decode_progressive_scan(
                 } else {
                     // AC band: single component, one block per MCU (non-interleaved).
                     let c = &mut comps[sc.frame_index];
-                    let block = c.block_mut(mx, my);
+                    let block = &mut c.ac_block_mut(mx, my);
                     if ah == 0 {
                         decode_ac_first(&mut reader, block, ss, se, al, sc.table, &mut eobrun)?;
                     } else {
@@ -380,7 +428,7 @@ fn check_scan_work(visits: usize, entropy_bytes: usize) -> Result<()> {
 /// blocks within the restart interval.
 fn decode_ac_first(
     r: &mut BitReader,
-    block: &mut [i32],
+    block: &mut AcBlock,
     ss: usize,
     se: usize,
     al: u8,
@@ -418,7 +466,7 @@ fn decode_ac_first(
                 ));
             }
             r.consume(u32::from(size))?;
-            block[ZIGZAG[k]] = coeff << al;
+            block.insert(k, coeff << al);
             k += 1;
         }
     }
@@ -429,22 +477,27 @@ fn decode_ac_first(
 /// §G.2.2). For every coefficient with a non-zero history a correction bit is read (a 1-bit adds one
 /// to the scaled magnitude); newly non-zero coefficients (`SSSS = 1`) are inserted per the run/size
 /// symbols; EOB-run blocks still consume correction bits for their non-zero-history coefficients.
+///
+/// The band is walked over the block's history word rather than its coefficients (issue #1396): the
+/// position a run of zeros leads to is a bit search, and the correction bits the run passes, which
+/// are consecutive in the stream, are read together by [`correct`]. The per-coefficient walk this
+/// replaced took its killable mutants with it, so the mutation survey here is smaller, not
+/// stronger; `decode_ac_refine_matches_the_bit_serial_procedure` holds the two walks equal.
 fn decode_ac_refine(
     r: &mut BitReader,
-    block: &mut [i32],
+    block: &mut AcBlock,
     ss: usize,
     se: usize,
     al: u8,
     ac: &DecTable,
     eobrun: &mut u32,
 ) -> Result<()> {
-    let p1: i32 = 1i32 << al; // +1 in the bit position being refined
-    let m1: i32 = -1i32 << al; // −1 in the bit position being refined
-    let mut k = ss;
+    // The band positions still to visit, one bit each: `Ss..=Se` at first, `1 ≤ Ss ≤ Se ≤ 63`.
+    let mut band = (u64::MAX << ss) & (u64::MAX >> (63 - se));
     if *eobrun == 0 {
-        while k <= se {
+        while band != 0 {
             let rs = decode_symbol(ac, r)?;
-            let mut run = i32::from(rs >> 4);
+            let run = rs >> 4;
             let size = rs & 0x0F;
             let mut new_val = 0i32;
             if size != 0 {
@@ -456,84 +509,70 @@ fn decode_ac_refine(
                         "JPEG: progressive AC refinement coefficient size ≠ 1",
                     ));
                 }
-                new_val = if r.read_bit()? != 0 { p1 } else { m1 };
+                new_val = (r.read_bit()? * 2 - 1) << al;
             } else if run != 15 {
                 // EOBn: the rest of this block (and following blocks) is handled by the EOB tail.
                 *eobrun = 1u32 << run;
                 if run != 0 {
-                    *eobrun += r.read_bits(run as u32)?;
+                    *eobrun += r.read_bits(u32::from(run))?;
                 }
                 break;
             }
             // else run == 15 (ZRL): skip sixteen zero-history coefficients, new_val stays 0.
 
-            // Advance over the band, appending a correction bit to each non-zero-history coefficient
-            // and counting down `run` zero-history coefficients to the target insertion position.
-            // A `for` over the band's indices rather than a cursor stepped until it passes `se`, so
-            // the walk ends with the band whatever the arithmetic on the cursor does. The rewrite
-            // took the old cursor's killable siblings with it: of the two `k += 1` steps' four
-            // mutants only the in-loop `*=` was a TIMEOUT, and the two `k > se` tests' six (`==`,
-            // `<`, `>=`) were caught -- nine killable mutants gone, against two new ones on `t + 1`. With the EOB-run walk below,
-            // `decode_ac_refine` went from 46 mutants to 35, smaller here, not stronger (#924).
-            let mut target = None;
-            for (i, &nat) in ZIGZAG[..=se].iter().enumerate().skip(k) {
-                if block[nat] != 0 {
-                    if r.read_bit()? != 0 {
-                        block[nat] = refine(block[nat], p1, m1);
-                    }
-                } else {
-                    run -= 1;
-                    if run < 0 {
-                        target = Some(i); // reached the target zero-history coefficient
-                        break;
-                    }
-                }
+            // Drop the `run` zero-history positions the symbol skips; the lowest one left, if any,
+            // is its target. `below` is every position under the target, or all 64 without one.
+            let mut zeros = band & !*block.nonzero;
+            for _ in 0..run {
+                zeros &= zeros.wrapping_sub(1);
             }
-            let Some(t) = target else {
-                // The band ran out first: an error for a new coefficient, which has nowhere to go;
-                // a ZRL's sixteen zeros merely end the band, as nothing is written for them.
-                if new_val != 0 {
+            let target = zeros & zeros.wrapping_neg();
+            let below = target.wrapping_sub(1);
+            correct(r, block, band & below, al)?;
+            if new_val != 0 {
+                // The band ran out first: an error for a new coefficient, which has nowhere to go.
+                // A ZRL's sixteen zeros merely end the band, as nothing is written for them.
+                if target == 0 {
                     return Err(Error::invalid_input(
                         env!("CARGO_PKG_NAME"),
                         "JPEG: progressive AC refinement past band end",
                     ));
                 }
-                break;
-            };
-            // The target has a zero history, so for a ZRL (`new_val == 0`) this write is a no-op.
-            block[ZIGZAG[t]] = new_val;
-            k = t + 1;
+                block.insert(target.trailing_zeros() as usize, new_val);
+            }
+            band &= !(below | target);
         }
     }
     if *eobrun > 0 {
         // A block within an EOB run: no new coefficients, but non-zero-history coefficients in the
-        // remaining band still receive their correction bits (§G.1.2.3). The `for` replaced a
-        // `while k <= se` cursor, and took its caught `<=` → `>` and `k += 1` → `-=` with it (its `*=`
-        // was a TIMEOUT) (#924).
-        for &nat in ZIGZAG.get(k..=se).unwrap_or_default() {
-            if block[nat] != 0 && r.read_bit()? != 0 {
-                block[nat] = refine(block[nat], p1, m1);
-            }
-        }
+        // remaining band still receive their correction bits (§G.1.2.3).
+        correct(r, block, band, al)?;
         *eobrun -= 1;
     }
     Ok(())
 }
 
-/// Applies one successive-approximation correction bit to a non-zero coefficient (§G.1.2.3): the
-/// scaled magnitude increases by one bit — `+p1` for a positive coefficient, `+m1` (= `−p1`) for a
-/// negative one. The refined bit position is always previously zero (the prior scan coded bit
-/// `Ah = Al + 1` and above), so no guard against a double-set is needed.
+/// Reads one successive-approximation correction bit for each non-zero-history coefficient among
+/// the zig-zag positions `within`, in band order, and applies it (§G.1.2.3): a 1-bit grows the
+/// coefficient's magnitude by `2^al`, away from zero. The refined bit position is always previously
+/// zero (the prior scan coded bit `Ah = Al + 1` and above), so no guard against a double-set is
+/// needed.
 ///
-/// The sign is read with `is_positive` rather than `coeff > 0`: `coeff` is never zero here, so
-/// `> 0` and its `>= 0` mutant always agreed. That rewrite also took the comparison's two killable
-/// siblings (`<`, `==`) out of the survey (#924).
-fn refine(coeff: i32, p1: i32, m1: i32) -> i32 {
-    if coeff.is_positive() {
-        coeff.wrapping_add(p1)
-    } else {
-        coeff.wrapping_add(m1)
+/// The bits are taken up to 32 at a time, the most one [`BitReader::read_bits`] gives, and applied
+/// without a branch on them: they are close to random, so a branch would often be mispredicted.
+fn correct(r: &mut BitReader, block: &mut AcBlock, within: u64, al: u8) -> Result<()> {
+    let mut pending = within & *block.nonzero;
+    while pending != 0 {
+        let count = pending.count_ones().min(32);
+        let bits = r.read_bits(count)?;
+        for i in (0..count).rev() {
+            let coeff = &mut block.coeffs[ZIGZAG[pending.trailing_zeros() as usize]];
+            let step = ((bits >> i & 1) as i32) << al;
+            *coeff = coeff.wrapping_add(step * coeff.signum());
+            pending &= pending - 1;
+        }
     }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -551,6 +590,189 @@ mod tests {
         DecTable::from_bits(&bits, &[0x01, 0xF0, 0x00, 0x21]).unwrap()
     }
 
+    /// `ProgComp::into_plane` writes a DC-only block without the transform, to the samples the
+    /// transform gives: the same row of DC values, reconstructed with an empty history word and
+    /// with one that sends every block through the transform.
+    #[test]
+    fn into_plane_writes_dc_only_blocks_as_the_transform_does() {
+        let dcs = [
+            0,
+            1,
+            -1,
+            3,
+            -4,
+            5,
+            127,
+            -128,
+            1023,
+            -1024,
+            32_767 << 13,
+            -32_767 << 13,
+        ];
+        let plane = |history: u64| {
+            let mut c = ProgComp::new(1, 1, dcs.len(), 1).unwrap();
+            c.reserve();
+            c.quant = [3; 64];
+            c.nonzero.fill(history);
+            for (bx, &dc) in dcs.iter().enumerate() {
+                *c.dc_mut(bx, 0) = dc;
+            }
+            c.into_plane().unwrap().data
+        };
+        assert_eq!(plane(0), plane(1 << 1));
+    }
+
+    /// The history word of `block`: bit `k` set where zig-zag position `k ≥ 1` is non-zero.
+    fn history(block: &[i32; 64]) -> u64 {
+        (1..64)
+            .filter(|&k| block[ZIGZAG[k]] != 0)
+            .fold(0, |word, k| word + (1 << k))
+    }
+
+    /// Runs `decode_ac_refine` on a bare block, checking that it leaves the history word in step
+    /// with the coefficients.
+    fn refine_block(
+        r: &mut BitReader,
+        block: &mut [i32; 64],
+        ss: usize,
+        se: usize,
+        al: u8,
+        ac: &DecTable,
+        eobrun: &mut u32,
+    ) -> Result<()> {
+        let mut nonzero = history(block);
+        let mut ac_block = AcBlock {
+            coeffs: block,
+            nonzero: &mut nonzero,
+        };
+        let result = decode_ac_refine(r, &mut ac_block, ss, se, al, ac, eobrun);
+        assert_eq!(nonzero, history(block), "history word out of step");
+        result
+    }
+
+    /// The §G.1.2.3 refinement procedure one coefficient and one bit at a time, as Figure G.7 draws
+    /// it: the reference `decode_ac_refine` is held to.
+    fn refine_bit_serially(
+        r: &mut BitReader,
+        block: &mut [i32; 64],
+        ss: usize,
+        se: usize,
+        al: u8,
+        ac: &DecTable,
+        eobrun: &mut u32,
+    ) -> Result<()> {
+        let correct_one = |r: &mut BitReader, coeff: &mut i32| -> Result<()> {
+            if r.read_bit()? == 1 {
+                *coeff += if *coeff > 0 { 1 << al } else { -1 << al };
+            }
+            Ok(())
+        };
+        let mut k = ss;
+        while *eobrun == 0 && k <= se {
+            let rs = decode_symbol(ac, r)?;
+            let mut run = rs >> 4;
+            let new = match rs & 0x0F {
+                0 if run != 15 => {
+                    *eobrun = (1 << run) + r.read_bits(run.into())?;
+                    break;
+                }
+                0 => 0,
+                _ if r.read_bit()? == 1 => 1 << al,
+                _ => -1 << al,
+            };
+            loop {
+                if k > se {
+                    if new != 0 {
+                        return Err(Error::invalid_input(
+                            env!("CARGO_PKG_NAME"),
+                            "JPEG: progressive AC refinement past band end",
+                        ));
+                    }
+                    break;
+                }
+                let coeff = &mut block[ZIGZAG[k]];
+                k += 1;
+                if *coeff != 0 {
+                    correct_one(r, coeff)?;
+                } else if run == 0 {
+                    *coeff = new;
+                    break;
+                } else {
+                    run -= 1;
+                }
+            }
+        }
+        if *eobrun > 0 {
+            for &nat in &ZIGZAG[k..=se] {
+                if block[nat] != 0 {
+                    correct_one(r, &mut block[nat])?;
+                }
+            }
+            *eobrun -= 1;
+        }
+        Ok(())
+    }
+
+    /// `decode_ac_refine` against [`refine_bit_serially`] over fixed-seed random blocks, bands,
+    /// point transforms and entropy data: the same coefficients, EOB run and stream position, or
+    /// the same error. Histories run from empty to full, so a pass corrects from no coefficient to
+    /// all 63 (two 32-bit reads); half the streams end at a marker and half are truncated, so both
+    /// kinds of padding are read into.
+    #[test]
+    fn decode_ac_refine_matches_the_bit_serial_procedure() {
+        // `00`, then `010`..`101`, then `1100` and `1101`; `111…` is undecodable.
+        let mut bits = [0u8; 16];
+        (bits[1], bits[2], bits[3]) = (1, 4, 2);
+        let table =
+            DecTable::from_bits(&bits, &[0x01, 0x00, 0xF0, 0x21, 0x10, 0xE1, 0x51]).unwrap();
+        let mut state = 1396u64;
+        let mut next = |below: usize| {
+            state = state
+                .wrapping_mul(0x5851_F42D_4C95_7F2D)
+                .wrapping_add(0x1405_7B7E_F767_814F);
+            (state >> 33) as usize % below
+        };
+        let (mut decoded, mut failed) = (0, 0);
+        for case in 0..20_000 {
+            let ss = 1 + next(63);
+            let se = ss + next(64 - ss);
+            let al = next(14) as u8;
+            let density = next(9);
+            let mut block = [0i32; 64];
+            for coeff in &mut block {
+                if next(8) < density {
+                    *coeff = ((next(2) as i32 * 2 - 1) * (2 + next(8) as i32)) << al;
+                }
+            }
+            let mut data: Vec<u8> = (0..next(24)).map(|_| next(0xFF) as u8).collect();
+            if case % 2 == 0 {
+                data.extend([0xFF, 0xD9]);
+            }
+            let run = next(3) as u32;
+
+            let (mut got, mut got_run) = (block, run);
+            let mut r = BitReader::new(&data, 0);
+            let result = refine_block(&mut r, &mut got, ss, se, al, &table, &mut got_run);
+            let (mut want, mut want_run) = (block, run);
+            let mut reference = BitReader::new(&data, 0);
+            let expected =
+                refine_bit_serially(&mut reference, &mut want, ss, se, al, &table, &mut want_run);
+
+            let message = |r: Result<()>| r.err().and_then(|e| e.static_message());
+            let (result, expected) = (message(result), message(expected));
+            assert_eq!(result, expected, "case {case}");
+            if expected.is_none() {
+                assert_eq!((got, got_run), (want, want_run), "case {case}");
+                let position = |r: &mut BitReader| r.read_bits(16).ok();
+                assert_eq!(position(&mut r), position(&mut reference), "case {case}");
+                decoded += 1;
+            } else {
+                failed += 1;
+            }
+        }
+        assert!(decoded > 1_000 && failed > 1_000, "{decoded} / {failed}");
+    }
+
     /// `decode_ac_refine` (§G.1.2.3) over band 1..=3 holding `5` at 1 and zeros at 2 and 3: a new
     /// coefficient (sign bit `0`, so `−1`) is placed after the correction bit (`1`) that refines
     /// the `5` it passes, and the EOB0 that follows leaves 3 untouched and reads nothing more.
@@ -561,7 +783,7 @@ mod tests {
         block[ZIGZAG[1]] = 5;
         let mut r = BitReader::new(&[0b0001_1011, 0xFF, 0xD9], 0);
         let mut eobrun = 0;
-        decode_ac_refine(&mut r, &mut block, 1, 3, 0, &refine_table(), &mut eobrun).unwrap();
+        refine_block(&mut r, &mut block, 1, 3, 0, &refine_table(), &mut eobrun).unwrap();
         assert_eq!(
             [block[ZIGZAG[1]], block[ZIGZAG[2]], block[ZIGZAG[3]]],
             [6, -1, 0]
@@ -629,8 +851,7 @@ mod tests {
     fn decode_ac_refine_rejects_a_new_coefficient_past_the_band() {
         let mut block = [0i32; 64];
         let mut r = BitReader::new(&[0b1101_1111, 0xFF, 0xD9], 0);
-        let err =
-            decode_ac_refine(&mut r, &mut block, 1, 2, 0, &refine_table(), &mut 0).unwrap_err();
+        let err = refine_block(&mut r, &mut block, 1, 2, 0, &refine_table(), &mut 0).unwrap_err();
         assert_eq!(
             err.static_message(),
             Some("JPEG: progressive AC refinement past band end")
@@ -644,7 +865,7 @@ mod tests {
         let mut block = [0i32; 64];
         let mut r = BitReader::new(&[0b0110_1010, 0xFF, 0xD9], 0);
         let mut eobrun = 0;
-        decode_ac_refine(&mut r, &mut block, 1, 2, 0, &refine_table(), &mut eobrun).unwrap();
+        refine_block(&mut r, &mut block, 1, 2, 0, &refine_table(), &mut eobrun).unwrap();
         assert_eq!(block, [0; 64]);
         assert_eq!(eobrun, 0);
         assert_eq!(r.read_bits(6).unwrap(), 0b10_1010);
@@ -660,7 +881,7 @@ mod tests {
         block[ZIGZAG[2]] = -2;
         let mut r = BitReader::new(&[0b0100_0000, 0xFF, 0xD9], 0);
         let mut eobrun = 1;
-        decode_ac_refine(&mut r, &mut block, 1, 2, 0, &refine_table(), &mut eobrun).unwrap();
+        refine_block(&mut r, &mut block, 1, 2, 0, &refine_table(), &mut eobrun).unwrap();
         assert_eq!([block[ZIGZAG[1]], block[ZIGZAG[2]]], [3, -3]);
         assert_eq!(eobrun, 0);
         assert_eq!(r.read_bits(6).unwrap(), 0);

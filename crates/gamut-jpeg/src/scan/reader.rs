@@ -186,7 +186,7 @@ impl<'a> BitReader<'a> {
         Ok(())
     }
 
-    /// Reads `n` (`0..=16`) bits MSB-first (`RECEIVE`, Figure F.17).
+    /// Reads `n` (`0..=32`) bits MSB-first (`RECEIVE`, Figure F.17).
     pub(super) fn read_bits(&mut self, n: u32) -> Result<u32> {
         if n == 0 {
             return Ok(0);
