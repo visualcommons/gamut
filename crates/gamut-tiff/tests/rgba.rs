@@ -257,6 +257,36 @@ fn corel_draw_extra_samples_999_reads_as_unassociated_alpha_as_libtiff_reads_it(
     assert_eq!(premultiplied::<Rgba8>(straight, w, h), libtiff);
 }
 
+/// Without un-premultiplying, a page decodes to the samples libtiff stored whatever its
+/// `ExtraSamples` code, including colour above alpha, which the default clamps.
+#[test]
+fn stored_alpha_is_returned_when_unpremultiplying_is_off() {
+    fn check<P: Pixel<Sample = u8>>(layout: AlphaLayout, codes: &[Option<u16>])
+    where
+        TiffDecoder: DecodeImage<P>,
+    {
+        let (w, h) = (17, 13);
+        let stored = rgba_pattern(w, h)[..(w * h) as usize * P::CHANNELS].to_vec();
+        for &code in codes {
+            let compression = libtiff_oracle::Compression::Lzw;
+            let tiff = encode_with_alpha(&stored, w, h, layout, 8, code, compression).unwrap();
+            let decoder = TiffDecoder::new().with_unpremultiply(false);
+            let got: ImageBuf<P> = decoder.decode_image(&tiff).unwrap();
+            assert_eq!(got.as_samples(), stored, "{code:?}");
+            // Turning it on again is the default.
+            let on: ImageBuf<P> = decoder
+                .with_unpremultiply(true)
+                .decode_image(&tiff)
+                .unwrap();
+            let default: ImageBuf<P> = TiffDecoder::new().decode_image(&tiff).unwrap();
+            assert_eq!(on.as_samples(), default.as_samples(), "{code:?}");
+            assert_eq!(on.as_samples() == stored, code == Some(2), "{code:?}");
+        }
+    }
+    check::<Rgba8>(AlphaLayout::Rgba, &[None, Some(0), Some(1), Some(2)]);
+    check::<GrayAlpha8>(AlphaLayout::GrayAlpha, &[Some(1), Some(2)]);
+}
+
 /// The 16-bit RGBA path un-premultiplies associated alpha and passes unassociated alpha through.
 /// libtiff's RGBA reader narrows to 8 bits, so the check is the law instead: re-premultiplying the
 /// decode reproduces the well-formed associated page exactly.
