@@ -224,6 +224,12 @@ run = "git submodule update --init --checkout third_party/aom third_party/dav1d"
 description = "Fetch the real-camera DNG corpus submodule (~228 MiB; needed by test-dng-real)"
 run = "git submodule update --init --checkout third_party/gamut-dng-samples"
 
+# mozjpeg (issue #1414), which only `tooling/mozjpeg-oracle` builds. `update = none` in `.gitmodules`, so no clone, git
+# consumer or CI checkout fetches its ~17 MB.
+[tasks.fetch-mozjpeg]
+description = "Fetch the mozjpeg submodule (~17 MB; needed by tooling/mozjpeg-oracle)"
+run = "git submodule update --init --checkout third_party/mozjpeg"
+
 # The photographs the AVIF quality experiments tune on and report on (issue #1216): 45 from the CID22
 # validation set (CC BY-SA 4.0) and 21 from GB82 (CC0). Not a submodule: experiments/1216/corpus.tsv
 # pins each one by URL and SHA-256, and they land under target/, so no clone or build fetches them.
