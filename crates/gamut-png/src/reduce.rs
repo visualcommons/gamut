@@ -113,8 +113,9 @@ pub enum Reduced {
 /// candidate and the best one that carries no chunk, and [`PngEncoder`](crate::PngEncoder) encodes
 /// them all plus the unreduced image and keeps the smallest file.
 ///
-/// A chunk-free winner needs no such company: it adds nothing DEFLATE cannot compress, so the raw
-/// comparison that chose it is sound and it is written directly.
+/// A chunk-free winner arrives alone and is written directly: it adds nothing DEFLATE cannot
+/// compress. A palette it beat can still make the smaller file, when its indices filter better than
+/// the samples they replace; that palette is not offered (`STATUS.md`, axis 3).
 pub enum Reductions {
     /// No reduction stores fewer bytes than the input layout: encode the image as it arrived.
     None,

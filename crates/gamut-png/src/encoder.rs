@@ -1258,8 +1258,9 @@ impl PngEncoder {
     ///
     /// Only a reduction that *carries a chunk* pays for the extra encodes — a palette's `PLTE`
     /// (+ `tRNS`), or a colour key's `tRNS`. A chunk-free winner adds nothing DEFLATE cannot
-    /// compress, so the raw comparison that chose it is sound and it is written immediately;
-    /// that case is [`Reductions::ChunkFree`], and the analysis, not this function, decides it.
+    /// compress and is written immediately, although a palette it beat can still make the smaller
+    /// file (`STATUS.md`, axis 3); that case is [`Reductions::ChunkFree`], and the analysis, not
+    /// this function, decides it.
     ///
     /// **An embedded ICC profile narrows the reductions, not the race.** §11.3.2.3 pins the colour
     /// type to the profile's family, and the analysis already withheld the reductions outside it
