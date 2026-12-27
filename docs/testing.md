@@ -291,7 +291,7 @@ cover it.
 | gamut-avif | libavif; dav1d | differential + law | `decode` ☑ |
 | gamut-heic | libheif + libde265 | differential + law | container `parse`, NAL `parse` ☑ |
 | gamut-av1 | libaom (definitive); dav1d | differential | `Av1Decoder::{inspect, decode, decode16}` ☑ |
-| gamut-jxl | libjxl (the `jxl` crate is the decoder under test, not an authority) | differential + law | `decode`, `PureJxlEncoder` ☑ |
+| gamut-jxl | libjxl (the `jxl` crate is the decoder under test, not an authority) | differential + law | `decode`, `PureJxlEncoder`, `JxlContainer` ☑ |
 | gamut-meridian | libjxl and jxl-rs, which both decode every stream | differential + law | `MeridianEncoder` ☑ |
 | gamut-exif | exiv2 | differential + golden | `parse` ☑ |
 | gamut-xmp | exiv2 XMPCore | differential + golden | `parse` ☑ |

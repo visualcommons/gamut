@@ -129,7 +129,8 @@ that append a second, foreign stream: the top-level walk stops cleanly at a seco
 (the first wins) and at a malformed trailing box once `ftyp`+`meta` are seen. Mapping every byte of
 the input to a box, an appended stream or a trailer is [`walk_segments`], here, which `gamut-heic`
 and `gamut-avif` share; the re-exported [`BoxReader`] (an iterator of [`RawBox`]es) serves a
-consumer that needs its own walk.
+consumer that needs its own walk, and [`append_box`] writes one box for a format that is a flat list of
+them, such as JPEG XL's container.
 
 Box byte layouts follow ISO/IEC 14496-12 (ISOBMFF) and ISO/IEC 23008-12 (HEIF) — paywalled, so
 cross-checked against the public AVIF box table, hand-authored spec fixtures, and a vendored

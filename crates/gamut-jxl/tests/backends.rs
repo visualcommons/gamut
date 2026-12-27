@@ -207,39 +207,34 @@ fn a_pushed_encode_backend_supplies_the_codestream_and_sees_the_request() {
 }
 
 #[test]
-fn container_requests_never_reach_a_backend() {
-    // Every container-level feature is vetoed host-side, so the backend's `supports` is not called
-    // even once and the built-in container path produces the stream.
-    let cases: [(JxlEncoder, &[u8]); 3] = [
-        (
-            JxlEncoder::lossless().with_container(Container::IsoBmff),
-            &[0x00, 0x00, 0x00, 0x0C],
-        ),
-        (
-            JxlEncoder::lossless()
-                .with_container(Container::IsoBmff)
-                .with_exif(&[0x49, 0x49, 0x2A, 0x00]),
-            &[0x00, 0x00, 0x00, 0x0C],
-        ),
-        (
-            JxlEncoder::lossless()
-                .with_container(Container::IsoBmff)
-                .with_xmp(b"<x:xmpmeta xmlns:x='adobe:ns:meta/'/>"),
-            &[0x00, 0x00, 0x00, 0x0C],
-        ),
-    ];
+fn a_container_request_reaches_a_backend_and_carries_its_codestream() {
+    let exif: &[u8] = b"II*\0exif";
+    let xmp: &[u8] = b"<x:xmpmeta xmlns:x='adobe:ns:meta/'/>";
+    let real = encode_fixture(&JxlEncoder::lossless());
+    let encoder = JxlEncoder::lossless()
+        .with_container(Container::IsoBmff)
+        .with_exif(exif)
+        .with_xmp(xmp);
 
-    for (encoder, signature) in cases {
-        let (backend, counter) = Counting::new();
-        let encoder = encoder.with_backend(backend);
-        let stream = encode_fixture(&encoder);
-        assert_eq!(
-            Counting::calls(&counter),
-            0,
-            "a container request must not consult the registry"
-        );
-        assert_eq!(&stream[..4], signature, "the built-in container path ran");
-    }
+    // One backend declines, having been asked, and the next supplies the codestream.
+    let (declining, counter) = Counting::new();
+    let file = encode_fixture(
+        &encoder
+            .clone()
+            .with_backend(declining)
+            .with_backend(Canned {
+                stream: real.clone(),
+                seen: SeenRequest::default(),
+            }),
+    );
+    assert_eq!(Counting::calls(&counter), 1);
+    assert!(file.ends_with(&real), "the codestream is the last box");
+    let metadata = JxlDecoder::new().metadata(&file).unwrap();
+    assert_eq!(metadata.exif.as_deref(), Some(exif));
+    assert_eq!(metadata.xmp.as_deref(), Some(xmp));
+
+    // libjxl's own codestream is framed by the same writer, so the files are the same.
+    assert_eq!(encode_fixture(&encoder), file);
 }
 
 #[test]

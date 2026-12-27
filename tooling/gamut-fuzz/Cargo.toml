@@ -52,8 +52,8 @@ gamut-heic = { path = "../../crates/gamut-heic" }
 # The `Decoder` seam `heic_hvcc` drives `gamut_heic::AbiHevcDecoder` through (#1270).
 gamut-codec-abi = { path = "../../crates/gamut-codec-abi", features = ["std"] }
 # The decoder and metadata-parser robustness targets (#311). gamut-jxl is taken without its `encode`
-# feature: that one statically builds libjxl with cmake, and only `jxl_pure_encode` drives it, so
-# the `libjxl` feature below adds it for that target and no other fuzz build needs a C++ toolchain.
+# feature: that one statically builds libjxl with cmake, and only `jxl_pure_encode` and
+# `jxl_container_decode` drive it, so the `libjxl` feature below adds it for them and no other fuzz build needs a C++ toolchain.
 gamut-png = { path = "../../crates/gamut-png" }
 # gamut-jpeg with `cmm`, so `jpeg_decode` reaches `decode_srgb`: the embedded ICC profile applied
 # through gamut-cmm, the one untrusted-input entry point the plain decode does not cover (#1263).
@@ -74,8 +74,8 @@ gamut-cmm = { path = "../../crates/gamut-cmm" }
 gamut-metadata = { path = "../../crates/gamut-metadata" }
 
 [features]
-# libjxl, encoder and decoder, for `jxl_pure_encode` (#1397) and `jxl_meridian_encode` (#1448).
-# `run.sh` turns it on for those targets.
+# libjxl, encoder and decoder, for `jxl_pure_encode` (#1397), `jxl_container_decode` (#1405) and
+# `jxl_meridian_encode` (#1448). `run.sh` turns it on for them.
 libjxl = ["dep:gamut-jxl-sys", "gamut-jxl/encode"]
 
 [[bin]]
@@ -214,6 +214,21 @@ bench = false
 [[bin]]
 name = "jxl_decode"
 path = "fuzz_targets/jxl_decode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "jxl_container_write"
+path = "fuzz_targets/jxl_container_write.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "jxl_container_decode"
+path = "fuzz_targets/jxl_container_decode.rs"
+required-features = ["libjxl"]
 test = false
 doc = false
 bench = false

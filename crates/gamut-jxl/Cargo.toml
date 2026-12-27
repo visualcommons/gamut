@@ -25,6 +25,8 @@ gamut-codec-abi = { workspace = true, features = ["std"] }
 # `BitDepth`, the shared coded-depth vocabulary `JxlEncoder::with_bit_depth` takes.
 gamut-color.workspace = true
 gamut-core.workspace = true
+# The box writer and reader under `JxlContainer`, the `.jxl` container around any backend's codestream.
+gamut-isobmff.workspace = true
 
 # The bit writer and rANS streams of the pure-Rust encoder. Its types stay out of this crate's public
 # API, which is 1.0 where that crate is 0.x.

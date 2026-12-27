@@ -139,8 +139,8 @@ The sandbox exposes:
   - **JPEG XL** — lossless (default) or lossy via `--jxl-distance`, with `--jxl-effort` (1–10) and
     `--jxl-container` (ISO BMFF); transparency preserved. `--jxl-encoder` picks the encoder: `libjxl`
     (default), or `pure`, gamut's own lossless encoder in Rust, for which `--jxl-effort` does
-    nothing. With `pure`, `--jxl-distance`, `--jxl-container` or an ICC profile carried from the
-    input still goes to libjxl, with a warning. The `.jxl` input path decodes through the pure-Rust
+    nothing. With `pure`, `--jxl-distance` or an ICC profile carried from the input still goes to
+    libjxl, with a warning. The `.jxl` input path decodes through the pure-Rust
     jxl-rs backend.
   - **JPEG** (`.jpg`/`.jpeg`) — JPEG-1, baseline sequential or progressive (`--jpeg-progressive`),
     always lossy at `--quality`; colour is YCbCr with `--jpeg-subsampling` (444/422/420/440,

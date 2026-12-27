@@ -13,14 +13,14 @@ FUZZ_DIR="tooling/gamut-fuzz"
 # gnu triple is what makes the build reach a fuzz target at all.
 target="$(rustc -vV | sed -n 's/^host: //p')"
 
-# The build options a target needs. `jxl_pure_encode` (#1397) and `jxl_meridian_encode` (#1448) check
-# the pure-Rust JPEG XL encoders against libjxl, whose build needs cmake and a C++ compiler; no other
-# target pays for that. They run
+# The build options a target needs. `jxl_pure_encode` (#1397), `jxl_container_decode` (#1405) and
+# `jxl_meridian_encode` (#1448) decode with libjxl, whose build needs cmake and a C++ compiler; no
+# other target pays for that. They run
 # without AddressSanitizer, which the `cc` crate would hand on to the C++ compiler: GCC's runtime for
 # it is not rustc's, and the code searched is safe Rust, judged by the samples it decodes to.
 options_of() {
 	case "$1" in
-	jxl_pure_encode | jxl_meridian_encode) echo --features=libjxl --sanitizer=none ;;
+	jxl_pure_encode | jxl_container_decode | jxl_meridian_encode) echo --features=libjxl --sanitizer=none ;;
 	esac
 }
 
