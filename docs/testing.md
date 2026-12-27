@@ -221,14 +221,14 @@ defect the check named and getting nothing back:
   *of the reader* when the decoder and the probe share one: a defect there moves both sides
   together. What it keeps is only the path the reader's values travel afterwards — in
   `gamut-tiff`, the two lines copying `page_info`'s dimensions into `DecodedImage` and
-  `convert_from_raw`'s output dims. That reach is narrow but not empty (a transposition in those
+  `convert_from_vec`'s output dims. That reach is narrow but not empty (a transposition in those
   lines fails it on any non-square file), so such a check may be listed, but with that reach
   written beside it, never as a check on the reader.
 - **a value silently derived from the value it is compared with.** A decode's sample count looks
-  like the pixel pipeline's own output, but `gamut_core::convert::convert_from_raw` allocates its
-  result as `ImageBuf::<Q>::zeroed(src.dims)` — so the count *is* the dimensions' product, and
-  comparing it against the declared geometry's product is the geometry comparison times a
-  constant. A transposition passes it. In the same shape, "the box cursor strictly advances"
+  like the pixel pipeline's own output, but `gamut_core::convert::convert_from_vec` returns either an
+  `ImageBuf::<Q>::zeroed(src.dims)` or samples `ImageBuf::new` has held to `dims` — so the count
+  *is* the dimensions' product, and comparing it against the declared geometry's product is the
+  geometry comparison times a constant. A transposition passes it. In the same shape, "the box cursor strictly advances"
   cannot fail for any declared box size, because `BoxReader`'s `Iterator::next` consumes its
   8-byte header before any success return.
 
@@ -277,7 +277,7 @@ cover it.
 | gamut-color | Little-CMS | differential | — |
 | gamut-icc | Little-CMS | differential | `IccProfile::parse` ☑ |
 | gamut-cmm | Little-CMS | differential | `IccTransform` constructors over a parsed embedded profile ☑ |
-| gamut-deflate | zlib | differential | `inflate_zlib` (`inflate` feature) ☑ law |
+| gamut-deflate | zlib | differential | `inflate_zlib`, `inflate_zlib_into` (`inflate` feature) ☑ law |
 | gamut-png | libpng (both directions) | differential + conformance + size contract | `PngDecoder` ☑ |
 | gamut-jpeg | libjpeg-turbo; jpegli (XYB mode, with Little-CMS applying the profile, and the `with_jpegli` tables and adaptive quantization); the Adobe DNG SDK's lossless-JPEG codec (`lossless`, SOF3) | differential + exact-byte | `JpegDecoder` ☑ |
 | gamut-tiff | libtiff | differential | `TiffDecoder` ☑ |

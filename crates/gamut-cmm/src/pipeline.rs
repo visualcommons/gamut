@@ -10,9 +10,7 @@ use gamut_color::lab::{D50_XYZ, lab_to_xyz, xyz_to_lab};
 use crate::clut::{ClutTable, Fixed16};
 use crate::curve::IccCurve;
 use crate::error::{CmmError, Result};
-use crate::transform::{
-    Transform, check_buffers, encode_u8, encode_u16, narrow_u16, through_f64, widen_u8,
-};
+use crate::transform::{Transform, check_buffers, encode_u8, encode_u16, through_f64};
 
 /// The largest channel count a stage or pipeline end may declare.
 ///
@@ -478,11 +476,7 @@ impl Transform for Pipeline {
             src.len(),
             dst.len(),
         )?;
-        let n_in = usize::from(self.input_channels);
-        let n_out = usize::from(self.output_channels);
-        for (pixel_in, pixel_out) in src.chunks_exact(n_in).zip(dst.chunks_exact_mut(n_out)) {
-            lut.eval(pixel_in, pixel_out);
-        }
+        lut.transform(src, dst, usize::from(self.output_channels));
         Ok(())
     }
 
@@ -496,20 +490,7 @@ impl Transform for Pipeline {
             src.len(),
             dst.len(),
         )?;
-        let n_in = usize::from(self.input_channels);
-        let n_out = usize::from(self.output_channels);
-        let mut wide_in = [0_u16; MAX_CHANNELS as usize];
-        let mut wide_out = [0_u16; MAX_CHANNELS as usize];
-        let (wide_in, wide_out) = (&mut wide_in[..n_in], &mut wide_out[..n_out]);
-        for (pixel_in, pixel_out) in src.chunks_exact(n_in).zip(dst.chunks_exact_mut(n_out)) {
-            for (wide, &code) in wide_in.iter_mut().zip(pixel_in) {
-                *wide = widen_u8(code);
-            }
-            lut.eval(wide_in, wide_out);
-            for (code, &wide) in pixel_out.iter_mut().zip(wide_out.iter()) {
-                *code = narrow_u16(wide);
-            }
-        }
+        lut.transform(src, dst, usize::from(self.output_channels));
         Ok(())
     }
 

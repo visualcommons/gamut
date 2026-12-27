@@ -1,0 +1,41 @@
+pipeline                        fastest       │ slowest       │ median        │ mean          │ samples │ iters
+├─ build_shaper_pair                          │               │               │               │         │
+│  ├─ None                      137.9 µs      │ 149.9 µs      │ 139.3 µs      │ 140.9 µs      │ 60      │ 60
+│  ╰─ Precalculate              4.218 ms      │ 4.508 ms      │ 4.227 ms      │ 4.246 ms      │ 60      │ 60
+├─ shaper_pair                                │               │               │               │         │
+│  ├─ collapse                  7.236 ms      │ 8.112 ms      │ 7.27 ms       │ 7.3 ms        │ 60      │ 60
+│  │                            9.056 Mitem/s │ 8.078 Mitem/s │ 9.014 Mitem/s │ 8.977 Mitem/s │         │
+│  ├─ lcms2_baseline            7.206 ms      │ 7.512 ms      │ 7.218 ms      │ 7.233 ms      │ 60      │ 60
+│  │                            9.094 Mitem/s │ 8.723 Mitem/s │ 9.078 Mitem/s │ 9.059 Mitem/s │         │
+│  ├─ lcms2_optimized           403.2 µs      │ 428.4 µs      │ 409.9 µs      │ 410 µs        │ 60      │ 60
+│  │                            162.5 Mitem/s │ 152.9 Mitem/s │ 159.8 Mitem/s │ 159.8 Mitem/s │         │
+│  ├─ mat_shaper_8              318.1 µs      │ 353.8 µs      │ 323.5 µs      │ 325.5 µs      │ 60      │ 60
+│  │                            205.9 Mitem/s │ 185.1 Mitem/s │ 202.5 Mitem/s │ 201.2 Mitem/s │         │
+│  ├─ off                       7.622 ms      │ 8.339 ms      │ 7.671 ms      │ 7.718 ms      │ 60      │ 60
+│  │                            8.597 Mitem/s │ 7.858 Mitem/s │ 8.543 Mitem/s │ 8.49 Mitem/s  │         │
+│  ├─ precalculate              2.507 ms      │ 2.947 ms      │ 2.535 ms      │ 2.553 ms      │ 60      │ 60
+│  │                            26.13 Mitem/s │ 22.23 Mitem/s │ 25.84 Mitem/s │ 25.66 Mitem/s │         │
+│  ├─ precalculate_f32          3.024 ms      │ 3.491 ms      │ 3.061 ms      │ 3.094 ms      │ 60      │ 60
+│  │                            21.66 Mitem/s │ 18.77 Mitem/s │ 21.4 Mitem/s  │ 21.18 Mitem/s │         │
+│  ├─ precalculate_fixed16      856.8 µs      │ 1.011 ms      │ 862 µs        │ 866.8 µs      │ 60      │ 60
+│  │                            76.48 Mitem/s │ 64.8 Mitem/s  │ 76.01 Mitem/s │ 75.6 Mitem/s  │         │
+│  ╰─ precalculate_fixed16_u16  613.4 µs      │ 649.4 µs      │ 622.1 µs      │ 622.3 µs      │ 60      │ 60
+│                               106.8 Mitem/s │ 100.9 Mitem/s │ 105.3 Mitem/s │ 105.3 Mitem/s │         │
+╰─ shaper_to_lut                              │               │               │               │         │
+   ├─ collapse                  13.6 ms       │ 14.27 ms      │ 13.64 ms      │ 13.67 ms      │ 60      │ 60
+   │                            4.816 Mitem/s │ 4.589 Mitem/s │ 4.803 Mitem/s │ 4.792 Mitem/s │         │
+   ├─ lcms2_baseline            13.4 ms       │ 13.87 ms      │ 13.44 ms      │ 13.45 ms      │ 60      │ 60
+   │                            4.887 Mitem/s │ 4.723 Mitem/s │ 4.875 Mitem/s │ 4.869 Mitem/s │         │
+   ├─ lcms2_optimized           1.075 ms      │ 1.179 ms      │ 1.083 ms      │ 1.087 ms      │ 60      │ 60
+   │                            60.94 Mitem/s │ 55.54 Mitem/s │ 60.48 Mitem/s │ 60.27 Mitem/s │         │
+   ├─ off                       13.59 ms      │ 13.89 ms      │ 13.62 ms      │ 13.65 ms      │ 60      │ 60
+   │                            4.819 Mitem/s │ 4.718 Mitem/s │ 4.808 Mitem/s │ 4.799 Mitem/s │         │
+   ├─ precalculate              2.736 ms      │ 2.934 ms      │ 2.754 ms      │ 2.76 ms       │ 60      │ 60
+   │                            23.95 Mitem/s │ 22.33 Mitem/s │ 23.79 Mitem/s │ 23.74 Mitem/s │         │
+   ├─ precalculate_f32          3.406 ms      │ 3.509 ms      │ 3.418 ms      │ 3.424 ms      │ 60      │ 60
+   │                            19.24 Mitem/s │ 18.67 Mitem/s │ 19.17 Mitem/s │ 19.13 Mitem/s │         │
+   ├─ precalculate_fixed16      1.012 ms      │ 1.034 ms      │ 1.013 ms      │ 1.015 ms      │ 60      │ 60
+   │                            64.74 Mitem/s │ 63.36 Mitem/s │ 64.65 Mitem/s │ 64.53 Mitem/s │         │
+   ╰─ precalculate_fixed16_u16  680 µs        │ 720.9 µs      │ 690 µs        │ 689.9 µs      │ 60      │ 60
+                                96.37 Mitem/s │ 90.9 Mitem/s  │ 94.97 Mitem/s │ 94.98 Mitem/s │         │
+

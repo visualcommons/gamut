@@ -32,6 +32,7 @@
 
 use crate::error::{CmmError, Result};
 use crate::pipeline::MAX_CHANNELS;
+use crate::transform::{narrow_u16, widen_u8};
 
 /// The largest CLUT input dimension count, from lcms2's `MAX_INPUT_DIMENSIONS`
 /// (`include/lcms2_plugin.h`): ICC device spaces stop at 15 colorants (`FCLR`), and the oracle
@@ -598,6 +599,79 @@ impl Fixed16<'_> {
     pub(crate) fn eval(&self, input: &[u16], output: &mut [u16]) {
         eval_grid16(input, self.grid_points, self.words, output);
     }
+
+    /// [`eval`](Self::eval) over interleaved pixels of `output_channels` output samples each, at
+    /// either integer width. The caller has checked both buffers against the table's channels.
+    ///
+    /// Three inputs into one, three or four channels, which is what an RGB source resamples to, run
+    /// at a fixed output count, so the compiler resolves the node offsets and unrolls the channels.
+    pub(crate) fn transform<S: Code>(&self, src: &[S], dst: &mut [S], output_channels: usize) {
+        match (self.grid_points.len(), output_channels) {
+            (3, 1) => self.transform_tetrahedral::<S, 1>(src, dst),
+            (3, 3) => self.transform_tetrahedral::<S, 3>(src, dst),
+            (3, 4) => self.transform_tetrahedral::<S, 4>(src, dst),
+            (input_channels, _) => {
+                let mut wide_in = [0; MAX_CHANNELS as usize];
+                let mut wide_out = [0; MAX_CHANNELS as usize];
+                let wide_in = &mut wide_in[..input_channels];
+                let wide_out = &mut wide_out[..output_channels];
+                let pixels = src.chunks_exact(input_channels);
+                for (pixel, out) in pixels.zip(dst.chunks_exact_mut(output_channels)) {
+                    for (wide, &code) in wide_in.iter_mut().zip(pixel) {
+                        *wide = code.widen();
+                    }
+                    self.eval(wide_in, wide_out);
+                    for (code, &wide) in out.iter_mut().zip(wide_out.iter()) {
+                        *code = S::narrow(wide);
+                    }
+                }
+            }
+        }
+    }
+
+    /// The three-input arm of [`transform`](Self::transform) at `N` output channels.
+    fn transform_tetrahedral<S: Code, const N: usize>(&self, src: &[S], dst: &mut [S]) {
+        let pixels = src.as_chunks::<3>().0.iter();
+        for (pixel, out) in pixels.zip(dst.as_chunks_mut::<N>().0) {
+            let mut wide = [0; N];
+            eval_tetrahedral16(
+                &pixel.map(S::widen),
+                self.grid_points,
+                self.words,
+                &mut wide,
+            );
+            *out = wide.map(S::narrow);
+        }
+    }
+}
+
+/// An integer sample width of [`Fixed16::transform`]: its encoding as the 16-bit code the
+/// fixed-point interpolators take and give.
+pub(crate) trait Code: Copy {
+    /// The sample on the full 16-bit scale.
+    fn widen(self) -> u16;
+    /// A 16-bit code back at this width.
+    fn narrow(code: u16) -> Self;
+}
+
+impl Code for u8 {
+    fn widen(self) -> u16 {
+        widen_u8(self)
+    }
+
+    fn narrow(code: u16) -> Self {
+        narrow_u16(code)
+    }
+}
+
+impl Code for u16 {
+    fn widen(self) -> u16 {
+        self
+    }
+
+    fn narrow(code: u16) -> Self {
+        code
+    }
 }
 
 /// Evaluates the sub-grid spanned by the trailing `axes` over `table`. Above 3 dimensions,
@@ -723,6 +797,11 @@ fn eval_bilinear16(input: &[u16], axes: &[u8], table: &[u16], output: &mut [u16]
 /// `Rest` accumulates in `i64`. lcms2 accumulates it in `int`, which would overflow only
 /// for a cell stepping the full code range (`|Δ| · r` near `2³²`) — not a table any smooth
 /// resampled transform produces.
+///
+/// Always inlined, because [`Fixed16::transform_tetrahedral`] is fast only where `output`'s length
+/// is a constant in here: at plain `#[inline]` the compiler kept one shared copy, and an RGB buffer
+/// took about a third longer.
+#[inline(always)]
 fn eval_tetrahedral16(input: &[u16], axes: &[u8], table: &[u16], output: &mut [u16]) {
     let out_n = output.len();
     let sz = out_n;
@@ -731,22 +810,25 @@ fn eval_tetrahedral16(input: &[u16], axes: &[u8], table: &[u16], output: &mut [u
     let (x_lo, x_hi, rx) = axis16(input[0], axes[0]);
     let (y_lo, y_hi, ry) = axis16(input[1], axes[1]);
     let (z_lo, z_hi, rz) = axis16(input[2], axes[2]);
+    // Each axis's step to its upper node (zero at a full-scale input) under its fraction, as one
+    // integer that orders by the fraction: a step is at most 255 · 255 · 16. Three integers sort
+    // with `max` and `min` alone, where a comparison sort would branch on the pixel.
+    let key = |fraction: i64, step: usize| (fraction << 32) + step as i64;
+    let x = key(rx, (x_hi - x_lo) * sx);
+    let y = key(ry, (y_hi - y_lo) * sy);
+    let z = key(rz, (z_hi - z_lo) * sz);
+    let (high, low) = (x.max(y), x.min(y));
+    let (first, middle) = (high.max(z), high.min(z));
+    let (second, third) = (low.max(middle), low.min(middle));
+    let split = |key: i64| (key >> 32, (key & 0xFFFF_FFFF) as usize);
+    let [(r1, s1), (r2, s2), (r3, s3)] = [first, second, third].map(split);
+    // Sliced to the channel count once per node, so the channel loop checks no bound.
+    let node = |at: usize| &table[at..at + out_n];
     let base = x_lo * sx + y_lo * sy + z_lo * sz;
-    // Each axis's step to its upper node (zero at a full-scale input).
-    let mut walk = [
-        (rx, (x_hi - x_lo) * sx),
-        (ry, (y_hi - y_lo) * sy),
-        (rz, (z_hi - z_lo) * sz),
-    ];
-    walk.sort_unstable_by_key(|&(fraction, _)| core::cmp::Reverse(fraction));
-    let [(r1, s1), (r2, s2), (r3, s3)] = walk;
-    let (o1, o2) = (base + s1, base + s1 + s2);
-    let o3 = o2 + s3;
+    let (n0, n1) = (node(base), node(base + s1));
+    let (n2, n3) = (node(base + s1 + s2), node(base + s1 + s2 + s3));
     for (ch, out) in output.iter_mut().enumerate() {
-        let c0 = i64::from(table[base + ch]);
-        let v1 = i64::from(table[o1 + ch]);
-        let v2 = i64::from(table[o2 + ch]);
-        let v3 = i64::from(table[o3 + ch]);
+        let [c0, v1, v2, v3] = [n0[ch], n1[ch], n2[ch], n3[ch]].map(i64::from);
         let rest = (v1 - c0) * r1 + (v2 - v1) * r2 + (v3 - v2) * r3 + 0x8001;
         *out = word(c0 + ((rest + (rest >> 16)) >> 16));
     }
@@ -1772,6 +1854,41 @@ mod tests {
                 .map(|ch| ref_linear_interp(rj, lo[ch], hi[ch]))
                 .collect();
             assert_eq!(eval16(&table5, &probe), want, "input {probe:?}");
+        }
+    }
+
+    /// Every arm of `Fixed16::transform` against `Fixed16::eval` on each pixel, at both widths:
+    /// one to four inputs, and the fixed output counts with one either side of them.
+    #[test]
+    fn fixed16_buffers_evaluate_as_their_pixels_do() {
+        for dims in 1..=4_usize {
+            for out in 1..=5_u8 {
+                let grid: Vec<u8> = (0_u8..).map(|axis| 3 + axis).take(dims).collect();
+                let nodes: usize = grid.iter().map(|&n| usize::from(n)).product();
+                let out_n = usize::from(out);
+                let samples = random_samples(0x1395 + nodes as u64, nodes * out_n);
+                let table = tier_table(&grid, out, &samples, NodePrecision::Fixed16);
+                let lut = table.fixed16().unwrap();
+                let probes = probes16(dims as u64, dims, 200);
+                let src: Vec<u16> = probes.concat();
+                let want: Vec<u16> = probes.iter().flat_map(|p| eval16(&table, p)).collect();
+                let mut got = vec![0_u16; want.len()];
+                lut.transform(&src, &mut got, out_n);
+                assert_eq!(got, want, "{dims} inputs, {out} outputs, u16");
+
+                let src8: Vec<u8> = src.iter().map(|&code| (code >> 8) as u8).collect();
+                let want8: Vec<u8> = src8
+                    .chunks_exact(dims)
+                    .flat_map(|p| {
+                        let wide: Vec<u16> = p.iter().map(|&code| widen_u8(code)).collect();
+                        eval16(&table, &wide)
+                    })
+                    .map(narrow_u16)
+                    .collect();
+                let mut got8 = vec![0_u8; want8.len()];
+                lut.transform(&src8, &mut got8, out_n);
+                assert_eq!(got8, want8, "{dims} inputs, {out} outputs, u8");
+            }
         }
     }
 

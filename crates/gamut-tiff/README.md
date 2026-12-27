@@ -18,7 +18,7 @@ is:
   is the shared [`gamut-ifd`](../gamut-ifd) primitive (also the basis for EXIF and DNG), consumed
   with its `bigtiff` feature; codec primitives come from [`gamut-core`](../gamut-core),
   [`gamut-bitstream`](../gamut-bitstream), [`gamut-jpeg`](../gamut-jpeg), and
-  [`gamut-deflate`](../gamut-deflate) — its encoder, and its bounded `inflate_zlib` over the
+  [`gamut-deflate`](../gamut-deflate) — its encoder, and its bounded `inflate_zlib_into` over the
   pure-Rust `miniz_oxide` inflater.
 - **Permissively licensed**, matching the royalty-free TIFF format.
 

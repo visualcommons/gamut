@@ -7,9 +7,7 @@
 //! permitted; the default permits none. [`TiffDecoder::with_limits`] bounds what a page may make
 //! it allocate.
 
-use gamut_core::convert::{
-    ConvertPolicy, DepthPolicy, RawImage, convert_from_raw, unpremultiply_alpha,
-};
+use gamut_core::convert::{ConvertPolicy, DepthPolicy, convert_from_vec, unpremultiply_alpha};
 use gamut_core::{
     Bilevel, Cmyk8, DecodeImage, DecodeLimits, Dimensions, Error, Gray8, Gray16, GrayAlpha8,
     GrayAlpha16, ImageBuf, Indexed8, Palette, Pixel, PixelFormat, Result, Rgb8, Rgb16, Rgba8,
@@ -163,13 +161,9 @@ struct DecodedImage {
 ///
 /// Called *after* the predictor has been reversed, since §14 differencing operates on the samples
 /// as the file stores them.
-fn samples_u16(packed: &[u8], order: ByteOrder) -> Vec<u16> {
-    packed
-        .as_chunks::<2>()
-        .0
-        .iter()
-        .map(|s| order.u16([s[0], s[1]]))
-        .collect()
+fn samples_u16(packed: &[u8], order: ByteOrder) -> impl ExactSizeIterator<Item = u16> {
+    let pairs = packed.as_chunks::<2>().0.iter();
+    pairs.map(move |&pair| order.u16(pair))
 }
 
 /// How a decoded image's stored samples map to output pixels.
@@ -403,9 +397,7 @@ impl TiffDecoder {
     pub fn decode_page_as<P: Pixel>(&self, data: &[u8], page: usize) -> Result<ImageBuf<P>> {
         let img = decode_page_samples(data, page, self.limits)?;
         match img.samples {
-            Samples::U8(ref samples) => {
-                convert_from_raw(RawImage::new(samples, img.format, img.dims)?, self.policy)
-            }
+            Samples::U8(samples) => convert_from_vec(samples, img.format, img.dims, self.policy),
             // CMYK is the one 16-bit layout with no `PixelFormat` to name it: the ink model has no
             // 16-bit member. Narrowing it to `Cmyk8` here is the same loss the engine would gate,
             // so it answers to the same policy rather than inventing a second rule.
@@ -420,33 +412,22 @@ impl TiffDecoder {
                     .iter()
                     .map(|&v| u8::from_full_range_u16(v))
                     .collect();
-                convert_from_raw(
-                    RawImage::new(&narrowed, PixelFormat::Cmyk8, img.dims)?,
-                    self.policy,
-                )
+                convert_from_vec(narrowed, PixelFormat::Cmyk8, img.dims, self.policy)
             }
-            Samples::U16(ref samples) => {
-                convert_from_raw(RawImage::new(samples, img.format, img.dims)?, self.policy)
-            }
+            Samples::U16(samples) => convert_from_vec(samples, img.format, img.dims, self.policy),
             // Palette indices are not a colour layout, so the conversion engine moves them only
             // into `Indexed8` itself; every other request is served the RGB they select, which the
             // engine then presents like any RGB page.
-            Samples::Indexed(ref indices, _) if P::FORMAT == PixelFormat::Indexed8 => {
-                convert_from_raw(
-                    RawImage::new(indices, PixelFormat::Indexed8, img.dims)?,
-                    self.policy,
-                )
+            Samples::Indexed(indices, _) if P::FORMAT == PixelFormat::Indexed8 => {
+                convert_from_vec(indices, PixelFormat::Indexed8, img.dims, self.policy)
             }
-            Samples::Indexed(ref indices, ref palette) => {
+            Samples::Indexed(indices, palette) => {
                 // Three times the indices the limits held, so counted with a checked product and
                 // reserved fallibly: a caller-raised `max_pixels` can take it past a 32-bit
                 // `usize`, or past the `isize::MAX` bytes one allocation may take.
                 let mut rgb = reserve_expansion(img.dims.sample_count(3))?;
                 rgb.extend(indices.iter().flat_map(|&i| palette.entry(i)));
-                convert_from_raw(
-                    RawImage::new(&rgb, PixelFormat::Rgb8, img.dims)?,
-                    self.policy,
-                )
+                convert_from_vec(rgb, PixelFormat::Rgb8, img.dims, self.policy)
             }
         }
     }
@@ -843,37 +824,41 @@ fn decode_page_samples(data: &[u8], page: usize, limits: DecodeLimits) -> Result
         order: info.byte_order,
         limits,
     };
-    let mut decoded = Vec::with_capacity(planes);
-    for plane in 0..planes {
-        layout.plane = plane;
-        decoded.push(decode_plane(ifd, data, &layout, info.tiled, use_predictor)?);
-    }
-    let packed = match decoded.pop() {
-        Some(only) if decoded.is_empty() => only,
-        last => {
-            decoded.extend(last);
-            planes::merge(&decoded, bps as usize / 8)
+    // 16-bit samples end up in `words` and every other depth in `packed`; the other stays empty.
+    // They are deserialised from the file's byte order here: after the predictor, which by §14
+    // operates on the samples as stored.
+    let (packed, words) = if bps == 16 && planes == 1 && !info.tiled {
+        let words = decode_strips_u16(ifd, data, &layout, use_predictor)?;
+        (Vec::new(), words)
+    } else {
+        let mut decoded = Vec::with_capacity(planes);
+        for plane in 0..planes {
+            layout.plane = plane;
+            decoded.push(decode_plane(ifd, data, &layout, info.tiled, use_predictor)?);
+        }
+        let packed = match decoded.pop() {
+            Some(only) if decoded.is_empty() => only,
+            last => {
+                decoded.extend(last);
+                planes::merge(&decoded, bps as usize / 8)
+            }
+        };
+        if bps == 16 {
+            (Vec::new(), samples_u16(&packed, layout.order).collect())
+        } else {
+            (packed, Vec::new())
         }
     };
-    debug_assert_eq!(packed.len(), stored_total);
+    debug_assert_eq!(packed.len() + 2 * words.len(), stored_total);
 
-    // Unpack the stored bytes into output samples per the photometric mode. 16-bit samples are
-    // deserialised from the file's byte order here — after the predictor, which by §14 operates on
-    // the samples as stored.
+    // Unpack the stored bytes into output samples per the photometric mode.
     let dims = Dimensions::new(info.width, info.height)?;
     let (format, samples) = match mode {
-        Mode::Rgb if bps == 16 => (
-            PixelFormat::Rgb16,
-            Samples::U16(samples_u16(&packed, layout.order)),
-        ),
+        Mode::Rgb if bps == 16 => (PixelFormat::Rgb16, Samples::U16(words)),
         Mode::Rgb => (PixelFormat::Rgb8, Samples::U8(packed)),
         Mode::Rgba { associated } if bps == 16 => (
             PixelFormat::Rgba16,
-            Samples::U16(straight::<Rgba16>(
-                samples_u16(&packed, layout.order),
-                dims,
-                associated,
-            )?),
+            Samples::U16(straight::<Rgba16>(words, dims, associated)?),
         ),
         Mode::Rgba { associated } => (
             PixelFormat::Rgba8,
@@ -881,11 +866,7 @@ fn decode_page_samples(data: &[u8], page: usize, limits: DecodeLimits) -> Result
         ),
         Mode::GrayAlpha { associated } if bps == 16 => (
             PixelFormat::GrayAlpha16,
-            Samples::U16(straight::<GrayAlpha16>(
-                samples_u16(&packed, layout.order),
-                dims,
-                associated,
-            )?),
+            Samples::U16(straight::<GrayAlpha16>(words, dims, associated)?),
         ),
         Mode::GrayAlpha { associated } => (
             PixelFormat::GrayAlpha8,
@@ -893,13 +874,10 @@ fn decode_page_samples(data: &[u8], page: usize, limits: DecodeLimits) -> Result
         ),
         // There is no `Cmyk16`, so a 16-bit ink page is tagged by its ink model and carries its
         // native width; `decode_page_as` settles the narrowing against the policy.
-        Mode::Cmyk if bps == 16 => (
-            PixelFormat::Cmyk8,
-            Samples::U16(samples_u16(&packed, layout.order)),
-        ),
+        Mode::Cmyk if bps == 16 => (PixelFormat::Cmyk8, Samples::U16(words)),
         Mode::Cmyk => (PixelFormat::Cmyk8, Samples::U8(packed)),
         Mode::Gray { white_is_zero } if bps == 16 => {
-            let mut px = samples_u16(&packed, layout.order);
+            let mut px = words;
             if white_is_zero {
                 for v in &mut px {
                     *v = u16::MAX - *v;
@@ -1021,8 +999,12 @@ fn decode_plane(
     Ok(packed)
 }
 
-/// Reassembles the stored row bytes from strips.
-fn decode_strips(ifd: &Ifd, data: &[u8], l: &Layout) -> Result<Vec<u8>> {
+/// The plane's strips in page order: each one's data in the file, and what it decodes to.
+fn strips<'a>(
+    ifd: &Ifd,
+    data: &'a [u8],
+    l: &Layout,
+) -> Result<impl Iterator<Item = (&'a [u8], Block)>> {
     // A zero is read as one full-height strip, as libtiff reads it; gamut-dng refuses it.
     let rows_per_strip = rows_per_strip(
         ifd.get_u32(tags::ROWS_PER_STRIP),
@@ -1046,23 +1028,64 @@ fn decode_strips(ifd: &Ifd, data: &[u8], l: &Layout) -> Result<Vec<u8>> {
     }
     let raws = extent_slices(&offsets, &counts, data, env!("CARGO_PKG_NAME"))?;
     let raws = raws.into_iter().skip(l.plane * strips).take(strips);
-    // The page grows as its strips decompress rather than being reserved from the header: with no
-    // byte budget set, the default limits still admit a 16384² RGBA16 page (2 GiB), which a
-    // few-hundred-byte file would otherwise reserve up front — past `isize::MAX` on a 32-bit
-    // target. Each strip's decoder grows its own output as it decodes too: the CCITT decoders add
-    // a row per row their bits code (#1261), so a tiny strip claiming a huge height fails on
-    // truncation without reserving `rows * stored_row_bytes` first.
-    let mut packed = Vec::new();
-    for (i, raw) in raws.enumerate() {
+    Ok(raws.enumerate().map(move |(i, raw)| {
         let block = Block {
             columns: l.width,
             rows: rows_per_strip.min(l.height - i * rows_per_strip),
             spp: l.spp,
             croppable: i + 1 == strips,
         };
-        packed.extend_from_slice(&l.codec.decode(raw, block, l.stored_row_bytes)?);
+        (raw, block)
+    }))
+}
+
+/// An empty buffer for a plane's samples of type `T`.
+///
+/// The page grows as its strips decompress rather than being reserved from the header: with no
+/// byte budget set, the default limits still admit a 16384² RGBA16 page (2 GiB), which a
+/// few-hundred-byte file would otherwise reserve up front — past `isize::MAX` on a 32-bit
+/// target. Each strip's decoder grows its own output as it decodes too: the CCITT decoders add
+/// a row per row their bits code (#1261), so a tiny strip claiming a huge height fails on
+/// truncation without reserving `rows * stored_row_bytes` first.
+///
+/// Uncompressed strips hold the page's own bytes, so there the plane is reserved, up to the length
+/// of the file: a header that claims more than its file holds still reserves no more than that.
+fn page_buffer<T>(l: &Layout, data: &[u8]) -> Vec<T> {
+    let bytes = match l.codec {
+        BlockReader::Bytes(Compression::None) => data.len().min(l.stored_row_bytes * l.height),
+        _ => 0,
+    };
+    Vec::with_capacity(bytes / size_of::<T>())
+}
+
+/// Reassembles the stored row bytes from strips.
+fn decode_strips(ifd: &Ifd, data: &[u8], l: &Layout) -> Result<Vec<u8>> {
+    let strips = strips(ifd, data, l)?;
+    let mut packed = page_buffer(l, data);
+    for (raw, block) in strips {
+        l.codec
+            .decode_onto(raw, block, l.stored_row_bytes, &mut packed)?;
     }
+    // The page may be handed to the caller as it is, so it does not keep the room it grew by.
+    packed.shrink_to_fit();
     Ok(packed)
+}
+
+/// Reads a page of 16-bit samples from strips, reversing the predictor over each: a strip holds
+/// whole rows, and the predictor starts over at every row. The samples go straight from a strip
+/// into the page, so no buffer holds the page's bytes beside them.
+fn decode_strips_u16(ifd: &Ifd, data: &[u8], l: &Layout, use_predictor: bool) -> Result<Vec<u16>> {
+    let strips = strips(ifd, data, l)?;
+    let mut samples = page_buffer(l, data);
+    for (raw, block) in strips {
+        let mut strip = l.codec.decode(raw, block, l.stored_row_bytes)?;
+        if use_predictor {
+            predictor::reverse16(strip.to_mut(), l.stored_row_bytes, l.spp, l.order);
+        }
+        samples.extend(samples_u16(&strip, l.order));
+    }
+    samples.shrink_to_fit();
+    Ok(samples)
 }
 
 /// Reassembles the stored row bytes from tiles (8-bit only), cropping the edge-tile padding.
@@ -1150,9 +1173,9 @@ fn decode_tiles(ifd: &Ifd, data: &[u8], l: &Layout, use_predictor: bool) -> Resu
                 // before the crop, while the tile's own rows are still intact.
                 if use_predictor {
                     if l.bps == 16 {
-                        predictor::reverse16(&mut tile, tile_row_bytes, l.spp, l.order);
+                        predictor::reverse16(tile.to_mut(), tile_row_bytes, l.spp, l.order);
                     } else {
-                        predictor::reverse(&mut tile, tile_row_bytes, l.spp);
+                        predictor::reverse(tile.to_mut(), tile_row_bytes, l.spp);
                     }
                 }
                 // `BlockReader::decode` returns exactly `tile_size = th × tile_row_bytes` bytes, so

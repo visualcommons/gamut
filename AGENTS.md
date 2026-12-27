@@ -84,8 +84,9 @@ The list is the one place edges are written; each crate's oracle is kept in the 
   `Codestream` binding. Behaviour both formats share goes here, not in either binding. ← core,
   codec-abi, color, dsp (libavif's bilinear chroma upsampling), isobmff.
 - **gamut-deflate** — pure-Rust DEFLATE/zlib **encoder** (zopfli-class) under gamut-png,
-  gamut-tiff and gamut-dng, and their one shared bounded inflate (`inflate_zlib`, over
-  `miniz_oxide`; no in-house decoder by design). The default build has no dependency at all.
+  gamut-tiff and gamut-dng, and their one shared bounded inflate (`inflate_zlib`, and
+  `inflate_zlib_into` for a buffer the caller holds, over `miniz_oxide`; no in-house decoder by
+  design). The default build has no dependency at all.
   ← core (optional, `inflate` feature), `miniz_oxide` (optional, `inflate` feature).
 - **gamut-png** — PNG codec (3rd edition, W3C). APNG is out of scope (decodes as the default
   image). ← core, codec-abi, deflate (encode, and inflate via its `inflate` feature),

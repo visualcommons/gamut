@@ -35,40 +35,78 @@ use miniz_oxide::inflate::core::{DecompressorOxide, decompress, inflate_flags};
 /// - `"corrupt zlib stream"` for every other failure: a bad header, a malformed block, a
 ///   truncated stream or a wrong Adler-32 trailer.
 pub fn inflate_zlib(data: &[u8], max_out: usize, origin: &'static str) -> Result<Vec<u8>, Error> {
+    let mut out = Vec::new();
+    inflate_zlib_into(data, max_out, origin, &mut out)?;
+    Ok(out)
+}
+
+/// Inflates the zlib stream `data` onto the end of `out`, refusing to produce more than `max_out`
+/// bytes, and returns how many it produced.
+///
+/// For a decoder that assembles one buffer from several streams, such as a TIFF page from its
+/// strips: the bytes land where they are wanted, with no buffer per stream to copy from. The
+/// stream is self-contained. A back-reference reaching past its own first byte is corrupt, so it
+/// cannot read what `out` already held.
+///
+/// `max_out` and `origin` are as for [`inflate_zlib`], and `out` grows as that function's buffer
+/// does, counting only this stream's bytes. The one difference is a buffer that already holds
+/// bytes: it grows by [`Vec::reserve`]'s amortised steps, so that appending many streams does not
+/// reallocate for each, and its capacity can reach twice its length at that step.
+///
+/// # Errors
+///
+/// As [`inflate_zlib`]. `out` is then as long as it was, holding the bytes it held.
+pub fn inflate_zlib_into(
+    data: &[u8],
+    max_out: usize,
+    origin: &'static str,
+    out: &mut Vec<u8>,
+) -> Result<usize, Error> {
     // miniz_oxide's own `decompress_to_vec_zlib_with_limit` runs this same loop, but grows its
     // buffer with `Vec::resize`, whose amortized reservation can double the capacity at the step
     // that clamps it to the cap: a bomb refused under a 64 KiB cap reserved 130 752 bytes (#1275). This
-    // loop reserves each step exactly, so no allocation exceeds `max_out`, nor twice the bytes the
-    // stream has produced.
+    // loop reserves each step of a fresh buffer exactly, so no allocation exceeds `max_out`, nor
+    // twice the bytes the stream has produced.
     //
-    // The buffer starts at twice the input, as miniz's does, and doubles. Each step is clamped to
-    // the cap, so once the cap is reached every remaining step is the cap again, and a full
-    // buffer makes miniz return `HasMoreOutput` without progress. The loop is bounded by its own
-    // count: a size that starts at one byte saturates `usize` within `usize::BITS` doublings, so
-    // `usize::BITS + 1` steps always offer the decoder the whole cap. It needs no comparison
-    // against the cap that could stop it short or run it forever.
-    let mut out = Vec::new();
+    // The stream's part of the buffer starts at twice the input, as miniz's does, and doubles.
+    // Each step is clamped to the cap, so once the cap is reached every remaining step is the cap
+    // again, and a full buffer makes miniz return `HasMoreOutput` without progress. The loop is
+    // bounded by its own count: a size that starts at one byte saturates `usize` within
+    // `usize::BITS` doublings, so `usize::BITS + 1` steps always offer the decoder the whole cap.
+    // It needs no comparison against the cap that could stop it short or run it forever.
+    let start = out.len();
     let mut state = Box::<DecompressorOxide>::default();
     let mut input = data;
     let mut written = 0;
     let mut size = data.len().saturating_mul(2);
+    let mut last = TINFLStatus::HasMoreOutput;
     for _ in 0..=usize::BITS {
-        let target = size.min(max_out);
-        out.reserve_exact(target - out.len());
-        out.resize(target, 0);
-        let (status, consumed, produced) = decompress(&mut state, input, &mut out, written, FLAGS);
+        let room = size.min(max_out) - (out.len() - start);
+        if start == 0 {
+            out.reserve_exact(room);
+        } else {
+            out.reserve(room);
+        }
+        out.resize(out.len() + room, 0);
+        // miniz sees only this stream's part, so no distance can reach the bytes before it.
+        let (status, consumed, produced) =
+            decompress(&mut state, input, &mut out[start..], written, FLAGS);
         written += produced;
         input = input.get(consumed..).unwrap_or_default();
         match status {
             TINFLStatus::Done => {
-                out.truncate(written);
-                return Ok(out);
+                out.truncate(start + written);
+                return Ok(written);
             }
             TINFLStatus::HasMoreOutput => size = size.saturating_mul(2),
-            status => return Err(refusal(origin, status)),
+            status => {
+                last = status;
+                break;
+            }
         }
     }
-    Err(refusal(origin, TINFLStatus::HasMoreOutput))
+    out.truncate(start);
+    Err(refusal(origin, last))
 }
 
 /// The decoder flags `inflate_zlib` runs under: a zlib (RFC 1950) wrapper around the DEFLATE
@@ -138,6 +176,58 @@ mod tests {
         );
         assert_eq!(error.origin(), Some(ORIGIN));
         assert_eq!(error.detail(), Some("miniz status HasMoreOutput"));
+    }
+
+    /// Streams append in turn, each capped on its own bytes, and a refused one leaves what the
+    /// buffer held. Small inputs that inflate far make every stream grow the buffer.
+    #[test]
+    fn into_appends_each_stream_and_a_refusal_restores_the_buffer() {
+        let payloads = [vec![1u8; 5000], vec![2; 3], Vec::new(), vec![3; 9000]];
+        let mut out = vec![7, 8];
+        let mut want = out.clone();
+        for payload in &payloads {
+            let stream = zlib(payload);
+            let n = inflate_zlib_into(&stream, payload.len(), ORIGIN, &mut out).unwrap();
+            assert_eq!(n, payload.len());
+            want.extend_from_slice(payload);
+            assert_eq!(out, want);
+        }
+        let stream = zlib(&payloads[0]);
+        let over = inflate_zlib_into(&stream, 4999, ORIGIN, &mut out).unwrap_err();
+        assert_eq!(
+            over.static_message(),
+            Some("zlib stream inflates past the expected size")
+        );
+        assert_eq!(out, want);
+        let cut = inflate_zlib_into(&stream[..stream.len() - 1], 5000, ORIGIN, &mut out);
+        assert_eq!(
+            cut.unwrap_err().static_message(),
+            Some("corrupt zlib stream")
+        );
+        assert_eq!(out, want);
+    }
+
+    /// The buffer a fresh stream fills is never reserved past the cap (#1275).
+    #[test]
+    fn a_fresh_buffer_is_never_reserved_past_the_cap() {
+        let stream = zlib(&vec![0u8; 1 << 20]);
+        let mut out = Vec::new();
+        inflate_zlib_into(&stream, 1 << 16, ORIGIN, &mut out).unwrap_err();
+        assert!(out.capacity() <= 1 << 16, "{}", out.capacity());
+    }
+
+    /// A back-reference before the stream's first byte is corrupt even when the buffer holds
+    /// earlier bytes it could reach: one stream of an image must not read another's output.
+    #[test]
+    fn a_distance_cannot_reach_the_bytes_already_in_the_buffer() {
+        // One fixed-Huffman block (RFC 1951 §3.2.6): length 3 (symbol 257), distance 1 (code 0),
+        // end-of-block. Bits, first to last: 1 10 | 0000001 | 00000 | 0000000.
+        let mut stream = vec![0x78, 0x01, 0x03, 0x02, 0x00];
+        stream.extend(crate::adler32(1, &[9, 9, 9]).to_be_bytes());
+        let mut out = vec![9u8; 4];
+        let got = inflate_zlib_into(&stream, 16, ORIGIN, &mut out).unwrap_err();
+        assert_eq!(got.static_message(), Some("corrupt zlib stream"));
+        assert_eq!(out, [9; 4]);
     }
 
     /// Every non-cap failure is the corrupt-stream error, carrying the caller's origin.

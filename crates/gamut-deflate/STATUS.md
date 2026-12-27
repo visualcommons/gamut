@@ -18,10 +18,10 @@ output → byte-exact with the input. The suite also asserts the ratio contract 
 `Best ≤ Default`); `cargo bench` reports size + throughput against `miniz_oxide` and `zopfli`.
 
 **An in-house decoder is out of scope:** inflating DEFLATE is solved and security-sensitive. The
-optional `inflate` feature wraps `miniz_oxide` as `inflate_zlib`, the one bounded inflate the
-PNG, TIFF and DNG decoders share (cap and caller origin in, `gamut-core` error out; the
-short-output check stays with each caller). See the crate docs' *Encoder in-house, inflate
-delegated* / *Scope* sections.
+optional `inflate` feature wraps `miniz_oxide` as `inflate_zlib` and its appending form
+`inflate_zlib_into`, the one bounded inflate the PNG, TIFF and DNG decoders share (cap and caller
+origin in, `gamut-core` error out; the short-output check stays with each caller). See the crate
+docs' *Encoder in-house, inflate delegated* / *Scope* sections.
 
 ## Phases
 
@@ -174,7 +174,8 @@ never the problem: the nearest candidate already reaches the maximal match and e
   discriminants per the workspace C-portability convention. #1064 reshaped it before the freeze:
   the pass budget is `with_deflate_passes` / `DEFAULT_DEFLATE_PASSES`, `Level` is
   `#[non_exhaustive]`, `DeflateEncoder` is `Copy`, and the optional `inflate` feature adds
-  `inflate_zlib`.
+  `inflate_zlib`. #1401 added `inflate_zlib_into`, which appends to a buffer the
+  caller holds: exact steps while that buffer is empty, `Vec`'s amortised ones once it holds bytes.
 - `gamut-dng` now encodes its Deflate (`Compression = 8`) chunks with this crate and inflates with
   `miniz_oxide`, matching `gamut-tiff` and `gamut-png` (issue #196). Its whole-image-strip benchmark
   was the concrete case that motivated #343: a DNG written with `RowsPerStrip = ImageLength` hands

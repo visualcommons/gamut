@@ -16,10 +16,11 @@
 //!
 //! [`forward_adst`] is the encoder transform. The ADST is orthogonal, so the analysis (forward)
 //! transform is the transpose of the synthesis (inverse) matrix. Rather than re-derive and risk an
-//! orientation bug, the forward is built directly from the validated inverse's impulse responses —
-//! `M_inverse[m][k] = inverse_adst(UNIT·e_k)[m]` — then applied as `X[k] = Σ_m M_inverse[m][k]·t[m]`.
-//! This is deterministic integer arithmetic and is guaranteed consistent with the inverse; the
-//! absolute scale is reconciled by the 2-D process (AV1 §7.13.3).
+//! orientation bug, the forward is tabulated from the validated inverse's impulse responses —
+//! `M_inverse[m][k] = inverse_adst(UNIT·e_k)[m]` — and applied as `X[k] = Σ_m M_inverse[m][k]·t[m]`.
+//! A test regenerates the tables from the inverse, so the two cannot drift apart. This is
+//! deterministic integer arithmetic; the absolute scale is reconciled by the 2-D process (AV1
+//! §7.13.3).
 //!
 //! FLIPADST is not a separate transform: it is the ADST applied to a flipped sample order, so the
 //! flip is reconstruction bookkeeping in the 2-D assembly (§7.12.3's `flipUD` / `flipLR`), sharing
@@ -169,39 +170,122 @@ fn adst_output_permute(t: &mut [i64], n: u32) {
     }
 }
 
+/// `FORWARD_BASIS_4[k][m]` is sample `m` of the size-4 [`inverse_adst`]'s response to `4096·e_k`, so
+/// row `k` is the forward transform's basis for coefficient `k`.
+const FORWARD_BASIS_4: [[i16; 4]; 4] = [
+    [1321, 2482, 3344, 3803],
+    [3344, 3344, 0, -3344],
+    [3803, -1321, -3344, 2482],
+    [2482, -3803, 3344, -1321],
+];
+
+/// The size-8 [`FORWARD_BASIS_4`].
+const FORWARD_BASIS_8: [[i16; 8]; 8] = [
+    [401, 1189, 1930, 2598, 3165, 3612, 3919, 4076],
+    [1189, 3167, 4076, 3612, 1931, -402, -2598, -3920],
+    [1931, 4076, 2598, -1189, -3919, -3166, 402, 3612],
+    [2598, 3611, -1188, -4075, -402, 3918, 1931, -3166],
+    [3166, 1931, -3918, -402, 4075, -1188, -3611, 2598],
+    [3612, -402, -3166, 3919, -1189, -2598, 4076, -1931],
+    [3920, -2598, 402, 1931, -3612, 4076, -3167, 1189],
+    [4076, -3919, 3612, -3165, 2598, -1930, 1189, -401],
+];
+
+/// The size-16 [`FORWARD_BASIS_4`].
+const FORWARD_BASIS_16: [[i16; 16]; 16] = [
+    [
+        201, 601, 995, 1379, 1751, 2105, 2439, 2750, 3035, 3289, 3512, 3701, 3856, 3972, 4051, 4091,
+    ],
+    [
+        601, 1752, 2751, 3513, 3972, 4091, 3857, 3290, 2440, 1379, 201, -996, -2105, -3035, -3703,
+        -4052,
+    ],
+    [
+        995, 2751, 3856, 4051, 3289, 1751, -201, -2106, -3513, -4091, -3702, -2439, -601, 1380,
+        3035, 3973,
+    ],
+    [
+        1380, 3513, 4051, 2750, 202, -2439, -3973, -3703, -1751, 995, 3290, 4090, 3035, 602, -2106,
+        -3857,
+    ],
+    [
+        1751, 3973, 3290, 201, -3035, -4051, -2106, 1380, 3856, 3513, 602, -2750, -4091, -2439,
+        995, 3703,
+    ],
+    [
+        2106, 4091, 1751, -2440, -4051, -1379, 2750, 3973, 995, -3035, -3855, -601, 3290, 3702,
+        201, -3513,
+    ],
+    [
+        2440, 3857, -201, -3973, -2106, 2750, 3703, -601, -4051, -1751, 3035, 3513, -995, -4091,
+        -1380, 3290,
+    ],
+    [
+        2751, 3290, -2106, -3703, 1380, 3973, -601, -4091, -201, 4051, 995, -3856, -1751, 3513,
+        2440, -3035,
+    ],
+    [
+        3035, 2440, -3513, -1751, 3856, 995, -4051, -201, 4091, -601, -3973, 1380, 3703, -2106,
+        -3290, 2751,
+    ],
+    [
+        3290, 1380, -4091, 995, 3513, -3035, -1751, 4051, -601, -3703, 2750, 2106, -3973, 201,
+        3857, -2440,
+    ],
+    [
+        3513, 201, -3702, 3290, 601, -3855, 3035, 995, -3973, 2750, 1379, -4051, 2440, 1751, -4091,
+        2106,
+    ],
+    [
+        3703, -995, -2439, 4091, -2750, -602, 3513, -3856, 1380, 2106, -4051, 3035, 201, -3290,
+        3973, -1751,
+    ],
+    [
+        3857, -2106, -602, 3035, -4090, 3290, -995, -1751, 3703, -3973, 2439, 202, -2750, 4051,
+        -3513, 1380,
+    ],
+    [
+        3973, -3035, 1380, 601, -2439, 3702, -4091, 3513, -2106, 201, 1751, -3289, 4051, -3856,
+        2751, -995,
+    ],
+    [
+        4052, -3703, 3035, -2105, 996, 201, -1379, 2440, -3290, 3857, -4091, 3972, -3513, 2751,
+        -1752, 601,
+    ],
+    [
+        4091, -4051, 3972, -3856, 3701, -3512, 3289, -3035, 2750, -2439, 2105, -1751, 1379, -995,
+        601, -201,
+    ],
+];
+
 /// In-place 1-D forward ADST of the length-`2^n` array `t` (`n ∈ {2, 3, 4}`) — the transpose of the
-/// inverse ADST matrix, built from the inverse's impulse responses (see module docs).
+/// inverse ADST matrix, tabulated from the inverse's impulse responses (see module docs).
 ///
 /// # Panics
 /// Panics if `t.len() < (1 << n)` or `n` is outside `2..=4`.
 pub fn forward_adst(t: &mut [i64], n: u32) {
-    assert!((2..=4).contains(&n), "forward_adst: n must be in 2..=4");
-    let len = 1usize << n;
-    assert!(t.len() >= len, "forward_adst: array shorter than 2^n");
-
-    // M_inverse[m][k] = inverse_adst(UNIT · e_k)[m]; `UNIT = 4096` keeps the impulse responses well
-    // above the Round2 rounding floor, and r = 24 keeps the Hadamard clamp inactive.
-    const UNIT: i64 = 1 << 12;
-    let mut m_inv = [[0i64; 16]; 16];
-    for k in 0..len {
-        let mut e = [0i64; 16];
-        e[k] = UNIT;
-        inverse_adst(&mut e[..len], n, 24);
-        for m in 0..len {
-            m_inv[m][k] = e[m];
-        }
+    match n {
+        2 => analyse(t, &FORWARD_BASIS_4),
+        3 => analyse(t, &FORWARD_BASIS_8),
+        4 => analyse(t, &FORWARD_BASIS_16),
+        _ => panic!("forward_adst: n must be in 2..=4"),
     }
+}
 
-    let mut out = [0i64; 16];
-    for (k, slot) in out[..len].iter_mut().enumerate() {
+/// Replaces the first `N` entries of `t` with their products against each row of `basis`,
+/// dropping the `4096` (`1 << 12`) scale the basis carries.
+fn analyse<const N: usize>(t: &mut [i64], basis: &[[i16; N]; N]) {
+    let Some(t) = t.first_chunk_mut::<N>() else {
+        panic!("forward_adst: array shorter than 2^n");
+    };
+    let samples = *t;
+    for (slot, row) in t.iter_mut().zip(basis) {
         let mut acc = 0i64;
-        for (m, &x) in t[..len].iter().enumerate() {
-            acc += m_inv[m][k] * x;
+        for (&weight, &x) in row.iter().zip(&samples) {
+            acc += i64::from(weight) * x;
         }
-        // Drop the `UNIT` (1<<12) scale baked into the impulse responses.
         *slot = round2(acc, 12);
     }
-    t[..len].copy_from_slice(&out[..len]);
 }
 
 #[cfg(test)]
@@ -350,7 +434,7 @@ mod tests {
     #[test]
     fn forward_adst_exact_values() {
         // As with forward_dct, the proportional round-trip pins forward_adst only up to scale, so the
-        // `UNIT` impulse scale and the `acc += m_inv * x` accumulation (negate / zero / `* -> +`) need
+        // basis scale and the `acc += weight * x` accumulation (negate / zero / `* -> +`) need
         // exact snapshots. Correctness is established by the proportional inverse-vs-naive test.
         // The n = 3 case additionally pins the size-8 basis (n = 2 alone would let a
         // size-dependent bug through).
@@ -363,6 +447,25 @@ mod tests {
         let mut t = [200i64, -100, 50, -25, 12, -6, 3, -1];
         forward_adst(&mut t, 3);
         assert_eq!(t, [4, 14, 26, 44, 72, 127, 229, 370]);
+    }
+
+    /// Asserts `basis` is the size-`2^n` inverse's impulse responses, row by row.
+    fn assert_basis_is_the_inverse<const N: usize>(basis: &[[i16; N]; N], n: u32) {
+        for (k, row) in basis.iter().enumerate() {
+            // `4096` keeps the responses well above the Round2 rounding floor, and r = 24 keeps
+            // the Hadamard clamp inactive.
+            let mut impulse = [0i64; N];
+            impulse[k] = 1 << 12;
+            inverse_adst(&mut impulse, n, 24);
+            assert_eq!(row.map(i64::from), impulse, "n={n}, coefficient {k}");
+        }
+    }
+
+    #[test]
+    fn forward_basis_tables_are_the_inverse_impulse_responses() {
+        assert_basis_is_the_inverse(&FORWARD_BASIS_4, 2);
+        assert_basis_is_the_inverse(&FORWARD_BASIS_8, 3);
+        assert_basis_is_the_inverse(&FORWARD_BASIS_16, 4);
     }
 
     #[test]

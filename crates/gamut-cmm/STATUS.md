@@ -37,7 +37,7 @@ that add behaviour (#325 onward).
 | P8 | #372 | Pipeline optimization: the opt-in `PipelineOptimization` knob (`optimize`) — identity elision, matrix folding, curve joining, CLUT resampling — threaded through every transform constructor, default off, with divan throughput benches | ✅ |
 | — | #555 | `TransformOptions::prefer_cicp_transfer`: closed-form evaluation of a shaper profile's `cicp`-signalled transfer, checked against its TRC; default off on the measured trade (below) | ✅ |
 | — | #423 | Precision tiers: `PipelineOptimization::PrecalculateF32`/`PrecalculateFixed16` (`NodePrecision`) — the resampled CLUT at `f32` or 16-bit fixed point, bit-exact against lcms2's interpolators, with integer `Transform::transform_u8`/`transform_u16` entry points under the image functions; each tier budgeted in the conformance gate. SIMD is separate (deferred table); the 8-bit matrix-shaper path is #992 (next row) | ✅ |
-| — | #992 | 8-bit matrix-shaper: lcms2's `OptimizeMatrixShaper` (256-entry Q1.14 input tables, Q1.14 matrix, 16 385-entry output tables) run by `transform_u8` of an `IccTransform` at `PrecalculateFixed16` whose link collapses to curves → matrix → curves; bit-exact against lcms2's `TYPE_RGB_8` transform over the whole 8-bit cube, budgeted in codes against the `f64` reference | ✅ |
+| — | #992 | 8-bit matrix-shaper: lcms2's `OptimizeMatrixShaper` (256-entry Q1.14 input tables premultiplied by the Q1.14 matrix, 16 385-entry output tables) run by `transform_u8` of an `IccTransform` at `PrecalculateFixed16` whose link collapses to curves → matrix → curves; bit-exact against lcms2's `TYPE_RGB_8` transform over the whole 8-bit cube, budgeted in codes against the `f64` reference | ✅ |
 | — | #1042 | Format-crate decode helpers: in-place buffer application (`transform_in_place` over an `ImageBuf`, byte-identical to `transform_interleaved` with one format on both sides, no second raster) and `IccTransform::embedded_to_srgb`, the embedded profile → built-in sRGB transform at the media-relative colorimetric intent (decision below); pinned byte-identical against lcms2's unoptimized 8-bit transform on a matrix-shaper and an `A2B0`-only LUT profile | ✅ |
 
 ## Settled decisions (P2, tone curves)
@@ -463,27 +463,30 @@ fed the same 16-bit-quantized device values):
 ### Throughput (#423, every level and tier)
 
 `cargo bench -p gamut-cmm --bench pipeline -- shaper_ --sample-count 60` (256×256 interleaved
-`u8`, fastest of 60 samples). Each row is one run on one loaded shared machine, so compare within a
-row only; the ratios are the result. Lower is better:
+`u8`, fastest of 60 samples), measured for #1395 in one run on one quiet machine; the ratios are the
+result. Lower is better:
 
-| scenario | run | `None` | `Precalculate` | `PrecalculateF32` | `PrecalculateFixed16` CLUT | 8-bit matrix-shaper | lcms2 default | lcms2 `NOOPTIMIZE` |
-|----------|-----|--------|----------------|-------------------|----------------------------|---------------------|---------------|--------------------|
-| sRGB → Display P3 | #992 | 13.01 ms | — | — | 2.23 ms | **0.52 ms** | 0.63 ms | 12.87 ms |
-| sRGB → Display P3 | #423 | 12.76 ms | 4.59 ms | 5.01 ms | 2.26 ms | — | 0.67 ms | 8.22 ms |
-| sRGB → CMYK `prtr` (grid-9) | #423 | 15.61 ms | 3.14 ms | 3.82 ms | **1.79 ms** | does not apply | 1.59 ms | 16.36 ms |
+| scenario | `None` | `Precalculate` | `PrecalculateF32` | `PrecalculateFixed16` CLUT | the same from `u16` codes | 8-bit matrix-shaper | lcms2 default | lcms2 `NOOPTIMIZE` |
+|----------|--------|----------------|-------------------|----------------------------|---------------------------|---------------------|---------------|--------------------|
+| sRGB → Display P3 | 7.62 ms | 2.51 ms | 3.02 ms | 0.86 ms | 0.61 ms | **0.32 ms** | 0.40 ms | 7.21 ms |
+| sRGB → CMYK `prtr` (grid-9) | 13.59 ms | 2.74 ms | 3.41 ms | **1.01 ms** | 0.68 ms | does not apply | 1.08 ms | 13.40 ms |
 
 - **`Collapse`:** within a few percent of `None`; it removes stages, not `powf` calls.
 - **`Precalculate`:** pays its one-off build back from roughly one 256×256 buffer onward.
 - **`PrecalculateF32`:** slower than `Precalculate`; it buys lcms2's float arithmetic bit for bit and
   half the node memory, not speed.
-- **`PrecalculateFixed16`:** the throughput tier; on the CLUT scenario what is left against lcms2 is
-  per-pixel overhead, not arithmetic.
-- **8-bit matrix-shaper (#992):** at parity with lcms2's default path; the bench charges lcms2 an
-  output allocation per call that the gamut bars do not pay.
+- **`PrecalculateFixed16`:** the throughput tier. #1395 took the per-pixel overhead out of three-input
+  tables with one, three or four outputs, about 1.6 times faster, which puts the CLUT scenario level
+  with lcms2's default path.
+- **8-bit matrix-shaper (#992):** #1395 premultiplied its input tables, 7% faster. It
+  is ahead of lcms2's default path here, but the bench charges lcms2 an output allocation per call
+  that the gamut bars do not pay, so read it as parity.
+- **No SIMD path (#1395):** both gains are scalar. Running the shaper's matrix over 32 pixels at a time
+  was slower.
 
 A 33³ grid at 3 output channels holds 0.86 MB of `f64` nodes, 0.43 MB of `f32` or 0.22 MB of 16-bit.
-[`experiments/423/RESULTS.md`](../../experiments/423/RESULTS.md) keeps every run, the superseded P8
-table and the build costs.
+[`experiments/1395/RESULTS.md`](../../experiments/1395/RESULTS.md) has the before and after of #1395, and
+[`experiments/423/RESULTS.md`](../../experiments/423/RESULTS.md) every earlier run and the build costs.
 
 ## Settled decisions (#992, 8-bit matrix-shaper)
 
@@ -493,7 +496,7 @@ table and the build costs.
   representation under its 8- and 16-bit formatters", and for an 8-bit RGB → RGB matrix/TRC
   link that representation *is* `OptimizeMatrixShaper`. lcms2 picks the pass from the input
   format at transform creation; this crate's transforms learn the format per call, so the
-  transform builds the matrix-shaper beside its resampled CLUT (≈ 52 KB more) and
+  transform builds the matrix-shaper beside its resampled CLUT (≈ 57 KB more) and
   `transform_u8` runs it, while `transform_u16` and the `f64` entry point keep the CLUT — the
   input tables are indexed by the 8-bit code itself. `Pipeline::optimized` returns a
   `Pipeline`, which has no 8-bit-only representation, so a bare pipeline never carries one.

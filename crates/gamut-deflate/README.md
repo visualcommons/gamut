@@ -76,8 +76,9 @@ DeflateEncoder::new()
   `miniz_oxide` rather than a fresh implementation: `inflate_zlib(data, max_out, origin)` inflates
   one zlib stream, refuses to produce more than `max_out` bytes, and reports a cap overrun apart
   from corruption as a `gamut-core` error carrying the caller's `origin`. Output shorter than the
-  cap is returned as is: whether that is acceptable is the caller's format rule. The PNG, TIFF and
-  DNG decoders all inflate through it.
+  cap is returned as is: whether that is acceptable is the caller's format rule. `inflate_zlib_into`
+  does the same onto the end of a buffer the caller holds. The PNG, TIFF and DNG decoders all inflate
+  through one of the two.
 - **One-shot.** The whole input compresses in a single call into a caller-owned `Vec<u8>`; there is
   no streaming encoder, which matches whole-image encoding.
 

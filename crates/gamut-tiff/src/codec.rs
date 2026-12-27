@@ -1,6 +1,8 @@
 //! One strip or tile through the page's compression scheme, in both directions: the single place
 //! the `Compression` code is dispatched on.
 
+use std::borrow::Cow;
+
 use gamut_core::{DecodeLimits, Error, Result};
 use gamut_deflate::Level;
 use gamut_ifd::{Ifd, Value};
@@ -70,32 +72,64 @@ impl BlockReader {
         })
     }
 
-    /// Decompresses one strip or tile to `block.rows` packed rows of `row_bytes` each.
+    /// Decompresses one strip or tile to `block.rows` packed rows of `row_bytes` each. An
+    /// uncompressed one is borrowed from `raw`.
     ///
     /// # Errors
     ///
     /// Returns the scheme's own error for data that does not decode to that many bytes.
-    pub(crate) fn decode(&self, raw: &[u8], block: Block, row_bytes: usize) -> Result<Vec<u8>> {
+    pub(crate) fn decode<'a>(
+        &self,
+        raw: &'a [u8],
+        block: Block,
+        row_bytes: usize,
+    ) -> Result<Cow<'a, [u8]>> {
         let Block { columns, rows, .. } = block;
         match self {
             Self::Bytes(compression) => decompress(raw, rows * row_bytes, *compression),
-            Self::ModifiedHuffman => ccitt::mh_decode_strip(raw, rows, columns),
-            Self::Group3(options) => ccitt::g3_decode_strip(raw, rows, columns, *options),
-            Self::Group4 => ccitt::g4_decode_strip(raw, rows, columns),
-            Self::Jpeg(reader) => reader.decode(raw, block),
+            Self::ModifiedHuffman => ccitt::mh_decode_strip(raw, rows, columns).map(Cow::Owned),
+            Self::Group3(options) => {
+                ccitt::g3_decode_strip(raw, rows, columns, *options).map(Cow::Owned)
+            }
+            Self::Group4 => ccitt::g4_decode_strip(raw, rows, columns).map(Cow::Owned),
+            Self::Jpeg(reader) => reader.decode(raw, block).map(Cow::Owned),
         }
+    }
+
+    /// [`BlockReader::decode`], onto the end of `page`. Uncompressed and Deflate data goes straight
+    /// there; the other schemes decode into a buffer of their own, which becomes the page when
+    /// there is none yet.
+    ///
+    /// # Errors
+    ///
+    /// As [`BlockReader::decode`].
+    pub(crate) fn decode_onto(
+        &self,
+        raw: &[u8],
+        block: Block,
+        row_bytes: usize,
+        page: &mut Vec<u8>,
+    ) -> Result<()> {
+        if let Self::Bytes(Compression::Deflate) = self {
+            return deflate::decode_onto(raw, block.rows * row_bytes, page);
+        }
+        match self.decode(raw, block, row_bytes)? {
+            Cow::Owned(decoded) if page.is_empty() => *page = decoded,
+            decoded => page.extend_from_slice(&decoded),
+        }
+        Ok(())
     }
 }
 
 /// Decompresses one strip/tile of byte-level data (`None`/PackBits/LZW/Deflate) to `want` bytes.
-fn decompress(raw: &[u8], want: usize, compression: Compression) -> Result<Vec<u8>> {
+fn decompress(raw: &[u8], want: usize, compression: Compression) -> Result<Cow<'_, [u8]>> {
     match compression {
-        Compression::None => raw.get(..want).map(<[u8]>::to_vec).ok_or_else(|| {
+        Compression::None => raw.get(..want).map(Cow::Borrowed).ok_or_else(|| {
             Error::invalid_input(env!("CARGO_PKG_NAME"), "TIFF: block shorter than expected")
         }),
-        Compression::PackBits => packbits::decode(raw, want),
-        Compression::Lzw => lzw::decode(raw, want),
-        Compression::Deflate => deflate::decode(raw, want),
+        Compression::PackBits => packbits::decode(raw, want).map(Cow::Owned),
+        Compression::Lzw => lzw::decode(raw, want).map(Cow::Owned),
+        Compression::Deflate => deflate::decode(raw, want).map(Cow::Owned),
         _ => Err(Error::unsupported(
             env!("CARGO_PKG_NAME"),
             "TIFF: compression not supported for this layout",
