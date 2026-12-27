@@ -23,7 +23,7 @@ use common::{DecodedSamples, decode, encoded_color_profile, gen_u8, gen_u16, icc
 use gamut_core::{
     DecodeImage, Dimensions, EncodeImage, ErrorKind, Gray8, Gray16, ImageBuf, ImageRef, Rgb8, Rgb16,
 };
-use gamut_jxl::{ColorSpec, Distance, JxlColorEncoding, JxlDecoder, JxlEncoder};
+use gamut_jxl::{ColorSpec, Distance, JxlColorEncoding, JxlDecoder, JxlEncoder, JxlTransfer};
 use gamut_jxl_sys::{encode as enc, types as ty};
 
 /// Encodes a deterministic 24x17 RGB8 image losslessly with the given colour spec.
@@ -454,7 +454,7 @@ fn info_reports_each_structured_encoding_as_code_points() {
 }
 
 #[test]
-fn info_reports_an_encoding_code_points_cannot_state_as_not_cicp() {
+fn info_reports_the_values_of_an_encoding_code_points_cannot_state() {
     let srgb = structured(ty::JxlPrimaries::SRGB, ty::JxlTransferFunction::SRGB);
     let gamma = ty::JxlColorEncoding {
         transfer_function: ty::JxlTransferFunction::GAMMA,
@@ -469,11 +469,30 @@ fn info_reports_an_encoding_code_points_cannot_state_as_not_cicp() {
         primaries_blue_xy: [0.15, 0.06],
         ..srgb
     };
-    for color in [gamma, custom_primaries] {
+    let adobe = [[0.64, 0.33], [0.21, 0.71], [0.15, 0.06]];
+    let bt709 = [[0.64, 0.33], [0.30, 0.60], [0.15, 0.06]];
+    for (color, primaries, transfer) in [
+        (gamma, bt709, JxlTransfer::Gamma(1.0 / 2.2)),
+        (custom_primaries, adobe, JxlTransfer::Cicp(13)),
+    ] {
         for lossless in [true, false] {
             let jxl = encode_structured(&color, lossless);
             assert!(encoded_color_profile(&jxl).is_some(), "must be structured");
-            assert_eq!(reported(&jxl), JxlColorEncoding::NotCicp);
+            let JxlColorEncoding::Custom(custom) = reported(&jxl) else {
+                panic!("not custom: {:?}", reported(&jxl));
+            };
+            let near =
+                |a: [f32; 2], b: [f32; 2]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 2e-5);
+            assert!(near(custom.white_point, [0.3127, 0.3290]), "{custom:?}");
+            let stated = custom.primaries.unwrap();
+            assert!(
+                stated.iter().zip(primaries).all(|(&a, b)| near(a, b)),
+                "{custom:?}"
+            );
+            match (custom.transfer, transfer) {
+                (JxlTransfer::Gamma(a), JxlTransfer::Gamma(b)) => assert!((a - b).abs() < 1e-7),
+                (a, b) => assert_eq!(a, b),
+            }
         }
     }
 }

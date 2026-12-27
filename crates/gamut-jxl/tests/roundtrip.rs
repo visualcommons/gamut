@@ -383,6 +383,9 @@ fn info_reports_stream_properties_on_alpha_stream() {
     assert_eq!(info.dimensions, dims);
     assert_eq!(info.bits_per_sample, 8);
     assert!(info.has_alpha);
+    assert_eq!(info.extra_channels, 1);
+    assert!(!info.is_cmyk);
+    assert!(!info.has_gain_map);
     assert!(!info.is_float);
     assert!(!info.animated);
     // Junk input errors instead of panicking.
