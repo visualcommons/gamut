@@ -5,7 +5,7 @@
 //!   BMFF box scanner — no decoder in the loop);
 //! - a stream carrying metadata boxes still decodes bit-exactly in both gamut's pure-Rust decoder
 //!   and the libjxl oracle;
-//! - metadata combined with [`Container::Codestream`] is a typed error (boxes need the container),
+//! - metadata selects the container by default, and combined with [`Container::Codestream`] is a typed error (boxes need the container),
 //!   as is an empty payload.
 //!
 //! Uses both codec halves; compiled only when both are available.
@@ -102,8 +102,8 @@ fn metadata_with_codestream_framing_is_rejected() {
     let samples = gen_u8(12, 9, 3);
     let image = ImageRef::<Rgb8>::new(&samples, dims).unwrap();
     let mut out = Vec::new();
-    // Default framing is Codestream; boxes cannot exist there.
     let err = JxlEncoder::lossless()
+        .with_container(Container::Codestream)
         .with_exif(EXIF)
         .encode_image(image, &mut out)
         .expect_err("metadata without the container must be rejected");
@@ -113,6 +113,15 @@ fn metadata_with_codestream_framing_is_rejected() {
         Some("JXL: Exif/XMP metadata requires the ISO BMFF container")
     );
     assert!(out.is_empty(), "no output on the rejected path");
+}
+
+#[test]
+fn metadata_selects_the_container_by_default() {
+    for with_metadata in [JxlEncoder::with_exif, JxlEncoder::with_xmp] {
+        let auto = encode_with(|enc| with_metadata(enc.with_container(Container::Auto), EXIF));
+        let explicit = encode_with(|enc| with_metadata(enc, EXIF));
+        assert_eq!(auto, explicit);
+    }
 }
 
 #[test]

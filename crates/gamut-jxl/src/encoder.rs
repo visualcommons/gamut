@@ -11,8 +11,8 @@ use std::sync::{Arc, Mutex};
 
 use gamut_color::BitDepth;
 use gamut_core::{
-    EncodeImage, Error, Gray8, Gray16, GrayAlpha8, GrayAlpha16, ImageRef, Orientation, Pixel,
-    Result, Rgb8, Rgb16, Rgba8, Rgba16,
+    Dimensions, EncodeImage, Error, Gray8, Gray16, GrayAlpha8, GrayAlpha16, ImageRef, Orientation,
+    Pixel, Result, Rgb8, Rgb16, Rgba8, Rgba16,
 };
 
 use crate::backend::{
@@ -102,7 +102,7 @@ pub struct JxlEncoder {
     modular: ModularMode,
     /// The per-frame libjxl setting overrides; see [`JxlEncoder::with_frame_settings`].
     frame_settings: FrameSettings,
-    /// Codestream vs. ISO BMFF container framing.
+    /// Bare codestream, ISO BMFF container, or whichever the image needs.
     container: Container,
     /// The structured colour encoding, signalled while no ICC profile is set.
     color: ColorSpec,
@@ -261,8 +261,15 @@ impl JxlEncoder {
         self
     }
 
-    /// Sets the output [`Container`] framing (bare codestream vs. ISO BMFF). Returns the updated
-    /// encoder for chaining.
+    /// Sets the output [`Container`] framing: [`Container::Auto`] (the default) picks the bare
+    /// codestream unless the image or its metadata needs the ISO BMFF container, and the other two
+    /// fix it. Returns the updated encoder for chaining.
+    ///
+    /// [`Container::Codestream`] is a promise, not a preference: an image that
+    /// [needs the container](Container#which-images-need-the-container), such as a lossless one
+    /// above 12 bits, or one with [`with_exif`](Self::with_exif) / [`with_xmp`](Self::with_xmp)
+    /// metadata, is rejected when encoding with an
+    /// [`ErrorKind::InvalidInput`](gamut_core::ErrorKind::InvalidInput) error.
     #[must_use]
     pub fn with_container(mut self, container: Container) -> Self {
         self.container = container;
@@ -291,10 +298,10 @@ impl JxlEncoder {
     /// in place of the [`ColorSpec`]. Returns the updated encoder for chaining.
     ///
     /// In JPEG XL the profile *is* the codestream's colour encoding, not a container box, so it
-    /// works with either [`Container`]. Its data colour space must match the image (`RGB ` for a
-    /// 3-channel, `GRAY` for a 1-channel layout), which encoding validates with a typed error. Like
-    /// [`with_color`](Self::with_color) the choice is explicit, and a later
-    /// [`with_color`](Self::with_color) replaces it.
+    /// needs no container (unless it is [above 4 MiB](Container#which-images-need-the-container)).
+    /// Its data colour space must match the image (`RGB ` for a 3-channel, `GRAY` for a 1-channel
+    /// layout), which encoding validates with a typed error. Like [`with_color`](Self::with_color)
+    /// the choice is explicit, and a later [`with_color`](Self::with_color) replaces it.
     #[must_use]
     pub fn with_icc_profile(mut self, icc: &[u8]) -> Self {
         self.icc_profile = Some(icc.to_vec());
@@ -318,9 +325,8 @@ impl JxlEncoder {
     ///
     /// `exif` is the TIFF-structured EXIF data itself (starting with the `II`/`MM` byte-order
     /// mark); the 4-byte tiff-header offset the `Exif` box format requires is prepended
-    /// automatically. Because metadata lives in container boxes, encoding requires
-    /// [`Container::IsoBmff`] — combining metadata with [`Container::Codestream`] is a typed error
-    /// rather than a silent framing change.
+    /// automatically. Because metadata lives in container boxes, [`Container::Auto`] then produces
+    /// the container, and an explicit [`Container::Codestream`] is a typed error.
     #[must_use]
     pub fn with_exif(mut self, exif: &[u8]) -> Self {
         self.exif = Some(exif.to_vec());
@@ -330,7 +336,8 @@ impl JxlEncoder {
     /// Attaches an XMP packet, stored verbatim as an `xml ` box in the ISO BMFF container. Returns
     /// the updated encoder for chaining.
     ///
-    /// As with [`JxlEncoder::with_exif`], encoding then requires [`Container::IsoBmff`].
+    /// As with [`JxlEncoder::with_exif`], the output is then the container, and an explicit
+    /// [`Container::Codestream`] is a typed error.
     #[must_use]
     pub fn with_xmp(mut self, xmp: &[u8]) -> Self {
         self.xmp = Some(xmp.to_vec());
@@ -454,6 +461,12 @@ impl JxlEncoder {
     /// [`recompress_jpeg`](JxlEncoder::recompress_jpeg) (jbrd reconstruction metadata, likewise a
     /// container box). Those requests always go to the built-in path.
     ///
+    /// An image that needs the container only for its codestream level (16-bit lossless, say) is
+    /// **not** such a request: under [`Container::Auto`] a backend is asked first as for any other
+    /// image, and what it returns is the output as it stands — a bare codestream, with no box to
+    /// state the level. Only the built-in encoder adds the container. An explicit
+    /// [`Container::Codestream`] refuses that image before any backend is asked.
+    ///
     /// On `wasm32` targets without emscripten there is no built-in tail, so an added backend is the
     /// **only** way to encode; with neither, encoding reports
     /// an [`ErrorKind::Unsupported`](gamut_core::ErrorKind::Unsupported) error.
@@ -476,6 +489,9 @@ impl JxlEncoder {
     /// The seam is the bare codestream, so ISO BMFF framing and the `Exif`/`xml ` metadata boxes
     /// have no representation a backend could honour; asking one anyway would either drop the
     /// request or produce a mis-framed stream.
+    ///
+    /// An image that needs level 10 is not a request for the container, so it is not counted here:
+    /// a build without libjxl would otherwise stop asking the one encoder it has.
     fn uses_container_features(&self) -> bool {
         self.container == Container::IsoBmff || self.exif.is_some() || self.xmp.is_some()
     }
@@ -548,6 +564,36 @@ impl JxlEncoder {
         Ok(())
     }
 
+    /// Rejects an explicit [`Container::Codestream`] that a bare codestream cannot honour.
+    ///
+    /// Two things need the container: Exif/XMP metadata, which are container boxes, and an image
+    /// past codestream level 5 ([`needs_level_10`]), whose level is one. libjxl would switch to the
+    /// container for either without saying so.
+    fn validate_container(&self, image: &JxlImageRef<'_>) -> Result<()> {
+        if self.container != Container::Codestream {
+            return Ok(());
+        }
+        if self.exif.is_some() || self.xmp.is_some() {
+            return Err(Error::invalid_input(
+                env!("CARGO_PKG_NAME"),
+                "JXL: Exif/XMP metadata requires the ISO BMFF container",
+            ));
+        }
+        if needs_level_10(
+            self.is_lossless(),
+            resolve_coded_bits(self, image.bits_per_sample())?,
+            image.has_alpha(),
+            image.dimensions(),
+            self.icc_profile().map_or(0, <[u8]>::len),
+        ) {
+            return Err(Error::invalid_input(
+                env!("CARGO_PKG_NAME"),
+                "JXL: the image needs codestream level 10, which requires the ISO BMFF container",
+            ));
+        }
+        Ok(())
+    }
+
     /// Encodes `image` through the backend registry, falling back to the built-in tail.
     ///
     /// The registry is skipped when a container-level feature is requested; an empty registry
@@ -558,6 +604,7 @@ impl JxlEncoder {
         self.validate_modular()?;
         self.validate_alpha_distance()?;
         self.validate_photon_noise()?;
+        self.validate_container(image)?;
         self.frame_settings.validate()?;
         self.frame_settings.validate_for(
             self.distance(),
@@ -645,11 +692,44 @@ impl JxlEncoder {
     }
 }
 
+/// The most coded bits per sample that level 5 allows a lossless image or an alpha channel.
+const LEVEL_5_MAX_BITS: u32 = 12;
+/// The largest width or height level 5 allows.
+const LEVEL_5_MAX_SIDE: u64 = 1 << 18;
+/// The most pixels level 5 allows.
+const LEVEL_5_MAX_PIXELS: u64 = 1 << 28;
+/// The largest ICC profile level 5 allows, in uncompressed bytes.
+const LEVEL_5_MAX_ICC_BYTES: usize = 1 << 22;
+
+/// Whether an image is past codestream level 5, so that it needs level 10 and with it the container.
+///
+/// Mirrors `VerifyLevelSettings` of the pinned libjxl (0.13.0, `lib/jxl/encode.cc`) for what this
+/// crate can ask of it. Its other triggers are out of reach: more than four extra channels, and a
+/// CMYK black channel. This crate declares alpha at the same coded depth as colour, and libjxl limits
+/// the colour depth only when the original profile is kept, which here means lossless.
+///
+/// The profile is counted at the size given. For a lossy image libjxl drops a profile that a
+/// structured encoding can state, whatever its size, which only its colour management can tell; so
+/// this may ask for level 10 where libjxl ends up not needing it, never the reverse.
+fn needs_level_10(
+    lossless: bool,
+    coded_bits: u32,
+    has_alpha: bool,
+    dims: Dimensions,
+    icc_bytes: usize,
+) -> bool {
+    let (width, height) = (u64::from(dims.width()), u64::from(dims.height()));
+    (coded_bits > LEVEL_5_MAX_BITS && (lossless || has_alpha))
+        || width.max(height) > LEVEL_5_MAX_SIDE
+        || width * height > LEVEL_5_MAX_PIXELS
+        || icc_bytes > LEVEL_5_MAX_ICC_BYTES
+}
+
 /// The `metadata` feature: writes the three carriers JPEG XL holds — EXIF to
 /// [`with_exif`](JxlEncoder::with_exif) (`Exif` box), XMP to [`with_xmp`](JxlEncoder::with_xmp)
 /// (`xml ` box) and ICC as the codestream's colour encoding — so `with_metadata` /
-/// `with_encoded_metadata` and their precedence are the facade's. Encoding then requires
-/// [`Container::IsoBmff`] whenever an EXIF or XMP carrier was present, exactly as for the raw
+/// `with_encoded_metadata` and their precedence are the facade's. An EXIF or XMP carrier makes the
+/// output the container, and an explicit [`Container::Codestream`] an error, exactly as for the raw
 /// setters. A legacy IPTC-IIM stream (no JPEG XL carrier) and a C2PA manifest store (the `jumb`
 /// box is not written by this crate) are refused.
 ///
@@ -850,12 +930,12 @@ mod tests {
     }
 
     #[test]
-    fn defaults_are_squirrel_effort_auto_modular_and_codestream() {
+    fn defaults_are_squirrel_effort_auto_modular_and_auto_container() {
         let enc = JxlEncoder::new();
         assert_eq!(enc.effort(), Effort::Squirrel);
         assert_eq!(enc.modular(), ModularMode::Auto);
         assert_eq!(enc.frame_settings(), FrameSettings::default());
-        assert_eq!(enc.container(), Container::Codestream);
+        assert_eq!(enc.container(), Container::Auto);
     }
 
     #[test]
@@ -1185,6 +1265,99 @@ mod tests {
         );
     }
 
+    /// [`needs_level_10`] for a lossy opaque 1×1 image with no profile, varied by the caller.
+    fn level_10_of_size(width: u32, height: u32) -> bool {
+        let dims = Dimensions::new(width, height).unwrap();
+        needs_level_10(false, 8, false, dims, 0)
+    }
+
+    #[test]
+    fn level_10_starts_above_12_bits_where_the_depth_counts() {
+        let dims = Dimensions::new(1, 1).unwrap();
+        for (lossless, has_alpha, limited) in [
+            (true, false, true),
+            (true, true, true),
+            (false, true, true),
+            // Lossy colour is coded in XYB, whatever depth is declared.
+            (false, false, false),
+        ] {
+            let at = |bits| needs_level_10(lossless, bits, has_alpha, dims, 0);
+            assert!(!at(12), "lossless {lossless}, alpha {has_alpha}");
+            assert_eq!(at(13), limited, "lossless {lossless}, alpha {has_alpha}");
+        }
+    }
+
+    #[test]
+    fn level_10_starts_above_a_side_of_2_pow_18() {
+        assert!(!level_10_of_size(1 << 18, 1));
+        assert!(level_10_of_size((1 << 18) + 1, 1));
+        assert!(!level_10_of_size(1, 1 << 18));
+        assert!(level_10_of_size(1, (1 << 18) + 1));
+    }
+
+    #[test]
+    fn level_10_starts_above_2_pow_28_pixels() {
+        assert!(!level_10_of_size(1 << 14, 1 << 14));
+        assert!(level_10_of_size((1 << 14) + 1, 1 << 14));
+        // The product is past `u32`, and must not wrap back under the limit.
+        assert!(level_10_of_size(1 << 16, 1 << 16));
+    }
+
+    #[test]
+    fn level_10_starts_above_a_4_mib_icc_profile() {
+        let dims = Dimensions::new(1, 1).unwrap();
+        assert!(!needs_level_10(true, 8, false, dims, 1 << 22));
+        assert!(needs_level_10(true, 8, false, dims, (1 << 22) + 1));
+    }
+
+    /// A 1×1 16-bit gray image, which a lossless encode codes at level 10.
+    fn gray16_image() -> JxlImageRef<'static> {
+        JxlImageRef::new(
+            gamut_core::PixelFormat::Gray16,
+            Dimensions::new(1, 1).unwrap(),
+            JxlSamples::U16(&[0x1234]),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn an_explicit_codestream_refuses_what_needs_the_container_ahead_of_any_backend() {
+        let level =
+            "JXL: the image needs codestream level 10, which requires the ISO BMFF container";
+        let boxes = "JXL: Exif/XMP metadata requires the ISO BMFF container";
+        for (enc, image, message) in [
+            (JxlEncoder::lossless(), gray16_image(), level),
+            (
+                JxlEncoder::lossless().with_icc_profile(&vec![0; (1 << 22) + 1]),
+                gray_image(),
+                level,
+            ),
+            (JxlEncoder::new().with_exif(&[1]), gray_image(), boxes),
+            (JxlEncoder::new().with_xmp(b"<x/>"), gray_image(), boxes),
+        ] {
+            let backend = FixedBackend::new(vec![0xFF, 0x0A, 0x55]);
+            let (supports, _) = backend.counters();
+            let enc = enc
+                .with_container(Container::Codestream)
+                .with_backend(backend);
+            let mut out = Vec::new();
+            let error = enc.dispatch_encode(&image, &mut out).unwrap_err();
+            assert_eq!(error.kind(), gamut_core::ErrorKind::InvalidInput);
+            assert_eq!(error.static_message(), Some(message));
+            assert_eq!(supports.load(Ordering::SeqCst), 0);
+            assert!(out.is_empty());
+        }
+    }
+
+    #[test]
+    fn auto_asks_a_backend_for_an_image_that_needs_level_10() {
+        // Whatever the build: without the libjxl tail, the backend is the only encoder there is.
+        let enc = JxlEncoder::lossless().with_backend(FixedBackend::new(vec![0xFF, 0x0A, 0x55]));
+        let mut out = Vec::new();
+        enc.dispatch_encode(&gray16_image(), &mut out).unwrap();
+        assert_eq!(out, [0xFF, 0x0A, 0x55]);
+    }
+
     #[test]
     fn encode_request_mirrors_the_configuration() {
         let enc = JxlEncoder::lossy(Distance::new(4.0).unwrap())
@@ -1448,8 +1621,7 @@ mod tests {
             JxlEncoder::new()
                 .with_container(Container::IsoBmff)
                 .with_xmp(b"<x/>"),
-            // Metadata without the container is a typed error from the built-in path — but the
-            // registry must still be skipped, so the error is the built-in's, not a backend's.
+            // Metadata alone selects the container under the default `Auto`.
             JxlEncoder::new().with_exif(&[1, 2, 3]),
         ] {
             let backend = FixedBackend::new(vec![0xFF, 0x0A, 0x55]);

@@ -112,8 +112,15 @@ on a hand-written golden bitstream.
   yields a stream with alpha. No setting exposes the stripping yet.
 - **Pixel layouts.** 8- and 16-bit **Gray / GrayAlpha / RGB / RGBA** (eight `EncodeImage` /
   `DecodeImage` impls); 16-bit samples handed to libjxl as native-endian bytes.
-- **Container framing.** Bare codestream (default, signature `FF 0A`) and the ISO BMFF `.jxl`
-  container (`Container`, `repr(u8)`).
+- **Container framing.** `Container` (`repr(u8)`): a bare codestream (signature `FF 0A`), the ISO BMFF
+  `.jxl` container, or `Auto`, the default (issue #1406), which is bare unless Exif/XMP is attached or
+  the image needs codestream level 10. libjxl writes the container for level 10 whatever it is asked,
+  so an explicit `Codestream` for such an image is a typed `InvalidInput`, ahead of every backend. The
+  triggers mirror the pinned libjxl's `VerifyLevelSettings`: more than 12 coded bits when lossless or
+  with alpha, a side above 2^18, more than 2^28 pixels, an ICC profile above 2^22 bytes. The profile
+  is counted as given, although libjxl drops one that a structured encoding can state from a lossy
+  image. Under `Auto` a pushed backend is still asked for a level-10 image, and its output stays bare,
+  without a level; wrapping it waits on container ownership (Deferred, below).
 - **Colour signalling.** A fieldless `ColorSpec` (`repr(u8)`, `#[non_exhaustive]`): sRGB (default),
   linear sRGB, **PQ** and **HLG** (BT.2100/D65 structured encodings, HDR-coded `u16` samples); or a
   verbatim embedded **ICC profile** through `with_icc_profile(&[u8])` (`SetICCProfile`, with a
@@ -126,8 +133,8 @@ on a hand-written golden bitstream.
 - **Orientation.** `gamut_core::Orientation` (all eight EXIF values) via `with_orientation`; metadata-only
   (samples stay in coded order, decoders apply the transform).
 - **Exif / XMP container boxes.** `with_exif` (raw EXIF; the 4-byte tiff-offset prefix is added
-  automatically) and `with_xmp(&[u8])`, written as uncompressed `Exif` / `xml ` boxes; requires
-  `Container::IsoBmff` (a typed error otherwise). **Read back** by `JxlDecoder::metadata` →
+  automatically) and `with_xmp(&[u8])`, written as uncompressed `Exif` / `xml ` boxes; selects the
+  container under `Container::Auto` (a typed error under `Container::Codestream`). **Read back** by `JxlDecoder::metadata` →
   the shared `gamut_core::RawMetadata { exif, xmp, icc }` (issue #420; #1080): the crate walks the container's top-level box
   sequence itself (jxl-rs does not expose auxiliary boxes — ledger below), applies the `Exif`
   payload's tiff-header offset, takes the first box of a kind, and reports the codestream ICC profile
@@ -317,8 +324,8 @@ says so. The upstream issues' own open/closed state has not been re-read since 2
 - **Oracle:** the linked libjxl, reached through the `gamut-jxl-sys` decode bindings (a `tests/common`
   unsafe helper). The `gamut-jxl-sys` `tests/version.rs` holds `JxlEncoderVersion()` /
   `JxlDecoderVersion()` to `LIBJXL_VERSION` so a header/transcription drift is caught.
-- **Lossless — three-way bit-exact.** For all eight layouts across a size grid (incl. odd sizes) and
-  both container framings: encode with libjxl, decode with jxl-rs, and the result is **bit-exact to
+- **Lossless — three-way bit-exact.** For all eight layouts across a size grid (incl. odd sizes),
+  and both container framings at 8 bits (16-bit lossless is always a container): encode with libjxl, decode with jxl-rs, and the result is **bit-exact to
   the source**; the libjxl oracle decode of the same stream agrees, giving a source ⇄ gamut ⇄ libjxl
   three-way match.
 - **Lossy — bounded agreement + PSNR floors.** At distances `{0.5, 1.0, 3.0}` on smooth generators,
@@ -383,6 +390,12 @@ says so. The upstream issues' own open/closed state has not been re-read since 2
   `metadata` refuses, and an empty result for a bare codestream), and with the `metadata` feature
   the facade's typed extract → embed → extract equality holds through the container
   (`tests/metadata_facade.rs`).
+- **Container choice.** `tests/container.rs` encodes each level-10 trigger with libjxl on both sides of
+  its limit (12 and 16 coded bits, a side of 2^18 and one more, a 4 MiB ICC profile and one byte more)
+  and requires `Auto` to switch framing exactly there and `Codestream` to refuse exactly there; a
+  16-bit `Auto` container decodes bit-exact in both decoders. A lossy image whose 4 MiB-plus profile
+  libjxl drops stays bare under `Auto` and is refused under `Codestream`. The 2^28-pixel limit is tested on the
+  predicate alone, since libjxl would have to encode an image that size.
 - **Signatures / conversions.** Codestream vs. container signature bytes and the
   gray→RGB / RGBA→RGB / RGB→gray-rejection conversion contracts are pinned.
 - **Mutants:** zero unjustified survivors; the only `exclude_re` entries carry strong justifications

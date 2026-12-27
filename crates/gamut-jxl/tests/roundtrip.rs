@@ -84,29 +84,25 @@ macro_rules! roundtrip_u8 {
     };
 }
 
-/// Emits a lossless round-trip test for one 16-bit layout.
+/// Emits a lossless round-trip test for one 16-bit layout. It is always
+/// a container, so there is no framing to sweep.
 macro_rules! roundtrip_u16 {
     ($name:ident, $pixel:ty) => {
         #[test]
         fn $name() {
             let ch = <$pixel as Pixel>::CHANNELS;
             for (w, h) in SIZES {
-                for container in [Container::Codestream, Container::IsoBmff] {
-                    let px = gen_u16(w, h, ch);
-                    let dims = Dimensions::new(w, h).unwrap();
-                    let img = ImageRef::<$pixel>::new(&px, dims).unwrap();
-                    let bytes = JxlEncoder::lossless()
-                        .with_container(container)
-                        .encode_to_vec(img)
-                        .unwrap();
-                    let out: ImageBuf<$pixel> = JxlDecoder::new().decode_image(&bytes).unwrap();
-                    assert_eq!(out.dimensions(), dims, "dims {w}x{h} {container:?}");
-                    assert_eq!(
-                        out.as_samples(),
-                        px.as_slice(),
-                        "lossless not bit-exact at {w}x{h} {container:?}"
-                    );
-                }
+                let px = gen_u16(w, h, ch);
+                let dims = Dimensions::new(w, h).unwrap();
+                let img = ImageRef::<$pixel>::new(&px, dims).unwrap();
+                let bytes = JxlEncoder::lossless().encode_to_vec(img).unwrap();
+                let out: ImageBuf<$pixel> = JxlDecoder::new().decode_image(&bytes).unwrap();
+                assert_eq!(out.dimensions(), dims, "dims {w}x{h}");
+                assert_eq!(
+                    out.as_samples(),
+                    px.as_slice(),
+                    "lossless not bit-exact at {w}x{h}"
+                );
             }
         }
     };
