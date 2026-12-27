@@ -1,0 +1,71 @@
+amends "../schema/Experiment.pkl"
+
+issue = 1447
+title = "Whether the source's colour space changes how JPEG XL encoders compare on saturated photographs"
+
+plan {
+  hypothesis = """
+    JPEG XL encoders convert every source to XYB first, so on photographs whose colours reach across the
+    band between sRGB and Display P3 or Adobe RGB, one encoder's gain over another is the same in each
+    colour space.
+    """
+  sources {
+    new {
+      reference = "The JPEG XL Image Coding System, section 6"
+      url = "https://arxiv.org/abs/2506.05987"
+      claim = "VarDCT codes XYB, whatever the source's primaries are"
+    }
+    new {
+      reference = "Our experiment 1440"
+      claim = "Few of its photographs have many colours outside sRGB, and in two of them the count was mostly noise"
+    }
+    new {
+      reference = "A pilot on eight tuning images of experiment 1440 at 2048 pixels, before this plan"
+      claim = "jixel's mean BD-rate moved by 0.3 points or less from sRGB to Display P3, and libjxl effort 5's by 0.1 or less to either wider space. Five of its images are used again here"
+    }
+  }
+  arms {
+    ["libjxl-e7"] = "libjxl 0.13.0, effort 7"
+    ["libjxl-e5"] = "libjxl 0.13.0, effort 5"
+    ["jixel-slow"] = "jixel 0.6.0, slow. Not in Adobe RGB, whose samples it would read as sRGB"
+  }
+  baseline = "libjxl-e7"
+  sets {
+    ["wide tuning"] = new { role = "tuning"; manifest = "experiments/1447/wide-gamut.tsv"; images = 9 }
+    ["wide held-out"] = new { role = "held-out"; manifest = "experiments/1447/wide-gamut.tsv"; images = 10 }
+  }
+  metrics {
+    ["shift"] = new {
+      role = "primary"
+      definition = "On each tuning image at 2048 pixels and 8 bits, an arm's BD-rate against the baseline in the wider space less that in sRGB, in percentage points. The mean, with a paired bootstrap 95% interval, by SSIMULACRA 2, Butteraugli 3-norm and ColorVideoVDP"
+    }
+    ["reach"] = new {
+      role = "context"
+      definition = "Per image at 2048 pixels, the share of pixels at least halfway from the edge of sRGB to that of the wider gamut at their own luminance, and per hue the position 0.1% of the pixels get to"
+    }
+  }
+  bar {
+    "Every 95% interval of the shift lies within 1 point of zero: for both arms from sRGB to Display P3, for libjxl-e5 also to Adobe RGB, and by all three metrics"
+  }
+}
+
+run = import("run.pkl")
+
+outcome {
+  verdict = "adopted"
+  summary = """
+    From sRGB to Display P3 or Adobe RGB every mean BD-rate moved by less than 0.2 points, and all nine
+    95% intervals lie within 0.6 points of zero. The wider spaces check that an encoder's colour is right,
+    and need not steer its tuning.
+    """
+  decided = "2026-12-27"
+  cpuHours = 0.6
+}
+
+heldOutUses {
+  new {
+    stage = "corpus"
+    date = "2026-12-27"
+    purpose = "Chosen for, and measured by, how far each image reaches across a wider gamut. No encoder ran."
+  }
+}

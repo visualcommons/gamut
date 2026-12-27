@@ -45,6 +45,10 @@ exclude = [
     # from the published `iqa`. Nothing depends on it, so neither reaches a test build; it commits
     # its own lockfile (see .gitignore). Run it with `mise run experiment 1414`.
     "tooling/jpeg-gap",
+    # Dev-only measurement lab of the photographic JPEG XL encoder (issue #1440), which links libjxl
+    # and `iqa`. Nothing depends on it, so neither reaches a test build; it commits its own lockfile
+    # (see .gitignore). Gate it with `mise run check-meridian-lab`.
+    "tooling/meridian-lab",
     "tooling/exiv2-oracle",
     # Dev-only libwebp differential oracle (issue #1163): owns the `unsafe` FFI so gamut-webp's
     # inline tests can call libwebp under that crate's `#![forbid(unsafe_code)]`.
