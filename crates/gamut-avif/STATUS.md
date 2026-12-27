@@ -298,8 +298,8 @@ copy, which is what a decoder does for an independently decodable tile.
 
 | Component | Spec | Status | M |
 | --- | --- | --- | --- |
-| deblocking loop filter | §5.9.11,§7.14 | ✅ (lossy 4×4/8×8/16×16, narrow + wide + widest; one frame level, chosen against the source, 0 = off) | M1 |
-| CDEF (constrained directional enhancement filter) | §5.9.19,§7.15 | ✅ (lossy; `Cdef_Uv_Dir` incl. the non-identity 4:2:2 row; one strength set per frame, `cdef_bits = 0`, luma and chroma pairs chosen against the source; per-superblock `cdef_idx` deferred) | M1 |
+| deblocking loop filter | §5.9.11,§7.14 | ✅ (lossy 4×4/8×8/16×16, narrow + wide + widest; one frame level, chosen against the source, 0 = off; `loop_filter_sharpness = 6`, #1036, see [below](#in-loop-filters-screen-detection-and-block-shapes-issue-1036)) | M1 |
+| CDEF (constrained directional enhancement filter) | §5.9.19,§7.15 | ✅ (lossy; `Cdef_Uv_Dir` incl. the non-identity 4:2:2 row; one strength set per frame, `cdef_bits = 0`, luma and chroma pairs chosen against the source; per-superblock `cdef_idx` tried and [rejected](#in-loop-filters-screen-detection-and-block-shapes-issue-1036), #1036) | M1 |
 | loop restoration: Wiener (luma) + stripe boundaries + per-SB unit signaling | §5.9.20,§7.17 | ✅ (Wiener luma with the default taps, on or off per 256×256 unit by distortion, `RESTORE_NONE` when no unit gains; fitted taps, self-guided and chroma deferred) | M1 |
 | superres horizontal upscaling (8-tap polyphase, LR after upscale) | §5.9.8,§7.16 | ✅ (opt-in via `Av1EncodeConfig::with_superres`) | M1 |
 | film grain synthesis | §5.9.30,§7.18.3 | ☐ | M4 |
@@ -591,6 +591,24 @@ The encode times are medians on a noisy shared host, good to within several perc
 
 `mise run experiment 1217` regenerates it. The method, the settings tried and the other efforts are in
 [`experiments/1217/RESULTS.md`](../../experiments/1217/RESULTS.md).
+
+## In-loop filters, screen detection and block shapes (issue #1036)
+
+Each technique was measured on 21 held-out photographs against the defaults the one before it left, once.
+Negative means fewer bits at equal score. 8-bit SDR only, at most 576 pixels a side.
+
+| technique | effort | 4:2:0, SSIMULACRA 2 | 4:2:0, PSNR | 4:4:4, SSIMULACRA 2 | 4:4:4, PSNR | encode time | default |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | --- |
+| Deblocking sharpness 6 | `Balanced` | −1.05% | −0.03% | −1.02% | +0.52% | +1% | yes, every preset |
+| Per-superblock `cdef_idx` | `Balanced` | −0.06% | −0.06% | −0.03% | −0.15% | | no: rejected |
+
+- **Sharpness:** one fixed level. The level that minimises squared error is still chosen per image. The
+  other presets gain 0.95% to 1.92% by SSIMULACRA 2; PSNR loses 0.64% at worst.
+- **`cdef_idx`, rejected:** two strength sets chosen per superblock miss the bar of −1%. No number of
+  sets gained more than 0.08% on the tuning photographs. Every frame codes `cdef_bits = 0`.
+
+The method, the settings tried and the limits are in
+[`experiments/1036/RESULTS.md`](../../experiments/1036/RESULTS.md); `mise run experiment 1036` regenerates it.
 
 ## What the current major guarantees
 
