@@ -476,8 +476,8 @@ filter better. That is what a contrast stretch leaves behind. Grey images at `Le
 | the same photo unstretched, levels 20–120 | 256 | 28 425 (298 ms) | 28 425 (603 ms) | declined |
 
 The last row is the price: an eligible image pays for the palette's encode whether or not it wins,
-and that encode can cost more than the winner's own. The worst seen is the 21-level image at 128, 0.14 s
-before and 1.1 s after. Two rules bound it. The input layout does not join a race a chunk-free
+and that encode can cost more than the winner's own. The largest increase seen is the 21-level image, 8x
+at 128 (0.14 s to 1.1 s) and 5x at 256 (1.7 s to 8.7 s). Two rules bound it. The input layout does not join a race a chunk-free
 reduction won. And a palette whose indices would be the grey codes themselves (opaque greys at 0, 1,
 2, … of their depth, such as a photograph using all 256 levels) is not offered: its scanlines are the
 grey ones, so `PLTE` can only make the file larger.
