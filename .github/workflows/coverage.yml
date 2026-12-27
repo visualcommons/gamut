@@ -53,7 +53,7 @@ jobs:
       run: ${{ steps.wait.outputs.run }}
       sha: ${{ steps.wait.outputs.sha }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           sparse-checkout: tooling/ci-quiet
       - name: Wait for an hour without a push to master
@@ -92,7 +92,7 @@ jobs:
       CC: sccache gcc
       CXX: sccache g++
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           # The head `quiet` settled on: master's, or the release PR's own. `quiet` always sets it
           # when this job runs. The fallback, which is also checkout's default, keeps CodeQL's
@@ -115,7 +115,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: llvm-tools-preview
-      - uses: mozilla-actions/sccache-action@v0.0.10
+      - uses: mozilla-actions/sccache-action@v0.0.11
       - uses: Swatinem/rust-cache@v2
       # This is the workspace's test gate as well as its coverage gate: llvm-cov runs the same
       # suite `cargo test` would and fails the job on any test failure. The invocation lives in
@@ -125,7 +125,7 @@ jobs:
       - name: Generate coverage summary
         run: cargo llvm-cov report --summary-only
       - name: Upload coverage artifact
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: coverage-report
           path: lcov.info
@@ -146,7 +146,7 @@ jobs:
       # pure Rust.
       MISE_TASK_RUN_AUTO_INSTALL: false
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           ref: ${{ needs.quiet.outputs.sha || github.sha }}
       - uses: jdx/mise-action@v4
