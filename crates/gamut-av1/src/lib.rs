@@ -23,13 +23,13 @@
 //! `seq_profile = 1` (8-bit 4:4:4), identity matrix coefficients, full range, single tile, 64×64
 //! superblocks, `DC_PRED`, and the forced `TX_4X4` Walsh–Hadamard transform. The **lossy**
 //! all-intra keyframe has a wide intra mode set (the eight directional modes with `angle_delta`, `SMOOTH`/`SMOOTH_V`/`SMOOTH_H`/`PAETH`, recursive
-//! filter-intra, chroma-from-luma, and palette), DCT/ADST/identity transforms with variable
+//! filter-intra, chroma-from-luma, and palette), DCT/ADST transforms with variable
 //! `tx_depth` and `TX_SET_INTRA_2` type selection, recursive partitioning, uniform multi-tile, and
 //! the in-loop filters (deblocking, CDEF, loop restoration, superres). Quantizer matrices (§9.5)
 //! coarsen the high frequencies, by a level the quantizer picks. Every block is coded at the
 //! frame-level quantizer and loop-filter level: the encoder emits segmentation and per-superblock
-//! delta-Q/delta-LF only as a crate-internal syntax exercise for its oracle tests, never on a
-//! public encode. Symbols are coded against **adapting CDFs** (`disable_cdf_update = 0`): each tile
+//! delta-Q/delta-LF only under crate-internal policies (a syntax exercise for its oracle tests, and
+//! delta-Q by luma variance), never on a public encode. Symbols are coded against **adapting CDFs** (`disable_cdf_update = 0`): each tile
 //! starts from the §9.4 defaults and nudges every context toward what it codes, which costs no
 //! fidelity and shrinks a still by roughly 20–35%. It produces the AV1 temporal unit that
 //! `gamut-avif` wraps in an AVIF still image.
