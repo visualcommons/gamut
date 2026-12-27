@@ -543,8 +543,9 @@ the bitstream rather than fail cleanly.
 
 ## Perceptual rate–distortion baseline (issue #1216)
 
-The encoder's own curve on 21 held-out photographs at 4:2:0 and the default effort, for 8-bit SDR only.
-`mise run experiment 1216` regenerates it. Sizes and scores are deterministic. The time is CPU seconds
+The curve of the encoder as #1216 left it, before the defaults of the next section, on 21 held-out
+photographs at 4:2:0 and the default effort, for 8-bit SDR only. `mise run experiment 1216` measures the
+current encoder the same way. Sizes and scores are deterministic. The time is CPU seconds
 per megapixel with seven encodes at once, up to a fifth above a serial encode at this effort.
 
 | quality | bpp | SSIMULACRA 2 | PSNR dB | s/MP |
