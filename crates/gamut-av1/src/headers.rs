@@ -11,6 +11,7 @@
 //! while any other CICP triple codes `color_range` explicitly.
 
 use gamut_bitstream::{BitWriter, write_leb128};
+use gamut_color::ChromaSubsampling;
 use gamut_color::cicp::{ColorPrimaries, ColorRange, MatrixCoefficients, TransferCharacteristics};
 use gamut_core::{Error, Result};
 
@@ -120,7 +121,7 @@ impl Av1StillConfig {
             seq_tier_0: header.seq_tier,
             high_bitdepth: color.bit_depth != gamut_color::BitDepth::Eight,
             twelve_bit: color.bit_depth == gamut_color::BitDepth::Twelve,
-            monochrome: color.subsampling == gamut_color::ChromaSubsampling::Cs400,
+            monochrome: color.subsampling == ChromaSubsampling::Cs400,
             chroma_subsampling_x: factors.width().trailing_zeros() as u8,
             chroma_subsampling_y: factors.height().trailing_zeros() as u8,
             chroma_sample_position: color.chroma_sample_position,
@@ -710,10 +711,10 @@ fn write_tile_info(w: &mut BitWriter, layout: &TileLayout) {
 /// unit is restored) or `RESTORE_NONE` otherwise. All quantizer deltas are 0.
 ///
 /// The tiles must have been coded under the same `policy`, which decides
-/// `allow_screen_content_tools`, `using_qmatrix` and `loop_filter_sharpness`. Segmentation and
-/// `delta_q`/`delta_lf` are signalled only when its block variation is
-/// [`crate::tile::BlockVariation::SyntaxExercise`] on a lossy frame, and otherwise every block is at
-/// `base_q_idx` and the frame loop-filter level.
+/// `allow_screen_content_tools`, `using_qmatrix` and `loop_filter_sharpness`. A block variation other
+/// than [`crate::tile::BlockVariation::Frame`] signals `delta_q` on a lossy frame, and the syntax
+/// exercise `delta_lf` and segmentation with it; otherwise every block is at `base_q_idx` and the
+/// frame loop-filter level.
 ///
 /// The returned bytes precede the tile (symbol-coded) data; together they form the frame OBU
 /// payload (AV1 §5.10).
@@ -721,12 +722,13 @@ pub(crate) fn frame_header_payload(
     layout: &TileLayout,
     base_q_idx: u8,
     superres_coded_denom: Option<u8>,
-    monochrome: bool,
+    subsampling: ChromaSubsampling,
     filters: FrameFilters,
     luma_lr: bool,
     policy: EncodePolicy,
 ) -> Vec<u8> {
     let lossless = base_q_idx == 0;
+    let monochrome = subsampling == ChromaSubsampling::Cs400;
     let block_variation = policy.block_variation.exercised(base_q_idx);
     let screen_content_tools = policy.screen_content.allowed(!lossless);
     let mut w = BitWriter::new();
@@ -774,7 +776,14 @@ pub(crate) fn frame_header_payload(
         w.put_bit(0); // DeltaQUDc: delta_coded = 0
         w.put_bit(0); // DeltaQUAc: delta_coded = 0
     }
-    w.put_bit(policy.qmatrix as u8); // using_qmatrix
+    let qm = policy.qmatrix.levels(base_q_idx, subsampling);
+    w.put_bit(u8::from(qm.is_some())); // using_qmatrix
+    if let Some([y, u, _]) = qm {
+        // §5.9.12 codes `qm_u` whatever `NumPlanes` is, and `qm_v` not at all under
+        // `separate_uv_delta_q = 0`: V takes U's level.
+        w.put_bits(u32::from(y), 4); // qm_y
+        w.put_bits(u32::from(u), 4); // qm_u
+    }
 
     // segmentation_params(): only under the block-variation syntax exercise, enable per-segment
     // alternate quantizers (SEG_LVL_ALT_Q) on a couple of segments so blocks carry their own
@@ -801,11 +810,14 @@ pub(crate) fn frame_header_payload(
     if !lossless {
         // delta_q_params() (§5.9.17), coded since base_q_idx > 0. delta_q_present = 0 by default,
         // which also leaves delta_lf_params() (§5.9.18) uncoded with delta_lf_present = 0.
-        w.put_bit(u8::from(block_variation)); // delta_q_present
-        if block_variation {
-            w.put_bits(0, 2); // delta_q_res = 0 (deltas in qindex units)
+        let varies = policy.block_variation.varies_quantizer(base_q_idx);
+        w.put_bit(u8::from(varies)); // delta_q_present
+        if varies {
+            w.put_bits(policy.block_variation.delta_q_res(), 2); // delta_q_res
             // delta_lf_params(): per-superblock loop-filter-level deltas (single, not multi).
-            w.put_bit(1); // delta_lf_present = 1
+            w.put_bit(u8::from(block_variation)); // delta_lf_present
+        }
+        if block_variation {
             w.put_bits(0, 2); // delta_lf_res = 0
             // `delta_lf_multi = 0` is also what keeps `read_delta_lf` (§5.11.13) plane-count
             // agnostic: it sets `frameLfCount = delta_lf_multi ? (NumPlanes > 1 ? FRAME_LF_COUNT
@@ -1288,7 +1300,7 @@ mod tests {
                 &l,
                 100,
                 None,
-                false,
+                ChromaSubsampling::Cs444,
                 FrameFilters::default(),
                 true,
                 EncodePolicy::default(),

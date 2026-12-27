@@ -8,6 +8,8 @@
 
 mod common;
 
+use std::collections::BTreeSet;
+
 use gamut_core::{Dimensions, EncodeImage, Gray8, GrayAlpha8, ImageRef, Rgb8, Rgba8};
 use gamut_png::{PngEncoder, deconstruct};
 
@@ -424,4 +426,88 @@ fn a_colour_key_that_would_cost_bytes_is_declined() {
         "the declined candidate must really be the larger one: keyed {keyed_len} vs RGBA {}",
         chosen.len()
     );
+}
+
+/// The key wins a race the raw estimate had already given to the palette.
+///
+/// About 120 visible colours and one invisible one fit a palette, which stores one byte a pixel
+/// against the key's three, so the estimate ranks the palette first. The colours lie on a smooth diagonal
+/// ramp, so DEFLATE takes the three channels almost for free and `PLTE` is the larger cost. RGB is
+/// reachable only through the key: with a palette the file is indexed, and unreduced it is RGBA.
+#[test]
+fn a_colour_key_beats_a_palette_the_raw_estimate_preferred() {
+    let mut src = Vec::with_capacity((SIDE * SIDE * 4) as usize);
+    for y in 0..SIDE {
+        for x in 0..SIDE {
+            if outside(x, y) {
+                src.extend_from_slice(&[1, 2, 3, 0]);
+            } else {
+                let t = (x + y) as u8;
+                src.extend_from_slice(&[t, t.wrapping_mul(2), 200, 255]);
+            }
+        }
+    }
+    let colours: BTreeSet<_> = src.as_chunks::<4>().0.iter().collect();
+    assert!(colours.len() <= 256, "a palette is lawful too");
+
+    let png = encode(&src);
+    assert_eq!(
+        libpng_oracle::decode(&png).color_type,
+        libpng_oracle::COLOR_RGB,
+        "the key is the smaller file"
+    );
+    let (_, _, rgba) = libpng_oracle::decode_rgba8(&png);
+    assert_eq!(rgba, src, "the colour key resolves losslessly");
+}
+
+/// The reverse: the palette wins a race the raw estimate had already given to the key.
+///
+/// More than 16 greys need 8-bit indices, so palette and key both store one byte a pixel and
+/// `PLTE` alone makes the palette raw-larger. But the greys are unevenly spaced and each pixel is
+/// one level away from its neighbour, so grey deltas take many values where index deltas take two,
+/// and that saves far more than `PLTE` costs.
+#[test]
+fn a_palette_beats_a_colour_key_the_raw_estimate_preferred() {
+    let mut src = Vec::with_capacity((SIDE * SIDE * 2) as usize);
+    let mut walk = 0x2545_F491u32;
+    let mut level = 10u32;
+    for y in 0..SIDE {
+        for x in 0..SIDE {
+            if outside(x, y) {
+                src.extend_from_slice(&[7, 0]);
+            } else {
+                // xorshift32 decides the direction; the walk turns back at either end of 0..=20.
+                walk ^= walk << 13;
+                walk ^= walk >> 17;
+                walk ^= walk << 5;
+                let up = level == 0 || (level < 20 && walk & 0x100 != 0);
+                level = if up { level + 1 } else { level - 1 };
+                // Triangular numbers: 21 levels, no two gaps equal, none the key's grey 7.
+                src.extend_from_slice(&[(8 + level * (level + 1) / 2) as u8, 255]);
+            }
+        }
+    }
+    let dims = Dimensions::new(SIDE, SIDE).expect("valid dimensions");
+    let mut png = Vec::new();
+    encoder()
+        .with_auto_reduce(true)
+        .encode_image(
+            ImageRef::<GrayAlpha8>::new(&src, dims).expect("buffer matches dimensions"),
+            &mut png,
+        )
+        .expect("encode");
+
+    assert_eq!(
+        libpng_oracle::decode(&png).color_type,
+        libpng_oracle::COLOR_PALETTE,
+        "the palette is the smaller file"
+    );
+    let (_, _, rgba) = libpng_oracle::decode_rgba8(&png);
+    let expected: Vec<u8> = src
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .flat_map(|&[grey, alpha]| [grey, grey, grey, alpha])
+        .collect();
+    assert_eq!(rgba, expected, "the palette resolves losslessly");
 }

@@ -108,7 +108,7 @@ pub(crate) fn eob_pt_class(tx: TxSize) -> usize {
 
 /// Where the coefficient syntax walk ([`FrameEncoder::walk_coeffs`]) sends each symbol: into the
 /// tile's coder ([`Emit`]) or into a rate estimate against borrowed CDFs ([`Tally`]).
-trait CoeffSink {
+pub(super) trait CoeffSink {
     /// One adaptive-CDF symbol.
     fn symbol(&mut self, symbol: usize, cdf: CoeffCdf);
     /// The low `n` bits of `value` as equiprobable bits.
@@ -132,9 +132,9 @@ impl CoeffSink for Emit<'_> {
 }
 
 /// Sums the symbols' rate against the CDFs as they stand, without adapting them.
-struct Tally<'s> {
-    cdfs: &'s cdf::CdfContext,
-    rate: u32,
+pub(super) struct Tally<'s> {
+    pub(super) cdfs: &'s cdf::CdfContext,
+    pub(super) rate: u32,
 }
 
 impl CoeffSink for Tally<'_> {
@@ -148,7 +148,7 @@ impl CoeffSink for Tally<'_> {
 }
 
 /// The neighbour-derived contexts one transform block's coefficient syntax is coded under.
-struct CoeffJob {
+pub(super) struct CoeffJob {
     /// `ptype`: 0 for luma, 1 for chroma.
     ptype: usize,
     tx_size: TxSize,
@@ -246,6 +246,167 @@ fn golomb(sink: &mut impl CoeffSink, x: u32) {
     }
 }
 
+/// One transform block's coefficient syntax (§5.11.39), element by element: the scan and the
+/// §8.3.2 tables its transform size selects. [`FrameEncoder::walk_coeffs`] codes or prices a whole
+/// block through it, and [`super::levels`] prices the alternatives it weighs through the same
+/// elements, so there is one transcription of the syntax and its contexts.
+pub(super) struct CoeffSyntax<'j> {
+    job: &'j CoeffJob,
+    /// The coded coefficients' positions in scan order.
+    pub(super) scan: &'static [usize],
+    /// `Tx_Width_Log2` of the coded region, and its width and height.
+    bwl: usize,
+    w: usize,
+    h: usize,
+    /// `txSzCtx` (§8.3.2).
+    sz: usize,
+    offset: &'static [[u8; 5]; 5],
+}
+
+impl<'j> CoeffSyntax<'j> {
+    pub(super) fn new(job: &'j CoeffJob) -> Self {
+        let (w, h) = (job.tx_size.width(), job.tx_size.height());
+        // The rectangular transforms share their bounding square's coefficient CDFs (`txSzCtx` = that
+        // square's ctx). Only the scan order and the eob class (by coefficient count) differ.
+        // `txSzCtx` (§8.3.2): the bounding square's class, which keys the skip/eob/base CDFs.
+        let up_sq = w.max(h);
+        let sz = match up_sq {
+            4 => 0,
+            8 => 1,
+            16 => 2,
+            32 => 3,
+            _ => 4,
+        };
+        let offset: &[[u8; 5]; 5] = if up_sq == 4 {
+            &cdf::COEFF_BASE_CTX_OFFSET_4X4
+        } else {
+            &cdf::COEFF_BASE_CTX_OFFSET_8X8
+        };
+        // A rectangular transform uses an aspect-specific `coeff_base` offset table (§8.3.2): the
+        // square table only fits `w == h`; wide and tall blocks differ at the low frequencies.
+        let offset: &[[u8; 5]; 5] = if w > h {
+            &cdf::COEFF_BASE_CTX_OFFSET_WIDE
+        } else if w < h {
+            &cdf::COEFF_BASE_CTX_OFFSET_TALL
+        } else {
+            offset
+        };
+        // A >32 dimension (TX_64X64) codes only its top-left 32-wide/high sub-block (§7.13): the scan,
+        // area and coefficient contexts use the coded region, while the CDF tables and
+        // `txb_skip`/`set_ctx` span the full transform.
+        let (w, h) = (w.min(32), h.min(32));
+        let bwl = w.trailing_zeros() as usize;
+        Self {
+            job,
+            scan: &SCANS[bwl - 2][h.trailing_zeros() as usize - 2],
+            bwl,
+            w,
+            h,
+            sz,
+            offset,
+        }
+    }
+
+    /// `all_zero`.
+    pub(super) fn all_zero(&self, sink: &mut impl CoeffSink, zero: bool) {
+        sink.symbol(
+            usize::from(zero),
+            CoeffCdf::TxbSkip(self.sz, self.job.txb_ctx),
+        );
+    }
+
+    /// `transform_type`, where the block signals one, then the position of the last coefficient:
+    /// `eob >= 1` coefficients are coded.
+    pub(super) fn tx_type_and_eob(&self, sink: &mut impl CoeffSink, eob: usize) {
+        if let Some((sqr, intra_dir, tx_sym)) = self.job.tx_type {
+            sink.symbol(tx_sym, CoeffCdf::TxType(sqr, intra_dir));
+        }
+        // eob position (TX_CLASS_2D ⇒ eob_pt context 0). The eob class is the coded coefficient count:
+        // 16/32/64/128/256/512/1024. The 512 and 1024 tables have no neighbour-context
+        // dimension. 32 is reachable only with subsampled chroma (TX_4X8 / TX_8X4).
+        let ptype = self.job.ptype;
+        let eobpt = eobpt_from_eob(eob);
+        sink.symbol(
+            eobpt - 1,
+            CoeffCdf::EobPt(eob_pt_class(self.job.tx_size), ptype, 0),
+        );
+        if eobpt >= 3 {
+            let nbits = eobpt - 2;
+            // §5.11.39 codes `eob - (1 << nbits) - 1` in `nbits` bits. `eob - 1` lies in
+            // `[1 << nbits, 2 << nbits)`, so it is that value with its top bit set, and the low
+            // `nbits` bits — all that is coded — are the same. Subtracting the top bit as well
+            // would be an operation no coded bit can see.
+            let extra = eob - 1;
+            sink.symbol(
+                (extra >> (nbits - 1)) & 1,
+                CoeffCdf::EobExtra(self.sz, ptype, eobpt - 3),
+            );
+            let mut i = nbits as isize - 2;
+            while i >= 0 {
+                sink.literal(((extra >> i) & 1) as u32, 1);
+                i -= 1;
+            }
+        }
+    }
+
+    /// `coeff_base_eob` (for the `last` coded coefficient, whose `level` is not 0) or `coeff_base`,
+    /// then `coeff_br`, of the coefficient of magnitude `level` at scan index `c`. `levels` holds
+    /// the magnitudes at the scan indices after it, and 0 before.
+    pub(super) fn magnitude(
+        &self,
+        sink: &mut impl CoeffSink,
+        c: usize,
+        last: bool,
+        level: i32,
+        levels: &[i32],
+    ) {
+        let (ptype, pos) = (self.job.ptype, self.scan[c]);
+        if last {
+            let ctx = coeff_base_eob_ctx(c, self.scan.len());
+            sink.symbol(
+                (level.min(3) - 1) as usize,
+                CoeffCdf::BaseEob(self.sz, ptype, ctx),
+            );
+        } else {
+            let ctx = coeff_base_ctx(pos, levels, self.bwl, self.w, self.h, self.offset);
+            sink.symbol(level.min(3) as usize, CoeffCdf::Base(self.sz, ptype, ctx));
+        }
+        if level > NUM_BASE_LEVELS {
+            let ctx = coeff_br_ctx(pos, levels, self.bwl, self.w, self.h);
+            // `coeff_br` is capped at TX_32X32 (`Min(txSzCtx, 3)`), so TX_64X64 shares its row.
+            let br = CoeffCdf::Br(self.sz.min(3), ptype, ctx);
+            let mut rem = level - 3;
+            for _ in 0..4 {
+                let brv = rem.min(3);
+                sink.symbol(brv as usize, br);
+                rem -= brv;
+                if brv < 3 {
+                    break;
+                }
+            }
+        }
+    }
+
+    /// The sign and, past the base range, the golomb tail of the coefficient `value` at scan index
+    /// `c`. A zero codes neither.
+    pub(super) fn sign_and_golomb(&self, sink: &mut impl CoeffSink, c: usize, value: i32) {
+        if value == 0 {
+            return;
+        }
+        let neg = value.is_negative();
+        if c == 0 {
+            let cdf = CoeffCdf::DcSign(self.job.ptype, self.job.dc_ctx);
+            sink.symbol(usize::from(neg), cdf);
+        } else {
+            sink.literal(u32::from(neg), 1);
+        }
+        let level = value.abs();
+        if level > COEFF_BASE_PLUS_RANGE {
+            golomb(sink, (level - COEFF_BASE_PLUS_RANGE) as u32);
+        }
+    }
+}
+
 impl FrameEncoder<'_> {
     /// Codes one transform block's coefficients (§5.11.39) and updates the neighbour level/DC
     /// contexts it leaves behind.
@@ -275,32 +436,19 @@ impl FrameEncoder<'_> {
     /// The rate, in [`RATE_ONE`] units, that [`Self::code_coeffs`] would spend on these
     /// coefficients under the current (unadapted) CDFs, with the `culLevel`/`dcCategory` the block
     /// would leave in the neighbour contexts.
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn coeff_rate(
-        &self,
-        plane: usize,
-        x4: usize,
-        y4: usize,
-        block_w: usize,
-        block_h: usize,
-        tx_size: TxSize,
-        quant: &[i32],
-        tx_sym: usize,
-        intra_dir: usize,
-    ) -> (u32, u8, u8) {
-        let job = self.coeff_job(plane, x4, y4, block_w, block_h, tx_size, tx_sym, intra_dir);
+    pub(super) fn coeff_rate(&self, job: &CoeffJob, quant: &[i32]) -> (u32, u8, u8) {
         let mut sink = Tally {
             cdfs: &self.cdfs,
             rate: 0,
         };
-        let (cul, dc_cat) = Self::walk_coeffs(&mut sink, &job, quant);
+        let (cul, dc_cat) = Self::walk_coeffs(&mut sink, job, quant);
         (sink.rate, cul, dc_cat)
     }
 
     /// Everything [`Self::walk_coeffs`] reads from the encoder's neighbour state, resolved up
     /// front so the walk can borrow the symbol coder and CDFs mutably.
     #[allow(clippy::too_many_arguments)]
-    fn coeff_job(
+    pub(super) fn coeff_job(
         &self,
         plane: usize,
         x4: usize,
@@ -335,135 +483,30 @@ impl FrameEncoder<'_> {
 
     /// The §5.11.39 coefficient syntax for `quant`, fed symbol by symbol to `sink`. Returns the
     /// `culLevel` and `dcCategory` the block leaves in the neighbour contexts.
-    #[allow(clippy::too_many_lines)]
     fn walk_coeffs(sink: &mut impl CoeffSink, job: &CoeffJob, quant: &[i32]) -> (u8, u8) {
-        let ptype = job.ptype;
-        let (w, h) = (job.tx_size.width(), job.tx_size.height());
-        // A >32 dimension (TX_64X64) codes only its top-left 32-wide/high sub-block (§7.13): the scan,
-        // area and coefficient contexts use the `code_w × code_h` region, while the CDF tables and
-        // `txb_skip`/`set_ctx` span the full transform.
-        let (code_w, code_h) = (w.min(32), h.min(32));
-        let bwl = code_w.trailing_zeros() as usize;
-        let area = code_w * code_h;
-        // The rectangular transforms share their bounding square's coefficient CDFs (`txSzCtx` = that
-        // square's ctx; the `coeff_br` Min(txSzCtx,3) cap is already baked into the 64 row). Only the
-        // scan order and the eob class (by coefficient count) differ.
-        let up_sq = w.max(h);
-
-        let scan: &[usize] = &SCANS[bwl - 2][code_h.trailing_zeros() as usize - 2];
-
-        // `txSzCtx` (§8.3.2): the bounding square's class, which keys the skip/eob/base CDFs.
-        // `coeff_br` is capped at TX_32X32 (`Min(txSzCtx, 3)`), so TX_64X64 shares its row.
-        let sz = match up_sq {
-            4 => 0,
-            8 => 1,
-            16 => 2,
-            32 => 3,
-            _ => 4,
-        };
-        let br_sz = sz.min(3);
-        let offset: &[[u8; 5]; 5] = if up_sq == 4 {
-            &cdf::COEFF_BASE_CTX_OFFSET_4X4
-        } else {
-            &cdf::COEFF_BASE_CTX_OFFSET_8X8
-        };
-
-        // A rectangular transform uses an aspect-specific `coeff_base` offset table (§8.3.2): the
-        // square table only fits `w == h`; wide and tall blocks differ at the low frequencies.
-        let offset: &[[u8; 5]; 5] = if w > h {
-            &cdf::COEFF_BASE_CTX_OFFSET_WIDE
-        } else if w < h {
-            &cdf::COEFF_BASE_CTX_OFFSET_TALL
-        } else {
-            offset
-        };
-
-        let mut eob = 0usize;
-        for c in 0..area {
-            if quant[scan[c]] != 0 {
-                eob = c + 1;
-            }
-        }
-
-        sink.symbol(usize::from(eob == 0), CoeffCdf::TxbSkip(sz, job.txb_ctx));
+        let syntax = CoeffSyntax::new(job);
+        let scan = syntax.scan;
+        let eob = scan
+            .iter()
+            .rposition(|&pos| quant[pos] != 0)
+            .map_or(0, |c| c + 1);
+        syntax.all_zero(sink, eob == 0);
         if eob == 0 {
             return (0, 0);
         }
-
-        if let Some((sqr, intra_dir, tx_sym)) = job.tx_type {
-            sink.symbol(tx_sym, CoeffCdf::TxType(sqr, intra_dir));
-        }
-
-        // eob position (TX_CLASS_2D ⇒ eob_pt context 0). The eob class is the coded coefficient count
-        // (`area`): 16/32/64/128/256/512/1024. The 512 and 1024 tables have no neighbour-context
-        // dimension. 32 is reachable only with subsampled chroma (TX_4X8 / TX_8X4).
-        let eobpt = eobpt_from_eob(eob);
-        sink.symbol(
-            eobpt - 1,
-            CoeffCdf::EobPt(eob_pt_class(job.tx_size), ptype, 0),
-        );
-        if eobpt >= 3 {
-            let nbits = eobpt - 2;
-            // §5.11.39 codes `eob - (1 << nbits) - 1` in `nbits` bits. `eob - 1` lies in
-            // `[1 << nbits, 2 << nbits)`, so it is that value with its top bit set, and the low
-            // `nbits` bits — all that is coded — are the same. Subtracting the top bit as well
-            // would be an operation no coded bit can see.
-            let extra = eob - 1;
-            sink.symbol(
-                (extra >> (nbits - 1)) & 1,
-                CoeffCdf::EobExtra(sz, ptype, eobpt - 3),
-            );
-            let mut i = nbits as isize - 2;
-            while i >= 0 {
-                sink.literal(((extra >> i) & 1) as u32, 1);
-                i -= 1;
-            }
-        }
+        syntax.tx_type_and_eob(sink, eob);
 
         // Base levels + base range, scanned from the last coefficient back to DC.
-        let mut levels = vec![0i32; area];
+        let mut levels = vec![0i32; scan.len()];
         for c in (0..eob).rev() {
-            let pos = scan[c];
-            let level = quant[pos].abs();
-            if c == eob - 1 {
-                let ctx = coeff_base_eob_ctx(c, area);
-                sink.symbol(
-                    (level.min(3) - 1) as usize,
-                    CoeffCdf::BaseEob(sz, ptype, ctx),
-                );
-            } else {
-                let ctx = coeff_base_ctx(pos, &levels, bwl, code_w, code_h, offset);
-                sink.symbol(level.min(3) as usize, CoeffCdf::Base(sz, ptype, ctx));
-            }
-            if level > NUM_BASE_LEVELS {
-                let br_ctx = coeff_br_ctx(pos, &levels, bwl, code_w, code_h);
-                let mut rem = level - 3;
-                for _ in 0..4 {
-                    let brv = rem.min(3);
-                    sink.symbol(brv as usize, CoeffCdf::Br(br_sz, ptype, br_ctx));
-                    rem -= brv;
-                    if brv < 3 {
-                        break;
-                    }
-                }
-            }
-            levels[pos] = level;
+            let level = quant[scan[c]].abs();
+            syntax.magnitude(sink, c, c + 1 == eob, level, &levels);
+            levels[scan[c]] = level;
         }
 
         // Signs (DC sign is CDF-coded; the rest are raw bits) and golomb tails.
         for (c, &pos) in scan.iter().enumerate().take(eob) {
-            let level = quant[pos].abs();
-            if level != 0 {
-                let neg = quant[pos].is_negative();
-                if c == 0 {
-                    sink.symbol(usize::from(neg), CoeffCdf::DcSign(ptype, job.dc_ctx));
-                } else {
-                    sink.literal(u32::from(neg), 1);
-                }
-                if level > COEFF_BASE_PLUS_RANGE {
-                    golomb(sink, (level - COEFF_BASE_PLUS_RANGE) as u32);
-                }
-            }
+            syntax.sign_and_golomb(sink, c, quant[pos]);
         }
 
         let cul = levels.iter().sum::<i32>().min(63) as u8;
@@ -681,8 +724,8 @@ mod tests {
             (1, 1, (0..16).map(|i| 40 - 3 * i).collect()),
         ] {
             let mut e = FrameEncoder::new(&p, 48);
-            let (rate, cul, dc) =
-                e.coeff_rate(plane, 0, 0, 4, 4, TxSize::Tx4x4, &levels, tx_sym, 0);
+            let job = e.coeff_job(plane, 0, 0, 4, 4, TxSize::Tx4x4, tx_sym, 0);
+            let (rate, cul, dc) = e.coeff_rate(&job, &levels);
             e.sym.tally = Some(0);
             e.code_coeffs(plane, 0, 0, 4, 4, TxSize::Tx4x4, &levels, tx_sym, 0);
             assert_eq!(e.sym.tally, Some(rate), "plane {plane}: {levels:?}");

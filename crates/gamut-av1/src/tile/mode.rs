@@ -132,6 +132,9 @@ fn tx_depth_slot(cdfs: &mut cdf::CdfContext, bw: usize, ctx: usize) -> cdf::CdfS
     }
 }
 
+/// `DELTA_Q_SMALL` (§3): the first `delta_q_abs` coded through the escape.
+const DELTA_Q_SMALL: u32 = 3;
+
 impl FrameEncoder<'_> {
     /// Updates the active dequantizers to `CurrentQIndex` — used when a `delta_q` changes it. Only the
     /// `dc_quant`/`ac_quant` step sizes follow `CurrentQIndex`; the coefficient-CDF context `qctx`
@@ -203,28 +206,43 @@ impl FrameEncoder<'_> {
         assigned as usize
     }
 
-    /// `read_delta_qindex` (§5.11.12) for the first block of a superblock: signals a small per-SB
-    /// `delta_q` (magnitude coded under `Default_Delta_Q_Cdf`, then a sign bit) and updates
-    /// `CurrentQIndex = Clip3(1, 255, CurrentQIndex + delta)` (with `delta_q_res = 0`). Coded only
-    /// under [`super::BlockVariation::SyntaxExercise`]: the delta is position-only syntax exercise
-    /// (any value reconstructs bit-exactly) chosen to oscillate around the frame quantizer so adjacent
-    /// superblocks differ. Magnitude is kept ≤ 2, so the `DELTA_Q_SMALL` escape
-    /// is never coded.
+    /// `read_delta_qindex` (§5.11.12) for the first block of a superblock: signals the `delta_q`, in
+    /// units of `1 << delta_q_res`, that takes `CurrentQIndex` towards the superblock's own, and
+    /// updates it (`Clip3(1, 255, CurrentQIndex + (delta_q << delta_q_res))`). Under
+    /// [`super::BlockVariation::Variance`] that is the variance map's. Under
+    /// [`super::BlockVariation::SyntaxExercise`] the delta is position-only (any value reconstructs
+    /// bit-exactly), chosen to oscillate around the frame quantizer so adjacent superblocks differ.
     fn signal_delta_q(&mut self) {
         // `(sb_r / 16 + sb_c / 16) % 3` over superblock origins, which are multiples of 16 MI:
         // `/ 16` → `* 16` multiplies by 256 ≡ 1 (mod 3) and changed nothing (#920), so the
         // superblock count mod 3 is read as `(sb_r + sb_c) % 48`, in MI units, with no division.
-        let delta: i32 = match (self.sb_r + self.sb_c) % 48 {
-            0 => 1,
-            16 => -1,
-            _ => 2,
+        let res = self.policy.block_variation.delta_q_res();
+        let reduced: i32 = match &self.sb_qindex {
+            Some(map) => {
+                let target = i32::from(map[self.sb_index(self.sb_r, self.sb_c)]);
+                (target - self.current_qindex) >> res
+            }
+            None => match (self.sb_r + self.sb_c) % 48 {
+                0 => 1,
+                16 => -1,
+                _ => 2,
+            },
         };
-        let abs = delta.unsigned_abs() as usize;
-        self.sym.encode(abs, self.cdfs.delta_q.slot());
-        // delta_q_sign_bit (1 ⇒ negative). `delta` is never 0, so `delta < 0` → `<= 0` changed
-        // nothing (#920); the sign is read as `is_negative()`, which has no such twin.
-        self.sym.encode_literal(u32::from(delta.is_negative()), 1);
-        let nq = (self.current_qindex + delta).clamp(1, 255);
+        let abs = reduced.unsigned_abs();
+        self.sym
+            .encode(abs.min(DELTA_Q_SMALL) as usize, self.cdfs.delta_q.slot());
+        if abs >= DELTA_Q_SMALL {
+            // `delta_q_abs = delta_q_abs_bits + (1 << delta_q_rem_bits) + 1`, whose escape codes
+            // the bit count less one.
+            let n = (abs - 1).ilog2();
+            self.sym.encode_literal(n - 1, 3); // delta_q_rem_bits
+            self.sym.encode_literal(abs - 1, n); // delta_q_abs_bits: the bits below the top one
+        }
+        if abs > 0 {
+            // delta_q_sign_bit (1 ⇒ negative).
+            self.sym.encode_literal(u32::from(reduced.is_negative()), 1);
+        }
+        let nq = (self.current_qindex + (reduced << res)).clamp(1, 255);
         self.set_quant(nq);
     }
 
@@ -348,7 +366,9 @@ impl FrameEncoder<'_> {
         if self.read_deltas {
             if !(bw == 64 && bh == 64 && skip) {
                 self.signal_delta_q();
-                self.signal_delta_lf();
+                if self.block_variation {
+                    self.signal_delta_lf();
+                }
             }
             self.read_deltas = false;
         }

@@ -50,6 +50,29 @@ const TX_HEIGHT_LOG2: [u32; 19] = [2, 3, 4, 5, 6, 3, 2, 4, 3, 5, 4, 6, 5, 4, 2, 
 const TRANSFORM_ROW_SHIFT: [u32; 19] = [0, 1, 2, 2, 2, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 2, 2, 2, 2];
 
 impl TxSize {
+    /// Every size, in `TX_SIZES_ALL` order: `ALL[tx as usize] == tx`.
+    pub(crate) const ALL: [Self; 19] = [
+        Self::Tx4x4,
+        Self::Tx8x8,
+        Self::Tx16x16,
+        Self::Tx32x32,
+        Self::Tx64x64,
+        Self::Tx4x8,
+        Self::Tx8x4,
+        Self::Tx8x16,
+        Self::Tx16x8,
+        Self::Tx16x32,
+        Self::Tx32x16,
+        Self::Tx32x64,
+        Self::Tx64x32,
+        Self::Tx4x16,
+        Self::Tx16x4,
+        Self::Tx8x32,
+        Self::Tx32x8,
+        Self::Tx16x64,
+        Self::Tx64x16,
+    ];
+
     /// Base-2 logarithm of the transform width.
     #[must_use]
     pub fn log2_width(self) -> u32 {
@@ -130,6 +153,12 @@ pub enum TxType {
 }
 
 impl TxType {
+    /// Whether §7.12.3 step b weighs a block of this type by the frame's quantizer matrix: the
+    /// types before `IDTX` do, the identity and one-dimensional ones do not.
+    pub(crate) fn takes_matrix(self) -> bool {
+        (self as usize) < Self::Idtx as usize
+    }
+
     /// The 1-D transform applied along rows (the horizontal / width direction), AV1 §7.13.3.
     fn row_1d(self) -> Tx1d {
         use TxType::*;

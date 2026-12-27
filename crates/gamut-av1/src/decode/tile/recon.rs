@@ -4,9 +4,9 @@
 
 use gamut_dsp::av1::inverse_wht4x4;
 
-use super::super::dequant::QuantizerMatrix;
 use super::super::header::get_qindex;
 use super::{Block, TileDecoder};
+use crate::quant::matrix::QuantizerMatrix;
 use crate::quant::{ac_q, dc_q, dequant};
 use crate::transform::{TxSize, TxType, inverse_transform_2d};
 

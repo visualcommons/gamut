@@ -4,7 +4,7 @@
 //! `AV1E_SET_QM_MIN` / `AV1E_SET_QM_MAX` give; a range of one level pins it. The fixtures span
 //! the levels from the steepest matrix, 0, to 14 and to 15, which selects none, over the layouts
 //! and depths whose transform sizes and quantizer steps differ. That the matrices of the levels in
-//! between are right is `decode::dequant`'s unit test, which reads libaom's own table.
+//! between are right is `quant::matrix`'s unit test, which reads libaom's own table.
 //!
 //! No fixture codes `qm_u` and `qm_v` apart, so the separate V level is pinned by unit
 //! tests only.

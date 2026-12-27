@@ -209,10 +209,10 @@ adding it needs no container change.
 | tile_info: single tile | §5.9.15 | ✅ (`gamut-av1`'s default layout, libaom's, #1227) | M0 |
 | multi-tile (uniform spacing, tile_size_bytes, context_update_tile_id, tile group) | §5.9.15/.16 | ✅ in `gamut-av1` (`Tiling`: columns and rows); `AvifEncoder::with_tiling` requests a layout and `with_auto_tiling` picks libavif's (#1233), the one-tile default otherwise | M1 |
 | quantization: base_q_idx=0 ⇒ CodedLossless | §5.9.12 | ✅ | M0 |
-| quantization: base_q_idx>0, delta-Q, using_qmatrix | §5.9.12/.13,§9.5 | ✅ (base_q_idx>0; per-SB delta-Q only as a test-only syntax exercise, #1011; qmatrix ☐) | M1 |
+| quantization: base_q_idx>0, delta-Q, using_qmatrix | §5.9.12/.13,§9.5 | ✅ (base_q_idx>0; per-SB delta-Q as a test-only syntax exercise, #1011, and by luma variance as a non-default internal policy, #1217; `using_qmatrix = 1` on every lossy frame, #1217) | M1 |
 | segmentation_params (disabled) | §5.9.14 | ✅ (off; the lossy default since #1011) | M0 |
 | segmentation (8 segments, features, temporal pred) | §5.9.14 | ✅ (SEG_LVL_ALT_Q + spatial segment_id map, as a test-only syntax exercise with a position-only map — default lossy encodes leave it off, #1011; content-driven segments ☐; temporal pred ☐) | M1 |
-| delta_q_params / delta_lf_params | §5.9.17/.18 | ✅ (delta_q + delta_lf as a test-only syntax exercise; default lossy encodes code `delta_q_present = 0`, #1011) | M1 |
+| delta_q_params / delta_lf_params | §5.9.17/.18 | ✅ (delta_q + delta_lf as a test-only syntax exercise, and delta_q by luma variance as a non-default internal policy, #1217; default lossy encodes code `delta_q_present = 0`, #1011) | M1 |
 | read_tx_mode → ONLY_4X4 (lossless) | §5.9.21 | ✅ | M0 |
 | TX_MODE_SELECT / TX_MODE_LARGEST | §5.9.21 | ✅ (TX_MODE_SELECT, lossy intra) | M1 |
 | `reduced_tx_set`=1 | §5.9.2 | ✅ | M0 |
@@ -232,7 +232,7 @@ adding it needs no container change.
 | `skip` flag = 0 (residual always coded) | §5.11.11 | ✅ | M0 |
 | `skip` = 1 (no-residual / all-zero blocks) | §5.11.11 | ✅ (lossy; all-skip 8×8 unfiltered by CDEF) | M1 |
 | intra_segment_id / read_segment_id (spatial pred, neg_interleave) | §5.11.8/.9 | ✅ (multi-segment, under the test-only syntax exercise, #1011) | M0/M1 |
-| per-block read_cdef / read_delta_qindex / read_delta_lf | §5.11.56/.12/.13 | ✅ (delta_q + delta_lf under the test-only syntax exercise, #1011; read_cdef 0-bit) | M1 |
+| per-block read_cdef / read_delta_qindex / read_delta_lf | §5.11.56/.12/.13 | ✅ (delta_q + delta_lf under the test-only syntax exercise, #1011, delta_q under the variance policy, #1217; read_cdef 0-bit) | M1 |
 | read_tx_size / read_var_tx_size (per-block tx_depth) | §5.11.15-.17 | ✅ (TX_MODE_SELECT, square tx_depth 0..2) | M0/M1 |
 
 ## D. AV1 — intra prediction (§7.11.2)
@@ -255,7 +255,7 @@ adding it needs no container change.
 | inverse 4×4 Walsh-Hadamard (lossless) + matched forward | §7.13.2.10 | ✅ | M0 |
 | inverse DCT 4/8/16/32/64 + forward DCT | §7.13.2.2/.3 | ✅ (4/8/16/32/64, used through TX_64X64) | M1 |
 | inverse ADST4/8/16 (+FLIPADST) + forward | §7.13.2.4-.9 | ✅ (ADST 4/8/16 fwd+inv, emitted via TX_SET_INTRA_2; FLIPADST reconstruct path present, unused under `reduced_tx_set=1`) | M1 |
-| identity transform 4/8/16/32 (IDTX / V_ / H_) | §7.13.2.11-.15 | ✅ (IDTX emitted via TX_SET_INTRA_2; V_/H_ axis variants present in dispatch, unused under `reduced_tx_set=1`) | M1 |
+| identity transform 4/8/16/32 (IDTX / V_ / H_) | §7.13.2.11-.15 | ✅ (IDTX coded via TX_SET_INTRA_2 only under the internal no-matrix policy, which the oracle tests use: a frame with quantizer matrices, so every public lossy encode, does not try it; V_/H_ axis variants present in dispatch, unused under `reduced_tx_set=1`) | M1 |
 | 2D inverse transform + tx_type sets, `get_tx_set` | §7.13.3,§5.11.47/.48 | ✅ (normative `inverse_transform_2d`; intra `TX_SET_INTRA_2`/`TX_SET_DCTONLY`; inter sets OOS) | M1 |
 | variable tx size / `txfm_split` | §5.11.15-.17 | ✅ (TX_MODE_SELECT, square `tx_depth` 0..2; rectangular `txfm_split` deferred) | M1 |
 | encoder forward transform + tx-type/size RD search | (encoder) | ✅ (`forward_transform_2d` + tx-type, and tx-size `tx_depth` jointly with the luma mode, chosen by rate–distortion cost) | M1 |
@@ -266,8 +266,8 @@ adding it needs no container change.
 | --- | --- | --- | --- |
 | lossless dequant (q_idx 0) feeding WHT reconstruct | §7.12.2/.3 | ✅ | M0 |
 | dc_q/ac_q lookup tables (8/10/12-bit) | §7.12.2 | ✅ (all three rows exercised: 8-bit, and 10/12-bit via `encode_still16`) | M1/M2 |
-| quantizer matrices (qm_y/u/v) | §9.5 | ☐ (encoder; decoded, §N) | M1 |
-| encoder quantization (dead-zone, RDOQ) | (encoder) | ☐ | M1 |
+| quantizer matrices (qm_y/u/v) | §9.5 | ✅ (encoder: levels by `base_q_idx` and chroma format, #1217, see [below](#quantisation-tuning-on-photographs-issue-1217); `IDTX`, which takes no matrix, is not tried under them; decoded, §N) | M1 |
+| encoder quantization (dead-zone, RDOQ) | (encoder) | ✅ (luma levels by rate–distortion cost at `Effort::Balanced` and up, the nearest level otherwise, #1217, see [below](#quantisation-tuning-on-photographs-issue-1217); no trellis over several blocks) | M1 |
 
 ## G. AV1 — entropy coding & tables (§8, §9)
 
@@ -543,8 +543,9 @@ the bitstream rather than fail cleanly.
 
 ## Perceptual rate–distortion baseline (issue #1216)
 
-The encoder's own curve on 21 held-out photographs at 4:2:0 and the default effort, for 8-bit SDR only.
-`mise run experiment 1216` regenerates it. Sizes and scores are deterministic. The time is CPU seconds
+The curve of the encoder as #1216 left it, before the defaults of the next section, on 21 held-out
+photographs at 4:2:0 and the default effort, for 8-bit SDR only. `mise run experiment 1216` measures the
+current encoder the same way. Sizes and scores are deterministic. The time is CPU seconds
 per megapixel with seven encodes at once, up to a fifth above a serial encode at this effort.
 
 | quality | bpp | SSIMULACRA 2 | PSNR dB | s/MP |
@@ -560,6 +561,36 @@ At equal SSIMULACRA 2, `Fastest` needs 10.0% more bits than `Balanced`, `Fast` 2
 2.8% fewer. Coded serially, they take 0.27, 0.70 and 1.64 times as long. The method, the 4:4:4 and
 tuning-set curves, and how an experiment is compared with this are in
 [`experiments/1216/RESULTS.md`](../../experiments/1216/RESULTS.md).
+
+## Quantisation tuning on photographs (issue #1217)
+
+Four techniques, each measured on 21 held-out photographs against the defaults the one before it left:
+two are now defaults, one is a non-default option and one was rejected.
+Negative means fewer bits at equal score; the figures are means at the default effort. 8-bit SDR
+photographs only, at most 576 pixels a side. A chosen setting was scored on this set once.
+The encode times are medians on a noisy shared host, good to within several percent.
+
+| technique | 4:2:0, SSIMULACRA 2 | 4:2:0, PSNR | 4:4:4, SSIMULACRA 2 | 4:4:4, PSNR | encode time | default |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| Quantizer matrices | −6.9% | +1.5% | −7.6% | +1.9% | −4% | yes |
+| Coefficient selection | −1.2% | −1.3% | −1.0% | −0.8% | +8% | yes, `Balanced` and `Thorough` |
+| Variance delta-q | −4.1% | +0.4% | −2.9% | +1.6% | +3% | no: internal, #1402 |
+| `λ` doubled | −2.2% | −2.1% | −0.7% | −0.7% | −1% | no: rejected, #1403 |
+| **The two defaults together** | −8.0% | +0.2% | −8.5% | +1.1% | +3% |  |
+
+- **Quantizer matrices:** luma level 8, 6 below about 0.4 bpp (`base_q_idx` above 150) and 2 below about
+  0.3 bpp (above 180); chroma level 5 at 4:4:4 and 8 otherwise. `IDTX` takes no matrix and undoes them, so
+  it is not tried. Drawings lose: 0.9% by SSIMULACRA 2 and 11% by PSNR on two of them (#1221).
+- **Coefficient selection:** luma only, at `Effort::Balanced` and up, with `λ` scaled down in sparse blocks.
+  At one `λ` for every block it lost 0.4% by SSIMULACRA 2.
+- **Variance delta-q:** each superblock finer the flatter its luma, along SVT-AV1's still-picture curve at
+  strength 1.5 and octile 5. It passed the bar of a default at `Effort::Balanced`, the only preset scored,
+  and is an internal policy that nothing sets. Adopting it is #1402.
+- **`λ`, rejected:** `q² / 512` instead of `q² / 1024` gains at `Effort::Balanced` and loses at the faster
+  presets, by up to 1.9% in SSIMULACRA 2. The default is unchanged; choosing per preset is #1403.
+
+`mise run experiment 1217` regenerates it. The method, the settings tried and the other efforts are in
+[`experiments/1217/RESULTS.md`](../../experiments/1217/RESULTS.md).
 
 ## What the current major guarantees
 
