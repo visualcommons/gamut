@@ -1,0 +1,6 @@
+base SHARP=0
+sharp SHARP=6
+cdef SHARP=6 CDEF=1,64
+wiener SHARP=6 LR=19,0,256,0,64
+self-guided SHARP=6 LR=5,0,256,0,64
+chroma-wiener SHARP=6 LR=1,18,256,0,64

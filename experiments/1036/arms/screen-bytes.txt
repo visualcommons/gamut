@@ -1,0 +1,2 @@
+all SHARP=6 SCREEN=1
+detected SHARP=6 SCREEN=2
