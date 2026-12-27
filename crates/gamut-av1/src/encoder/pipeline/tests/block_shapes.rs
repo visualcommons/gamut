@@ -52,12 +52,33 @@ fn config(q: u8) -> Av1EncodeConfig {
         })
 }
 
-/// `src` coded under `config` with a frame's partitions dictated: a 128×128 frame's sixteen 32×32
-/// regions take each of `shapes` in turn, and every third one is split into 16×16 regions that do.
-fn dictated(src: &Planar8, config: &Av1EncodeConfig, shapes: &[usize]) -> StillWithRecon {
-    let (w, h, ss) = (src.width(), src.height(), src.subsampling());
+/// Every layout, with the partitions other than `PARTITION_NONE` and `PARTITION_SPLIT` it allows.
+const LAYOUTS: [(ChromaSubsampling, &[usize]); 4] = [
+    (ChromaSubsampling::Cs400, &[1, 2, 4, 5, 6, 7, 8, 9]),
+    (ChromaSubsampling::Cs420, &[1, 2, 4, 5, 6, 7, 8, 9]),
+    // §6.10.4: no taller-than-wide block.
+    (ChromaSubsampling::Cs422, &[1, 4, 5, 8]),
+    (ChromaSubsampling::Cs444, &[1, 2, 4, 5, 6, 7, 8, 9]),
+];
+
+/// The 128×128 frame whose encoder `source` makes and whose luma is `luma`, coded under `config` with
+/// its partitions dictated: its sixteen 32×32 regions take each of `shapes` in turn, and every third
+/// one is split into 16×16 regions that do.
+fn dictated<'a, S: Copy + Into<i64>>(
+    source: impl Fn() -> FrameEncoder<'a>,
+    luma: &[S],
+    (ss, depth): (ChromaSubsampling, BitDepth),
+    config: &Av1EncodeConfig,
+    shapes: &[usize],
+) -> StillWithRecon {
+    let (w, h) = (128u32, 128u32);
     let mono = ss == ChromaSubsampling::Cs400;
-    let still = still_config(w, h, mono, BitDepth::Eight, ss, config.color).unwrap();
+    let config = if mono {
+        config.with_color(Av1Color::monochrome())
+    } else {
+        *config
+    };
+    let still = still_config(w, h, mono, depth, ss, config.color).unwrap();
     let extent = (w as usize, h as usize);
     let layout = TileLayout::resolve(
         config.tiling,
@@ -77,11 +98,10 @@ fn dictated(src: &Planar8, config: &Av1EncodeConfig, shapes: &[usize]) -> StillW
         }
     };
     let encoder = || {
-        FrameEncoder::new(src, config.qindex)
+        source()
             .with_search(Search::for_effort(Effort::Thorough))
             .with_partitions(partition)
     };
-    let luma = src.planes()[0];
     let frame = CodedFrame::lossy(
         encoder,
         &layout,
@@ -110,7 +130,7 @@ fn dictated(src: &Planar8, config: &Av1EncodeConfig, shapes: &[usize]) -> StillW
         recon: ReconImage {
             width: w,
             height: h,
-            bit_depth: BitDepth::Eight,
+            bit_depth: depth,
             subsampling: ss,
             planes: frame.planes,
         },
@@ -119,23 +139,38 @@ fn dictated(src: &Planar8, config: &Av1EncodeConfig, shapes: &[usize]) -> StillW
 
 #[test]
 fn every_block_shape_decodes_alike_in_both_decoders_at_8_bits() {
-    let (w, h) = (128u32, 128u32);
-    for (ss, shapes) in [
-        (ChromaSubsampling::Cs400, &[1, 2, 4, 5, 6, 7, 8, 9][..]),
-        (ChromaSubsampling::Cs420, &[1, 2, 4, 5, 6, 7, 8, 9]),
-        // §6.10.4: no taller-than-wide block.
-        (ChromaSubsampling::Cs422, &[1, 4, 5, 8]),
-        (ChromaSubsampling::Cs444, &[1, 2, 4, 5, 6, 7, 8, 9]),
-    ] {
-        let planes = narrow(cut_planes(w, h, ss, 0));
-        let src = Planar8::from_planes_subsampled(dims(w, h), ss, planes).unwrap();
+    for (ss, shapes) in LAYOUTS {
+        let planes = narrow(cut_planes(128, 128, ss, 0));
+        let src = Planar8::from_planes_subsampled(dims(128, 128), ss, planes).unwrap();
         for q in [60, 140, 220] {
-            let mut config = config(q);
-            if ss == ChromaSubsampling::Cs400 {
-                config = config.with_color(Av1Color::monochrome());
-            }
-            let coded = dictated(&src, &config, shapes);
+            let coded = dictated(
+                || FrameEncoder::new(&src, q),
+                src.planes()[0],
+                (ss, BitDepth::Eight),
+                &config(q),
+                shapes,
+            );
             assert_both_oracles_reconstruct(&coded, &format!("{ss:?} q{q}"));
+        }
+    }
+}
+
+#[test]
+fn every_block_shape_decodes_alike_in_both_decoders_at_10_and_12_bits() {
+    for (ss, shapes) in LAYOUTS {
+        for (depth, shift) in [(BitDepth::Ten, 2), (BitDepth::Twelve, 4)] {
+            let planes = cut_planes(128, 128, ss, shift);
+            let src = Planar16::from_planes_subsampled(dims(128, 128), ss, depth, planes).unwrap();
+            for q in [100, 200] {
+                let coded = dictated(
+                    || FrameEncoder::new16(&src, q),
+                    src.planes()[0],
+                    (ss, depth),
+                    &config(q),
+                    shapes,
+                );
+                assert_both_oracles_reconstruct(&coded, &format!("{ss:?} {depth:?} q{q}"));
+            }
         }
     }
 }
