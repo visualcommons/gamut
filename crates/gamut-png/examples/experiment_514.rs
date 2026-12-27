@@ -22,8 +22,10 @@
 //! reductions,race_candidates`. `bytes` and `crc32` identify the finished file; `encode_ns` is one
 //! wall-clock `encode_image` call; `reductions` is what `analyze8`/`analyze16` offered
 //! (`none`, `chunk_free`, `chunked`, `chunked+free`), and `race_candidates` the number of whole
-//! filter-plus-DEFLATE encodes `write_reduced_or_native` performs for it (1, 1, 2, 3). Both are
-//! left empty on the `+clean` rows, whose analysis runs on cleaned samples this arm cannot see.
+//! filter-plus-DEFLATE encodes `write_reduced_or_native` performs for it (1-2, 1-2, 2-3, 3-4: the
+//! higher count when the analysis also offers a palette or a second chunk-carrying encoding).
+//! Both are left empty on the `+clean` rows, whose analysis runs on cleaned samples this arm
+//! cannot see.
 
 use std::fmt::Write as _;
 use std::path::PathBuf;
