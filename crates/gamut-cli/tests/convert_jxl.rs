@@ -81,16 +81,22 @@ fn the_encoder_flag_picks_the_implementation() {
 /// What the pure encoder does not code still converts, and the command says libjxl did it.
 #[test]
 fn the_pure_encoder_hands_what_it_does_not_code_to_libjxl() {
-    for (name, flags) in [
-        ("lossy", &["--jxl-distance", "1"][..]),
-        ("container", &["--jxl-container"][..]),
-    ] {
-        let expected = convert_line_with(name, 16, flags).0;
-        let pure = [flags, &["--jxl-encoder", "pure"]].concat();
-        let (stream, printed) = convert_line_with(name, 16, &pure);
-        assert_eq!(stream, expected, "{name}");
-        assert!(printed.contains("encoded with libjxl"), "{printed}");
-    }
+    let expected = convert_line_with("lossy", 16, &["--jxl-distance", "1"]).0;
+    let flags = ["--jxl-distance", "1", "--jxl-encoder", "pure"];
+    let (stream, printed) = convert_line_with("lossy-pure", 16, &flags);
+    assert_eq!(stream, expected);
+    assert!(printed.contains("encoded with libjxl"), "{printed}");
+}
+
+/// The container is written around the pure encoder's codestream, without libjxl.
+#[test]
+fn the_pure_encoder_keeps_an_image_that_goes_in_the_container() {
+    let bare = convert_line_with("pure-bare", 16, &["--jxl-encoder", "pure"]).0;
+    let flags = ["--jxl-container", "--jxl-encoder", "pure"];
+    let (stream, printed) = convert_line_with("pure-container", 16, &flags);
+    assert!(stream.starts_with(b"\0\0\0\x0CJXL "));
+    assert!(stream.ends_with(&bare));
+    assert!(!printed.contains("encoded with libjxl"), "{printed}");
 }
 
 /// A 2×2 PNG that carries `icc`.

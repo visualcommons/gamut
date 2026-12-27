@@ -21,6 +21,7 @@ use crate::backend::{
 use crate::config::{
     AlphaDistance, ColorSpec, Container, Distance, Effort, FrameSettings, Mode, ModularMode,
 };
+use crate::container::{CodestreamLevel, JxlContainer};
 
 /// The refusal returned when no backend can encode: nothing was pushed, and the built-in libjxl
 /// tail is not compiled into this build (no `encode` feature, or a `wasm32` target it cannot be
@@ -82,8 +83,8 @@ pub(crate) fn resolve_coded_bits(cfg: &JxlEncoder, bits_per_sample: u32) -> Resu
 /// an encoder-capable target) the reference libjxl wrapper is the implicit **last** backend, so the
 /// default encoder needs no wiring at all. [`JxlEncoder::with_backend`] inserts a platform or
 /// alternate encoder *ahead* of it — and is what supplies the encode direction on `wasm32`, where
-/// the libjxl tail cannot be built. See [the crate docs](crate#backends) for the fallback contract
-/// and the container-feature veto.
+/// the libjxl tail cannot be built. See [the crate docs](crate#backends) for the fallback contract.
+/// Whichever encoder ran, this crate writes the container around its codestream ([`JxlContainer`]).
 ///
 /// The type is `Clone` but deliberately not `Copy`: it owns the metadata and ICC profile bytes and
 /// a backend list. Cloning copies the list, sharing the backend instances themselves (see
@@ -456,18 +457,17 @@ impl JxlEncoder {
     /// [the crate docs](crate#backends) for the full contract. `Send` is bound here, where the
     /// backend is inserted, rather than on the trait, so the encoder stays `Send + Sync`.
     ///
-    /// Two things an added backend never sees, because the host vetoes them **before** consulting
-    /// the registry: [`Container::IsoBmff`] output and
-    /// [`with_exif`](JxlEncoder::with_exif)/[`with_xmp`](JxlEncoder::with_xmp) metadata (both
-    /// container-level, outside the codestream seam), and
-    /// [`recompress_jpeg`](JxlEncoder::recompress_jpeg) (jbrd reconstruction metadata, likewise a
-    /// container box). Those requests always go to the built-in path.
+    /// A backend returns the bare codestream, and this encoder writes the container around it where
+    /// [`Container::IsoBmff`], [`with_exif`](JxlEncoder::with_exif), [`with_xmp`](JxlEncoder::with_xmp)
+    /// or, under [`Container::Auto`], the image's
+    /// [codestream level](Container#which-images-need-the-container) asks for one. Output that does
+    /// not start with the codestream signature is refused with an
+    /// [`ErrorKind::InvalidInput`](gamut_core::ErrorKind::InvalidInput) error. An explicit
+    /// [`Container::Codestream`] refuses an image that needs the container before any backend is
+    /// asked.
     ///
-    /// An image that needs the container only for its codestream level (16-bit lossless, say) is
-    /// **not** such a request: under [`Container::Auto`] a backend is asked first as for any other
-    /// image, and what it returns is the output as it stands — a bare codestream, with no box to
-    /// state the level. Only the built-in encoder adds the container. An explicit
-    /// [`Container::Codestream`] refuses that image before any backend is asked.
+    /// Only [`recompress_jpeg`](JxlEncoder::recompress_jpeg) never reaches a backend: it re-packs a
+    /// JPEG's coefficients, which a raster does not have.
     ///
     /// On `wasm32` targets without emscripten there is no built-in tail, so an added backend is the
     /// **only** way to encode; with neither, encoding reports
@@ -483,19 +483,6 @@ impl JxlEncoder {
     pub fn with_backend(mut self, backend: impl JxlCodestreamEncoder + Send + 'static) -> Self {
         self.backends.push(Arc::new(Mutex::new(backend)));
         self
-    }
-
-    /// Whether this configuration requests a **container-level** feature, which pins the encode to
-    /// the built-in path and skips the backend registry entirely.
-    ///
-    /// The seam is the bare codestream, so ISO BMFF framing and the `Exif`/`xml ` metadata boxes
-    /// have no representation a backend could honour; asking one anyway would either drop the
-    /// request or produce a mis-framed stream.
-    ///
-    /// An image that needs level 10 is not a request for the container, so it is not counted here:
-    /// a build without libjxl would otherwise stop asking the one encoder it has.
-    fn uses_container_features(&self) -> bool {
-        self.container == Container::IsoBmff || self.exif.is_some() || self.xmp.is_some()
     }
 
     /// Builds the plain-data [`JxlEncodeRequest`] a backend sees for `image`.
@@ -568,11 +555,26 @@ impl JxlEncoder {
         Ok(())
     }
 
+    /// The codestream level `image` needs in this configuration, as [`needs_level_10`] has it.
+    fn required_level(&self, image: &JxlImageRef<'_>) -> Result<CodestreamLevel> {
+        let past_level_5 = needs_level_10(
+            self.is_lossless(),
+            resolve_coded_bits(self, image.bits_per_sample())?,
+            image.has_alpha(),
+            image.dimensions(),
+            self.icc_profile().map_or(0, <[u8]>::len),
+        );
+        Ok(if past_level_5 {
+            CodestreamLevel::Ten
+        } else {
+            CodestreamLevel::Five
+        })
+    }
+
     /// Rejects an explicit [`Container::Codestream`] that a bare codestream cannot honour.
     ///
     /// Two things need the container: Exif/XMP metadata, which are container boxes, and an image
-    /// past codestream level 5 ([`needs_level_10`]), whose level is one. libjxl would switch to the
-    /// container for either without saying so.
+    /// past codestream level 5 ([`needs_level_10`]), whose level is one.
     fn validate_container(&self, image: &JxlImageRef<'_>) -> Result<()> {
         if self.container != Container::Codestream {
             return Ok(());
@@ -583,13 +585,7 @@ impl JxlEncoder {
                 "JXL: Exif/XMP metadata requires the ISO BMFF container",
             ));
         }
-        if needs_level_10(
-            self.is_lossless(),
-            resolve_coded_bits(self, image.bits_per_sample())?,
-            image.has_alpha(),
-            image.dimensions(),
-            self.icc_profile().map_or(0, <[u8]>::len),
-        ) {
+        if self.required_level(image)? != CodestreamLevel::Five {
             return Err(Error::invalid_input(
                 env!("CARGO_PKG_NAME"),
                 "JXL: the image needs codestream level 10, which requires the ISO BMFF container",
@@ -598,50 +594,65 @@ impl JxlEncoder {
         Ok(())
     }
 
-    /// Encodes `image` through the backend registry, falling back to the built-in tail.
+    /// Encodes `image` through the backend registry, falling back to the built-in tail, and frames the
+    /// codestream either returns.
     ///
-    /// The registry is skipped when a container-level feature is requested; an empty registry
-    /// declines every job, so a default encoder reaches the built-in tail and produces exactly the
-    /// bytes it did before backends existed.
+    /// An empty registry declines every job, so a default encoder reaches the built-in tail.
     fn dispatch_encode(&self, image: &JxlImageRef<'_>, out: &mut Vec<u8>) -> Result<usize> {
         // Ahead of the registry *and* the tail, so every target and every backend sees one refusal.
         self.validate_modular()?;
         self.validate_alpha_distance()?;
         self.validate_photon_noise()?;
         self.validate_container(image)?;
+        let mut container = JxlContainer {
+            level: CodestreamLevel::Five,
+            exif: self.exif(),
+            xmp: self.xmp(),
+        };
+        container.validate()?;
         self.frame_settings.validate()?;
         self.frame_settings.validate_for(
             self.distance(),
             image.has_alpha() && self.alpha_distance.is_some_and(AlphaDistance::is_lossless),
             image.dimensions(),
         )?;
-        if !self.uses_container_features() {
-            let request = self.encode_request(image)?;
-            if let Some(codestream) =
-                backend::encode_with_backends(&self.backends, &request, image)?
-            {
-                out.extend_from_slice(&codestream);
-                return Ok(codestream.len());
-            }
+        let request = self.encode_request(image)?;
+        let codestream;
+        (codestream, container.level) =
+            match backend::encode_with_backends(&self.backends, &request, image)? {
+                Some(codestream) => (codestream, self.required_level(image)?),
+                None => self.builtin_encode(image)?,
+            };
+        let bare = match self.container {
+            Container::Codestream => true,
+            Container::IsoBmff => false,
+            Container::Auto => container == JxlContainer::new(),
+        };
+        if bare {
+            out.extend_from_slice(&codestream);
+            return Ok(codestream.len());
         }
-        self.builtin_encode(image, out)
+        container.write(&codestream, out)
     }
 
-    /// The built-in libjxl tail, or a typed refusal where it is not compiled in.
-    fn builtin_encode(&self, image: &JxlImageRef<'_>, out: &mut Vec<u8>) -> Result<usize> {
+    /// The codestream of the built-in libjxl tail and the level libjxl gave it, or a typed refusal
+    /// where the tail is not compiled in.
+    fn builtin_encode(&self, image: &JxlImageRef<'_>) -> Result<(Vec<u8>, CodestreamLevel)> {
         #[cfg(all(
             feature = "encode",
             any(not(target_arch = "wasm32"), target_os = "emscripten")
         ))]
         {
-            crate::ffi::encode(self, image, out)
+            let mut file = Vec::new();
+            crate::ffi::encode(self, image, &mut file)?;
+            crate::container::into_codestream(file)
         }
         #[cfg(not(all(
             feature = "encode",
             any(not(target_arch = "wasm32"), target_os = "emscripten")
         )))]
         {
-            let _ = (image, out);
+            let _ = image;
             Err(no_encode_backend())
         }
     }
@@ -674,8 +685,8 @@ impl JxlEncoder {
     /// Brotli effort above `11`, say), and an
     /// [`ErrorKind::Unsupported`](gamut_core::ErrorKind::Unsupported) error if the JPEG uses features whose reconstruction metadata
     /// libjxl cannot represent — or if the built-in encoder is not compiled into this build, since
-    /// jbrd recompression is **never** delegated to a pushed backend (the reconstruction metadata is
-    /// a container box, outside the codestream seam).
+    /// jbrd recompression is **never** delegated to a pushed backend: libjxl re-packs the JPEG and
+    /// writes this container itself.
     pub fn recompress_jpeg(&self, jpeg: &[u8], out: &mut Vec<u8>) -> Result<usize> {
         self.frame_settings.validate()?;
         #[cfg(all(
@@ -1234,41 +1245,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn container_features_are_exactly_isobmff_exif_and_xmp() {
-        assert!(!JxlEncoder::new().uses_container_features());
-        assert!(
-            !JxlEncoder::new()
-                .with_container(Container::Codestream)
-                .uses_container_features()
-        );
-        assert!(
-            JxlEncoder::new()
-                .with_container(Container::IsoBmff)
-                .uses_container_features()
-        );
-        assert!(
-            JxlEncoder::new()
-                .with_exif(&[1, 2, 3])
-                .uses_container_features()
-        );
-        assert!(
-            JxlEncoder::new()
-                .with_xmp(b"<x/>")
-                .uses_container_features()
-        );
-        // Codestream-level knobs do not trigger the veto.
-        assert!(
-            !JxlEncoder::new()
-                .with_effort(Effort::Glacier)
-                .with_modular(ModularMode::Modular)
-                .with_bit_depth(BitDepth::Ten)
-                .with_color(ColorSpec::Pq)
-                .with_orientation(Orientation::Rotate180)
-                .uses_container_features()
-        );
-    }
-
     /// [`needs_level_10`] for a lossy opaque 1×1 image with no profile, varied by the caller.
     fn level_10_of_size(width: u32, height: u32) -> bool {
         let dims = Dimensions::new(width, height).unwrap();
@@ -1353,13 +1329,99 @@ mod tests {
         }
     }
 
-    #[test]
-    fn auto_asks_a_backend_for_an_image_that_needs_level_10() {
-        // Whatever the build: without the libjxl tail, the backend is the only encoder there is.
-        let enc = JxlEncoder::lossless().with_backend(FixedBackend::new(vec![0xFF, 0x0A, 0x55]));
+    /// The container a backend's `FF 0A 55` is written in, configured by `configure`.
+    fn wrapped(configure: impl FnOnce(JxlContainer<'_>) -> JxlContainer<'_>) -> Vec<u8> {
         let mut out = Vec::new();
-        enc.dispatch_encode(&gray16_image(), &mut out).unwrap();
-        assert_eq!(out, [0xFF, 0x0A, 0x55]);
+        configure(JxlContainer::new())
+            .write(&[0xFF, 0x0A, 0x55], &mut out)
+            .unwrap();
+        out
+    }
+
+    #[test]
+    fn a_backends_codestream_is_framed_as_the_configuration_asks() {
+        // Whatever the build: without the libjxl tail, the backend is the only encoder there is.
+        let bare = vec![0xFF, 0x0A, 0x55];
+        let new = JxlEncoder::new;
+        for (enc, image, expected) in [
+            (new(), gray_image(), bare.clone()),
+            (
+                new().with_container(Container::Codestream),
+                gray_image(),
+                bare,
+            ),
+            (
+                new().with_container(Container::IsoBmff),
+                gray_image(),
+                wrapped(|c| c),
+            ),
+            // Metadata alone selects the container under the default `Auto`.
+            (
+                new().with_exif(&[1]),
+                gray_image(),
+                wrapped(|c| c.with_exif(&[1])),
+            ),
+            (
+                new().with_xmp(b"<x/>"),
+                gray_image(),
+                wrapped(|c| c.with_xmp(b"<x/>")),
+            ),
+            // So does the level, which either container states.
+            (
+                new(),
+                gray16_image(),
+                wrapped(|c| c.with_level(CodestreamLevel::Ten)),
+            ),
+            (
+                new().with_container(Container::IsoBmff),
+                gray16_image(),
+                wrapped(|c| c.with_level(CodestreamLevel::Ten)),
+            ),
+        ] {
+            let enc = enc.with_backend(FixedBackend::new(vec![0xFF, 0x0A, 0x55]));
+            let mut out = vec![0xEE];
+            let written = enc.dispatch_encode(&image, &mut out).unwrap();
+            assert_eq!(out[1..], expected);
+            assert_eq!((out[0], written), (0xEE, expected.len()));
+        }
+    }
+
+    #[test]
+    fn backend_output_that_is_not_a_bare_codestream_is_refused() {
+        for output in [Vec::new(), vec![0xFF], wrapped(|c| c)] {
+            for container in [Container::Auto, Container::IsoBmff] {
+                let enc = JxlEncoder::new()
+                    .with_container(container)
+                    .with_backend(FixedBackend::new(output.clone()));
+                let mut out = Vec::new();
+                let error = enc.dispatch_encode(&gray_image(), &mut out).unwrap_err();
+                assert_eq!(error.kind(), gamut_core::ErrorKind::InvalidInput);
+                assert_eq!(
+                    error.static_message(),
+                    Some(
+                        "JXL: the encode backend did not return a bare codestream (signature FF 0A)"
+                    )
+                );
+                assert!(out.is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn an_empty_metadata_payload_is_refused_ahead_of_any_backend() {
+        for enc in [
+            JxlEncoder::new().with_exif(&[]),
+            JxlEncoder::new().with_xmp(&[]),
+        ] {
+            let backend = FixedBackend::new(vec![0xFF, 0x0A, 0x55]);
+            let (supports, _) = backend.counters();
+            let error = enc
+                .with_backend(backend)
+                .dispatch_encode(&gray_image(), &mut Vec::new())
+                .unwrap_err();
+            assert_eq!(error.static_message(), Some("JXL: empty metadata payload"));
+            assert_eq!(supports.load(Ordering::SeqCst), 0);
+        }
     }
 
     #[test]
@@ -1613,38 +1675,6 @@ mod tests {
         assert_eq!(second_supports.load(Ordering::SeqCst), 0);
         assert_eq!(second_encodes.load(Ordering::SeqCst), 0);
         assert!(out.is_empty());
-    }
-
-    #[test]
-    fn container_features_skip_the_registry_entirely() {
-        // Each container-level request must bypass `supports` altogether, not merely ignore the
-        // backend's answer.
-        for enc in [
-            JxlEncoder::new().with_container(Container::IsoBmff),
-            JxlEncoder::new()
-                .with_container(Container::IsoBmff)
-                .with_exif(&[1, 2, 3]),
-            JxlEncoder::new()
-                .with_container(Container::IsoBmff)
-                .with_xmp(b"<x/>"),
-            // Metadata alone selects the container under the default `Auto`.
-            JxlEncoder::new().with_exif(&[1, 2, 3]),
-        ] {
-            let backend = FixedBackend::new(vec![0xFF, 0x0A, 0x55]);
-            let (supports, encodes) = backend.counters();
-            let enc = enc.with_backend(backend);
-
-            let mut out = Vec::new();
-            let _ = enc.dispatch_encode(&gray_image(), &mut out);
-            assert_eq!(
-                supports.load(Ordering::SeqCst),
-                0,
-                "a container request must not consult the registry"
-            );
-            assert_eq!(encodes.load(Ordering::SeqCst), 0);
-            // Whatever the built-in did, the backend's bytes are certainly not the output.
-            assert_ne!(out, vec![0xFF, 0x0A, 0x55]);
-        }
     }
 
     #[test]

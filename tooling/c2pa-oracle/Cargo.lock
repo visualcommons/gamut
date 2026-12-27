@@ -1176,6 +1176,7 @@ dependencies = [
  "gamut-codec-abi",
  "gamut-color",
  "gamut-core",
+ "gamut-isobmff",
  "jxl",
 ]
 

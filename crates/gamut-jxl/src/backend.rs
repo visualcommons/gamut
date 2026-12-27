@@ -7,9 +7,9 @@
 //! The boundary is the **bare JPEG XL codestream** — the byte string that starts with the two-byte
 //! signature `FF 0A`. A backend receives a raster plus a plain-data description of the job and
 //! returns codestream bytes ([`JxlCodestreamEncoder`]); or receives codestream bytes and returns a
-//! raster ([`JxlCodestreamDecoder`]). Everything *outside* the codestream — ISO BMFF container
-//! framing, `Exif`/`xml ` metadata boxes, and `jbrd` JPEG-reconstruction metadata — stays with the
-//! host and is **never** delegated (see [the container veto](#container-feature-veto)).
+//! raster ([`JxlCodestreamDecoder`]). Everything *outside* the codestream stays with the host: it
+//! writes the ISO BMFF container, with the `Exif`/`xml ` metadata boxes and the codestream level,
+//! around whatever codestream a backend returns ([`JxlContainer`](crate::JxlContainer)).
 //!
 //! # The built-ins are the tail
 //!
@@ -33,20 +33,17 @@
 //! the error's kind — propagates that error to the caller unchanged: it may have produced a partial
 //! result, which must never be silently masked by retrying a later backend.
 //!
-//! # Container-feature veto
+//! # Framing
 //!
-//! Container-dependent encoder features are pinned to the built-in path, and the veto is applied
-//! **host-side** — a backend is not even asked. When
-//! [`Container::IsoBmff`](crate::Container) output, [`with_exif`](crate::JxlEncoder::with_exif) /
-//! [`with_xmp`](crate::JxlEncoder::with_xmp) embedding, or
-//! [`recompress_jpeg`](crate::JxlEncoder::recompress_jpeg) is requested, the registry is skipped
-//! entirely. The seam is the bare codestream, so a backend has no way to express container framing;
-//! consulting it would either lose the request or invite a silently mis-framed stream.
+//! A backend is asked for every pixel encode, a container and metadata included, and never sees
+//! that they were asked for. An image that needs the container for its codestream level (16-bit
+//! lossless, say) is wrapped under the default [`Container::Auto`](crate::Container), with the level
+//! stated, and refused under an explicit [`Container::Codestream`](crate::Container) before any
+//! backend is asked. Output that does not start with the codestream signature is refused.
 //!
-//! An image that needs the container only for its codestream level (16-bit lossless, say) is not
-//! such a request. Under the default [`Container::Auto`](crate::Container) backends are asked for it
-//! as for any other, and an accepted one's bare codestream is the output as it stands. An explicit
-//! [`Container::Codestream`](crate::Container) refuses it before any backend is asked.
+//! [`recompress_jpeg`](crate::JxlEncoder::recompress_jpeg) alone skips the registry: its input is a
+//! JPEG rather than a raster, and libjxl writes the `jbrd` reconstruction data and the container
+//! that holds it.
 
 use gamut_codec_abi::{Registry, RegistryError};
 use gamut_core::{Dimensions, Error, Orientation, PixelFormat, Result};
@@ -351,8 +348,8 @@ impl JxlDecoded {
 /// [`FrameSettings`] per-frame overrides, the alpha distance, the coded bit depth, the colour
 /// encoding (a [`ColorSpec`], or an embedded ICC profile borrowed from the encoder) and the
 /// [`Orientation`] metadata. It also states the raster's [`PixelFormat`] and [`Dimensions`], so that
-/// a backend can decline a layout or a size it does not code. Container-level requests are deliberately absent — they never reach a
-/// backend (see the [container-feature veto](crate#container-feature-veto)).
+/// a backend can decline a layout or a size it does not code. A container, Exif and XMP are
+/// deliberately absent: the host writes them around the codestream (see [Framing](crate#framing)).
 ///
 /// Requests are produced by the host and handed to a backend by reference; there is no public
 /// constructor.
@@ -638,7 +635,8 @@ pub trait JxlCodestreamEncoder {
     /// and the rest.
     fn supports(&mut self, req: &JxlEncodeRequest<'_>) -> bool;
 
-    /// Encodes `image` under `req`, returning a **bare JPEG XL codestream** (signature `FF 0A`).
+    /// Encodes `image` under `req`, returning a **bare JPEG XL codestream** (signature `FF 0A`). The
+    /// host refuses anything else.
     ///
     /// # Errors
     ///
@@ -695,12 +693,24 @@ fn registry_result<R>(run: core::result::Result<R, RegistryError<Error>>) -> Res
 
 /// Runs the encode registry in push order, returning the first accepted codestream, or `None` when
 /// every backend declined (the caller then runs the built-in tail).
+///
+/// Anything but a bare codestream is refused here, so that a container is never wrapped in another.
 pub(crate) fn encode_with_backends(
     backends: &EncoderRegistry,
     req: &JxlEncodeRequest<'_>,
     image: &JxlImageRef<'_>,
 ) -> Result<Option<Vec<u8>>> {
-    registry_result(backends.run(|b| b.supports(req), |b| b.encode(req, image)))
+    let codestream = registry_result(backends.run(|b| b.supports(req), |b| b.encode(req, image)))?;
+    if codestream
+        .as_deref()
+        .is_some_and(|bytes| JxlFraming::detect(bytes) != JxlFraming::Codestream)
+    {
+        return Err(Error::invalid_input(
+            env!("CARGO_PKG_NAME"),
+            "JXL: the encode backend did not return a bare codestream (signature FF 0A)",
+        ));
+    }
+    Ok(codestream)
 }
 
 /// Runs the decode registry in push order, returning the first accepted raster, or `None` when

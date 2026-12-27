@@ -53,6 +53,15 @@ impl Drop for Decoder {
 ///
 /// Panics (with a descriptive message) on any decoder error — appropriate for a test oracle.
 pub fn decode(data: &[u8]) -> Decoded {
+    match try_decode(data, u64::MAX) {
+        Ok(decoded) => decoded,
+        Err(status) => panic!("unexpected decoder status: {status}"),
+    }
+}
+
+/// [`decode`] for a stream that may be damaged: the status libjxl stopped at is returned rather than
+/// a panic, and an image of more than `max_pixels` is not decoded.
+pub fn try_decode(data: &[u8], max_pixels: u64) -> Result<Decoded, String> {
     let handle = unsafe { dec::JxlDecoderCreate(core::ptr::null()) };
     assert!(!handle.is_null(), "JxlDecoderCreate returned null");
     let decoder = Decoder(handle);
@@ -83,6 +92,9 @@ pub fn decode(data: &[u8]) -> Decoded {
             let bi = unsafe { bi.assume_init() };
             width = bi.xsize;
             height = bi.ysize;
+            if u64::from(width) * u64::from(height) > max_pixels {
+                return Err("too many pixels".to_owned());
+            }
             let alpha = u32::from(bi.num_extra_channels > 0);
             num_channels = bi.num_color_channels + alpha;
             use_u16 = bi.bits_per_sample > 8;
@@ -135,7 +147,7 @@ pub fn decode(data: &[u8]) -> Decoded {
         } else if status == dec::JxlDecoderStatus::FULL_IMAGE {
             // The frame is fully written into our buffer; keep processing to reach SUCCESS.
         } else {
-            panic!("unexpected decoder status: {status:?}");
+            return Err(format!("{status:?}"));
         }
     }
 
@@ -144,12 +156,12 @@ pub fn decode(data: &[u8]) -> Decoded {
     } else {
         DecodedSamples::U8(out_u8)
     };
-    Decoded {
+    Ok(Decoded {
         width,
         height,
         num_channels,
         samples,
-    }
+    })
 }
 
 /// Reconstructs the original JPEG codestream from a JPEG XL container carrying `jbrd`
@@ -473,6 +485,15 @@ pub struct DirectEncode<'a> {
 ///
 /// Panics on any encoder error (appropriate for a test helper).
 pub fn encode_direct(job: &DirectEncode<'_>) -> Vec<u8> {
+    encode_direct_framed(job, None)
+}
+
+/// [`encode_direct`], in libjxl's own container where `boxes` is given, with those boxes added
+/// uncompressed ahead of the image, as `cjxl` adds metadata.
+pub fn encode_direct_framed(
+    job: &DirectEncode<'_>,
+    boxes: Option<&[(&[u8; 4], &[u8])]>,
+) -> Vec<u8> {
     let &DirectEncode {
         width,
         height,
@@ -490,8 +511,18 @@ pub fn encode_direct(job: &DirectEncode<'_>) -> Vec<u8> {
     assert!(!handle.is_null(), "JxlEncoderCreate returned null");
     let encoder = Encoder(handle);
 
-    let st = unsafe { enc::JxlEncoderUseContainer(encoder.0, ty::JxlBool::FALSE) };
+    let container = if boxes.is_some() {
+        ty::JxlBool::TRUE
+    } else {
+        ty::JxlBool::FALSE
+    };
+    let st = unsafe { enc::JxlEncoderUseContainer(encoder.0, container) };
     assert_eq!(st, enc::JxlEncoderStatus::SUCCESS, "UseContainer failed");
+    let boxes = boxes.unwrap_or_default();
+    if !boxes.is_empty() {
+        let st = unsafe { enc::JxlEncoderUseBoxes(encoder.0) };
+        assert_eq!(st, enc::JxlEncoderStatus::SUCCESS, "UseBoxes failed");
+    }
 
     let mut info = MaybeUninit::<ty::JxlBasicInfo>::zeroed();
     let mut info = unsafe {
@@ -567,6 +598,19 @@ pub fn encode_direct(job: &DirectEncode<'_>) -> Vec<u8> {
             enc::JxlEncoderStatus::SUCCESS,
             "{id:?} = {value} failed"
         );
+    }
+
+    for (box_type, contents) in boxes {
+        let st = unsafe {
+            enc::JxlEncoderAddBox(
+                encoder.0,
+                box_type.as_ptr().cast::<core::ffi::c_char>(),
+                contents.as_ptr(),
+                contents.len(),
+                ty::JxlBool::FALSE,
+            )
+        };
+        assert_eq!(st, enc::JxlEncoderStatus::SUCCESS, "AddBox failed");
     }
 
     let format = ty::JxlPixelFormat {

@@ -157,7 +157,7 @@ it supports and what it defers.
 | `gamut-bitstream` | Bit readers and writers, and entropy coders                            | 0.x by design; no 1.0 is planned       |
 | `gamut-tonemap`   | Tone mapping for HDR→SDR                                               | stable                                 |
 | `gamut-codec-abi` | The seam through which a foreign or alternate codestream backend plugs into a format crate | stable             |
-| `gamut-isobmff`   | ISOBMFF container utilities (AVIF, HEIC)                               | stable                                 |
+| `gamut-isobmff`   | ISOBMFF container utilities (AVIF, HEIC, JPEG XL)                      | stable                                 |
 | `gamut-riff`      | RIFF container utilities (WebP)                                        | stable                                 |
 | `gamut-av1`       | AV1 still-image encoder and decoder, the codec layer beneath AVIF      | 0.x; the [decoder ledger][av1-decoder-ledger] lists the tools it refuses |
 | `gamut-av2`       | AV2 still-image codec                                                  | placeholder                            |
