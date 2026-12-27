@@ -1327,7 +1327,7 @@ mod tests {
                 // Columns 64 to 66, then 67 to 69 and its two replicas.
                 (false, true) => 100 + 16 * u16::from(x >= 67),
                 // Rows 64 and 65, then 66 and its five replicas.
-                (true, false) => 100 + 64 * u16::from(y >= 66),
+                (true, false) => 100 + 40 * u16::from(y >= 66),
                 (false, false) => 100,
             }
         };
@@ -1335,7 +1335,7 @@ mod tests {
         let variances = [
             (3 * 16 + 400 + 2) / 4,
             16 * 16 * 15 / 64,
-            64 * 64 * 3 / 16,
+            40 * 40 * 3 / 16,
             0,
         ];
         let policy = EncodePolicy {
@@ -1356,7 +1356,7 @@ mod tests {
             let expected = variances.map(|v| CURVE.qindex(200, bits, &mut [v]));
             assert_eq!(map.unwrap()[..], expected, "{bits} bits");
             assert!(
-                expected[3] < expected[1] && expected[1] < expected[0] && expected[0] < expected[2],
+                expected[1] < expected[0] && expected[0] < expected[2] && expected[2] < expected[3],
                 "each superblock is told apart: {expected:?}"
             );
         }
