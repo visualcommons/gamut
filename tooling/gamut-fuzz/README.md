@@ -116,8 +116,9 @@ target therefore searches. `heif_decode_limits` is the same driver one layer dow
 codec binding (`hvc1` items, a four-byte `hvcC`), so the shared derivation walk is searched with no
 codec crate in front of it, under the same trailer-borne limits and the same ceiling.
 `deflate_inflate_zlib` is likewise its crate's robustness target: it hands the engine's bytes, past
-a two-byte little-endian cap, to `inflate_zlib`, the untrusted-input entry point `docs/testing.md`
-names for `gamut-deflate`.
+a two-byte little-endian cap, to `inflate_zlib`, an untrusted-input entry point `docs/testing.md`
+names for `gamut-deflate`. The other, `inflate_zlib_into`, is the function it calls, here over an empty
+buffer; `tiff_decode` can reach it over one that holds earlier strips.
 
 `Drago` is held to monotonicity only where `Drago::is_monotonic` says it claims it (#439); every
 other operator promises it unconditionally, and all of them are driven through the other three
@@ -147,7 +148,7 @@ one only together with the injection that shows it can fail.
 | target | crate | entry points | check beyond the crash oracle |
 |---|---|---|---|
 | `ifd_read` | `gamut-ifd` | `read`, `IfdReader::read_tree`, `read_audited` | the dual-ledger audit is complete — no byte read outside a claim, **and** no claim unread |
-| `tiff_decode` | `gamut-tiff` | `TiffDecoder::{page_count,info_page,decode_page}` | the geometry the decode hands back equals the geometry the tags declare — reaching only the two lines that copy the shared tag reader's dimensions into `DecodedImage` and `convert_from_raw`'s output dims, never the reader itself |
+| `tiff_decode` | `gamut-tiff` | `TiffDecoder::{page_count,info_page,decode_page}` | the geometry the decode hands back equals the geometry the tags declare — reaching only the two lines that copy the shared tag reader's dimensions into `DecodedImage` and `convert_from_vec`'s output dims, never the reader itself |
 | `dng_decode` | `gamut-dng` | `DngDecoder::{decode,verify_new_raw_image_digest}` | none — the crash oracle alone; its two assertions are structure pins |
 | `isobmff_boxes` | `gamut-isobmff` | `walk_segments`, `walk_meta_children`, `IsoBmffImage::parse`, `BoxReader` | the segments tile `0..len` exactly — contiguous, **and** covering to end of file |
 | `heic_container` | `gamut-heic` | `HeifContainer::parse` | every accessor agrees with the segment list, **and** every borrowed slice lies inside `data()` |
@@ -174,8 +175,8 @@ defect, not a restatement of a documented default:
 | `cmm_transform` | `gamut-cmm` | `IccTransform::embedded_to_srgb`; `between` from built-in sRGB at the header's intent; `device_link` for a `link` profile; each transform run over a fixed 81-pixel grid as `f64`, `u16` and `u8` | `embedded_to_srgb` as `gamut-jpeg`'s `decode_srgb` calls it; the reverse link with black-point compensation and `PrecalculateFixed16` |
 | `metadata_extract` | `gamut-metadata` | `MetadataExtractor::{extract,conflicts}` over EXIF/XMP/IIM blocks, then `Metadata::iptc`, `exif_to_xmp`/`xmp_to_exif`, `Metadata::to_blocks` | both IPTC and both EXIF conflict policies, chosen by the input's first byte |
 
-`gamut-deflate`'s entry point, `inflate_zlib`, is driven by the law target `deflate_inflate_zlib`
-above rather than here, and `gamut-av2`/`gamut-vvc` have none because they are stubs with no
+`gamut-deflate`'s entry points, `inflate_zlib` and `inflate_zlib_into`, are driven by the law target
+`deflate_inflate_zlib` above rather than here, and `gamut-av2`/`gamut-vvc` have none because they are stubs with no
 function bodies.
 
 The last two are the layers **above** the byte parsers, added by #311's audit
@@ -259,9 +260,9 @@ defect it advertised produced no report:
 5. `tiff_decode` claimed that `info_page` refuses the index `page_count` returns — which reduces to
    indexing a vector one past its own length, both sides being `read(data)?.ifds`.
 6. `tiff_decode`'s replacement for 5 — the number of samples the decode physically yielded, against
-   the declared geometry — was listed as the row's check for a round. `convert_from_raw` allocates
-   its output as `ImageBuf::<Q>::zeroed(src.dims)`, so the returned count is the *dimensions'*
-   product by construction: the assertion is the geometry comparison times a constant on both
+   the declared geometry — was listed as the row's check for a round. The conversion returns
+   either an `ImageBuf::<Q>::zeroed(src.dims)` or samples `ImageBuf::new` has held to `dims`, so
+   the returned count is the *dimensions'* product by construction: the assertion is the geometry comparison times a constant on both
    sides, and a transposition injected where the decode builds its `DecodedImage` passes it with
    exit 0. It is a pin now (below).
 

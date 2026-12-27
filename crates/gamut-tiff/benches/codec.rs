@@ -3,15 +3,18 @@
 //! Intentionally tight: TIFF is lossless, so the relevant axis is the compression scheme
 //! (a speed/size tradeoff rather than speed/quality). The encode sweep covers uncompressed,
 //! PackBits, LZW, and LZW with the horizontal predictor; decode round-trips an LZW file, and
-//! compares 16-bit RGB LZW with the `tiff` crate on the same files (issue #1389).
+//! compares three kinds of RGB page with the `tiff` crate on the same files: 16-bit LZW (issue
+//! #1389), and 16-bit uncompressed and 8-bit Deflate (issue #1401). The Deflate page is also decoded
+//! to 16-bit samples, the step that made it slow.
 //! Counters report source-pixel bytes per second. Run with `cargo bench -p gamut-tiff`.
 
 use std::io::Cursor;
 
 use divan::counter::BytesCount;
 use divan::{Bencher, black_box};
-use gamut_core::{DecodeImage, Dimensions, EncodeImage, ImageBuf, ImageRef, Rgb8, Rgb16};
+use gamut_core::{DecodeImage, Dimensions, EncodeImage, ImageBuf, ImageRef, Pixel, Rgb8, Rgb16};
 use gamut_tiff::{Compression, Predictor, TiffDecoder, TiffEncoder};
+use tiff::decoder::DecodingResult;
 
 fn main() {
     divan::main();
@@ -102,64 +105,158 @@ fn noisy_gradient_rgb16() -> Vec<u16> {
         .collect()
 }
 
-/// The 16-bit image as an LZW TIFF: `gamut` writes a strip of about 6 KB, `tiff` one of about
-/// 1 MB, so between them the string table starts over often and fills completely.
-fn lzw_rgb16(writer: &str) -> Vec<u8> {
+/// The 16-bit image as a TIFF: `gamut` writes a strip of about 6 KB, `tiff` one of about 1 MB, so
+/// between them LZW's string table starts over often and fills completely.
+fn rgb16_file(writer: &str, compression: Compression) -> Vec<u8> {
     let rgb = noisy_gradient_rgb16();
     match writer {
         "gamut" => {
-            let mut encoded = Vec::new();
             let dims = Dimensions::new(SIDE_16, SIDE_16).unwrap();
             TiffEncoder::new()
-                .with_compression(Compression::Lzw)
-                .encode_image(ImageRef::<Rgb16>::new(&rgb, dims).unwrap(), &mut encoded)
-                .unwrap();
-            encoded
-        }
-        "tiff" => {
-            let mut encoded = Cursor::new(Vec::new());
-            tiff::encoder::TiffEncoder::new(&mut encoded)
+                .with_compression(compression)
+                .encode_to_vec(ImageRef::<Rgb16>::new(&rgb, dims).unwrap())
                 .unwrap()
-                .with_compression(tiff::encoder::Compression::Lzw)
-                .write_image::<tiff::encoder::colortype::RGB16>(SIDE_16, SIDE_16, &rgb)
-                .unwrap();
-            encoded.into_inner()
         }
+        "tiff" => tiff_file::<tiff::encoder::colortype::RGB16>(&rgb, compression),
         other => panic!("unknown writer {other}"),
     }
 }
 
-/// The two decoders over each of [`lzw_rgb16`]'s files.
+/// Bits 4 to 11 of the 16-bit image as a Deflate TIFF, from either writer: a gradient under two
+/// bits of noise.
+fn deflate_rgb8_file(writer: &str) -> Vec<u8> {
+    let rgb: Vec<u8> = noisy_gradient_rgb16()
+        .iter()
+        .map(|v| (v >> 4) as u8)
+        .collect();
+    match writer {
+        "gamut" => {
+            let dims = Dimensions::new(SIDE_16, SIDE_16).unwrap();
+            TiffEncoder::new()
+                .with_compression(Compression::Deflate)
+                .encode_to_vec(ImageRef::<Rgb8>::new(&rgb, dims).unwrap())
+                .unwrap()
+        }
+        "tiff" => tiff_file::<tiff::encoder::colortype::RGB8>(&rgb, Compression::Deflate),
+        other => panic!("unknown writer {other}"),
+    }
+}
+
+/// A `SIDE_16`-square image as the `tiff` crate writes it.
+fn tiff_file<C: tiff::encoder::colortype::ColorType>(
+    rgb: &[C::Inner],
+    compression: Compression,
+) -> Vec<u8>
+where
+    [C::Inner]: tiff::encoder::TiffValue,
+{
+    let compression = match compression {
+        Compression::None => tiff::encoder::Compression::Uncompressed,
+        Compression::Lzw => tiff::encoder::Compression::Lzw,
+        Compression::Deflate => tiff::encoder::Compression::Deflate(Default::default()),
+        other => panic!("no benchmark reads {other:?}"),
+    };
+    let mut encoded = Cursor::new(Vec::new());
+    tiff::encoder::TiffEncoder::new(&mut encoded)
+        .unwrap()
+        .with_compression(compression)
+        .write_image::<C>(SIDE_16, SIDE_16, rgb)
+        .unwrap();
+    encoded.into_inner()
+}
+
+/// The writers whose files the comparisons read.
+const WRITERS: [&str; 2] = ["gamut", "tiff"];
+
+/// Times gamut's decode of `encoded`, a `SIDE_16`-square RGB image of `sample_bytes`-byte samples.
+fn time_gamut<P: Pixel>(bencher: Bencher, encoded: &[u8], sample_bytes: u32)
+where
+    TiffDecoder: DecodeImage<P>,
+{
+    bencher
+        .counter(BytesCount::new(SIDE_16 * SIDE_16 * 3 * sample_bytes))
+        .bench_local(|| -> ImageBuf<P> {
+            TiffDecoder::new().decode_image(black_box(encoded)).unwrap()
+        });
+}
+
+/// Times the `tiff` crate's decode of the same.
+fn time_tiff_crate(bencher: Bencher, encoded: &[u8], sample_bytes: u32) {
+    bencher
+        .counter(BytesCount::new(SIDE_16 * SIDE_16 * 3 * sample_bytes))
+        .bench_local(|| tiff_crate_decode(encoded));
+}
+
+fn tiff_crate_decode(encoded: &[u8]) -> DecodingResult {
+    tiff::decoder::Decoder::new(Cursor::new(black_box(encoded)))
+        .unwrap()
+        .read_image()
+        .unwrap()
+}
+
+/// The two decoders over each writer's 16-bit LZW file.
 #[divan::bench_group]
 mod decode_lzw_rgb16 {
     use super::*;
 
-    const WRITERS: [&str; 2] = ["gamut", "tiff"];
-
-    fn source() -> BytesCount {
-        BytesCount::new((SIDE_16 * SIDE_16 * 6) as usize)
-    }
-
     #[divan::bench(args = WRITERS)]
     fn gamut(bencher: Bencher, writer: &str) {
-        let encoded = lzw_rgb16(writer);
-        bencher
-            .counter(source())
-            .bench_local(|| -> ImageBuf<Rgb16> {
-                TiffDecoder::new()
-                    .decode_image(black_box(&encoded))
-                    .unwrap()
-            });
+        time_gamut::<Rgb16>(bencher, &rgb16_file(writer, Compression::Lzw), 2);
     }
 
     #[divan::bench(args = WRITERS)]
     fn tiff_crate(bencher: Bencher, writer: &str) {
-        let encoded = lzw_rgb16(writer);
-        bencher.counter(source()).bench_local(|| {
-            tiff::decoder::Decoder::new(Cursor::new(black_box(&encoded)))
-                .unwrap()
-                .read_image()
-                .unwrap()
-        });
+        time_tiff_crate(bencher, &rgb16_file(writer, Compression::Lzw), 2);
+    }
+}
+
+/// The two decoders over each writer's 16-bit uncompressed file, where copying is all the work.
+#[divan::bench_group]
+mod decode_uncompressed_rgb16 {
+    use super::*;
+
+    #[divan::bench(args = WRITERS)]
+    fn gamut(bencher: Bencher, writer: &str) {
+        time_gamut::<Rgb16>(bencher, &rgb16_file(writer, Compression::None), 2);
+    }
+
+    #[divan::bench(args = WRITERS)]
+    fn tiff_crate(bencher: Bencher, writer: &str) {
+        time_tiff_crate(bencher, &rgb16_file(writer, Compression::None), 2);
+    }
+}
+
+/// The two decoders over each writer's 8-bit Deflate file, to 8-bit samples and to 16-bit ones.
+/// The `tiff` crate converts no layouts, so its caller does the widening, as rawshift does.
+#[divan::bench_group]
+mod decode_deflate_rgb8 {
+    use super::*;
+
+    #[divan::bench(args = WRITERS)]
+    fn gamut(bencher: Bencher, writer: &str) {
+        time_gamut::<Rgb8>(bencher, &deflate_rgb8_file(writer), 1);
+    }
+
+    #[divan::bench(args = WRITERS)]
+    fn gamut_to_rgb16(bencher: Bencher, writer: &str) {
+        time_gamut::<Rgb16>(bencher, &deflate_rgb8_file(writer), 1);
+    }
+
+    #[divan::bench(args = WRITERS)]
+    fn tiff_crate(bencher: Bencher, writer: &str) {
+        time_tiff_crate(bencher, &deflate_rgb8_file(writer), 1);
+    }
+
+    #[divan::bench(args = WRITERS)]
+    fn tiff_crate_to_rgb16(bencher: Bencher, writer: &str) {
+        let encoded = deflate_rgb8_file(writer);
+        bencher
+            .counter(BytesCount::new(SIDE_16 * SIDE_16 * 3))
+            .bench_local(|| -> Vec<u16> {
+                let DecodingResult::U8(samples) = tiff_crate_decode(&encoded) else {
+                    panic!("an 8-bit file decodes to 8-bit samples");
+                };
+                samples.iter().map(|&v| u16::from(v) * 257).collect()
+            });
     }
 }

@@ -23,7 +23,8 @@
 //! already used across the ecosystem — and decompressing untrusted input is a security-sensitive
 //! surface best left to a hardened implementation. The optional **`inflate`** feature wraps it as
 //! `inflate_zlib`: a zlib inflate bounded by a caller-supplied output cap, reporting failures as
-//! `gamut-core` errors under the caller's origin. It is the one inflate the workspace's decoders
+//! `gamut-core` errors under the caller's origin (`inflate_zlib_into` appends to a buffer the caller
+//! holds). It is the one inflate the workspace's decoders
 //! (PNG, TIFF, DNG) share; the default build stays dependency-free. Encoder correctness is proven
 //! differentially: the dev-only `zlib-oracle` inflates this crate's output with the canonical C
 //! `zlib` and asserts it round-trips to the original bytes.
@@ -82,4 +83,4 @@ mod zlib;
 pub use adler32::adler32;
 pub use encoder::{DeflateEncoder, Level};
 #[cfg(feature = "inflate")]
-pub use inflate::inflate_zlib;
+pub use inflate::{inflate_zlib, inflate_zlib_into};

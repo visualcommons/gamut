@@ -2,7 +2,7 @@
 //!
 //! Adobe Photoshop TIFF Technical Note 3 defines every image segment as an independent RFC 1950
 //! zlib stream. Encoding uses the workspace's space-optimising [`gamut_deflate`]; bounded inflation
-//! is its shared [`gamut_deflate::inflate_zlib`], as in `gamut-png` and `gamut-dng`. The
+//! is its shared [`gamut_deflate::inflate_zlib_into`], the inflate of `gamut-png` and `gamut-dng` too. The
 //! short-output check is this format's rule, so it stays here.
 
 use gamut_core::{Error, Result};
@@ -20,14 +20,21 @@ pub fn encode(raw: &[u8], level: Level) -> Vec<u8> {
 
 /// Inflates one zlib stream to exactly `expected` bytes.
 pub fn decode(zlib: &[u8], expected: usize) -> Result<Vec<u8>> {
-    let decoded = gamut_deflate::inflate_zlib(zlib, expected, env!("CARGO_PKG_NAME"))?;
-    if decoded.len() != expected {
+    let mut decoded = Vec::new();
+    decode_onto(zlib, expected, &mut decoded)?;
+    Ok(decoded)
+}
+
+/// Inflates one zlib stream to exactly `expected` bytes on the end of `page`.
+pub fn decode_onto(zlib: &[u8], expected: usize, page: &mut Vec<u8>) -> Result<()> {
+    let decoded = gamut_deflate::inflate_zlib_into(zlib, expected, env!("CARGO_PKG_NAME"), page)?;
+    if decoded != expected {
         return Err(Error::invalid_input(
             env!("CARGO_PKG_NAME"),
             "TIFF: Deflate stream shorter than expected",
         ));
     }
-    Ok(decoded)
+    Ok(())
 }
 
 #[cfg(test)]
