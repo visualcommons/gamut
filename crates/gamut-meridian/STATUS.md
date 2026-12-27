@@ -5,6 +5,10 @@ Stage M1 of [`DESIGN.md`](DESIGN.md) is done (issue
 [#1437](https://github.com/visualcommons/gamut/issues/1437)): 8 × 8 transforms, one quantiser for every
 block, and the format's default tables, orders and block contexts. Nothing is tuned.
 
+On the 24 tuning photographs of `experiments/1440` at 2048 pixels in 8-bit sRGB, its files are 9.7% larger than
+libjxl effort 7's at equal SSIMULACRA 2 (95% interval 6.8 to 12.9), 20.5% at equal Butteraugli and 2.4% at
+equal ColorVideoVDP (−3.8 to 8.8). No held-out image has been coded.
+
 The next stage, M2, is to have the smoothing and edge-preserving filters, adaptive quantisation, fitted
 chroma from luma, transforms to 32 × 32 and coded coefficient orders.
 

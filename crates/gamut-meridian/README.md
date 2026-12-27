@@ -29,3 +29,6 @@ The crate is not published, so neither the `gamut` umbrella nor the CLI can use 
 ## License
 
 MIT or Apache-2.0, at your option — see the [workspace README](../../README.md#license).
+
+Tables and constants taken from libjxl are named where they stand. They are under its BSD 3-clause licence,
+[`LICENSE-libjxl`](LICENSE-libjxl).
