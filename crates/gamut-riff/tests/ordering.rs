@@ -6,7 +6,7 @@
 //! >
 //! > Metadata (Section 2.7.1.5) and unknown chunks (Section 2.7.1.6) MAY appear out of order.
 //!
-//! The unit tests in `src/webp.rs` check the adjacent inversions; this file walks **every**
+//! The unit tests in `src/layout.rs` check the adjacent inversions; this file walks **every**
 //! permutation of the still-image reconstruction set and of a metadata/unknown set, so the rule is
 //! pinned as a whole rather than at a few sampled points.
 

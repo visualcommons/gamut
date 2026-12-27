@@ -405,6 +405,14 @@ result. [`experiments/1401/RESULTS.md`](../../experiments/1401/RESULTS.md) has t
   samples in 1.02 times its time to 8-bit ones, down from 1.59 to 1.73.
 - **Inflating is unchanged**, so Deflate to 8-bit samples is no faster than before.
 
+Two earlier experiments sped up LZW, on a 1024×1024 16-bit RGB page written by each crate:
+
+- **The LZW string table holds ranges of the output, not a `Vec` per string: kept.** From 6.5 and 6.3
+  times the `tiff` crate's time to 1.45 and 1.38
+  ([`experiments/1389/RESULTS.md`](../../experiments/1389/RESULTS.md)).
+- **`gamut_bitstream::BitReader` reads a field from a loaded word: kept.** LZW then takes 0.57 and 0.55
+  times the `tiff` crate's time ([`experiments/1391/RESULTS.md`](../../experiments/1391/RESULTS.md)).
+
 ## The v1 guarantee
 
 `gamut-tiff` promises: every emitted file is a well-formed TIFF 6.0 (or BigTIFF) whose

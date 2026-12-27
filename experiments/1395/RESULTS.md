@@ -13,6 +13,9 @@ features. The machine was quiet: no other build or test ran, and what load avera
 `raw/environment.txt` names the commit that was measured, `567656f4`. Rewording an earlier commit's
 subject has since made it `e463d3a2`, with the same tree.
 
+There is no `run.json`. The provenance is in `raw/environment.txt` (commit, compiler, CPU and load
+average) and in `run.sh` (the "before" commit).
+
 The tables give the fastest of 100 samples, the better of the two runs. It is one machine, so the
 ratios are the result. Lower is better.
 
