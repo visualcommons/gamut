@@ -10,8 +10,8 @@ use std::ops::Range;
 
 use c2pa::ValidationState;
 use c2pa_oracle::{
-    OracleError, PNG_MIME, Result, data_hash_exclusions, embed, jumbf_superbox_span, read,
-    read_with_external_store, reserve_then_fill_data_hashed,
+    OracleError, PNG_MIME, Result, data_hash_digest_differs, data_hash_exclusions, embed,
+    jumbf_superbox_span, read, read_with_external_store, reserve_then_fill_data_hashed,
 };
 use gamut_core::{Dimensions, EncodeImage, ImageRef, Rgb8};
 use gamut_png::{C2paSpan, PngEncoder, deconstruct, fill_c2pa};
@@ -101,12 +101,13 @@ fn a_store_signed_around_the_reported_chunk_span_validates_once_filled() {
 fn excluding_the_payload_alone_leaves_the_rewritten_crc_digested() {
     // The reason `C2paSpan::chunk` and not `C2paSpan::payload` is the exclusion: `fill_c2pa`
     // rewrites the chunk CRC, which lies outside the payload. Signing around the payload alone
-    // digests the reservation's CRC, and the fill then changes it.
+    // digests the reservation's CRC, and the fill then changes it. The digest is asked about by
+    // name because c2pa-rs also rejects this exclusion for not being the whole chunk, so a verdict
+    // short of `Valid` would not show that the CRC was the cause.
     let png = sign_excluding(|span| &span.payload);
 
-    assert_ne!(
-        read(PNG_MIME, &png).ok(),
-        Some(ValidationState::Valid),
+    assert!(
+        data_hash_digest_differs(PNG_MIME, &png).expect("the filled PNG carries a store"),
         "a data hash that digests the `caBX` CRC must break when the fill rewrites it; if this \
          validates, the payload range is a sufficient exclusion and `C2paSpan::chunk` is wider \
          than it needs to be"
@@ -116,9 +117,9 @@ fn excluding_the_payload_alone_leaves_the_rewritten_crc_digested() {
 #[test]
 fn a_signed_store_longer_than_the_placeholder_is_refused_before_it_is_filled() {
     // `Builder::placeholder` sizes its data hash for ten exclusions. Handing the binding more
-    // than that grows the signed store past the length the host reserved, and `sign_embeddable`
-    // only ever pads *up*. Writing that store would overrun the reservation, so the driver must
-    // refuse it before `fill` runs.
+    // than that grows the signed store past the length the host reserved, and writing that store
+    // would overrun the reservation. `sign_embeddable` refuses it; the driver must pass that
+    // refusal on before `fill` runs.
     let mut filled = false;
     let error = reserve_then_fill_data_hashed(
         PNG_MIME,
@@ -138,7 +139,10 @@ fn a_signed_store_longer_than_the_placeholder_is_refused_before_it_is_filled() {
     .expect_err("a store longer than its reservation cannot be written into it");
 
     assert!(
-        !filled && error.to_string().contains("but the placeholder pinned"),
+        !filled
+            && error
+                .to_string()
+                .contains("exceeds placeholder-reserved size"),
         "the refusal must come before the fill and name both lengths; got {error}"
     );
 }
