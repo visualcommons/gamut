@@ -14,11 +14,13 @@ name: Coverage
 #     job's concurrency group, so a burst of merges is verified once, at its end, rather than
 #     queueing one ~2 h run per commit. A failure turns that master commit red.
 #   * nightly and manual — the same wait, capped, so the tree is verified at least daily.
-#   * release PRs (`release-plz-*`) — straight away, no wait, so the code that will be published
-#     is verified. release.yml dispatches this on the PR's branch, because a pull request
-#     pushed with the default token starts no workflow itself (issue #826). It is not a required
-#     check, and the release PR is opened without waiting for this workflow on master (issue
-#     #1354), so whoever merges the release PR checks this run's result first.
+#   * release PRs (`release-plz-*`) — the same capped wait, then the PR's own head, so the code
+#     that will be published is verified. Every green push to master refreshes the PR and
+#     dispatches this on its branch (release.yml does it, because a pull request pushed with the
+#     default token starts no workflow itself, issue #826), so without the wait each run cancelled
+#     the one before it (issue #1413). It is not a required check, and the release PR is opened
+#     without waiting for this workflow on master (issue #1354), so whoever merges the release PR
+#     checks this run's result first.
 
 on:
   push:
@@ -34,15 +36,16 @@ env:
 jobs:
   quiet:
     name: Wait for master to go quiet
-    if: ${{ !startsWith(github.ref_name, 'release-plz-') }}
     runs-on: ubuntu-latest
     # Push runs supersede each other: a newer push cancels this wait, and its own run verifies
-    # the newer head. Scheduled and manual runs get a group of their own so a push cannot cancel
-    # them; they wait at most MAX_WAIT_SECS instead.
+    # the newer head. Runs on a release PR's branch supersede each other the same way. Scheduled
+    # and manual runs get a group of their own so a push cannot cancel them. All but push runs
+    # wait at most MAX_WAIT_SECS: a release PR is refreshed only when CI passes on master, so the
+    # run that would replace this one may never come.
     concurrency:
-      group: coverage-quiet-${{ github.event_name == 'push' && 'push' || github.run_id }}
-      cancel-in-progress: ${{ github.event_name == 'push' }}
-    # The hour of quiet plus the scheduled runs' four-hour cap, with room for the API calls.
+      group: coverage-quiet-${{ github.event_name == 'push' && 'push' || startsWith(github.ref_name, 'release-plz-') && github.ref || github.run_id }}
+      cancel-in-progress: ${{ github.event_name == 'push' || startsWith(github.ref_name, 'release-plz-') }}
+    # The four-hour cap on the wait, with room for the hour of quiet and the API calls.
     timeout-minutes: 300
     permissions:
       contents: read
@@ -57,22 +60,19 @@ jobs:
         id: wait
         env:
           GH_TOKEN: ${{ github.token }}
-          EXPECT_SHA: ${{ github.event_name == 'push' && github.sha || '' }}
+          EXPECT_BRANCH: ${{ startsWith(github.ref_name, 'release-plz-') && github.ref_name || 'master' }}
+          EXPECT_SHA: ${{ (github.event_name == 'push' || startsWith(github.ref_name, 'release-plz-')) && github.sha || '' }}
           MAX_WAIT_SECS: ${{ github.event_name == 'push' && '0' || '14400' }}
         run: tooling/ci-quiet/run.sh wait
 
   coverage:
     name: Coverage (test gate)
     needs: quiet
-    # A release PR runs straight away; master runs only when `quiet` says master settled, at the
-    # head it settled on. `!cancelled()` lets the release-PR case through `quiet` being skipped.
-    if: >-
-      !cancelled() && (
-        startsWith(github.ref_name, 'release-plz-') ||
-        needs.quiet.outputs.run == 'true'
-      )
+    # Only when `quiet` says master settled and this run is still the one to verify the result.
+    if: needs.quiet.outputs.run == 'true'
     # On master: one run at a time plus the newest pending, and a running one is never cancelled,
-    # since it may be the only verification a tree gets. A release PR's newer push supersedes it.
+    # since it may be the only verification a tree gets. A release PR's older head can no longer be
+    # merged, so its run gives way once a newer head's own wait is over, not when it is pushed.
     concurrency:
       group: coverage-run-${{ startsWith(github.ref_name, 'release-plz-') && github.ref || 'master' }}
       cancel-in-progress: ${{ startsWith(github.ref_name, 'release-plz-') }}
@@ -94,8 +94,8 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with:
-          # The head `quiet` found master settled on; a release PR its own SHA.
-          ref: ${{ needs.quiet.outputs.sha || github.sha }}
+          # The head `quiet` settled on: master's, or the release PR's own.
+          ref: ${{ needs.quiet.outputs.sha }}
           submodules: recursive
       - name: Install system build deps (pkg-config; nasm is vendored, rest via mise)
         run: tooling/ci-apt/run.sh pkg-config
@@ -132,11 +132,7 @@ jobs:
     name: Swift & Kotlin bindings
     needs: quiet
     # The same trees as `coverage` above, for the same reasons; both conditions are explained there.
-    if: >-
-      !cancelled() && (
-        startsWith(github.ref_name, 'release-plz-') ||
-        needs.quiet.outputs.run == 'true'
-      )
+    if: needs.quiet.outputs.run == 'true'
     concurrency:
       group: bindings-run-${{ startsWith(github.ref_name, 'release-plz-') && github.ref || 'master' }}
       cancel-in-progress: ${{ startsWith(github.ref_name, 'release-plz-') }}
@@ -150,7 +146,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with:
-          ref: ${{ needs.quiet.outputs.sha || github.sha }}
+          ref: ${{ needs.quiet.outputs.sha }}
       - uses: jdx/mise-action@v4
         with:
           install_args: jq
