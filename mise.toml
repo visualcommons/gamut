@@ -14,22 +14,22 @@
 
 [tools]
 # Dev workflow
-hk                            = "1.48.0"  # git hook runner (jdx); config in hk.pkl, `hk install` registers hooks
-jq                            = "1.8.1"
-"cargo:convco"                = "0.6.4"   # conventional-commit linter (built from source: its release assets are named convco-{ubuntu,deb,macos}.zip, which the ubi/github backend can't match, and there's no macOS-arm64 asset)
-"aqua:taiki-e/cargo-llvm-cov" = "0.8.7"   # coverage (taiki-e prebuilt binary)
+hk                            = "2.19.0"  # git hook runner (jdx); config in hk.pkl, `hk install` registers hooks
+jq                            = "1.8.2"
+"cargo:convco"                = "0.7.2"   # conventional-commit linter (built from source: its release assets are named convco-{ubuntu,deb,macos}.zip, which the ubi/github backend can't match, and there's no macOS-arm64 asset)
+"aqua:taiki-e/cargo-llvm-cov" = "0.9.4"   # coverage (taiki-e prebuilt binary)
 "aqua:nextest-rs/nextest/cargo-nextest" = "0.9.154" # the second arm of experiments/1202 (prebuilt binary); no gate runs it
-"cargo:cargo-edit"            = "0.13.11" # `cargo set-version` for `mise run bump` (compiled from source)
+"cargo:cargo-edit"            = "0.13.14" # `cargo set-version` for `mise run bump` (compiled from source)
 "cargo:cargo-mutants"         = "27.1.0"
-"cargo:cargo-fuzz"            = "0.13.1"
+"cargo:cargo-fuzz"            = "0.13.2"
 "cargo:cbindgen"              = "0.29.4"  # gamut-ffi C header generation (gen-ffi-header / check-ffi-header)
 actionlint                    = "1.7.12"  # GitHub Actions workflow linter (lint-workflows)
-shellcheck                    = "0.11.0"  # actionlint runs it over every `run:` block when it is on PATH
+shellcheck                    = "0.12.0"  # actionlint runs it over every `run:` block when it is on PATH
 
 # Native build deps for the cross-check tests (build vendored dav1d/libavif from third_party/)
-cmake                         = "4.3.3"
+cmake                         = "4.5.2"
 ninja                         = "1.13.2"
-meson                         = "1.11.1"  # pipx backend — needs a python3 on PATH
+meson                         = "1.13.1"  # pipx backend — needs a python3 on PATH
 
 # What the Swift and Kotlin binding tasks fetch on demand (see `gen-swift-bindings`). JNA is the
 # library UniFFI's Kotlin calls the native one through.

@@ -10,7 +10,7 @@
 ///   commit-msg  enforce Conventional Commits AT COMMIT TIME (policy in .convco)
 ///   pre-push    fast static gate (format + type-check-only lint, no native libjxl
 ///               build); heavy checks live in CI
-amends "package://github.com/jdx/hk/releases/download/v1.48.0/hk@1.48.0#/Config.pkl"
+amends "package://github.com/jdx/hk/releases/download/v2.19.0/hk@2.19.0#/Config.pkl"
 
 // One definition per concern, reused across hooks so check/fix never drift.
 // The commands ignore hk's {{files}} and run the whole workspace: on pre-commit hk
