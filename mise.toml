@@ -146,7 +146,7 @@ GAMUT_JXL_SYS_SKIP_NATIVE=1 cargo check --workspace --exclude gamut-cli --all-fe
 # wasm-built libjxl oracle) under node. Needs an installed AND activated emsdk (`emcc` on PATH).
 # emsdk version: a recent release is required — rustc's own CI builds the target's std with
 # `emsdk install latest`, and old emsdks fail at link time (e.g. 3.1.68's wasm-opt predates the
-# `--enable-bulk-memory-opt` feature flag rustc 1.97 emits). CI pins 6.0.2 (verified); bump it
+# `--enable-bulk-memory-opt` feature flag rustc 1.97 emits). CI pins 7.0.5 (verified); bump it
 # together with toolchain updates.
 # -sALLOW_MEMORY_GROWTH=1: rustc's default emscripten link uses a fixed 16 MiB heap and passes
 # -sABORTING_MALLOC=0, so a large libjxl allocation (brotli in the jbrd path) gets a NULL malloc
