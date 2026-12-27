@@ -136,9 +136,10 @@ on a hand-written golden bitstream.
   structural gray/RGB pre-check), which replaces the `ColorSpec` while set (issue #1080). Signalling only — the encoder never
   converts pixels. The decoder surfaces embedded ICC bytes via `JxlDecoder::embedded_icc_profile`.
 - **Colour reporting** (issue #1388). `JxlInfo::color_encoding` is a `JxlColorEncoding`: `Cicp` (the
-  shared `gamut_core::Cicp`, primaries 2 for grayscale), `NotCicp` for a structured encoding that
-  H.273 code points cannot state (custom primaries, an unpaired white point, a pure gamma; the values
-  themselves are not reported), or `Icc`.
+  shared `gamut_core::Cicp`, primaries 2 for grayscale), `Custom` for a structured encoding that
+  H.273 code points cannot state (custom primaries, an unpaired white point, a pure gamma), with its
+  values, `Xyb`, or `Icc`. `JxlInfo` also reports `extra_channels`, `is_cmyk` and `has_gain_map`;
+  the depth of the alpha channel is not reported, as jxl-rs 0.8 does not give it.
 - **Orientation.** `gamut_core::Orientation` (all eight EXIF values) via `with_orientation`; metadata-only
   (samples stay in coded order, decoders apply the transform).
 - **Exif / XMP container boxes.** `with_exif` (raw EXIF; the 4-byte tiff-offset prefix is added

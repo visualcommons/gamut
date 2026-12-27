@@ -129,6 +129,31 @@ fn container_metadata_boxes(data: &[u8], max_decompressed: usize) -> Result<Meta
     Ok((exif, xmp))
 }
 
+/// Whether a container has a gain map box, up to the first box that is malformed or cut off:
+/// header parsing takes a prefix of a stream, so neither is an error here.
+#[cfg(feature = "decode")]
+pub(crate) fn has_gain_map(data: &[u8]) -> bool {
+    if JxlFraming::detect(data) != JxlFraming::IsoBmff {
+        return false;
+    }
+    let mut rest = data;
+    while let Ok((box_type, header_len, box_len)) = parse_box_header(rest) {
+        // A `brob` box starts with the type of the box it compresses.
+        let compressed = &box_type == b"brob"
+            && rest
+                .get(header_len..)
+                .is_some_and(|body| body.starts_with(b"jhgm"));
+        if &box_type == b"jhgm" || compressed {
+            return true;
+        }
+        match rest.get(box_len..) {
+            Some(tail) if box_len >= MIN_BOX_HEADER => rest = tail,
+            _ => break,
+        }
+    }
+    false
+}
+
 /// The most bytes the `brob` boxes of one file may decompress to, however wide the caller's
 /// [`DecodeLimits`]: 16 MiB, gamut-png's default metadata budget. The limits' own byte budget is
 /// unbounded unless set, and Brotli can expand a few dozen bytes into gigabytes.
@@ -1349,6 +1374,32 @@ mod box_tests {
         let (exif, xmp) = container_metadata_boxes(&data, usize::MAX).unwrap();
         assert_eq!(xmp.as_deref(), Some(&b"<x:xmpmeta>first</x:xmpmeta>"[..]));
         assert_eq!(exif.as_deref(), Some(TIFF));
+    }
+
+    #[test]
+    fn a_gain_map_is_found_in_every_form_and_only_in_a_container() {
+        let map = bx(b"jhgm", b"map");
+        for boxes in [
+            vec![map.clone()],
+            vec![bx(b"free", b""), bx64(b"jxlc", b"stream"), map.clone()],
+            vec![bx64(b"jhgm", b"map")],
+            vec![bx0(b"jhgm", b"map")],
+            vec![brob(b"jhgm", b"compressed")],
+        ] {
+            assert!(has_gain_map(&container(&boxes)), "{boxes:?}");
+        }
+        for data in [
+            container(&[]),
+            // The name in another box's content, or as a longer box's compressed type.
+            container(&[bx(b"xml ", b"jhgm"), brob(b"xml ", b"jhgm")]),
+            // Behind a box that is cut off, or whose size does not cover its header.
+            container(&[[&9u32.to_be_bytes()[..], b"free"].concat()]),
+            container(&[[&7u32.to_be_bytes()[..], b"free"].concat(), map.clone()]),
+            // Not a container.
+            map,
+        ] {
+            assert!(!has_gain_map(&data), "{data:?}");
+        }
     }
 
     #[test]
