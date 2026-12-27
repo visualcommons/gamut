@@ -247,4 +247,4 @@ pub use pure::PureJxlEncoder;
     any(test, feature = "test-support")
 ))]
 #[doc(hidden)]
-pub use pure::invariants;
+pub mod invariants;

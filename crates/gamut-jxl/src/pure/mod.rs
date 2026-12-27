@@ -10,8 +10,6 @@ mod ans;
 mod bits;
 mod entropy;
 mod headers;
-#[cfg(all(feature = "decode", any(test, feature = "test-support")))]
-pub mod invariants;
 mod modular;
 
 use gamut_core::{Dimensions, Error, Result};
