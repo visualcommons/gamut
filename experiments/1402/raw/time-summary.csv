@@ -1,0 +1,5 @@
+effort,pairs,median_ratio,ci_lo,ci_hi
+Fastest,240,1.0118,0.9966,1.0193
+Fast,240,1.0002,0.9887,1.0111
+Balanced,240,1.0283,1.0148,1.0372
+Thorough,120,0.9894,0.9673,1.0095
