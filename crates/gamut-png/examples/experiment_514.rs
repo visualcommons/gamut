@@ -318,12 +318,15 @@ fn analysis(input: &Input) -> (&'static str, u8) {
         Reductions::None => ("none", 1),
         Reductions::ChunkFree(_) => ("chunk_free", 1),
         Reductions::Chunked {
-            chunk_free: None, ..
-        } => ("chunked", 2),
+            other_chunked,
+            chunk_free: None,
+            ..
+        } => ("chunked", 2 + u8::from(other_chunked.is_some())),
         Reductions::Chunked {
+            other_chunked,
             chunk_free: Some(_),
             ..
-        } => ("chunked+free", 3),
+        } => ("chunked+free", 3 + u8::from(other_chunked.is_some())),
     }
 }
 

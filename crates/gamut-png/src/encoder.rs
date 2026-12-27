@@ -13,7 +13,8 @@
 //!    for a size win; with no win there is nothing to trade the exactness for, so the byte-exact
 //!    candidate stands ([`prefers_plain`]).
 //! 2. **Where the candidates are information-equivalent, fall back to a fixed order:**
-//!    `chunked ≻ chunk-free ≻ native` ([`prefers_chunk_free`], [`prefers_native`]). Every lossless
+//!    `chunked ≻ other chunked ≻ chunk-free ≻ native` ([`prefers_runner_up`],
+//!    [`prefers_native`]), the two chunked ones in the raw estimate's order. Every lossless
 //!    reduction preserves exactly the same image, so nothing distinguishes them at equal size; the
 //!    order exists only so that the output is a function of the input rather than of which
 //!    candidate happened to be encoded first. `tests/size_contract.rs`'s
@@ -1216,8 +1217,8 @@ impl PngEncoder {
     }
 
     /// Writes the smallest of the encodings [`reduce::analyze8_for`] / [`reduce::analyze16_for`]
-    /// made reachable: the reduction they ranked first, the best reduction that adds no chunk, and
-    /// the image encoded untouched.
+    /// made reachable: the reduction they ranked first, the other reduction that carries a chunk,
+    /// the best reduction that adds none, and the image encoded untouched.
     ///
     /// The analysis chooses by comparing **raw** sizes, and raw size does not predict compressed
     /// size when one candidate's bytes are incompressible and the other's are not. A palette
@@ -1231,7 +1232,7 @@ impl PngEncoder {
     /// That is exactly what [`FilterStrategy::BruteForce`] already does for filters, and it needs
     /// no tuned constant.
     ///
-    /// **Three candidates, not two.** The raw estimate collapses five reductions to one winner,
+    /// **The chunk-free runner-up.** The raw estimate collapses five reductions to one winner,
     /// and when that winner is a palette the runner-up it eliminated is often a chunk-free
     /// reduction — an alpha drop, a greyscale collapse, a 16→8 demotion — that *would* have won
     /// the finished file. Racing only the palette against the unreduced image threw those away
@@ -1239,19 +1240,27 @@ impl PngEncoder {
     /// colours kept an alpha channel that was 255 everywhere (349 bytes against 317), and a 64x64
     /// 16-bit image whose samples are all `k·257` kept all sixteen bits (220 against 172). So
     /// [`Reductions`] hands over the best chunk-free candidate beside the chunk-carrying one, and
-    /// all three are measured — `tests/size_contract.rs`'s `opaque256_rgba8` and
+    /// both are measured — `tests/size_contract.rs`'s `opaque256_rgba8` and
     /// `demotable_rgb16` rows are those two cases.
     ///
-    /// **The total order.** All three candidates here are lossless, so at equal size none is
+    /// **The chunk-carrying runner-up.** Where a palette and a `tRNS` colour key are both lawful,
+    /// the estimate misprices both: a palette raw-smaller than the key can lose the finished file
+    /// to its `PLTE`, and unevenly spaced greys are raw-smaller keyed yet filter better as evenly
+    /// spaced indices. So whichever one the estimate ranked second is measured as well —
+    /// `tests/size_contract.rs`'s `sprite_rgba8 +clean` row is the first case, and
+    /// `tests/colour_key.rs` pins both.
+    ///
+    /// **The total order.** All the candidates here are lossless, so at equal size none is
     /// better by any property the size contract can see; ties resolve toward the earlier of
-    /// `chunked ≻ chunk-free ≻ native` purely so that the output is a function of the input. See
-    /// [the module's tie-break rule](self#how-a-tie-is-broken), and [`prefers_chunk_free`] /
-    /// [`prefers_native`], where each step is stated on its own.
+    /// `chunked ≻ other chunked ≻ chunk-free ≻ native` purely so that the output is a function of
+    /// the input. See [the module's tie-break rule](self#how-a-tie-is-broken), and
+    /// [`prefers_runner_up`] / [`prefers_native`], where each step is stated on its own.
     ///
     /// Only a reduction that *carries a chunk* pays for the extra encodes — a palette's `PLTE`
     /// (+ `tRNS`), or a colour key's `tRNS`. A chunk-free winner adds nothing DEFLATE cannot
-    /// compress, so the raw comparison that chose it is sound and it is written immediately;
-    /// that case is [`Reductions::ChunkFree`], and the analysis, not this function, decides it.
+    /// compress and is written immediately, although a palette it beat can still make the smaller
+    /// file (`STATUS.md`, axis 3); that case is [`Reductions::ChunkFree`], and the analysis, not
+    /// this function, decides it.
     ///
     /// **An embedded ICC profile narrows the reductions, not the race.** §11.3.2.3 pins the colour
     /// type to the profile's family, and the analysis already withheld the reductions outside it
@@ -1269,23 +1278,24 @@ impl PngEncoder {
         native: impl FnOnce(&mut Vec<u8>) -> Result<usize>,
         out: &mut Vec<u8>,
     ) -> Result<usize> {
-        let (chunked, chunk_free) = match reductions {
+        let (chunked, runners_up) = match reductions {
             Reductions::None => return native(out),
             Reductions::ChunkFree(reduced) => {
                 return self.write_reduced(dims, source_depth, reduced, out);
             }
             Reductions::Chunked {
                 chunked,
+                other_chunked,
                 chunk_free,
-            } => (chunked, chunk_free),
+            } => (chunked, [other_chunked, chunk_free]),
         };
         let mut reduced_encoding = Vec::new();
         self.write_reduced(dims, source_depth, chunked, &mut reduced_encoding)?;
-        if let Some(free) = chunk_free {
-            let mut free_encoding = Vec::new();
-            self.write_reduced(dims, source_depth, free, &mut free_encoding)?;
-            if prefers_chunk_free(free_encoding.len(), reduced_encoding.len()) {
-                reduced_encoding = free_encoding;
+        for runner_up in runners_up.into_iter().flatten() {
+            let mut encoding = Vec::new();
+            self.write_reduced(dims, source_depth, runner_up, &mut encoding)?;
+            if prefers_runner_up(encoding.len(), reduced_encoding.len()) {
+                reduced_encoding = encoding;
             }
         }
         let mut native_encoding = Vec::new();
@@ -1454,15 +1464,15 @@ fn prefers_plain(plain_len: usize, cleaned_len: usize) -> bool {
     plain_len <= cleaned_len
 }
 
-/// Whether the chunk-free reduction beats the chunk-carrying one, the first step of
-/// [`PngEncoder::write_reduced_or_native`]'s three-way race.
+/// Whether a runner-up reduction beats the smallest one encoded before it, the step
+/// [`PngEncoder::write_reduced_or_native`] repeats for each runner-up.
 ///
-/// **A tie keeps the chunk-carrying encoding.** Both candidates are lossless and encode the same
+/// **A tie keeps the earlier encoding.** Both candidates are lossless and encode the same
 /// image, so at equal size neither is better; the fixed order is what makes the choice
 /// deterministic — see [the module's tie-break rule](self#how-a-tie-is-broken). Split out for the
 /// same reason as [`prefers_native`].
-fn prefers_chunk_free(chunk_free_len: usize, chunked_len: usize) -> bool {
-    chunk_free_len < chunked_len
+fn prefers_runner_up(runner_up_len: usize, best_len: usize) -> bool {
+    runner_up_len < best_len
 }
 
 /// Whether the unreduced encoding beats the winning reduction, for
@@ -2063,15 +2073,12 @@ mod tests {
     }
 
     #[test]
-    fn a_tie_between_the_chunk_free_runner_up_and_the_palette_keeps_the_palette() {
+    fn a_tie_between_a_runner_up_and_the_smallest_so_far_keeps_the_earlier_one() {
+        assert!(prefers_runner_up(10, 11), "a smaller runner-up wins");
+        assert!(!prefers_runner_up(11, 10), "a larger runner-up loses");
         assert!(
-            prefers_chunk_free(10, 11),
-            "a smaller chunk-free reduction wins"
-        );
-        assert!(!prefers_chunk_free(11, 10), "a smaller palette wins");
-        assert!(
-            !prefers_chunk_free(10, 10),
-            "a tie keeps the chunk-carrying encoding the estimate ranked first"
+            !prefers_runner_up(10, 10),
+            "a tie keeps the encoding the fixed order put first"
         );
     }
 
