@@ -1,8 +1,12 @@
 # gamut-meridian — status
 
-**No encoder yet** (issue [#1441](https://github.com/visualcommons/gamut/issues/1441), epic
-[#1437](https://github.com/visualcommons/gamut/issues/1437)). No code is written and nothing is tuned until
-the maintainer has reviewed the design and approved the corpus images.
+Stage M1 of [`DESIGN.md`](DESIGN.md) is done (issue
+[#1448](https://github.com/visualcommons/gamut/issues/1448), epic
+[#1437](https://github.com/visualcommons/gamut/issues/1437)): 8 × 8 transforms, one quantiser for every
+block, and the format's default tables, orders and block contexts. Nothing is tuned.
+
+The next stage, M2, is to have the smoothing and edge-preserving filters, adaptive quantisation, fitted
+chroma from luma, transforms to 32 × 32 and coded coefficient orders.
 
 ## Scope
 

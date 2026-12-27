@@ -1,0 +1,150 @@
+//! Every stream is read back by libjxl and by jxl-rs, which must agree and give the picture back.
+#![cfg(any(not(target_arch = "wasm32"), target_os = "emscripten"))]
+
+#[path = "../../gamut-jxl/tests/common/mod.rs"]
+mod common;
+
+use common::DecodedSamples;
+use gamut_core::{
+    DecodeImage, Dimensions, EncodeImage, ErrorKind, ImageBuf, ImageRef, Rgb8, Rgb16,
+};
+use gamut_jxl::{BitDepth, ColorSpec, Distance, Effort, JxlDecoder, JxlEncoder, ModularMode};
+use gamut_meridian::MeridianEncoder;
+
+/// A smooth picture with some texture and hard edges, 16 bits a sample.
+fn picture(width: u32, height: u32) -> Vec<u16> {
+    let mut noise = 0x2545_f491u32;
+    let mut samples = Vec::new();
+    for y in 0..height {
+        for x in 0..width {
+            noise = noise.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let grain = f64::from(noise >> 24) / 255.0 * 0.04;
+            let (u, v) = (f64::from(x) / 40.0, f64::from(y) / 25.0);
+            let edge = if (x / 24 + y / 17) % 5 == 0 {
+                0.25
+            } else {
+                0.0
+            };
+            for phase in [0.0, 0.7, 1.9] {
+                let wave = 0.35 + 0.2 * (u + phase).sin() + 0.1 * (v - phase).cos();
+                samples.push(((wave + grain + edge) * 65535.0) as u16);
+            }
+        }
+    }
+    samples
+}
+
+fn encoder(distance: f32) -> JxlEncoder {
+    JxlEncoder::lossy(Distance::new(distance).unwrap()).with_backend(MeridianEncoder::new())
+}
+
+/// The root of the mean squared error, of samples up to `top`, on a scale of 255.
+fn error(a: &[u16], b: &[u16], top: f64) -> f64 {
+    assert_eq!(a.len(), b.len());
+    let sum: f64 = a
+        .iter()
+        .zip(b)
+        .map(|(a, b)| (f64::from(*a) - f64::from(*b)).powi(2))
+        .sum();
+    (sum / a.len() as f64).sqrt() * 255.0 / top
+}
+
+fn encode_8(distance: f32, color: ColorSpec, (w, h): (u32, u32)) -> (Vec<u16>, Vec<u8>) {
+    let samples: Vec<u8> = picture(w, h).iter().map(|v| (v >> 8) as u8).collect();
+    let size = Dimensions::new(w, h).unwrap();
+    let image = ImageRef::<Rgb8>::new(&samples, size).unwrap();
+    let stream = encoder(distance)
+        .with_color(color)
+        .encode_to_vec(image)
+        .unwrap();
+    (samples.into_iter().map(u16::from).collect(), stream)
+}
+
+/// Sizes about the block, the group and the LF group: one section, many, and a second LF group.
+#[test]
+fn both_decoders_give_the_picture_back_at_every_size() {
+    for size in [
+        (1, 1),
+        (8, 8),
+        (9, 7),
+        (256, 256),
+        (257, 40),
+        (300, 520),
+        (2056, 17),
+    ] {
+        let (source, stream) = encode_8(1.0, ColorSpec::Srgb, size);
+        let libjxl = common::decode(&stream);
+        assert_eq!((libjxl.width, libjxl.height), size);
+        let DecodedSamples::U8(libjxl) = libjxl.samples else {
+            panic!("8 bits were coded")
+        };
+        let jxl_rs: ImageBuf<Rgb8> = JxlDecoder::new().decode_image(&stream).unwrap();
+        let wide = |v: &[u8]| v.iter().map(|&v| u16::from(v)).collect::<Vec<_>>();
+        let apart = error(&wide(&libjxl), &wide(jxl_rs.as_samples()), 255.0);
+        // Each may round a sample to the other neighbour.
+        assert!(apart < 1.0, "{size:?}: the decoders differ by {apart}");
+        let lost = error(&source, &wide(&libjxl), 255.0);
+        assert!(lost < 3.0, "{size:?}: {lost}");
+    }
+}
+
+#[test]
+fn every_colour_space_comes_back_at_16_bits() {
+    let samples = picture(70, 50);
+    let image = ImageRef::<Rgb16>::new(&samples, Dimensions::new(70, 50).unwrap()).unwrap();
+    for color in [ColorSpec::Srgb, ColorSpec::DisplayP3, ColorSpec::AdobeRgb] {
+        let stream = encoder(0.5).with_color(color).encode_to_vec(image).unwrap();
+        let DecodedSamples::U16(decoded) = common::decode(&stream).samples else {
+            panic!("16 bits were coded")
+        };
+        let lost = error(&samples, &decoded, 65535.0);
+        assert!(lost < 2.0, "{color:?}: {lost}");
+    }
+}
+
+#[test]
+fn a_larger_distance_loses_more_and_takes_fewer_bytes() {
+    let coded = [0.5, 1.0, 2.0].map(|distance| {
+        let (source, stream) = encode_8(distance, ColorSpec::Srgb, (200, 150));
+        let DecodedSamples::U8(decoded) = common::decode(&stream).samples else {
+            panic!("8 bits were coded")
+        };
+        let decoded: Vec<u16> = decoded.into_iter().map(u16::from).collect();
+        (stream.len(), error(&source, &decoded, 255.0))
+    });
+    assert!(
+        coded.is_sorted_by(|a, b| a.0 > b.0 && a.1 < b.1),
+        "{coded:?}"
+    );
+}
+
+/// Without libjxl's encoder behind it, a request that is declined is an error.
+#[test]
+fn what_is_out_of_scope_is_declined() {
+    let samples = [0u8; 3];
+    let image = ImageRef::<Rgb8>::new(&samples, Dimensions::new(1, 1).unwrap()).unwrap();
+    let declined = |encoder: JxlEncoder| {
+        encoder.encode_to_vec(image).unwrap_err().kind() == ErrorKind::Unsupported
+    };
+    for distance in [0.49, 2.01] {
+        assert!(declined(encoder(distance)), "{distance}");
+    }
+    assert!(declined(
+        JxlEncoder::lossless().with_backend(MeridianEncoder::new())
+    ));
+    assert!(declined(encoder(1.0).with_color(ColorSpec::Pq)));
+    assert!(declined(encoder(1.0).with_modular(ModularMode::Modular)));
+    let fast = encoder(1.0).with_effort(Effort::Lightning);
+    assert!(fast.encode_to_vec(image).is_ok());
+}
+
+#[test]
+fn a_sample_above_the_declared_depth_is_an_error() {
+    let samples = [1024u16; 3];
+    let image = ImageRef::<Rgb16>::new(&samples, Dimensions::new(1, 1).unwrap()).unwrap();
+    let error = encoder(1.0)
+        .with_bit_depth(BitDepth::Ten)
+        .encode_to_vec(image)
+        .unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::InvalidInput);
+}

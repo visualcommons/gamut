@@ -1,6 +1,7 @@
 # Meridian: design
 
-What Meridian will be, what will be tried, and what each trial has to show. Nothing here is implemented.
+What Meridian will be, what will be tried, and what each trial has to show. [`STATUS.md`](STATUS.md) says how
+far it has come.
 
 Section numbers are those of *The JPEG XL Image Coding System* ([arXiv:2506.05987][paper]). A claim enters
 this design only from the standard, the reference source, a published paper, or an experiment recorded in

@@ -1,7 +1,20 @@
 # gamut-meridian
 
 `gamut-meridian` is the home of Meridian, an experimental lossy JPEG XL encoder for photographs from
-cameras. **There is no encoder here yet**, only its design.
+cameras. **It is at its first stage:** its files are valid, and larger than libjxl's.
+
+```rust
+use gamut_core::{Dimensions, EncodeImage, ImageRef, Rgb8};
+use gamut_jxl::{Distance, JxlEncoder};
+use gamut_meridian::MeridianEncoder;
+
+let pixels = [128u8; 16 * 16 * 3];
+let image = ImageRef::<Rgb8>::new(&pixels, Dimensions::new(16, 16)?)?;
+let stream = JxlEncoder::lossy(Distance::new(1.0)?)
+    .with_backend(MeridianEncoder::new())
+    .encode_to_vec(image)?;
+# Ok::<(), gamut_core::Error>(())
+```
 
 It has two purposes: to show that a second, real encoder can sit behind `gamut-jxl`'s backend seam, and to
 find out how many bytes a narrow encoder can save over libjxl at the same visual quality. It may well turn

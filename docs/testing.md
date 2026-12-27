@@ -264,7 +264,7 @@ row's parser built is **not** caller-built — every value in a profile or metad
 is still the file writer's choice — so `gamut-cmm` and `gamut-metadata`, which consume such models,
 carry entry points (#311's audit, `docs/security-audit.md`). The binary, binding
 and stub crates (`gamut`, `gamut-cli`, `gamut-ffi`, `gamut-jxl-sys`, `gamut-av2`,
-`gamut-meridian`, `gamut-vvc`) have no row: they are excluded from the coverage and mutation gates, and the stubs
+`gamut-vvc`) have no row: they are excluded from the coverage and mutation gates, and the stubs
 carry no function bodies. `gamut-uniffi` is the one binding crate with a row, because both gates
 cover it.
 
@@ -292,6 +292,7 @@ cover it.
 | gamut-heic | libheif + libde265 | differential + law | container `parse`, NAL `parse` ☑ |
 | gamut-av1 | libaom (definitive); dav1d | differential | `Av1Decoder::{inspect, decode, decode16}` ☑ |
 | gamut-jxl | libjxl (the `jxl` crate is the decoder under test, not an authority) | differential + law | `decode`, `PureJxlEncoder` ☑ |
+| gamut-meridian | libjxl and jxl-rs, which both decode every stream | differential | `MeridianEncoder` ☐ |
 | gamut-exif | exiv2 | differential + golden | `parse` ☑ |
 | gamut-xmp | exiv2 XMPCore | differential + golden | `parse` ☑ |
 | gamut-iptc | exiv2; IPTC tech reference | differential + drift guard | `read_irb` ☑ |
