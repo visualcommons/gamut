@@ -10,7 +10,7 @@
 #   raw/small.csv     -- 64- and 128-pixel crops of the tuning photographs, for what delta-q signals
 #   raw/bd-rate.csv   -- their BD-rates against the arm each names, per image and summarised
 #   raw/bands.csv     -- where on the quality ladder each gain lies (bands.py)
-#   raw/time.csv      -- three held-out photographs coded serially, the arms of a pair in turn
+#   raw/time.csv      -- three held-out photographs coded serially, the arms in turn
 #   run.json          -- provenance
 # The first three have the columns of experiment #1216's arm, whose module doc describes them, behind an
 # `arm` column.
@@ -151,19 +151,22 @@ printf '%s\n' "qm base" "rdoq qm" "vaq rdoq" "lambda rdoq" "rdoq base" >"$work/p
   done <"$work/pairs.txt"
 } >"$exp/raw/bd-rate.csv"
 
-# Time: serially, the two arms of a pair in turn, round after round. Needs an idle machine.
+# Time: serially, every arm of a preset in turn at each quality, round after round. Needs an idle
+# machine.
 cp "$corpus"/held-out/{dog,night,nyc}.png "$work/serial/"
 {
-  echo "pair,round,arm,$(head -1 "$work/held-out-base-Balanced-420.csv")"
-  while read -r name against effort; do
+  echo "round,arm,$(head -1 "$work/held-out-base-Balanced-420.csv")"
+  while read -r effort names; do
     for ((round = 0; round < rounds; round++)); do
-      for each in "$against" "$name"; do
-        # shellcheck disable=SC2086 # a list of assignments
-        env ${arms[$each]} "$arm" measure --set held-out --dir "$work/serial" --effort "$effort" \
-          --chroma 420 --quality 25,70 --jobs 1 | tail -n +2 | sed "s/^/$name-$against,$round,$each,/"
+      for quality in 25 70; do
+        for name in $names; do
+          # shellcheck disable=SC2086 # a list of assignments
+          env ${arms[$name]} "$arm" measure --set held-out --dir "$work/serial" --effort "$effort" \
+            --chroma 420 --quality "$quality" --jobs 1 | tail -n +2 | sed "s/^/$round,$name,/"
+        done
       done
     done
-  done < <(sed 's/$/ Balanced/' "$work/pairs.txt" && echo "rdoq qm Thorough")
+  done <<<$'Balanced base qm rdoq vaq lambda\nThorough qm rdoq'
 } >"$exp/raw/time.csv"
 
 # The SHA names what was built, so a commit landing mid-run would make it name something else.
