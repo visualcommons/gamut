@@ -38,9 +38,10 @@ impl VarianceCurve {
         let v = (at(self.octile - 1) + 2 * at(self.octile) + at(self.octile + 1) + 2) / 4;
         let base = i32::from(base);
         let target = finer_qindex(base, bit_depth, self.ratio(v.max(1) as u32));
-        // The boost is scaled down at fine quantizers, as libaom scales it.
+        // The boost is scaled down at fine quantizers, as libaom scales it: to at most five eighths of
+        // the way from `base` to 1, so the index never gets there.
         let boost = ((base + 544) * (base - target) + 639) / 1279;
-        let steps = boost.min(MAX_BOOST).min(base - 1) >> self.res;
+        let steps = boost.min(MAX_BOOST) >> self.res;
         (base - (steps << self.res)) as u8
     }
 
