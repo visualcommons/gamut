@@ -21,12 +21,6 @@ pub(super) const DIRECTIONAL_MODES: [u8; 8] = [
     V_PRED, H_PRED, D45_PRED, D135_PRED, D113_PRED, D157_PRED, D203_PRED, D67_PRED,
 ];
 
-/// The luma modes the full search tries on a rectangular block besides the `SMOOTH` family and
-/// `PAETH`: `DC_PRED` and each directional mode, at `AngleDeltaY = 0`.
-pub(super) const RECT_MODES: [u8; 9] = [
-    DC_PRED, V_PRED, H_PRED, D45_PRED, D135_PRED, D113_PRED, D157_PRED, D203_PRED, D67_PRED,
-];
-
 /// Every `AngleDeltaY` (§5.11.42), in the order the full search tries them.
 pub(super) const ALL_ANGLE_DELTAS: [i8; 7] = [-3, -2, -1, 0, 1, 2, 3];
 
@@ -114,6 +108,12 @@ pub(super) struct Decided {
     tx_depth: usize,
     cfl: Option<(i32, i32)>,
 }
+
+/// The luma modes the full search tries on a rectangular block besides the `SMOOTH` family and
+/// `PAETH`: `DC_PRED` and each directional mode, at `AngleDeltaY = 0`.
+pub(super) const RECT_MODES: [u8; 9] = [
+    DC_PRED, V_PRED, H_PRED, D45_PRED, D135_PRED, D113_PRED, D157_PRED, D203_PRED, D67_PRED,
+];
 
 /// Plain `DC_PRED` luma: what palette and lossless blocks code.
 const DC_LUMA: LumaMode = LumaMode {

@@ -84,7 +84,8 @@ pub(crate) fn choose_deblock_level(mut sse: impl FnMut(u8) -> u64) -> u8 {
 
 /// The per-edge loop-filter strength thresholds (§7.14.4), all derived from the edge's level and
 /// `loop_filter_sharpness`: `limit`/`blimit` gate whether filtering happens, `thresh` the
-/// high-edge-variance test.
+/// high-edge-variance test. The encoder codes the sharpness its policy names, the decoder takes
+/// whatever the frame header carries.
 #[derive(Clone, Copy)]
 pub(crate) struct Strength {
     limit: i32,
@@ -332,8 +333,7 @@ pub(crate) fn deblock(
         // invoked at all, whatever `DeltaLF` a superblock carries.
         return;
     }
-    // The per-superblock loop-filter level is `Clip3(0, 63, loop_filter_level + DeltaLF)`
-    // (§7.14.4/.5).
+    // The per-superblock level is `Clip3(0, 63, loop_filter_level + DeltaLF)` (§7.14.4/.5).
     let strength_for = |cell: usize| -> Strength {
         let lvl = (base_lvl + i32::from(mi_dlf[cell])).clamp(0, 63);
         Strength::new(lvl, sharpness, bit_depth)
