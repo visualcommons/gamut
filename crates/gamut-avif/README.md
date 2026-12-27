@@ -202,6 +202,8 @@ normalized to full-range 16-bit), with identity / BT.601 / BT.709 / BT.2020-NCL 
 colour, libavif's bilinear chroma upsampling by default (nearest-neighbour through
 `with_chroma_upsampling`), alpha merge, overlay compositing, `clap`/`irot`/`imir`. Validated differentially against
 libavif + dav1d over the libavif conformance corpus (`tests/conformance.rs`).
+`AvifDecoder::info` reports the coded depths, the CICP signal, the ICC profile, premultiplication
+and whether there is a gain map, without decoding.
 
 Everything beyond is dispositioned in [STATUS.md](STATUS.md), row by row against the relevant
 specs: **deferred, planned** features (the HDR
