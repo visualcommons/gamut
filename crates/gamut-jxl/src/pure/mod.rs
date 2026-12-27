@@ -44,9 +44,10 @@ use crate::config::FrameSettings;
 ///
 /// Lossy encoding, an embedded ICC profile, and any [`FrameSettings`] that are set. Such a request
 /// goes on to the next backend and then to libjxl where the `encode` feature compiles it in;
-/// elsewhere it is an [`ErrorKind::Unsupported`](gamut_core::ErrorKind::Unsupported) error. Requests
-/// for the container ([`Container::IsoBmff`](crate::Container::IsoBmff), Exif or XMP) never reach a
-/// backend at all.
+/// elsewhere it is an [`ErrorKind::Unsupported`](gamut_core::ErrorKind::Unsupported) error.
+///
+/// A container, Exif and XMP are not among them: [`JxlEncoder`](crate::JxlEncoder) writes those
+/// itself, around this encoder's codestream.
 ///
 /// Every [`Effort`](crate::Effort) codes the same way: this encoder has one speed.
 ///

@@ -25,6 +25,8 @@ gamut-codec-abi = { workspace = true, features = ["std"] }
 # `BitDepth`, the shared coded-depth vocabulary `JxlEncoder::with_bit_depth` takes.
 gamut-color.workspace = true
 gamut-core.workspace = true
+# The box writer and reader under `JxlContainer`, the `.jxl` container around any backend's codestream.
+gamut-isobmff.workspace = true
 
 # The pure-Rust JPEG XL decoder (jxl-rs). Not target-gated: it is 100% safe Rust and compiles for
 # every target, wasm32 included, so the `decode` feature works even where the native encoder cannot

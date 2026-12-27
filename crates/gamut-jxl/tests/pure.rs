@@ -308,8 +308,6 @@ fn a_declined_request_goes_to_libjxl_or_is_unsupported() {
         lossy,
         JxlEncoder::lossless().with_frame_settings(settings),
         JxlEncoder::lossless().with_icc_profile(&icc),
-        JxlEncoder::lossless().with_container(Container::IsoBmff),
-        JxlEncoder::lossless().with_xmp(b"<x/>"),
     ] {
         let with_pure = encoder.clone().with_backend(PureJxlEncoder::new());
         let outcome = encode::<Rgb8>(&with_pure, (20, 20), &samples);
@@ -318,6 +316,32 @@ fn a_declined_request_goes_to_libjxl_or_is_unsupported() {
         } else {
             assert_eq!(outcome.unwrap_err().kind(), ErrorKind::Unsupported);
         }
+    }
+}
+
+/// A container needs no libjxl: this holds in a build without its encoder too.
+#[test]
+fn a_container_with_metadata_is_written_around_the_pure_codestream() {
+    let (exif, xmp): (&[u8], &[u8]) = (b"II*\0exif", b"<x:xmpmeta xmlns:x='adobe:ns:meta/'/>");
+    let samples = gen_u16(20, 20, 3);
+    // 16-bit lossless is level 10, so the container is not even a choice.
+    let plain = encode::<Rgb16>(&pure(), (20, 20), &samples).unwrap();
+    let file = encode::<Rgb16>(&pure().with_exif(exif).with_xmp(xmp), (20, 20), &samples).unwrap();
+    for file in [&plain, &file] {
+        assert!(file.starts_with(b"\0\0\0\x0CJXL \r\n\x87\n"));
+        assert_eq!(file[32..41], *b"\0\0\0\x09jxll\x0A");
+        assert_eq!(
+            common::decode(file).samples,
+            DecodedSamples::U16(samples.clone())
+        );
+    }
+    #[cfg(feature = "decode")]
+    {
+        let decoded: ImageBuf<Rgb16> = JxlDecoder::new().decode_image(&file).unwrap();
+        assert_eq!(decoded.as_samples(), samples);
+        let metadata = JxlDecoder::new().metadata(&file).unwrap();
+        assert_eq!(metadata.exif.as_deref(), Some(exif));
+        assert_eq!(metadata.xmp.as_deref(), Some(xmp));
     }
 }
 

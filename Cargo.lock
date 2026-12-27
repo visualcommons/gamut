@@ -1102,6 +1102,7 @@ dependencies = [
  "gamut-codec-abi",
  "gamut-color",
  "gamut-core",
+ "gamut-isobmff",
  "gamut-jxl-sys",
  "gamut-metadata",
  "jxl",

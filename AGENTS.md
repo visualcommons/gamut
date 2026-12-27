@@ -50,7 +50,7 @@ The list is the one place edges are written; each crate's oracle is kept in the 
   alternate codestream backend plugs into a format crate; see "Exposing the codestream" under
   [Conventions](#conventions). `#![no_std]` + `alloc` by default and **dependency-free** (not even
   on `gamut-core`); `unsafe` confined to its `bridge` module. ← nothing.
-- **gamut-isobmff** (AVIF/HEIC container) / **gamut-riff** (WebP container). ← core.
+- **gamut-isobmff** (AVIF/HEIC container, and the box writer under JPEG XL's) / **gamut-riff** (WebP container). ← core.
 - **gamut-av1** — AV1 codec. ← core, color, dsp, bitstream.
 - **gamut-av2** / **gamut-vvc** — placeholder codecs: module docs only, no items. ← nothing.
 - **gamut-jxl** — JPEG XL, uniquely a **wrapper** over the format's reference implementations
@@ -58,7 +58,8 @@ The list is the one place edges are written; each crate's oracle is kept in the 
   libjxl via `gamut-jxl-sys` (off wasm32), decode the pure-Rust external `jxl` crate. Both are
   backend tails over `gamut-codec-abi`, so the `encode`/`decode` features mean "include the
   built-in tail", not "enable the direction". The opt-in `encode-pure` feature adds a lossless
-  encoder written here, as a backend callers push. ← core, codec-abi, color, jxl-sys (optional,
+  encoder written here, as a backend callers push. The container around any backend's codestream is
+  written here too. ← core, codec-abi, color, isobmff (the box writer and walk), jxl-sys (optional,
   `encode` feature; off wasm32 except emscripten), `jxl` (optional, `decode` feature), `brotli-decompressor`
   (optional, `decode` feature), metadata (optional, `metadata` feature).
 - **gamut-jxl-sys** — declarations-only `-sys` crate statically building and linking libjxl from

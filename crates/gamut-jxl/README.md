@@ -267,12 +267,11 @@ It codes all eight pixel layouts, 8- and 16-bit, and honours `with_color`, `with
 **Both encoders can be compiled in.** libjxl then stays the default, and an encoder uses
 `PureJxlEncoder` only where it was added.
 
-**What still needs libjxl:** lossy encoding, an embedded ICC profile, any `FrameSettings`, the ISO BMFF
-container, Exif and XMP, and `recompress_jpeg`. With `encode` compiled in, an encoder that has
+**What still needs libjxl:** lossy encoding, an embedded ICC profile, any `FrameSettings`, and
+`recompress_jpeg`. With `encode` compiled in, an encoder that has
 `PureJxlEncoder` added passes such a request on to libjxl; without it, the request is an
 `ErrorKind::Unsupported` error. `with_effort` is accepted and changes nothing: there is one speed. The
-output is always a bare codestream, for 16-bit images too, where libjxl writes the container that
-signals codestream level 10.
+ISO BMFF container, Exif and XMP need no libjxl: this crate writes them itself.
 
 **Files are larger than libjxl's.** The encoder searches nothing: it uses one predictor, one colour
 transform and a fixed context tree, with no palette and no LZ77. Its size compared with libjxl
@@ -308,10 +307,26 @@ This is also how the encode direction works where libjxl cannot be built: on
 encoder. With neither, the
 direction returns an `ErrorKind::Unsupported` error.
 
-Container-dependent features — ISO BMFF output, `with_exif`/`with_xmp`, and `recompress_jpeg` — are
-written by libjxl today, so they are pinned to the built-in path by a host-side veto and never reach
-a backend. An image that needs the container only for its codestream level is still offered to
-backends under `Container::Auto`, and an accepted one's output stays a bare codestream. Giving gamut-jxl its own container writer is a recorded follow-up ([STATUS.md](STATUS.md)).
+A backend returns a bare codestream, and gamut-jxl writes the ISO BMFF container around it, exactly as
+around libjxl's: `Container::IsoBmff`, `with_exif` and `with_xmp` work with any backend, in a build
+without libjxl too. Under `Container::Auto` a level-10 image is wrapped as well, since only the
+container can state its level. Output that does not start with `FF 0A` is an
+`ErrorKind::InvalidInput` error. `recompress_jpeg` alone never reaches a backend: libjxl re-packs the
+JPEG and writes the `jbrd` reconstruction data and its container.
+
+`JxlContainer` is that writer, for a codestream from elsewhere:
+
+```rust
+use gamut_jxl::{CodestreamLevel, JxlContainer};
+
+# let codestream = [0xFF, 0x0A, 0x00];
+let mut file = Vec::new();
+JxlContainer::new()
+    .with_level(CodestreamLevel::Ten) // 5 unless set
+    .with_exif(b"II*\0\x08\0\0\0\0\0")
+    .write(&codestream, &mut file)?;
+# Ok::<(), gamut_core::Error>(())
+```
 
 ## Features
 
