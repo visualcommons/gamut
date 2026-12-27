@@ -20,7 +20,7 @@ doctest = false
 
 [build-dependencies]
 cc = "1"
-bindgen = "0.72"
+bindgen = "0.73"
 
 # Its own workspace root, so cargo never walks further up looking for one: a checkout nested
 # inside another gamut checkout (a worktree under `.claude/worktrees/`) would otherwise find the

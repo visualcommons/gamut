@@ -21,7 +21,7 @@ doctest = false
 [dependencies]
 # Parses the corpus MANIFEST.toml (provenance + per-file decode expectations). Confined to this
 # excluded crate, so no shipped crate gains a dependency.
-toml = "0.9"
+toml = "1"
 serde = { version = "1", features = ["derive"] }
 
 [dev-dependencies]
