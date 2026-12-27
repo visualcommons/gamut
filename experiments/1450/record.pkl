@@ -38,3 +38,12 @@ plan {
     "Neither guard's mean is above +1%"
   }
 }
+
+run = import("run.pkl")
+
+outcome {
+  verdict = "rejected"
+  summary = "Gaborish makes the files 8.0% larger at equal SSIMULACRA 2, and 19.8% at equal ColorVideoVDP. It stays off."
+  decided = "2026-12-27"
+  cpuHours = 0.24
+}

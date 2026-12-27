@@ -1,0 +1,43 @@
+amends "../schema/Experiment.pkl"
+
+issue = 1451
+title = "The edge-preserving filter at 0 to 3 passes"
+
+plan {
+  hypothesis = "The decoder's edge-preserving filter removes ringing and noise from quantisation at no cost in bits, so it lowers the rate at equal quality. One or two passes are enough at distances up to 2."
+  sources {
+    new {
+      reference = "libjxl v0.13.0, lib/jxl/enc_frame.cc"
+      url = "https://github.com/libjxl/libjxl/blob/v0.13.0/lib/jxl/enc_frame.cc"
+      claim = "It makes no pass below distance 0.7, one below 1.5 and two below 4, at strength 4 when it does not choose the strength for each block"
+    }
+    new {
+      reference = "Experiment 1450"
+      claim = "Gaborish is off"
+    }
+  }
+  arms {
+    ["meridian:plain"] = "No filter"
+    ["meridian:edge=1/4"] = "One pass at strength 4"
+    ["meridian:edge=2/4"] = "Two passes"
+    ["meridian:edge=3/4"] = "Three passes"
+    ["meridian:edge=1/2"] = "One pass at strength 2"
+  }
+  baseline = "meridian:plain"
+  sets {
+    ["tuning"] = new { role = "tuning"; manifest = "experiments/1440/corpus.tsv"; images = 24 }
+  }
+  metrics {
+    ["ssimulacra2"] = new {
+      role = "primary"
+      definition = "BD-rate against the baseline by SSIMULACRA 2 at distances 0.5, 0.75, 1, 1.4 and 2, at 2048 pixels in 8-bit sRGB. Per image, then the mean, with a paired bootstrap 95% interval"
+    }
+    ["butteraugli"] = new { role = "guard"; definition = "The same by Butteraugli's 3-norm" }
+    ["cvvdp"] = new { role = "guard"; definition = "The same by ColorVideoVDP" }
+  }
+  bar {
+    "The 95% interval of the primary metric lies wholly below 0%"
+    "Neither guard's mean is above +1%"
+    "Of the arms that pass, the one with the lowest primary mean is adopted"
+  }
+}
