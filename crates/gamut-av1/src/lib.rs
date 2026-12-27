@@ -27,7 +27,8 @@
 //! `tx_depth` and `TX_SET_INTRA_2` type selection, recursive partitioning, uniform multi-tile, and
 //! the in-loop filters (deblocking, CDEF, loop restoration, superres). Quantizer matrices (§9.5)
 //! coarsen the high frequencies, by a level the quantizer picks, and per-superblock delta-Q gives
-//! smooth superblocks a finer quantizer. Every block is at the frame's loop-filter level: the encoder
+//! smooth superblocks a finer quantizer, except that one whose 8×8 luma blocks all have a variance
+//! below 1 (in 8-bit units) keeps the frame's. Every block is at the frame's loop-filter level: the encoder
 //! emits segmentation and delta-LF only as a crate-internal syntax exercise for its oracle tests, never
 //! on a public encode. Symbols are coded against **adapting CDFs** (`disable_cdf_update = 0`): each tile
 //! starts from the §9.4 defaults and nudges every context toward what it codes, which costs no
