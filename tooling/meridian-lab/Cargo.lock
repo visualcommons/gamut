@@ -224,11 +224,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "gamut-jxl"
+version = "1.0.0"
+dependencies = [
+ "gamut-bitstream",
+ "gamut-codec-abi",
+ "gamut-color",
+ "gamut-core",
+]
+
+[[package]]
 name = "gamut-jxl-sys"
 version = "0.3.0"
 dependencies = [
  "cmake",
  "jpegxl-src",
+]
+
+[[package]]
+name = "gamut-meridian"
+version = "0.1.0"
+dependencies = [
+ "gamut-bitstream",
+ "gamut-color",
+ "gamut-core",
+ "gamut-jxl",
 ]
 
 [[package]]
@@ -310,7 +330,9 @@ version = "0.0.0"
 dependencies = [
  "gamut-color",
  "gamut-core",
+ "gamut-jxl",
  "gamut-jxl-sys",
+ "gamut-meridian",
  "gamut-png",
  "gamut-tiff",
  "iqa",

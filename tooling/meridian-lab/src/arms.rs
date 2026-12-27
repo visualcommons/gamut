@@ -1,5 +1,8 @@
 //! What is compared: the encoders, the colour variants and the distances.
 
+use gamut_core::{Dimensions, EncodeImage, ImageRef, Rgb8, Rgb16};
+use gamut_jxl::{ColorSpec, Distance, JxlEncoder};
+use gamut_meridian::MeridianEncoder;
 use jixel::{
     ColorEncoding, EncodeConfig, Primaries, RenderingIntent, Speed, TransferFunction, WhitePoint,
 };
@@ -51,6 +54,7 @@ pub struct Arm {
 enum Encoder {
     Libjxl { effort: i64 },
     Jixel(Speed),
+    Meridian,
 }
 
 const fn libjxl(name: &'static str, effort: i64) -> Arm {
@@ -60,8 +64,12 @@ const fn libjxl(name: &'static str, effort: i64) -> Arm {
     }
 }
 
-/// `libjxl-e7` is the bar. The others are context.
-pub const ARMS: [Arm; 4] = [
+/// `libjxl-e7` is the bar and `meridian` what is measured against it. The others are context.
+pub const ARMS: [Arm; 5] = [
+    Arm {
+        name: "meridian",
+        encoder: Encoder::Meridian,
+    },
     libjxl("libjxl-e7", 7),
     libjxl("libjxl-e5", 5),
     libjxl("libjxl-e9", 9),
@@ -70,6 +78,29 @@ pub const ARMS: [Arm; 4] = [
         encoder: Encoder::Jixel(Speed::Slow),
     },
 ];
+
+/// Codes the image with `gamut-meridian`, through the public seam it is made for.
+fn meridian(
+    samples: &Samples,
+    (width, height): (usize, usize),
+    space: Space,
+    distance: f32,
+) -> Vec<u8> {
+    let encoder = JxlEncoder::lossy(Distance::new(distance).expect("a distance in range"))
+        .with_color(match space {
+            Space::Srgb => ColorSpec::Srgb,
+            Space::DisplayP3 => ColorSpec::DisplayP3,
+            Space::AdobeRgb => ColorSpec::AdobeRgb,
+        })
+        .with_backend(MeridianEncoder::new());
+    let size = Dimensions::new(width as u32, height as u32).expect("an image of some size");
+    match samples {
+        Samples::Eight(v) => ImageRef::<Rgb8>::new(v, size).map(|i| encoder.encode_to_vec(i)),
+        Samples::Sixteen(v) => ImageRef::<Rgb16>::new(v, size).map(|i| encoder.encode_to_vec(i)),
+    }
+    .expect("samples of that size")
+    .expect("Meridian codes the image")
+}
 
 impl Arm {
     /// Whether the encoder can be told its samples are in `space`.
@@ -113,6 +144,7 @@ impl Arm {
                 }
                 .expect("jixel codes the image")
             }
+            Encoder::Meridian => meridian(samples, size, space, distance),
         }
     }
 }

@@ -19,6 +19,9 @@ license = "MIT OR Apache-2.0"
 [dependencies]
 gamut-color = { path = "../../crates/gamut-color" }
 gamut-core = { path = "../../crates/gamut-core" }
+gamut-jxl = { path = "../../crates/gamut-jxl", default-features = false }
+# The encoder under test.
+gamut-meridian = { path = "../../crates/gamut-meridian" }
 gamut-png = { path = "../../crates/gamut-png" }
 gamut-tiff = { path = "../../crates/gamut-tiff" }
 # libjxl, for the reference encoder and the one decoder of every stream. Used directly because
