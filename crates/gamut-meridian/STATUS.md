@@ -1,0 +1,26 @@
+# gamut-meridian — status
+
+**No encoder yet** (issue [#1441](https://github.com/visualcommons/gamut/issues/1441), epic
+[#1437](https://github.com/visualcommons/gamut/issues/1437)). No code is written and nothing is tuned until
+the maintainer has reviewed the design and approved the corpus images.
+
+## Scope
+
+- **Input:** RGB at 8 or 16 bits without alpha, in sRGB, Display P3 or Adobe RGB. The 16-bit form is for
+  the two wider spaces.
+- **Quality:** Butteraugli distance 0.5 to 2, the range between visually lossless and high quality.
+- **Output:** one VarDCT frame, as a bare codestream. `gamut-jxl` writes the container.
+- **Everything else is declined** through `JxlCodestreamEncoder::supports`, so that the next backend or
+  libjxl takes it: grey, alpha, ICC profiles, PQ and HLG, lossless, any other distance, and any
+  `FrameSettings` that are set.
+
+## Deferred
+
+- ProPhoto RGB: nothing is tuned for it.
+- Distances above 2 (web quality), then below 0.5. The maintainer decides at Gate 2.
+
+## Out of scope
+
+Modular coding of pixels, patches, splines, dots, noise synthesis, custom colour transforms, animation and
+progressive modes. A VarDCT frame still holds Modular sub-streams, for its low-frequency image and its
+metadata: the format has no other way to code them.

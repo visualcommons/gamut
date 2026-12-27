@@ -1117,6 +1117,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "gamut-meridian"
+version = "0.1.0"
+
+[[package]]
 name = "gamut-metadata"
 version = "3.0.0"
 dependencies = [
