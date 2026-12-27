@@ -84,9 +84,10 @@ impl Distortion {
 
 /// Which quantizer step the rate–distortion multiplier `λ = q² / LAMBDA_DIV` is scaled from.
 ///
-/// It is asked per block — it is given the step the block being decided is quantized with — but
-/// the one variant answers frame-wide, so that a partition decision whose alternatives fall in
-/// different segments weighs them on one scale.
+/// The one variant answers frame-wide, whatever quantizer the block being decided has, so that a
+/// partition decision whose alternatives fall in different segments weighs them on one scale. A
+/// `λ` from each superblock's own step was tried and cost more PSNR than it gained in SSIMULACRA 2
+/// (`experiments/1217/RESULTS.md`); `experiments/1217/knobs.patch` holds that variant.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 #[repr(u8)]
 pub(crate) enum Lambda {
@@ -96,10 +97,9 @@ pub(crate) enum Lambda {
 }
 
 impl Lambda {
-    /// The step `λ` is scaled from, given the frame's AC step and the AC step of the block whose
-    /// decision is being weighed.
+    /// The step `λ` is scaled from, given the frame's AC step.
     #[inline]
-    pub(crate) fn step(self, frame_ac: u64, _block_ac: u64) -> u64 {
+    pub(crate) fn step(self, frame_ac: u64) -> u64 {
         match self {
             Self::FrameAcStep => frame_ac,
         }
@@ -251,8 +251,7 @@ mod tests {
     }
 
     #[test]
-    fn the_default_lambda_is_frame_wide_whatever_the_block_step() {
-        assert_eq!(Lambda::FrameAcStep.step(52, 104), 52);
-        assert_eq!(Lambda::FrameAcStep.step(52, 26), 52);
+    fn the_default_lambda_is_scaled_from_the_frames_step() {
+        assert_eq!(Lambda::FrameAcStep.step(52), 52);
     }
 }

@@ -404,9 +404,6 @@ pub(crate) struct FrameEncoder<'a> {
     /// `CurrentQIndex` each superblock is to be coded at, raster order, under
     /// [`BlockVariation::Variance`].
     sb_qindex: Option<Arc<Vec<u8>>>,
-    /// The AC step of the current superblock's intended quantizer: the frame's, unless
-    /// [`Self::sb_qindex`] gives it another.
-    sb_ac_quant: i32,
     read_deltas: bool,
     /// Bits per sample (8, 10, or 12); sets the reconstruction clamp range and dequant/transform
     /// bit depth.
@@ -584,7 +581,6 @@ impl<'a> FrameEncoder<'a> {
             matrices: None,
             block_variation: false,
             sb_qindex: None,
-            sb_ac_quant: ac_q(bit_depth, i32::from(qindex)),
             read_deltas: false,
             bit_depth,
             recon,
@@ -834,9 +830,6 @@ impl<'a> FrameEncoder<'a> {
                 self.read_deltas = self.block_variation || self.sb_qindex.is_some();
                 self.clear_block_decoded(r, c);
                 let sb = self.sb_index(r, c);
-                if let Some(map) = &self.sb_qindex {
-                    self.sb_ac_quant = ac_q(self.bit_depth, i32::from(map[sb]));
-                }
                 // A second pass starts each superblock from what the first one coded there, so
                 // every decision is found as already reached rather than searched.
                 let replayed = self.replay.as_ref().map(|replay| replay[sb].clone());

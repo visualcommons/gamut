@@ -539,21 +539,16 @@ impl FrameEncoder<'_> {
     /// quantization theory puts the slope of the distortion–rate curve at a fixed multiple of the
     /// squared step, and the step tables already carry the bit depth (a 10-bit step is 4× the
     /// 8-bit one, as a 10-bit error is 4× the 8-bit error), so the one multiple serves every depth.
-    /// Which step `q` is — the frame's, or the block quantizer's — is the policy's
-    /// [`crate::policy::Lambda`], asked here per block; the default answers with the frame's, so
-    /// that a partition decision whose alternatives fall in different segments weighs them on one
-    /// scale.
+    /// Which step `q` is is the policy's [`crate::policy::Lambda`]: the frame's, so that a partition
+    /// decision whose alternatives fall in different segments weighs them on one scale.
     pub(super) fn rd_cost(&self, sse: u64, rate: u32) -> u64 {
         sse * u64::from(RATE_ONE) * LAMBDA_DIV + u64::from(rate) * self.lambda_q2()
     }
 
     /// `λ · LAMBDA_DIV`: the squared step the policy scales `λ` from.
     fn lambda_q2(&self) -> u64 {
-        let q = self.policy.lambda.step(
-            u64::from(ac_q(self.bit_depth, i32::from(self.qindex)).unsigned_abs()),
-            u64::from(self.sb_ac_quant.unsigned_abs()),
-        );
-        q * q
+        let frame_ac = ac_q(self.bit_depth, i32::from(self.qindex)).unsigned_abs();
+        self.policy.lambda.step(u64::from(frame_ac)).pow(2)
     }
 
     /// The `λ · LAMBDA_DIV` a `plane` transform block, whose nearest levels are `levels`, selects its

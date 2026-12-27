@@ -21,7 +21,7 @@ index 6e6f7e19..37a509f6 100644
 
  #[cfg(test)]
 diff --git a/crates/gamut-av1/src/policy.rs b/crates/gamut-av1/src/policy.rs
-index ff8c2c76..a8f7e1cb 100644
+index 875308aa..c5b9d71e 100644
 --- a/crates/gamut-av1/src/policy.rs
 +++ b/crates/gamut-av1/src/policy.rs
 @@ -24,6 +24,8 @@
@@ -93,10 +93,10 @@ index ff8c2c76..a8f7e1cb 100644
                  Some(mode * area.min(4 * nonzero as u64) / area)
              }
 diff --git a/crates/gamut-av1/src/tile/recon.rs b/crates/gamut-av1/src/tile/recon.rs
-index 93e8bcd7..fea70e12 100644
+index 883483ea..156c88c9 100644
 --- a/crates/gamut-av1/src/tile/recon.rs
 +++ b/crates/gamut-av1/src/tile/recon.rs
-@@ -549,6 +549,15 @@ impl FrameEncoder<'_> {
+@@ -547,6 +547,21 @@ impl FrameEncoder<'_> {
 
      /// `λ · LAMBDA_DIV`: the squared step the policy scales `λ` from.
      fn lambda_q2(&self) -> u64 {
@@ -104,15 +104,21 @@ index 93e8bcd7..fea70e12 100644
 +            std::sync::LazyLock::new(|| crate::policy::knob("LAMBDA"));
 +        if let Some([block, scales @ ..]) = K.as_deref() {
 +            let frame = ac_q(self.bit_depth, i32::from(self.qindex));
-+            let q = if *block > 0 { self.sb_ac_quant } else { frame };
++            let q = match &self.sb_qindex {
++                Some(map) if *block > 0 => {
++                    let sb = self.sb_index(self.sb_r, self.sb_c);
++                    ac_q(self.bit_depth, i32::from(map[sb]))
++                }
++                _ => frame,
++            };
 +            let band = [30, 76, 114, 140, 165].partition_point(|&end| end < self.qindex);
 +            let scale = scales[band.min(scales.len() - 1)];
 +            return u64::from(q.unsigned_abs()).pow(2) * u64::from(scale) / 64;
 +        }
-         let q = self.policy.lambda.step(
-             u64::from(ac_q(self.bit_depth, i32::from(self.qindex)).unsigned_abs()),
-             u64::from(self.sb_ac_quant.unsigned_abs()),
-@@ -693,7 +702,10 @@ impl FrameEncoder<'_> {
+         let frame_ac = ac_q(self.bit_depth, i32::from(self.qindex)).unsigned_abs();
+         self.policy.lambda.step(u64::from(frame_ac)).pow(2)
+     }
+@@ -688,7 +703,10 @@ impl FrameEncoder<'_> {
      /// most of their gain on photographs (`experiments/1217/RESULTS.md`).
      fn tx_type_trials(&self) -> usize {
          let weighed = TX_TYPE_TRIALS.partition_point(|&(tx, _)| tx.takes_matrix());
