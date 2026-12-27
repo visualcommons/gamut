@@ -131,7 +131,7 @@ pub(crate) struct Reconstruction {
 
 /// The divisor of `q²` that gives the rate–distortion multiplier `λ` (see
 /// [`FrameEncoder::rd_cost`]).
-const LAMBDA_DIV: u64 = 1024;
+pub(super) const LAMBDA_DIV: u64 = 1024;
 
 /// Where a transform block sits, and what its coefficient contexts and transform-type CDF need.
 struct TxSite {
@@ -541,11 +541,29 @@ impl FrameEncoder<'_> {
     /// that a partition decision whose alternatives fall in different segments weighs them on one
     /// scale.
     pub(super) fn rd_cost(&self, sse: u64, rate: u32) -> u64 {
+        sse * u64::from(RATE_ONE) * LAMBDA_DIV + u64::from(rate) * self.lambda_q2()
+    }
+
+    /// `λ · LAMBDA_DIV`: the squared step the policy scales `λ` from.
+    fn lambda_q2(&self) -> u64 {
         let q = self.policy.lambda.step(
             u64::from(ac_q(self.bit_depth, i32::from(self.qindex)).unsigned_abs()),
             u64::from(self.ac_quant.unsigned_abs()),
         );
-        sse * u64::from(RATE_ONE) * LAMBDA_DIV + u64::from(rate) * q * q
+        q * q
+    }
+
+    /// The `λ · LAMBDA_DIV` a `plane` transform block, whose nearest levels are `levels`, selects its
+    /// levels at, or `None` where it keeps them: in chroma, whose few bits are worth more than they
+    /// cost, and in a trial that only screens a mode, over `DCT_DCT` alone (`!all_types`).
+    fn level_lambda_q2(&self, plane: usize, all_types: bool, levels: &[i32]) -> Option<u64> {
+        if plane > 0 || !all_types || !self.search.select_levels {
+            return None;
+        }
+        let nonzero = levels.iter().filter(|&&level| level != 0).count();
+        self.policy
+            .level_selection
+            .lambda(self.lambda_q2(), nonzero, levels.len())
     }
 
     /// The coded coefficients of the residual `res` under transform type `tx`, each times
@@ -589,6 +607,7 @@ impl FrameEncoder<'_> {
         pred: &[i32],
         res: &[i32],
         (tx, symbol): (TxType, usize),
+        all_types: bool,
     ) -> TxChoice {
         let job = self.coeff_job(
             site.plane,
@@ -602,11 +621,15 @@ impl FrameEncoder<'_> {
         );
         let coeffs = Self::coefficients(res, site.tx_size, tx);
         let weights = self.weights(site.plane, site.tx_size, tx);
-        let levels: Vec<i32> = coeffs
+        let step = |i| self.step(weights, i);
+        let mut levels: Vec<i32> = coeffs
             .iter()
             .enumerate()
-            .map(|(i, &c)| quantize(c, self.step(weights, i)))
+            .map(|(i, &c)| quantize(c, step(i)))
             .collect();
+        if let Some(lambda_q2) = self.level_lambda_q2(site.plane, all_types, &levels) {
+            self.select_levels(&job, lambda_q2, &coeffs, step, &mut levels);
+        }
         let (rate, cul, dc) = self.coeff_rate(&job, &levels);
         let recon = self.reconstruct(weights, pred, &levels, site.tx_size, tx);
         let sse = self.sse(site.plane, site.sx, site.sy, site.tx_size.width(), &recon);
@@ -645,7 +668,7 @@ impl FrameEncoder<'_> {
             &[]
         };
         let price = |tx: TxType, symbol: usize| -> (u64, TxChoice) {
-            let choice = self.tx_candidate(site, pred, res, (tx, symbol));
+            let choice = self.tx_candidate(site, pred, res, (tx, symbol), all_types);
             (self.rd_cost(choice.sse, choice.rate), choice)
         };
         // DCT_DCT (symbol 1) first, so it wins ties (`min_by_key` keeps its first argument on
@@ -727,6 +750,43 @@ mod tests {
             intra_dir: usize::from(DC_PRED),
         };
         assert_eq!(e.select_tx_type(&site, &pred, &impulse, false).symbol, 1);
+    }
+
+    #[test]
+    fn only_a_full_luma_trial_of_the_slower_presets_selects_levels() {
+        // Shallow noise around the rounding threshold of its transform's quantizer: the nearest
+        // levels hold many lone ones, which selection drops.
+        let p = planes_420(32, 32);
+        let res: Vec<i32> = (0..256i32).map(|i| (i * 7919 % 41) - 20).collect();
+        let pred = vec![0; 256];
+        let nonzero = |effort, plane, all_types| {
+            let e = at_effort(&p, 60, effort);
+            let site = TxSite {
+                plane,
+                sx: 0,
+                sy: 0,
+                block_w: 16,
+                block_h: 16,
+                tx_size: TxSize::Tx16x16,
+                intra_dir: usize::from(DC_PRED),
+            };
+            let c = e.tx_candidate(&site, &pred, &res, (TxType::DctDct, 1), all_types);
+            c.levels.iter().filter(|&&level| level != 0).count()
+        };
+        for plane in [0, 1] {
+            let nearest = nonzero(Effort::Fast, plane, true);
+            assert_eq!(nonzero(Effort::Fastest, plane, true), nearest);
+            for effort in [Effort::Balanced, Effort::Thorough] {
+                assert_eq!(nonzero(effort, plane, false), nearest, "{effort:?} {plane}");
+                let selected = nonzero(effort, plane, true);
+                let fewer = selected < nearest;
+                assert_eq!(
+                    fewer,
+                    plane == 0,
+                    "{effort:?} {plane}: {selected}, {nearest}"
+                );
+            }
+        }
     }
 
     #[test]
@@ -897,7 +957,7 @@ mod tests {
             let pred: Vec<i32> = res.iter().map(|&r| 128 - r).collect();
             let choice = e.select_tx_type(&site, &pred, &res, true);
             let cost_of = |tx: TxType, symbol: usize| {
-                let c = e.tx_candidate(&site, &pred, &res, (tx, symbol));
+                let c = e.tx_candidate(&site, &pred, &res, (tx, symbol), true);
                 let job = e.coeff_job(0, 0, 0, 4, 4, TxSize::Tx4x4, symbol, site.intra_dir);
                 assert_eq!(c.rate, e.coeff_rate(&job, &c.levels).0);
                 let recon = e.reconstruct(

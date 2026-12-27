@@ -75,6 +75,7 @@ use crate::quant::{ac_q, dc_q};
 mod coder;
 mod coeff;
 mod intra;
+mod levels;
 mod mode;
 mod partition;
 mod recon;
@@ -168,6 +169,9 @@ pub(crate) struct Search {
     cfl_magnitudes: Option<&'static [i32]>,
     /// How many of [`TX_TYPE_TRIALS`] a square luma transform tries after `DCT_DCT`.
     tx_type_trials: usize,
+    /// Whether luma coefficient levels are selected by rate–distortion cost, at the `λ` of the
+    /// policy's [`crate::policy::LevelSelection`].
+    select_levels: bool,
     /// The square sizes the partition search offers `PARTITION_HORZ`/`PARTITION_VERT` at.
     rect_sizes: &'static [usize],
     /// The smallest square block side the partition search may *choose* to split: 8 lets it reach
@@ -188,6 +192,7 @@ impl Search {
             filter_intra_modes: 5,
             cfl_magnitudes: Some(&ALL_CFL_MAGNITUDES),
             tx_type_trials: TX_TYPE_TRIALS.len(),
+            select_levels: true,
             rect_sizes: &[16, 32],
             split_from: 8,
             palette: true,
@@ -200,6 +205,7 @@ impl Search {
             filter_intra_modes: 0,
             cfl_magnitudes: Some(&[1, 2, 4, 8, 16]),
             tx_type_trials: 1,
+            select_levels: false,
             ..balanced
         };
         match effort {

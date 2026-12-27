@@ -41,6 +41,8 @@ pub(crate) struct EncodePolicy {
     pub(crate) sharpness: Sharpness,
     /// `using_qmatrix` (§5.9.12).
     pub(crate) qmatrix: QuantMatrix,
+    /// How the presets that select coefficient levels weigh their rate.
+    pub(crate) level_selection: LevelSelection,
     /// `allow_screen_content_tools` (§5.9.2), which gates palette.
     pub(crate) screen_content: ScreenContent,
 }
@@ -55,6 +57,7 @@ impl EncodePolicy {
         lambda: Lambda::FrameAcStep,
         sharpness: Sharpness::Zero,
         qmatrix: QuantMatrix::Off,
+        level_selection: LevelSelection::Nearest,
         screen_content: ScreenContent::Lossy,
     };
 }
@@ -156,6 +159,39 @@ impl QuantMatrix {
     }
 }
 
+/// Which `λ` a luma block's coefficient levels are chosen at, against the rate they code at, by the
+/// presets that weigh it at all ([`Effort::Balanced`](crate::Effort::Balanced) and up).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[repr(u8)]
+pub(crate) enum LevelSelection {
+    /// Every coefficient at its nearest level.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "the baseline experiments compare against")
+    )]
+    Nearest = 0,
+    /// The mode decisions' `λ`, scaled down in a block with fewer than a quarter of its coefficients
+    /// non-zero, by how many fewer. SSIMULACRA 2 misses the few coefficients of a smooth block
+    /// most: at one `λ` for every block, selection gained in PSNR and lost in it
+    /// (`experiments/1217/RESULTS.md`).
+    #[default]
+    ByDensity = 1,
+}
+
+impl LevelSelection {
+    /// The selection's `λ`, given the mode decisions', in a block whose nearest levels are `nonzero`
+    /// of `coefficients` non-zero, or `None` where every coefficient keeps its nearest level.
+    pub(crate) fn lambda(self, mode: u64, nonzero: usize, coefficients: usize) -> Option<u64> {
+        match self {
+            Self::Nearest => None,
+            Self::ByDensity => {
+                let area = coefficients as u64;
+                Some(mode * area.min(4 * nonzero as u64) / area)
+            }
+        }
+    }
+}
+
 /// When `allow_screen_content_tools` (§5.9.2) is set — and with it, when the tiles may code a
 /// palette.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -197,6 +233,14 @@ mod tests {
         let full = QuantMatrix::default().levels(100, ChromaSubsampling::Cs444);
         assert_eq!(full, Some([8, 5, 5]));
         assert_eq!(QuantMatrix::Off.levels(255, ChromaSubsampling::Cs420), None);
+    }
+
+    #[test]
+    fn a_block_of_few_levels_selects_them_at_a_lower_lambda() {
+        let lambda = |nonzero| LevelSelection::default().lambda(1000, nonzero, 64);
+        assert_eq!([0, 1, 8, 15].map(lambda), [0, 62, 500, 937].map(Some));
+        assert_eq!([16, 17, 64].map(lambda), [Some(1000); 3]);
+        assert_eq!(LevelSelection::Nearest.lambda(1000, 64, 64), None);
     }
 
     #[test]

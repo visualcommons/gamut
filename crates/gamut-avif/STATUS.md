@@ -267,7 +267,7 @@ adding it needs no container change.
 | lossless dequant (q_idx 0) feeding WHT reconstruct | §7.12.2/.3 | ✅ | M0 |
 | dc_q/ac_q lookup tables (8/10/12-bit) | §7.12.2 | ✅ (all three rows exercised: 8-bit, and 10/12-bit via `encode_still16`) | M1/M2 |
 | quantizer matrices (qm_y/u/v) | §9.5 | ✅ (encoder: levels by `base_q_idx` and chroma format, #1217, see [below](#quantisation-tuning-on-photographs-issue-1217); `IDTX`, which takes no matrix, is not tried under them; decoded, §N) | M1 |
-| encoder quantization (dead-zone, RDOQ) | (encoder) | ☐ | M1 |
+| encoder quantization (dead-zone, RDOQ) | (encoder) | ✅ (luma levels by rate–distortion cost at `Effort::Balanced` and up, the nearest level otherwise, #1217, see [below](#quantisation-tuning-on-photographs-issue-1217); no trellis over several blocks) | M1 |
 
 ## G. AV1 — entropy coding & tables (§8, §9)
 

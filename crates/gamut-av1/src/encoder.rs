@@ -29,9 +29,9 @@ use crate::policy::EncodePolicy;
 ///
 /// | Preset | Pruned relative to the one above | Search time saved |
 /// |---|---|---|
-/// | [`Thorough`](Self::Thorough) (level 3) | nothing: every directional mode at `AngleDeltaY ∈ [-3, 3]`, five filter-intra modes, CfL `\|alpha\|` 1..=16, all five `TX_SET_INTRA_2` types, rectangular partitions, 4×4 leaves, palette | — |
+/// | [`Thorough`](Self::Thorough) (level 3) | nothing: every directional mode at `AngleDeltaY ∈ [-3, 3]`, five filter-intra modes, CfL `\|alpha\|` 1..=16, four `TX_SET_INTRA_2` types (`IDTX` is left out: it takes no quantizer matrix), rate–distortion selection of the luma coefficient levels, rectangular partitions, 4×4 leaves, palette | — |
 /// | [`Balanced`](Self::Balanced) (level 2) | directional modes are tried at `AngleDeltaY = 0` only | 48 of the 56 directional trials per ≥8×8 block |
-/// | [`Fast`](Self::Fast) (level 1) | filter-intra is not tried; CfL tries `\|alpha\|` ∈ {1, 2, 4, 8, 16} only; the transform type is `DCT_DCT` or `ADST_ADST` | 5 filter-intra trials per block up to 32×32, 22 of 32 CfL trials per chroma plane, 3 of 4 extra transform-type trials per luma transform |
+/// | [`Fast`](Self::Fast) (level 1) | filter-intra is not tried; CfL tries `\|alpha\|` ∈ {1, 2, 4, 8, 16} only; the transform type is `DCT_DCT` or `ADST_ADST`; every coefficient is coded at its nearest level | 5 filter-intra trials per block up to 32×32, 22 of 32 CfL trials per chroma plane, 2 of 3 extra transform-type trials per luma transform, a pass over the coefficients of the rest |
 /// | [`Fastest`](Self::Fastest) (level 0) | only the non-directional luma modes (`DC`, `SMOOTH*`, `PAETH`); no CfL (chroma is `DC_PRED`); `DCT_DCT` only; no rectangular partitions; blocks are not split below 8×8 by choice; no palette | every directional trial, the CfL trials and palette scan, the last extra transform-type trial, the `PARTITION_HORZ`/`PARTITION_VERT` rate–distortion trials of every 16×16 and 32×32 region, and the 8×8 split trials with the 4×4 mode searches they bring |
 ///
 /// **How candidates are weighed.** Every decision the presets prune — the partition of each 8×8 to
@@ -43,7 +43,8 @@ use crate::policy::EncodePolicy;
 /// quadrant as the same search chooses for it, and every decision a trial reaches is kept and
 /// reused rather than searched again, so the search costs time linear in its depth. The luma mode
 /// and transform depth are chosen together in two passes: every pairing is trialled with
-/// `DCT_DCT` alone, and the eight cheapest again with the transform-type search. The decisions
+/// `DCT_DCT` alone, and the eight cheapest again with the transform-type search and coefficient
+/// selection, which codes a luma level one lower, or zero, where that costs less. The decisions
 /// are made block by block, before the in-loop filters, so a slower preset is not guaranteed
 /// smaller output on every image; measured on the fixed corpus in `tests/preset_rd.rs`,
 /// [`Thorough`](Self::Thorough) needs fewer bits than every faster preset for the same PSNR.
@@ -77,8 +78,8 @@ pub enum Effort {
     /// Level 0 — the minimum search: non-directional luma modes, `DC_PRED` chroma, `DCT_DCT`,
     /// square partitions no smaller than 8×8 by choice, and no palette.
     Fastest = 0,
-    /// Level 1 — [`Balanced`](Self::Balanced) without filter-intra, with a thinned CfL alpha ladder
-    /// and a transform-type search narrowed to two types.
+    /// Level 1 — [`Balanced`](Self::Balanced) without filter-intra or coefficient-level selection, with
+    /// a thinned CfL alpha ladder and a transform-type search narrowed to two types.
     Fast = 1,
     /// Level 2 — directional modes without the fine angle refinement. The default.
     #[default]
@@ -746,12 +747,12 @@ mod tests {
             (0, 40, 24, 0, 0x5728_aabc_5720_858a),
             (1, 64, 64, 1, 0xa5d0_f531_2d1e_386f),
             (2, 32, 32, 40, 0x2023_4467_74b7_e375),
-            (3, 48, 48, 16, 0xa0fa_181b_ee81_8cb9),
+            (3, 48, 48, 16, 0x5c57_ba3f_f674_64e3),
             (4, 64, 48, 90, 0x25cc_12bf_012b_e0e1),
-            (0, 100, 80, 8, 0x62b4_889a_7677_e170),
-            (0, 130, 70, 120, 0x389b_16a8_928f_6c04),
+            (0, 100, 80, 8, 0xf7e2_fb69_45e1_410c),
+            (0, 130, 70, 120, 0x8a48_ad62_3af4_4e28),
             (2, 64, 64, 200, 0x25f0_63c3_0556_5ec3),
-            (3, 96, 96, 60, 0x7b71_958a_8bb5_7045),
+            (3, 96, 96, 60, 0x3273_70c1_72ce_3d04),
             (4, 128, 64, 30, 0x5d38_7189_6a36_4682),
         ];
         // Every case is encoded before any is compared, so one run reports every pin that moved.
@@ -1044,11 +1045,11 @@ mod tests {
             }
         });
         let cases: &[(Effort, u8, u64)] = &[
-            (Effort::Thorough, 40, 0x387a_93b9_e4b9_f1a1),
-            (Effort::Balanced, 40, 0x04fa_c6c8_5de4_cc49),
+            (Effort::Thorough, 40, 0x3c1a_3953_5e97_d85d),
+            (Effort::Balanced, 40, 0x99ea_01e3_e90b_7ddf),
             (Effort::Fast, 40, 0xc874_da27_d352_85c0),
             (Effort::Fastest, 40, 0x8f0c_11a3_87e7_f90f),
-            (Effort::Balanced, 120, 0xffd1_7644_ff63_034b),
+            (Effort::Balanced, 120, 0xeb15_9ab1_e001_cea5),
             (Effort::Fast, 120, 0x7327_05ce_663b_d82a),
             (Effort::Fastest, 120, 0xdae2_c104_0c89_1dfe),
         ];
