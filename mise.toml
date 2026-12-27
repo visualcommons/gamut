@@ -23,6 +23,7 @@ jq                            = "1.8.2"
 "cargo:cargo-mutants"         = "27.1.0"
 "cargo:cargo-fuzz"            = "0.13.2"
 "cargo:cbindgen"              = "0.29.4"  # gamut-ffi C header generation (gen-ffi-header / check-ffi-header)
+"github:getkono/countersign"  = "0.1.0-rc.2" # signed human audits of settled code (check-audits); config in .countersign/
 actionlint                    = "1.7.12"  # GitHub Actions workflow linter (lint-workflows)
 shellcheck                    = "0.12.0"  # actionlint runs it over every `run:` block when it is on PATH
 
@@ -776,6 +777,13 @@ run = '''cargo metadata --no-deps --format-version 1 | jq -r -e '
 [tasks.check-release-gate]
 description = "Run the release gate (publish only a merged release PR; offer one only on a green master) against its fixture battery"
 run = "./tooling/release-gate/fixtures.sh"
+
+# Which audited files changed since a person last signed them. The scopes are in
+# `.countersign/config.toml`; `countersign` with no arguments opens the review itself. Reads git
+# objects and verifies SSH signatures with `ssh-keygen`; builds nothing, well under a second.
+[tasks.check-audits]
+description = "List audited code that changed since a person signed it (exit 1 when any did; `--report` always exits 0)"
+run = "countersign check"
 
 # gamut-ffi's feature table must strictly mirror gamut's (issue #242): identical feature-name
 # set, each feature forwarding the same-named gamut feature, and `all`/`default` member-for-member
