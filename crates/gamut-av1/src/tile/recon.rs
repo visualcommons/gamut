@@ -12,7 +12,7 @@ use super::intra::{FILTER_INTRA_MODE_TO_INTRA_DIR, Pred};
 use super::{DC_PRED, FrameEncoder, SbDecisions};
 use crate::filter::FrameFilters;
 use crate::geom::{PlaneGeom, plane_residual_size};
-use crate::policy::QuantMatrix;
+use crate::quant::matrix::weighted_step;
 use crate::quant::{ac_q, dequant, quantize};
 use crate::transform::{TxSize, TxType, forward_transform_2d, inverse_transform_2d};
 
@@ -131,7 +131,10 @@ pub(crate) struct Reconstruction {
 
 /// The divisor of `q²` that gives the rate–distortion multiplier `λ` (see
 /// [`FrameEncoder::rd_cost`]).
-const LAMBDA_DIV: u64 = 1024;
+///
+/// Half of it saves bits at `Effort::Balanced` and costs them at the two faster presets
+/// (`experiments/1217/RESULTS.md`).
+pub(super) const LAMBDA_DIV: u64 = 1024;
 
 /// Where a transform block sits, and what its coefficient contexts and transform-type CDF need.
 struct TxSite {
@@ -479,37 +482,25 @@ impl FrameEncoder<'_> {
 
     /// The reconstruction a decoder produces for `levels` coded under `tx` over `pred`: dequantize,
     /// inverse-transform, add, clip (§7.12.3, §7.13).
-    fn reconstruct(&self, pred: &[i32], levels: &[i32], tx_size: TxSize, tx: TxType) -> Vec<u16> {
-        // The dequantization below is §7.12.3 without step b's matrix weighting, so this pattern
-        // is irrefutable until a matrix variant lands with the §9.5 tables and that step.
-        let QuantMatrix::Off = self.policy.qmatrix;
-        let (tw, th) = (tx_size.width(), tx_size.height());
+    fn reconstruct(
+        &self,
+        weights: Option<&[u8]>,
+        pred: &[i32],
+        levels: &[i32],
+        tx_size: TxSize,
+        tx: TxType,
+    ) -> Vec<u16> {
+        let tw = tx_size.width();
         // dqDenom (§7.12.3) divides the dequantized coefficient by the transform size class. A
         // conformant decoder applies it, so the encoder reconstruction must.
         let dq_denom = tx_size.dq_denom();
-        let mut dq = vec![0i32; tw * th];
-        // The test `quantize_tx` compacts by, so the two layouts agree by construction. TX_64X64 is
-        // the only transform with a 64-sample side this encoder forms (luma rectangles stop at 32,
-        // and `chroma_tx_size` caps chroma at 32), so this is that size's test; a `tw == 64 &&
-        // th == 64` here was equal to `||` on every transform that reaches it.
-        if tw == 64 {
-            // Re-expand the 32-stride coded levels into the top-left 32×32 of the 64-stride array the
-            // inverse transform reads (the remaining coefficients stay zero).
-            for i in 0..32 {
-                for j in 0..32 {
-                    let q = if i == 0 && j == 0 {
-                        self.dc_quant
-                    } else {
-                        self.ac_quant
-                    };
-                    dq[i * 64 + j] = dequant(levels[i * 32 + j], q, dq_denom, self.bit_depth);
-                }
-            }
-        } else {
-            for (i, &lvl) in levels.iter().enumerate() {
-                let q = if i == 0 { self.dc_quant } else { self.ac_quant };
-                dq[i] = dequant(lvl, q, dq_denom, self.bit_depth);
-            }
+        // A 64-sample side codes only its first 32 coefficients: the levels are packed at that
+        // width, and the rest of the block stays zero.
+        let coded_w = tw.min(32);
+        let mut dq = vec![0i32; tw * tx_size.height()];
+        for (i, &level) in levels.iter().enumerate() {
+            let at = i / coded_w * tw + i % coded_w;
+            dq[at] = dequant(level, self.step(weights, i), dq_denom, self.bit_depth);
         }
         let resid = inverse_transform_2d(&dq, tx_size, tx, self.bit_depth);
         pred.iter()
@@ -548,49 +539,107 @@ impl FrameEncoder<'_> {
     /// quantization theory puts the slope of the distortion–rate curve at a fixed multiple of the
     /// squared step, and the step tables already carry the bit depth (a 10-bit step is 4× the
     /// 8-bit one, as a 10-bit error is 4× the 8-bit error), so the one multiple serves every depth.
-    /// Which step `q` is — the frame's, or the block quantizer's — is the policy's
-    /// [`crate::policy::Lambda`], asked here per block; the default answers with the frame's, so
-    /// that a partition decision whose alternatives fall in different segments weighs them on one
-    /// scale.
+    /// Which step `q` is is the policy's [`crate::policy::Lambda`]: the frame's, so that a partition
+    /// decision whose alternatives fall in different segments weighs them on one scale.
     pub(super) fn rd_cost(&self, sse: u64, rate: u32) -> u64 {
-        let q = self.policy.lambda.step(
-            u64::from(ac_q(self.bit_depth, i32::from(self.qindex)).unsigned_abs()),
-            u64::from(self.ac_quant.unsigned_abs()),
-        );
-        sse * u64::from(RATE_ONE) * LAMBDA_DIV + u64::from(rate) * q * q
+        sse * u64::from(RATE_ONE) * LAMBDA_DIV + u64::from(rate) * self.lambda_q2()
     }
 
-    /// Forward-transforms and quantizes a square residual under transform type `tx`, returning the
-    /// quantized coefficient levels (DC uses `dc_quant`, AC uses `ac_quant`). Coefficients are
-    /// pre-scaled by `dqDenom` so that `dequant(level, q, dqDenom)` recovers the coefficient (the
-    /// decoder divides by `dqDenom` for 32×32; §7.12.3) — without it a 32×32 block would reconstruct
-    /// at half residual amplitude. This is a quality choice; bit-exactness is unaffected (both the
-    /// encoder reconstruction and the decoder dequantize the same coded levels with the same divisor).
-    fn quantize_tx(&self, res: &[i32], tx_size: TxSize, tx: TxType) -> Vec<i32> {
+    /// `λ · LAMBDA_DIV`: the squared step the policy scales `λ` from.
+    fn lambda_q2(&self) -> u64 {
+        let frame_ac = ac_q(self.bit_depth, i32::from(self.qindex)).unsigned_abs();
+        self.policy.lambda.step(u64::from(frame_ac)).pow(2)
+    }
+
+    /// The `λ · LAMBDA_DIV` a `plane` transform block, whose nearest levels are `levels`, selects its
+    /// levels at, or `None` where it keeps them: in chroma, whose few bits are worth more than they
+    /// cost, and in a trial that only screens a mode, over `DCT_DCT` alone (`!all_types`).
+    fn level_lambda_q2(&self, plane: usize, all_types: bool, levels: &[i32]) -> Option<u64> {
+        if plane > 0 || !all_types || !self.search.select_levels {
+            return None;
+        }
+        let nonzero = levels.iter().filter(|&&level| level != 0).count();
+        self.policy
+            .level_selection
+            .lambda(self.lambda_q2(), nonzero, levels.len())
+    }
+
+    /// The coded coefficients of the residual `res` under transform type `tx`, each times
+    /// `dqDenom`: the decoder divides a dequantized level by it (§7.12.3), so this is the scale on
+    /// which `level * step` is the coefficient. Without it a 32×32 block would reconstruct at half
+    /// residual amplitude.
+    fn coefficients(res: &[i32], tx_size: TxSize, tx: TxType) -> Vec<i32> {
         let coeff = forward_transform_2d(res, tx_size, tx);
         let denom = tx_size.dq_denom();
-        if tx_size.width() == 64 {
-            // TX_64X64 codes only its top-left 32×32 sub-block; compact those into the 32-stride
-            // 1024-coefficient layout the coding/scan expect (the rest are zeroed by the transform).
-            let mut levels = vec![0i32; 32 * 32];
-            for i in 0..32 {
-                for j in 0..32 {
-                    let q = if i == 0 && j == 0 {
-                        self.dc_quant
-                    } else {
-                        self.ac_quant
-                    };
-                    levels[i * 32 + j] = quantize(coeff[i * 64 + j] * denom, q);
-                }
-            }
-            return levels;
+        // A 64-sample side codes only its first 32 coefficients (the transform zeroes the rest):
+        // they are packed at that width, the layout the scan and `reconstruct` read.
+        let (tw, coded_w) = (tx_size.width(), tx_size.width().min(32));
+        (0..coded_w * tx_size.height().min(32))
+            .map(|i| coeff[i / coded_w * tw + i % coded_w] * denom)
+            .collect()
+    }
+
+    /// The quantizer-matrix weights of a `tx_size`, `tx` block of `plane`, or `None` where its
+    /// coefficients are all quantized at the flat step.
+    fn weights(&self, plane: usize, tx_size: TxSize, tx: TxType) -> Option<&[u8]> {
+        self.matrices.as_ref()?.weights(plane, tx_size, tx)
+    }
+
+    /// The step the `at`-th coded coefficient of a block is quantized with (§7.12.3 `q2`): the DC
+    /// or AC step, scaled by its weight where the block takes a matrix.
+    fn step(&self, weights: Option<&[u8]>, at: usize) -> i32 {
+        let q = if at == 0 {
+            self.dc_quant
+        } else {
+            self.ac_quant
+        };
+        weights.map_or(q, |w| weighted_step(q, w[at]))
+    }
+
+    /// The residual `res` of the transform block at `site` coded under transform type `tx` (whose
+    /// `Tx_Type_Intra_Inv_Set2` symbol is `symbol`): its levels, their rate against the current
+    /// CDFs, and what a decoder reconstructs from them over `pred`.
+    fn tx_candidate(
+        &self,
+        site: &TxSite,
+        pred: &[i32],
+        res: &[i32],
+        (tx, symbol): (TxType, usize),
+        all_types: bool,
+    ) -> TxChoice {
+        let job = self.coeff_job(
+            site.plane,
+            site.sx >> 2,
+            site.sy >> 2,
+            site.block_w,
+            site.block_h,
+            site.tx_size,
+            symbol,
+            site.intra_dir,
+        );
+        let coeffs = Self::coefficients(res, site.tx_size, tx);
+        let weights = self.weights(site.plane, site.tx_size, tx);
+        let step = |i| self.step(weights, i);
+        let mut levels: Vec<i32> = coeffs
+            .iter()
+            .enumerate()
+            .map(|(i, &c)| quantize(c, step(i)))
+            .collect();
+        if let Some(lambda_q2) = self.level_lambda_q2(site.plane, all_types, &levels) {
+            self.select_levels(&job, lambda_q2, &coeffs, step, &mut levels);
         }
-        let mut levels = vec![0i32; coeff.len()];
-        for (i, &c) in coeff.iter().enumerate() {
-            let q = if i == 0 { self.dc_quant } else { self.ac_quant };
-            levels[i] = quantize(c * denom, q);
+        let (rate, cul, dc) = self.coeff_rate(&job, &levels);
+        let recon = self.reconstruct(weights, pred, &levels, site.tx_size, tx);
+        let sse = self.sse(site.plane, site.sx, site.sy, site.tx_size.width(), &recon);
+        TxChoice {
+            symbol,
+            levels,
+            recon,
+            sse,
+            rate,
+            cul,
+            dc,
         }
-        levels
     }
 
     /// Selects the transform type for the residual `res` of the transform block at `site` by
@@ -612,35 +661,13 @@ impl FrameEncoder<'_> {
     ) -> TxChoice {
         let (tw, th) = (site.tx_size.width(), site.tx_size.height());
         let trials = if all_types && site.plane == 0 && tw == th && tw < 32 {
-            &TX_TYPE_TRIALS[..self.search.tx_type_trials]
+            &TX_TYPE_TRIALS[..self.tx_type_trials()]
         } else {
             &[]
         };
         let price = |tx: TxType, symbol: usize| -> (u64, TxChoice) {
-            let levels = self.quantize_tx(res, site.tx_size, tx);
-            let (rate, cul, dc) = self.coeff_rate(
-                site.plane,
-                site.sx >> 2,
-                site.sy >> 2,
-                site.block_w,
-                site.block_h,
-                site.tx_size,
-                &levels,
-                symbol,
-                site.intra_dir,
-            );
-            let recon = self.reconstruct(pred, &levels, site.tx_size, tx);
-            let sse = self.sse(site.plane, site.sx, site.sy, tw, &recon);
-            let choice = TxChoice {
-                symbol,
-                levels,
-                recon,
-                sse,
-                rate,
-                cul,
-                dc,
-            };
-            (self.rd_cost(sse, rate), choice)
+            let choice = self.tx_candidate(site, pred, res, (tx, symbol), all_types);
+            (self.rd_cost(choice.sse, choice.rate), choice)
         };
         // DCT_DCT (symbol 1) first, so it wins ties (`min_by_key` keeps its first argument on
         // equal keys); the rest of TX_SET_INTRA_2 follows in trial order.
@@ -651,18 +678,38 @@ impl FrameEncoder<'_> {
             })
             .1
     }
+
+    /// How many of [`TX_TYPE_TRIALS`] this frame tries: the search's, less `IDTX` under quantizer
+    /// matrices.
+    ///
+    /// §7.12.3 weighs every type but the identity ones. A squared error counts the high frequencies
+    /// a matrix gives up on purpose, so `IDTX`, whose steps stay flat, would win blocks it only
+    /// codes at a finer quantizer, and undo what the matrices are for: offered it, a frame lost
+    /// most of their gain on photographs (`experiments/1217/RESULTS.md`).
+    fn tx_type_trials(&self) -> usize {
+        let weighed = TX_TYPE_TRIALS.partition_point(|&(tx, _)| tx.takes_matrix());
+        match &self.matrices {
+            Some(_) => self.search.tx_type_trials.min(weighed),
+            None => self.search.tx_type_trials,
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::encoder::Effort;
+    use crate::policy::{EncodePolicy, QuantMatrix};
     use crate::tile::tests::{at_effort, grey4x4, planes_420};
     /// `select_tx_type`'s choice for the luma 4x4 at the origin of a mid-grey frame at `qindex`
-    /// whose residual is `res` (the prediction is the source minus `res`).
-    fn pick_tx(qindex: u8, effort: Effort, res: &[i32; 16]) -> TxChoice {
+    /// whose residual is `res`, under `qmatrix` (the prediction is the source minus `res`).
+    fn pick_tx(qindex: u8, effort: Effort, qmatrix: QuantMatrix, res: &[i32; 16]) -> TxChoice {
         let p = grey4x4();
-        let e = at_effort(&p, qindex, effort);
+        let policy = EncodePolicy {
+            qmatrix,
+            ..EncodePolicy::default()
+        };
+        let e = at_effort(&p, qindex, effort).with_policy(policy);
         let pred: Vec<i32> = res.iter().map(|&r| 128 - r).collect();
         let site = TxSite {
             plane: 0,
@@ -683,9 +730,10 @@ mod tests {
         // `Fastest` DCT_DCT alone, so neither may answer IDTX (symbol 0).
         let mut impulse = [0i32; 16];
         impulse[5] = 220;
-        assert_eq!(pick_tx(48, Effort::Thorough, &impulse).symbol, 0);
-        assert!([1, 2].contains(&pick_tx(48, Effort::Fast, &impulse).symbol));
-        assert_eq!(pick_tx(48, Effort::Fastest, &impulse).symbol, 1);
+        let pick = |effort| pick_tx(48, effort, QuantMatrix::Off, &impulse).symbol;
+        assert_eq!(pick(Effort::Thorough), 0);
+        assert!([1, 2].contains(&pick(Effort::Fast)));
+        assert_eq!(pick(Effort::Fastest), 1);
         // A screening trial prices DCT_DCT alone even under the full search.
         let p = grey4x4();
         let e = at_effort(&p, 48, Effort::Thorough);
@@ -700,6 +748,43 @@ mod tests {
             intra_dir: usize::from(DC_PRED),
         };
         assert_eq!(e.select_tx_type(&site, &pred, &impulse, false).symbol, 1);
+    }
+
+    #[test]
+    fn only_a_full_luma_trial_of_the_slower_presets_selects_levels() {
+        // Shallow noise around the rounding threshold of its transform's quantizer: the nearest
+        // levels hold many lone ones, which selection drops.
+        let p = planes_420(32, 32);
+        let res: Vec<i32> = (0..256i32).map(|i| (i * 7919 % 41) - 20).collect();
+        let pred = vec![0; 256];
+        let nonzero = |effort, plane, all_types| {
+            let e = at_effort(&p, 60, effort);
+            let site = TxSite {
+                plane,
+                sx: 0,
+                sy: 0,
+                block_w: 16,
+                block_h: 16,
+                tx_size: TxSize::Tx16x16,
+                intra_dir: usize::from(DC_PRED),
+            };
+            let c = e.tx_candidate(&site, &pred, &res, (TxType::DctDct, 1), all_types);
+            c.levels.iter().filter(|&&level| level != 0).count()
+        };
+        for plane in [0, 1] {
+            let nearest = nonzero(Effort::Fast, plane, true);
+            assert_eq!(nonzero(Effort::Fastest, plane, true), nearest);
+            for effort in [Effort::Balanced, Effort::Thorough] {
+                assert_eq!(nonzero(effort, plane, false), nearest, "{effort:?} {plane}");
+                let selected = nonzero(effort, plane, true);
+                let fewer = selected < nearest;
+                assert_eq!(
+                    fewer,
+                    plane == 0,
+                    "{effort:?} {plane}: {selected}, {nearest}"
+                );
+            }
+        }
     }
 
     #[test]
@@ -825,15 +910,24 @@ mod tests {
     fn tx_type_selection_matches_set2_mapping() {
         // A flat residual concentrates into the DCT DC bin (one coefficient), so DCT_DCT wins and
         // is signaled as Tx_Type_Intra_Inv_Set2 symbol 1.
-        assert_eq!(pick_tx(48, Effort::Thorough, &[40; 16]).symbol, 1);
+        let pick = |res| pick_tx(48, Effort::Thorough, QuantMatrix::Off, res);
+        assert_eq!(pick(&[40; 16]).symbol, 1);
 
         // A single non-DC impulse stays a single coefficient under the identity transform but
         // spreads across many DCT bins, so IDTX wins and is signaled as symbol 0.
         let mut impulse = [0i32; 16];
         impulse[5] = 220;
-        let idtx = pick_tx(48, Effort::Thorough, &impulse);
+        let idtx = pick(&impulse);
         assert_eq!(idtx.symbol, 0);
         assert_eq!(idtx.levels.iter().filter(|&&l| l != 0).count(), 1);
+
+        // Under quantizer matrices, which never weigh IDTX, it is not offered; the other types are.
+        let weighed = pick_tx(48, Effort::Thorough, QuantMatrix::Banded, &impulse);
+        assert_ne!(weighed.symbol, 0);
+        let p = grey4x4();
+        let trials = |effort| at_effort(&p, 48, effort).tx_type_trials();
+        assert_eq!(trials(Effort::Thorough), TX_TYPE_TRIALS.len() - 1);
+        assert_eq!(trials(Effort::Fast), 1);
     }
 
     #[test]
@@ -861,25 +955,19 @@ mod tests {
             let pred: Vec<i32> = res.iter().map(|&r| 128 - r).collect();
             let choice = e.select_tx_type(&site, &pred, &res, true);
             let cost_of = |tx: TxType, symbol: usize| {
-                let levels = e.quantize_tx(&res, TxSize::Tx4x4, tx);
-                let (rate, ..) = e.coeff_rate(
-                    0,
-                    0,
-                    0,
-                    4,
-                    4,
+                let c = e.tx_candidate(&site, &pred, &res, (tx, symbol), true);
+                let job = e.coeff_job(0, 0, 0, 4, 4, TxSize::Tx4x4, symbol, site.intra_dir);
+                assert_eq!(c.rate, e.coeff_rate(&job, &c.levels).0);
+                let recon = e.reconstruct(
+                    e.weights(0, TxSize::Tx4x4, tx),
+                    &pred,
+                    &c.levels,
                     TxSize::Tx4x4,
-                    &levels,
-                    symbol,
-                    site.intra_dir,
+                    tx,
                 );
-                let recon = e.reconstruct(&pred, &levels, TxSize::Tx4x4, tx);
-                (
-                    e.rd_cost(e.sse(0, 0, 0, 4, &recon), rate),
-                    levels,
-                    recon,
-                    rate,
-                )
+                assert_eq!(c.recon, recon);
+                assert_eq!(c.sse, e.sse(0, 0, 0, 4, &c.recon));
+                (e.rd_cost(c.sse, c.rate), c)
             };
             let all = [(TxType::DctDct, 1)].into_iter().chain(TX_TYPE_TRIALS);
             let costs: Vec<(usize, u64)> =
@@ -888,11 +976,10 @@ mod tests {
             let first_least = costs.iter().find(|c| c.1 == least).unwrap().0;
             assert_eq!(choice.symbol, first_least, "{res:?}: {costs:?}");
             let (tx, _) = all.clone().find(|&(_, s)| s == choice.symbol).unwrap();
-            let (_, levels, recon, rate) = cost_of(tx, choice.symbol);
-            assert_eq!(choice.levels, levels);
-            assert_eq!(choice.recon, recon);
-            assert_eq!(choice.sse, e.sse(0, 0, 0, 4, &recon));
-            assert_eq!(choice.rate, rate);
+            let (_, c) = cost_of(tx, choice.symbol);
+            assert_eq!(choice.levels, c.levels);
+            assert_eq!(choice.recon, c.recon);
+            assert_eq!((choice.sse, choice.rate), (c.sse, c.rate));
         }
     }
 }

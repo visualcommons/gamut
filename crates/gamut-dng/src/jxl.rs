@@ -154,9 +154,10 @@ pub(crate) fn decode_chunk(bytes: &[u8], cols: usize, rows: usize, spp: usize) -
     }
 }
 
-/// Encodes one chunk of `cols × rows` pixels at `spp` full-range 16-bit samples each as a bare
-/// JPEG XL codestream (the spec's recommendation for tiled image data), lossless or lossy and at
-/// the effort `settings` carries.
+/// Encodes one chunk of `cols × rows` pixels at `spp` full-range 16-bit samples each as a
+/// JPEG XL bitstream, lossless or lossy and at the effort `settings` carries. A lossless
+/// chunk is a container, which JPEG XL requires above 12 bits; a lossy one is a bare codestream
+/// unless it is too large for one.
 #[cfg(all(
     feature = "jxl-encode",
     any(not(target_arch = "wasm32"), target_os = "emscripten")

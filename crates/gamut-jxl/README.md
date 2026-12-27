@@ -95,7 +95,7 @@ let image = ImageRef::<Rgb8>::new(&pixels, dims).expect("buffer length matches d
 let encoder = JxlEncoder::lossy(Distance::new(1.0).expect("valid distance"))
     .with_effort(Effort::Squirrel)        // libjxl effort 1..=10 (default = Squirrel, 7)
     .with_modular(ModularMode::Modular)   // pin the coding tool (default = Auto, libjxl chooses)
-    .with_container(Container::IsoBmff);  // .jxl box framing (default = bare Codestream)
+    .with_container(Container::IsoBmff);  // .jxl box framing (default: Auto)
 let stream = encoder.encode_to_vec(image).expect("encode");
 ```
 
@@ -184,7 +184,7 @@ are to be interpreted), or losslessly re-pack an existing JPEG:
 
 ```rust
 use gamut_core::{Dimensions, EncodeImage, ImageRef, Rgb16};
-use gamut_jxl::{ColorSpec, Container, JxlEncoder, Orientation};
+use gamut_jxl::{ColorSpec, JxlEncoder, Orientation};
 
 let dims = Dimensions::new(64, 64).expect("non-zero dimensions");
 let pixels = vec![0u16; (64 * 64 * 3) as usize];
@@ -194,8 +194,7 @@ let image = ImageRef::<Rgb16>::new(&pixels, dims).expect("buffer length matches 
 let encoder = JxlEncoder::lossless()
     .with_color(ColorSpec::Pq)                   // also: LinearSrgb, Hlg; or with_icc_profile(bytes)
     .with_orientation(Orientation::Rotate90Cw)   // the eight EXIF orientations
-    .with_container(Container::IsoBmff)          // metadata boxes need the container
-    .with_xmp(br#"<x:xmpmeta xmlns:x="adobe:ns:meta/"/>"#);
+    .with_xmp(br#"<x:xmpmeta xmlns:x="adobe:ns:meta/"/>"#); // a box, so the output is the container
 let stream = encoder.encode_to_vec(image).expect("encode");
 
 // jbrd: reversibly transcode a JPEG — the original .jpg is reconstructible bit-for-bit.
@@ -203,6 +202,12 @@ let jpeg: &[u8] = include_bytes!("tests/fixtures/tiny_baseline.jpg");
 let mut jxl = Vec::new();
 JxlEncoder::new().recompress_jpeg(jpeg, &mut jxl).expect("recompress");
 ```
+
+`Container::Auto`, the default, writes a bare codestream unless the image or its metadata needs the
+ISO BMFF container: Exif or XMP is attached, or the image is past JPEG XL's codestream level 5. That
+is more than 12 coded bits when lossless or with alpha, a side above 2^18, more than 2^28 pixels, or
+an ICC profile above 4 MiB (which libjxl may still drop from a lossy image, keeping it bare). So 16-bit lossless output is a container. `Container::Codestream` returns
+a typed `InvalidInput` error for all of those, and `Container::IsoBmff` always writes the container.
 
 `JxlEncoder` implements [`gamut_core::EncodeImage`] and `JxlDecoder` implements
 [`gamut_core::DecodeImage`] for exactly eight pixel layouts — 8- and 16-bit **Gray**, **GrayAlpha**,
@@ -255,7 +260,8 @@ direction returns an `ErrorKind::Unsupported` error.
 
 Container-dependent features — ISO BMFF output, `with_exif`/`with_xmp`, and `recompress_jpeg` — are
 written by libjxl today, so they are pinned to the built-in path by a host-side veto and never reach
-a backend. Giving gamut-jxl its own container writer is a recorded follow-up ([STATUS.md](STATUS.md)).
+a backend. An image that needs the container only for its codestream level is still offered to
+backends under `Container::Auto`, and an accepted one's output stays a bare codestream. Giving gamut-jxl its own container writer is a recorded follow-up ([STATUS.md](STATUS.md)).
 
 ## Features
 

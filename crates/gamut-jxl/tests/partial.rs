@@ -47,7 +47,7 @@ const SMALL: (u32, u32) = (33, 29);
 /// only regime in which a truncated stream has anything to render (see the module docs).
 const BIG: (u32, u32) = (1024, 768);
 
-/// The container framings swept.
+/// The container framings swept at 8 bits. 16-bit lossless is always a container.
 const CONTAINERS: [Container; 2] = [Container::Codestream, Container::IsoBmff];
 
 /// Emits the identity test for one 8-bit layout, over both framings.
@@ -70,7 +70,7 @@ macro_rules! identity_u8 {
     };
 }
 
-/// Emits the identity test for one 16-bit layout, over both framings.
+/// Emits the identity test for one 16-bit layout, which is always a container.
 macro_rules! identity_u16 {
     ($name:ident, $pixel:ty) => {
         #[test]
@@ -79,13 +79,8 @@ macro_rules! identity_u16 {
             let px = gen_u16(w, h, <$pixel as Pixel>::CHANNELS);
             let dims = Dimensions::new(w, h).unwrap();
             let img = ImageRef::<$pixel>::new(&px, dims).unwrap();
-            for container in CONTAINERS {
-                let bytes = JxlEncoder::lossless()
-                    .with_container(container)
-                    .encode_to_vec(img)
-                    .unwrap();
-                assert_identical::<$pixel>(&JxlDecoder::new(), &bytes, &px);
-            }
+            let bytes = JxlEncoder::lossless().encode_to_vec(img).unwrap();
+            assert_identical::<$pixel>(&JxlDecoder::new(), &bytes, &px);
         }
     };
 }
