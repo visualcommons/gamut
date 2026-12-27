@@ -541,10 +541,12 @@ pub struct DataHashFilled {
 ///
 /// # Errors
 ///
-/// [`OracleError::C2pa`] if any c2pa-rs step fails, [`OracleError::NoJumbfSuperbox`] if a composed
-/// store carries no superbox, [`OracleError::Asset`] if the signed store is not the length the
-/// placeholder pinned — checked before `fill` is called, so no caller ever writes a mis-sized
-/// store — and whatever `reserve` or `fill` return.
+/// [`OracleError::C2pa`] if any c2pa-rs step fails, which includes a signed store longer than the
+/// placeholder pinned; [`OracleError::NoJumbfSuperbox`] if a composed store carries no superbox;
+/// [`OracleError::Asset`] if the signed store is not the length the placeholder pinned; and whatever
+/// `reserve` or `fill` return. Both length refusals come before `fill` is called, so no caller ever
+/// writes a mis-sized store. c2pa-rs pads a short store and refuses a long one, so the second is a
+/// backstop that c2pa 0.92.10 never reaches.
 pub fn reserve_then_fill_data_hashed<T>(
     format: &str,
     reserve: impl FnOnce(usize) -> Result<(Vec<u8>, Vec<Range<usize>>, T)>,
@@ -588,7 +590,7 @@ pub fn reserve_then_fill_data_hashed<T>(
 /// store, read back through its own `Reader::detailed_json`.
 ///
 /// This is the only route c2pa-rs offers: its `Manifest` deliberately drops hard-binding
-/// assertions when it reads a store (`src/manifest.rs:604-608`), so the exclusions are reachable
+/// assertions when it reads a store (`src/manifest.rs:603-607`), so the exclusions are reachable
 /// only through the detailed report, which carries the claim's whole assertion store.
 ///
 /// # Errors
@@ -681,10 +683,11 @@ pub fn embed_remote(format: &str, asset: &[u8], url: &str) -> Result<RemoteSigne
 ///
 /// c2pa-rs reaches `Reader::remote_url` only after it has *fetched* the remote store, which needs
 /// its `fetch_remote_manifests` feature and a network this crate deliberately builds without (see
-/// `Cargo.toml`). Without it, c2pa 0.90.21 reports the same URL — the `dcterms:provenance` value
-/// its own XMP reader extracted — as `Error::RemoteManifestUrl` instead (`src/store.rs:3540-3563`).
-/// Both outcomes are read here: the error carries the URL a fetch would have used, and a
-/// successful read reports `Reader::remote_url`, which is `None` for an embedded store.
+/// `Cargo.toml`). Without it, c2pa 0.92.10 reports the same URL — the `dcterms:provenance` value
+/// its own XMP reader extracted — as `Error::RemoteManifestUrl` instead
+/// (`src/store/store_io.rs:1162-1184`). Both outcomes are read here: the error carries the URL a
+/// fetch would have used, and a successful read reports `Reader::remote_url`, which is `None` for
+/// an embedded store.
 ///
 /// # Errors
 ///
@@ -712,6 +715,33 @@ pub fn read(format: &str, asset: &[u8]) -> Result<ValidationState> {
     Ok(Reader::from_context(context)
         .with_stream(format, Cursor::new(asset.to_vec()))?
         .validation_state())
+}
+
+/// Whether c2pa-rs recomputed `asset`'s `c2pa.hash.data` digest and found it **different** from the
+/// signed one.
+///
+/// A narrower question than [`read`] answers. c2pa-rs also rejects a data hash none of whose
+/// exclusions is exactly the store's own range (`src/claim/claim_verify.rs:107-125`), whatever the
+/// digest says, and reports both under `assertion.dataHash.mismatch`. Only the explanation tells
+/// them apart, so that is what this reads.
+///
+/// # Errors
+///
+/// [`OracleError::C2pa`] if c2pa-rs cannot read the asset.
+pub fn data_hash_digest_differs(format: &str, asset: &[u8]) -> Result<bool> {
+    let reader = Reader::from_context(signing_context()?)
+        .with_stream(format, Cursor::new(asset.to_vec()))?;
+    Ok(reader
+        .validation_results()
+        .and_then(|results| results.active_manifest())
+        .is_some_and(|codes| {
+            codes.failure().iter().any(|status| {
+                status.code() == "assertion.dataHash.mismatch"
+                    && status
+                        .explanation()
+                        .is_some_and(|text| text.starts_with("asset hash error"))
+            })
+        }))
 }
 
 /// c2pa-rs's verdict on `asset` when the store is supplied **out of band** — the bytes a gamut

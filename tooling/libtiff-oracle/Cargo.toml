@@ -24,7 +24,7 @@ tempfile = "3"
 libjpeg-oracle = { path = "../libjpeg-oracle" }
 
 [build-dependencies]
-bindgen = "0.71"
+bindgen = "0.73"
 # Normalises ambient compiler-launcher env (sccache/ccache) so this build is hermetic to
 # exactly what it configures. See its crate docs.
 build-env = { path = "../build-env" }

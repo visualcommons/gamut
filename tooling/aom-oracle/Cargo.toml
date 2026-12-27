@@ -21,7 +21,7 @@ links = "aom"
 doctest = false
 
 [build-dependencies]
-bindgen = "0.72"
+bindgen = "0.73"
 # Compiles the tiny `shim.c` that turns libaom's `aom_codec_{dec,enc}_init` *macros*
 # (which inject an ABI-version constant bindgen cannot emit) into real linkable functions.
 cc = "1"
