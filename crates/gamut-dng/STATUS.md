@@ -104,7 +104,7 @@ the Adobe SDK stage-2 differential at ±1 code, and the preserving rewrite.
 | Apple iPhone 12 Pro (ProRAW) | Big-endian, tiled 504×378 12-bit `LinearRaw`, `LinearizationTable`, PGTM, semantic mask, a real MakerNote pinned across a rewrite — and a 10-byte `APPLEDNG` vendor preamble |
 | Canon 5D3 uncompressed | `Compression = 1`, one 5920×3950 16-bit CFA strip |
 | Canon 5D3 lossless | `Compression = 7` CFA, 384 tiles |
-| Canon 5D3 lossy | `Compression = 34892`, a deferral that must be a *typed* refusal; the only file whose digest uses the compressed-chunk rule, so its integrity verifies even though its image does not decode |
+| Canon 5D3 lossy | `Compression = 34892`, lossy JPEG whose decoded samples equal the SDK's (#1362); the only file whose digest uses the compressed-chunk rule |
 | Leica M Monochrom | DNG 1.0.0.0 monochrome carrying **no colour calibration at all** — must decode with no profile rather than fail |
 | Leica M10 | Raw in IFD 0 itself, previews with no `RowsPerStrip`, and a **651 KB appended trailer** the rewrite must carry |
 | Pentax K-50 | Written in camera: the body's own MakerNote is the whole of `DNGPrivateData`, opening `PENTAX \0MM` — `gamut-exif`'s in-camera note reader held to exiv2 on it (#1325, `tests/dng_maker_note.rs`) |

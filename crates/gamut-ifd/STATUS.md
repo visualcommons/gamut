@@ -58,8 +58,8 @@ multiply overflow.
 The read ledger's laws are stated executably in [`src/invariants.rs`](src/invariants.rs) — the
 workspace's first `invariants` module (issue #240, `docs/testing.md`): plain functions checking that
 `record` produces a canonical span set and that `subtract` is the set difference in canonical form,
-driven here by a pinned-seed `proptest` and, once #264 lands, by the out-of-tree fuzz driver through
-the `test-support` feature. Writing the law once is what keeps the two lanes from drifting. It
+driven here by a pinned-seed `proptest` and, through the `test-support` feature, by the out-of-tree
+fuzz target `ifd_read_ledger` (#264). Writing the law once is what keeps the two lanes from drifting. It
 immediately retired a mutation exclusion that had been recorded as *provably equivalent*: the
 `r.len > 0` claim filter in `ReadLedger::subtract` is not — a zero-length claim inside an unclaimed
 stretch makes the walk emit two **adjacent** ranges where one is correct. The byte set is unchanged,

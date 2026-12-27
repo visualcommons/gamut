@@ -245,8 +245,10 @@ where an injection reports nothing because no *committed seed* reaches the check
 check whose only witness has to be synthesised by the engine is a check the tier is asking luck
 for.
 
-`#[ignore]` is not used in this workspace and must not be introduced: `coverage` is the only test
-gate, so an ignored test is not deferred, it is unrun.
+`#[ignore]` must not be put on a test that checks something: `coverage` is the only test gate, so an
+ignored test is not deferred, it is unrun. The one exception is a fixture regenerator, which rewrites
+committed fixtures and is run by hand; its `#[ignore = "…"]` reason says so. The five in
+`crates/gamut-av1/tests` are the only uses.
 
 ## The per-crate selection table
 

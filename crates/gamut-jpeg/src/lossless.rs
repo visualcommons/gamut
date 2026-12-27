@@ -1735,7 +1735,7 @@ mod tests {
     // A configurable stream builder covering the decode envelope the fixed `encode` cannot emit:
     // arbitrary predictors, a point transform, restart intervals, and per-component tables.
     // Prediction reuses the module's `predict`, so builder/decoder agreement alone cannot prove
-    // the boundary rules — the Adobe-SDK differential suite (tests/adobe_oracle.rs) and the
+    // the boundary rules — the Adobe-SDK differential suite (`mod sdk_differential` below) and the
     // hand-computed fixture below break that symmetry.
     // ------------------------------------------------------------------------------------------
 
