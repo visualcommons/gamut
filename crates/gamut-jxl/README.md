@@ -232,7 +232,7 @@ let info = JxlDecoder::new().info(&std::fs::read("photo.jxl")?)?;
 match info.color_encoding {
     // Primaries 1 with transfer 13 is sRGB, 12 with 13 Display P3, 9 with 16 PQ, 9 with 18 HLG.
     JxlColorEncoding::Cicp(cicp) => println!("CICP {cicp:?}"),
-    JxlColorEncoding::NotCicp => println!("custom primaries, or a pure gamma"),
+    JxlColorEncoding::Custom(custom) => println!("custom primaries, or a pure gamma: {custom:?}"),
     JxlColorEncoding::Icc => println!("an ICC profile"),
     _ => {}
 }

@@ -213,7 +213,7 @@ pub use backend::{
     JxlImageRef, JxlOwnedSamples, JxlSamples, JxlStreamInfo,
 };
 #[cfg(feature = "decode")]
-pub use color::JxlColorEncoding;
+pub use color::{JxlColorEncoding, JxlCustomColor, JxlTransfer};
 pub use config::{
     AlphaDistance, ColorSpec, Container, DecodingSpeed, Distance, EdgePreservingFilter, Effort,
     FrameSettings, GroupOrder, ModularGroupSize, ModularMode, ModularPredictor, ProgressiveDc,

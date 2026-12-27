@@ -204,13 +204,14 @@ pub(crate) fn frame_to_rgba<T: RgbaSample>(
 
     if chroma == ChromaSubsampling::Cs400 {
         for (px, &y) in out.as_chunks_mut::<4>().0.iter_mut().zip(luma) {
-            let g = expand_gray::<T>(y, depth, range);
+            let g = expand_code::<T>(y, depth, range);
             *px = [g, g, g, opaque];
         }
         return Ok(out);
     }
 
-    // Identity / GBR (mc = 0): plane order Y=G, Cb=B, Cr=R; requires 4:4:4, no range expansion.
+    // Identity / GBR (mc = 0): plane order Y=G, Cb=B, Cr=R; requires 4:4:4. A limited-range
+    // stream carries each of G, B and R at luma's swing, so each expands as luma does.
     if matrix == 0 {
         if chroma != ChromaSubsampling::Cs444 {
             return Err(Error::unsupported(
@@ -220,9 +221,9 @@ pub(crate) fn frame_to_rgba<T: RgbaSample>(
         }
         for (i, px) in out.as_chunks_mut::<4>().0.iter_mut().enumerate() {
             *px = [
-                rescale::<T>(cr_plane[i], max_in),
-                rescale::<T>(luma[i], max_in),
-                rescale::<T>(cb_plane[i], max_in),
+                expand_code::<T>(cr_plane[i], depth, range),
+                expand_code::<T>(luma[i], depth, range),
+                expand_code::<T>(cb_plane[i], depth, range),
                 opaque,
             ];
         }
@@ -289,15 +290,16 @@ pub(crate) fn frame_to_rgba<T: RgbaSample>(
     Ok(out)
 }
 
-/// Expands one monochrome luma sample at `bit_depth` to a display gray value on the presentation
-/// sample's full range: the identity for full range, and the studio-swing expansion
-/// `(y - 16·2^(bit_depth-8)) · max / (219·2^(bit_depth-8))` (rounded, clamped) for limited range.
+/// Expands one luma-swing sample (monochrome luma, or an identity-matrix G, B or R) at `bit_depth`
+/// to the presentation sample's full range: the identity for full range, and the studio-swing
+/// expansion `(y - 16·2^(bit_depth-8)) · max / (219·2^(bit_depth-8))` (rounded,
+/// clamped) for limited range.
 ///
 /// The expansion happens **at the coded depth** and the result is then rescaled, so one
 /// precision model covers the whole surface and 8-bit content widens onto the 16-bit surface
 /// exactly. At `bit_depth = 8` the limited-range arm is exactly `((y - 16)·255 + 109)/219`, since
 /// `219/2 == 109` in integer division.
-pub(crate) fn expand_gray<T: RgbaSample>(y: u16, bit_depth: u8, range: ColorRange) -> T {
+pub(crate) fn expand_code<T: RgbaSample>(y: u16, bit_depth: u8, range: ColorRange) -> T {
     let max_in = (1u32 << bit_depth) - 1;
     let coded = match range {
         ColorRange::Full => u32::from(y).min(max_in),
@@ -663,21 +665,21 @@ mod tests {
 
     #[test]
     fn studio_swing_gray_expands_at_its_coded_depth() {
-        let limited = |y, depth| expand_gray::<u16>(y, depth, ColorRange::Limited);
-        assert_eq!(expand_gray::<u8>(16, 8, ColorRange::Limited), 0);
-        assert_eq!(expand_gray::<u8>(235, 8, ColorRange::Limited), 255);
+        let limited = |y, depth| expand_code::<u16>(y, depth, ColorRange::Limited);
+        assert_eq!(expand_code::<u8>(16, 8, ColorRange::Limited), 0);
+        assert_eq!(expand_code::<u8>(235, 8, ColorRange::Limited), 255);
         // ((126 - 16)·255 + 109) / 219 = 128.6… → 128.
-        assert_eq!(expand_gray::<u8>(126, 8, ColorRange::Limited), 128);
+        assert_eq!(expand_code::<u8>(126, 8, ColorRange::Limited), 128);
         // (4·255 + 109) / 219 = 5.15…: the half-span rounding term carries it past 4.66….
-        assert_eq!(expand_gray::<u8>(20, 8, ColorRange::Limited), 5);
+        assert_eq!(expand_code::<u8>(20, 8, ColorRange::Limited), 5);
         // At 10 bits black is 64 and the span 876: (438·1023 + 438) / 876 is exactly 512.
         assert_eq!(limited(502, 10), rescale::<u16>(512, 1023));
-        assert_eq!(expand_gray::<u8>(250, 8, ColorRange::Limited), 255);
-        assert_eq!(expand_gray::<u8>(3, 8, ColorRange::Limited), 0);
+        assert_eq!(expand_code::<u8>(250, 8, ColorRange::Limited), 255);
+        assert_eq!(expand_code::<u8>(3, 8, ColorRange::Limited), 0);
         assert_eq!(limited(64, 10), 0);
         assert_eq!(limited(940, 10), 65535);
-        assert_eq!(expand_gray::<u8>(77, 8, ColorRange::Full), 77);
-        assert_eq!(expand_gray::<u16>(1023, 10, ColorRange::Full), 65535);
+        assert_eq!(expand_code::<u8>(77, 8, ColorRange::Full), 77);
+        assert_eq!(expand_code::<u16>(1023, 10, ColorRange::Full), 65535);
     }
 
     #[test]
@@ -827,7 +829,7 @@ mod tests {
             ChromaSubsampling::Cs444,
             [vec![10], vec![20], vec![30]],
         );
-        let rgba = to_rgba8(&f, (0, ColorRange::Limited), ChromaUpsampling::Nearest).unwrap();
+        let rgba = to_rgba8(&f, (0, ColorRange::Full), ChromaUpsampling::Nearest).unwrap();
         assert_eq!(rgba, [30, 10, 20, 255]);
         let f = frame(
             (2, 1),
@@ -846,6 +848,33 @@ mod tests {
                 Some("HEIF: identity matrix (mc = 0) requires 4:4:4 chroma")
             )
         );
+    }
+
+    #[test]
+    fn identity_expands_limited_range() {
+        // libavif 1.4.2 presents the codes 0, 16, 20, 126, 128, 235, 250 and 255 of a
+        // limited-range identity image as below. G, B and R each take every code once.
+        let codes = [0, 16, 20, 126, 128, 235, 250, 255];
+        let expanded = [0, 0, 5, 128, 130, 255, 255, 255];
+        let rotated = |by: usize| (0..8).map(|i| codes[(i + by) % 8]).collect::<Vec<u16>>();
+        let f = frame(
+            (8, 1),
+            8,
+            ChromaSubsampling::Cs444,
+            [rotated(0), rotated(1), rotated(2)],
+        );
+        let rgba = to_rgba8(&f, (0, ColorRange::Limited), ChromaUpsampling::Nearest).unwrap();
+        let expected: Vec<u8> = (0..8)
+            .flat_map(|i| {
+                [
+                    expanded[(i + 2) % 8],
+                    expanded[i],
+                    expanded[(i + 1) % 8],
+                    255,
+                ]
+            })
+            .collect();
+        assert_eq!(rgba, expected);
     }
 
     #[test]
