@@ -608,12 +608,15 @@ run = "./tooling/check-agents-edges/run.sh"
 # once). actionlint checks the workflow schema and expressions, and runs shellcheck over each
 # `run:` block — which is why shellcheck is a pinned tool above rather than whatever the PATH holds:
 # actionlint silently skips that half when shellcheck is absent, so the task refuses to run
-# without it. Static, sub-second, builds nothing; CI runs it in the Format & Metadata job.
+# without it. actionlint does not follow a `run:` block into the script it calls, so the two scripts
+# that only workflows run, with no fixtures of their own, go to shellcheck here. Static, a few
+# seconds, builds nothing; CI runs it in the Format & Metadata job.
 [tasks.lint-workflows]
-description = "Lint the GitHub Actions workflows with actionlint (schema, expressions, and shellcheck over every run: block)"
+description = "Lint the GitHub Actions workflows with actionlint (schema, expressions, and shellcheck over every run: block) and the ci-apt and ci-quiet scripts with shellcheck"
 run = """
 command -v shellcheck >/dev/null || { echo "shellcheck not found: run 'mise install' (actionlint skips run: blocks without it)"; exit 1; }
 actionlint -color
+shellcheck tooling/ci-apt/run.sh tooling/ci-quiet/run.sh
 """
 
 # The guard's own regression battery: single-edit fixtures over the repository AGENTS.md, each

@@ -11,18 +11,22 @@
 # Subcommands, each writing `key=value` lines to $GITHUB_OUTPUT (stdout when unset):
 #
 #   wait          Block until the last push to master is QUIET_SECS old, then emit
-#                 `run=true` and `sha=<master head>`. The push time comes from the repository
-#                 activity API, which records when the ref moved. A commit's own date can be
-#                 arbitrarily old: a merge commit carries the merge time, but a rebased or
+#                 `run=true` and `sha=<head of EXPECT_BRANCH>`. The push time comes from the
+#                 repository activity API, which records when the ref moved. A commit's own date can
+#                 be arbitrarily old: a merge commit carries the merge time, but a rebased or
 #                 locally made commit does not.
-#                   EXPECT_SHA     (push runs) master's head must still be this commit. Once it
-#                                  is not, a newer push's run owns the work, so emit `run=false`
-#                                  and stop. That run's own `wait` normally cancels this one
-#                                  through the job's concurrency group already; this check closes
-#                                  the window before that cancellation lands.
-#                   MAX_WAIT_SECS  (scheduled runs) give up waiting after this long and emit
-#                                  `run=true` anyway with a warning, so a busy day cannot cost the
-#                                  nightly mutation rotation its round. 0 or unset waits forever.
+#                   EXPECT_BRANCH  (release-PR runs) the branch to verify once master is quiet;
+#                                  master when unset. Emit `run=false` if it no longer exists: its
+#                                  pull request was merged or closed.
+#                   EXPECT_SHA     (push and release-PR runs) that branch's head must still be this
+#                                  commit. Once it is not, a newer run owns the work, so emit
+#                                  `run=false` and stop. That run's own `wait` normally cancels this
+#                                  one through the job's concurrency group already; this check
+#                                  closes the window before that cancellation lands.
+#                   MAX_WAIT_SECS  (scheduled and release-PR runs) give up waiting after this long
+#                                  and emit `run=true` anyway with a warning, so a busy day cannot
+#                                  cost the nightly mutation rotation its round. 0 or unset waits
+#                                  forever.
 #
 #   mutants-base  Emit `base=<sha>`: the commit the incremental mutation survey diffs against.
 #                 This is the head of the newest push-triggered Mutants run in which every
@@ -48,9 +52,17 @@ last_push() {
     --jq '.[0] | "\(.after) \(.timestamp | fromdateiso8601)"'
 }
 
+# Print the head of branch $1, or nothing when the branch does not exist. The endpoint matches by
+# prefix and answers a missing branch with an empty list, so a failed request stays an error.
+branch_head() {
+  BRANCH="$1" gh api "repos/$repo/git/matching-refs/heads/$1" \
+    --jq '.[] | select(.ref == "refs/heads/" + env.BRANCH) | .object.sha'
+}
+
 cmd_wait() {
   local quiet="${QUIET_SECS:-3600}" max_wait="${MAX_WAIT_SECS:-0}" expect="${EXPECT_SHA:-}"
-  local start now sha pushed age nap
+  local branch="${EXPECT_BRANCH:-master}"
+  local start now sha pushed head age nap
   start=$(date +%s)
   while :; do
     read -r sha pushed < <(last_push)
@@ -58,19 +70,26 @@ cmd_wait() {
       echo "::error::could not read the last push to master from the activity API"
       exit 1
     fi
-    if [ -n "$expect" ] && [ "$sha" != "$expect" ]; then
-      echo "master moved on to $sha since $expect was pushed; the newer run verifies it"
+    head="$sha"
+    [ "$branch" = master ] || head=$(branch_head "$branch")
+    if [ -z "$head" ]; then
+      echo "$branch is gone, so there is nothing left to verify on it"
+      echo "run=false" >> "$out"
+      return 0
+    fi
+    if [ -n "$expect" ] && [ "$head" != "$expect" ]; then
+      echo "$branch moved on to $head since $expect was pushed; the newer run verifies it"
       echo "run=false" >> "$out"
       return 0
     fi
     now=$(date +%s)
     age=$((now - pushed))
     if [ "$age" -ge "$quiet" ]; then
-      echo "master has been quiet for ${age}s (>= ${quiet}s) at $sha"
+      echo "master has been quiet for ${age}s (>= ${quiet}s); running at $branch's head $head"
       break
     fi
     if [ "$max_wait" -gt 0 ] && [ $((now - start)) -ge "$max_wait" ]; then
-      echo "::warning::master was still busy after ${max_wait}s of waiting; running at $sha anyway"
+      echo "::warning::master was still busy after ${max_wait}s of waiting; running at $branch's head $head anyway"
       break
     fi
     nap=$((quiet - age))
@@ -82,7 +101,7 @@ cmd_wait() {
   done
   {
     echo "run=true"
-    echo "sha=$sha"
+    echo "sha=$head"
   } >> "$out"
 }
 

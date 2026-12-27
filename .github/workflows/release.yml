@@ -143,8 +143,10 @@ jobs:
       # it allows that token, so the checks are started by name, on the branch, once its last
       # commit is pushed. They report on the PR's head commit, which is where the required checks
       # are looked up. ci.yml carries both required checks, which are all that holds the merge;
-      # coverage.yml runs the test suite on what will be published. It does not hold the merge, so
-      # the maintainer reads its result before merging: nothing else here runs the full suite.
+      # coverage.yml runs the test suite on what will be published, once master has been quiet for
+      # an hour; a later refresh of the PR replaces a run that is still waiting (issue #1413). It
+      # does not hold the merge, so the maintainer reads its result before merging: nothing else
+      # here runs the full suite.
       - name: Start the release PR's checks
         if: steps.release-pr.outputs.prs_created == 'true'
         env:

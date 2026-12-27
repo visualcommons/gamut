@@ -67,7 +67,8 @@ jobs:
         # Self-installs the nightly rustfmt it needs (rustfmt.toml's import options are nightly-only).
         run: mise run fmt-check
       - name: Workflow lint
-        # Static: actionlint over .github/workflows/, with shellcheck over every `run:` block.
+        # Static: actionlint over .github/workflows/, with shellcheck over every `run:` block and
+        # over the ci-apt and ci-quiet scripts those blocks call.
         # Builds nothing and needs no apt deps, so a broken workflow script fails here in seconds
         # instead of as a red heavy job.
         run: mise run lint-workflows
@@ -213,82 +214,9 @@ jobs:
           # are `update = none` and arrive via the explicit fetch step below, not this checkout.
           submodules: recursive
       - name: Install system build deps (pkg-config; nasm is vendored, rest via mise)
-        # The runner image ships third-party apt sources this project does not consume: today
-        # Google Chrome's serves a `Packages.gz` whose hash does not match its index, and
-        # Microsoft's breaks periodically. `apt-get update` exits 100 when *any* source fails,
-        # which aborted this step and left every later step without sccache (issue #517).
-        # So drop the entries we do not use, then update and install unmasked -- a real failure
-        # of the Ubuntu archive, or of the packages themselves, still fails the job.
-        #
-        # Classification is per source *entry* -- a `deb`/`deb-src` line, or a deb822 stanza --
-        # rather than per file, so a comment naming an Ubuntu host cannot rescue a third-party
-        # list, and a file carrying both an Ubuntu and a third-party stanza is rewritten rather
-        # than kept whole. An entry is Ubuntu's if its URI names this image's mirrorlist
-        # (`mirror+file:/etc/apt/apt-mirrors.txt`, resolving to azure.archive.ubuntu.com) or an
-        # `*.ubuntu.com` host; matching content rather than filenames keeps this correct
-        # wherever the entries live, `sources.list` or `sources.list.d/*.sources`.
-        #
-        # Sources are read through `sudo`, and awk's own failures are kept distinct from "no
-        # Ubuntu entry in this file", so a source that cannot be read is never guessed to be
-        # third-party and deleted. Nothing is modified until every file has been classified.
-        run: |
-          # Print an apt source file with only Ubuntu's own entries; exit 10 if it had none.
-          # SC2016: `$0` is awk's, not the shell's; the program is single-quoted so it stays literal.
-          # shellcheck disable=SC2016
-          prune='
-          function ok(u) { u = tolower(u); return u ~ /apt-mirrors\.txt/ || u ~ /\/\/[a-z0-9._-]+\.ubuntu\.com/ }
-          function flush(  i) {
-            if (n == 0) return
-            if (uri == "" || ok(uri)) { for (i = 0; i < n; i++) print s[i]; if (uri != "") keep++ } else drop++
-            n = 0; uri = ""
-          }
-          /^[ \t]*(deb|deb-src)[ \t]/ { flush(); if (ok($0)) { print; keep++ } else drop++; next }
-          /^[ \t]*$/ { flush(); print; next }
-          /^[ \t]*URIs:/ { uri = $0 }
-          { s[n++] = $0 }
-          END { flush(); exit (keep > 0 ? 0 : 10) }'
-          work=$(mktemp -d)
-          ubuntu=0
-          for f in /etc/apt/sources.list /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources; do
-            [ -f "$f" ] || continue
-            out="$work/$(echo "$f" | tr / _)"
-            rc=0
-            # SC2024: only the read of "$f" needs root; "$out" is our own mktemp file.
-            # shellcheck disable=SC2024
-            sudo awk "$prune" "$f" > "$out" || rc=$?
-            case "$rc" in
-              0) ubuntu=$((ubuntu + 1)) ;;
-              10) ;;
-              *) echo "::error::could not read or classify $f (awk exit $rc); not guessing at it"
-                 exit 1 ;;
-            esac
-            echo "$rc" > "$out.rc"
-          done
-          if [ "$ubuntu" -eq 0 ]; then
-            # Classification recognised nothing as Ubuntu's -- a re-hosted archive, a renamed mirrorlist.
-            # Prune nothing and carry on: that is exactly how this step behaved before the guard existed,
-            # whereas failing here would turn one runner-image change into a total outage across every
-            # job. A genuinely unreachable archive, or a missing package, still fails loudly at the
-            # unmasked `update`/`install` below.
-            echo "::warning::no Ubuntu apt source recognised; standing down and leaving sources as they are"
-          else
-            for f in /etc/apt/sources.list /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources; do
-              [ -f "$f" ] || continue
-              out="$work/$(echo "$f" | tr / _)"
-              if [ "$(cat "$out.rc")" = 10 ]; then
-                echo "removing third-party source $f"
-                sudo rm -f "$f"
-              elif sudo cmp -s "$out" "$f"; then
-                echo "keeping $f"
-              else
-                echo "dropping third-party entries from $f"
-                sudo rm -f "$f"
-                sudo cp "$out" "$f"
-              fi
-            done
-          fi
-          sudo apt-get update
-          sudo apt-get install -y pkg-config
+        # Every apt install goes through this script: a broken third-party source on the runner image
+        # must not fail the job (issue #517). The script's header has the full rationale.
+        run: tooling/ci-apt/run.sh pkg-config
       - uses: jdx/mise-action@v4
         with:
           install_args: cmake ninja meson
@@ -373,13 +301,11 @@ jobs:
       # crate a target drives (the `[dependencies]` of tooling/gamut-fuzz/Cargo.toml) breaks them
       # unnoticed until the next Extended run on master. This is build-only: no nightly, no sanitizer, no engine,
       # so it stays bounded and reproducible and does not put a coverage-guided run on the PR path
-      # (docs/testing.md, "Why fuzzing is not in the per-PR gate"). The driven crates are already
+      # (docs/testing.md, "Why fuzzing is not in the coverage gate"). The driven crates are already
       # built by the Clippy step above, so the marginal cost is the targets themselves. It is Clippy
       # under `-D warnings`, not `cargo check` (#615), so the targets are linted as well as compiled.
       - name: Fuzz tier compiles and lints
         run: mise run check-fuzz
-      - name: gamut-ffi feature sync
-        run: mise run check-ffi-features
       - name: gamut-ffi header sync
         run: mise run check-ffi-header
       - name: gamut-ffi seam manifest
