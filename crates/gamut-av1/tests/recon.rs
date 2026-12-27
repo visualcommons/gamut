@@ -226,9 +226,11 @@ fn lossy_reconstruction_matches_dav1d_all_qctx() {
 #[test]
 fn tx_type_selection_matches_dav1d() {
     // Content engineered so the encoder's per-block transform-type search picks non-DCT_DCT types
-    // from TX_SET_INTRA_2 (IDTX on sharp screen-content edges, ADST on directional ramps). dav1d
-    // must decode whatever type was signaled to the encoder's reconstruction byte-for-byte, so this
-    // exercises the ADST/IDTX inverse transforms end-to-end through the real decoder.
+    // from TX_SET_INTRA_2 (ADST on directional ramps). dav1d must decode whatever type was signaled
+    // to the encoder's reconstruction byte-for-byte, so this exercises the ADST inverse transforms
+    // end-to-end through the real decoder. IDTX cannot be chosen here: a default lossy frame has
+    // quantizer matrices, under which it is not tried. The block-variation exercise tests in
+    // `src/encoder/pipeline.rs`, which code without matrices, keep it under libaom and dav1d.
     let screen = |x: u32, y: u32| {
         // 1-pixel-wide vertical bars + a diagonal ramp: high-frequency, impulse-like residuals.
         let bar = if x.is_multiple_of(2) { 235 } else { 20 } as u8;

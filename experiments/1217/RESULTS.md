@@ -123,7 +123,8 @@ content is #1221's.
 | `Balanced` | −1.2% (−2.6% to +0.9%) | −1.3% (−2.1% to −0.3%) | −1.0% (−2.2% to +0.6%) | −0.8% (−1.4% to +0.1%) |
 | `Thorough` | −1.2% (−2.3% to +0.3%) | −1.2% (−2.2% to −0.3%) | −0.9% (−2.3% to +0.1%) | −0.7% (−1.3% to −0.1%) |
 
-One rung loses: quality 25 at 4:2:0 (0.17 bpp), by 0.9% in SSIMULACRA 2.
+Two rungs lose in SSIMULACRA 2: quality 25 at 4:2:0 and `Balanced` (0.17 bpp), by 0.9%, and quality 70 at
+4:4:4 and `Thorough` (1.17 bpp), by 0.2%.
 
 Rounding every coefficient to its nearest level ignores what the level costs to code. `tile::levels`
 walks a block's coefficients in coding order, prices each at its nearest level and at one less, and also
@@ -260,4 +261,6 @@ nothing.
   or in monochrome.
 - The choices were made on 12 photographs and mostly on three qualities of six. That is what let the larger
   `λ` reach the held-out set untested at the faster presets.
-- `raw/bands.csv` leaves out an image at a rung its two curves do not both reach, so quality 88 has almost none.
+- `raw/bands.csv` leaves out an image at a rung its two curves do not both reach. For the matrices,
+  coefficient selection and `λ`, that is all but one or two images, or all of them, at quality 88. For
+  variance delta-q it is every image at quality 25: its coarsest rung has no SSIMULACRA 2 result.
