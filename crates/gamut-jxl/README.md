@@ -195,7 +195,7 @@ let image = ImageRef::<Rgb16>::new(&pixels, dims).expect("buffer length matches 
 
 // HDR-coded u16 samples signalled as BT.2100 PQ, displayed rotated, with an XMP packet.
 let encoder = JxlEncoder::lossless()
-    .with_color(ColorSpec::Pq)                   // also: LinearSrgb, Hlg; or with_icc_profile(bytes)
+    .with_color(ColorSpec::Pq)                   // or LinearSrgb, Hlg, DisplayP3, AdobeRgb; or with_icc_profile(bytes)
     .with_orientation(Orientation::Rotate90Cw)   // the eight EXIF orientations
     .with_xmp(br#"<x:xmpmeta xmlns:x="adobe:ns:meta/"/>"#); // a box, so the output is the container
 let stream = encoder.encode_to_vec(image).expect("encode");

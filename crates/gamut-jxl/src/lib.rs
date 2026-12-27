@@ -24,7 +24,7 @@
 //! Brotli, photon-noise, group-order, resampling, Modular-tuning and coding-tool settings,
 //! [`JxlEncoder::with_alpha_distance`] to code alpha at its own [`AlphaDistance`],
 //! [`JxlEncoder::with_container`] to fix the framing [`Container::Auto`] otherwise picks,
-//! [`JxlEncoder::with_color`] for sRGB/linear/PQ/HLG signalling or
+//! [`JxlEncoder::with_color`] for sRGB/linear/PQ/HLG/Display P3/Adobe RGB signalling or
 //! [`JxlEncoder::with_icc_profile`] for an embedded profile, [`JxlEncoder::with_orientation`], and
 //! [`JxlEncoder::with_exif`] / [`JxlEncoder::with_xmp`] for container metadata boxes), then encode
 //! any of the eight supported

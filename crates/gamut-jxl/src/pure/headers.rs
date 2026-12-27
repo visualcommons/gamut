@@ -1,15 +1,20 @@
 //! The codestream's image and frame headers (ISO/IEC 18181-1, D and F) for a single lossless Modular
 //! frame.
 
+use gamut_color::RgbGamut;
 use gamut_core::{Dimensions, Orientation};
 
 use super::bits::BitWriter;
-use crate::config::ColorSpec;
+use crate::config::{ADOBE_RGB_GAMMA, ColorSpec};
 
 /// The classes of an enumerated header field.
 const ENUM: [(u32, u32); 4] = [(0, 0), (0, 1), (4, 2), (6, 18)];
 /// The classes of an image dimension, less one.
 const DIMENSION: [(u32, u32); 4] = [(9, 0), (13, 0), (18, 0), (30, 0)];
+/// The classes of a chromaticity coordinate.
+const COORDINATE: [(u32, u32); 4] = [(19, 0), (19, 524_288), (20, 1_048_576), (21, 2_097_152)];
+/// The primaries that are stated by their coordinates.
+const CUSTOM_PRIMARIES: u32 = 2;
 /// The classes of a table-of-contents entry.
 const SECTION: [(u32, u32); 4] = [(10, 0), (14, 1024), (22, 17_408), (30, 4_211_712)];
 
@@ -87,10 +92,13 @@ impl ImageHeader {
     /// states for them, as binary16; the other encodings keep the default.
     fn write_color(&self, w: &mut BitWriter) {
         let (primaries, transfer, peak) = match self.color {
-            ColorSpec::Srgb => (1, 13, None),
-            ColorSpec::LinearSrgb => (1, 8, None),
-            ColorSpec::Pq => (9, 16, Some(0x70E2)),
-            ColorSpec::Hlg => (9, 18, Some(0x63D0)),
+            ColorSpec::Srgb => (1, Some(13), None),
+            ColorSpec::LinearSrgb => (1, Some(8), None),
+            ColorSpec::Pq => (9, Some(16), Some(0x70E2)),
+            ColorSpec::Hlg => (9, Some(18), Some(0x63D0)),
+            ColorSpec::DisplayP3 => (11, Some(13), None),
+            // No code for the transfer function: a gamma.
+            ColorSpec::AdobeRgb => (CUSTOM_PRIMARIES, None, None),
         };
         // Not all default, and no ICC profile.
         w.put(0, 2);
@@ -99,10 +107,27 @@ impl ImageHeader {
         w.put_u32(1, ENUM);
         if !self.gray {
             w.put_u32(primaries, ENUM);
+            if primaries == CUSTOM_PRIMARIES {
+                let primaries = RgbGamut::AdobeRgb.chromaticities().primaries;
+                for coordinate in primaries.into_iter().flatten() {
+                    // In millionths, as a signed number: an even code is a positive one.
+                    w.put_u32((coordinate * 2e6).round() as u32, COORDINATE);
+                }
+            }
         }
-        // A transfer function rather than a gamma, and relative colorimetric intent.
-        w.put(0, 1);
-        w.put_u32(transfer, ENUM);
+        match transfer {
+            Some(transfer) => {
+                w.put(0, 1);
+                w.put_u32(transfer, ENUM);
+            }
+            // A gamma, in steps of 1e-7. Rounded in single precision, as libjxl does, so that both
+            // state the same number.
+            None => {
+                w.put(1, 1);
+                w.put(((ADOBE_RGB_GAMMA * 1e7) as f32).round() as u32, 24);
+            }
+        }
+        // Relative colorimetric intent.
         w.put_u32(1, ENUM);
 
         match peak {
@@ -224,6 +249,8 @@ mod tests {
             assert_eq!(peak(ColorSpec::LinearSrgb, gray), 255.0);
             assert_eq!(peak(ColorSpec::Pq, gray), 10_000.0);
             assert_eq!(peak(ColorSpec::Hlg, gray), 1000.0);
+            assert_eq!(peak(ColorSpec::DisplayP3, gray), 255.0);
+            assert_eq!(peak(ColorSpec::AdobeRgb, gray), 255.0);
         }
     }
 }

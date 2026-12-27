@@ -229,6 +229,8 @@ fn colour_and_orientation_are_signalled_as_libjxl_signals_them() {
         ColorSpec::LinearSrgb,
         ColorSpec::Pq,
         ColorSpec::Hlg,
+        ColorSpec::DisplayP3,
+        ColorSpec::AdobeRgb,
     ] {
         let streams = [pure(), JxlEncoder::lossless()].map(|encoder| {
             let encoder = encoder.with_color(color);

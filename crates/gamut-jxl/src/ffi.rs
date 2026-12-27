@@ -10,11 +10,12 @@
 
 use core::ffi::c_void;
 
+use gamut_color::RgbGamut;
 use gamut_core::{Error, Result};
 use gamut_jxl_sys::{encode as sys_enc, types as sys_ty};
 
 use crate::backend::{JxlImageRef, JxlSamples};
-use crate::config::{AlphaDistance, ColorSpec, Mode, ModularMode, validate_icc};
+use crate::config::{ADOBE_RGB_GAMMA, AlphaDistance, ColorSpec, Mode, ModularMode, validate_icc};
 use crate::encoder::{JxlEncoder, resolve_coded_bits};
 use crate::error::map_encoder_error;
 
@@ -568,6 +569,25 @@ fn set_color(enc: &Encoder, spec: ColorSpec, gray: bool) -> Result<()> {
     } else {
         sys_ty::JxlBool::FALSE
     };
+    // A D65 encoding in relative colorimetric intent, for the ones libjxl has no SetTo* helper for.
+    // libjxl ignores the primaries of a gray image, and the coordinates and gamma unless the enums
+    // beside them say custom.
+    let d65 = |primaries, transfer_function| sys_ty::JxlColorEncoding {
+        color_space: if gray {
+            sys_ty::JxlColorSpace::GRAY
+        } else {
+            sys_ty::JxlColorSpace::RGB
+        },
+        white_point: sys_ty::JxlWhitePoint::D65,
+        white_point_xy: [0.0; 2],
+        primaries,
+        primaries_red_xy: [0.0; 2],
+        primaries_green_xy: [0.0; 2],
+        primaries_blue_xy: [0.0; 2],
+        transfer_function,
+        gamma: 0.0,
+        rendering_intent: sys_ty::JxlRenderingIntent::RELATIVE,
+    };
 
     let color = match spec {
         ColorSpec::Srgb | ColorSpec::LinearSrgb => {
@@ -585,28 +605,27 @@ fn set_color(enc: &Encoder, spec: ColorSpec, gray: bool) -> Result<()> {
                 color.assume_init()
             }
         }
-        ColorSpec::Pq | ColorSpec::Hlg => {
-            // BT.2100: D65 white point, BT.2100 primaries (ignored for gray), and the PQ or HLG
-            // transfer function. Built by hand — libjxl has no SetTo* helper for HDR encodings.
+        // BT.2100.
+        ColorSpec::Pq => d65(
+            sys_ty::JxlPrimaries::BT2100,
+            sys_ty::JxlTransferFunction::PQ,
+        ),
+        ColorSpec::Hlg => d65(
+            sys_ty::JxlPrimaries::BT2100,
+            sys_ty::JxlTransferFunction::HLG,
+        ),
+        ColorSpec::DisplayP3 => d65(sys_ty::JxlPrimaries::P3, sys_ty::JxlTransferFunction::SRGB),
+        ColorSpec::AdobeRgb => {
+            let [red, green, blue] = RgbGamut::AdobeRgb.chromaticities().primaries;
             sys_ty::JxlColorEncoding {
-                color_space: if gray {
-                    sys_ty::JxlColorSpace::GRAY
-                } else {
-                    sys_ty::JxlColorSpace::RGB
-                },
-                white_point: sys_ty::JxlWhitePoint::D65,
-                white_point_xy: [0.0; 2],
-                primaries: sys_ty::JxlPrimaries::BT2100,
-                primaries_red_xy: [0.0; 2],
-                primaries_green_xy: [0.0; 2],
-                primaries_blue_xy: [0.0; 2],
-                transfer_function: if spec == ColorSpec::Pq {
-                    sys_ty::JxlTransferFunction::PQ
-                } else {
-                    sys_ty::JxlTransferFunction::HLG
-                },
-                gamma: 0.0,
-                rendering_intent: sys_ty::JxlRenderingIntent::RELATIVE,
+                primaries_red_xy: red,
+                primaries_green_xy: green,
+                primaries_blue_xy: blue,
+                gamma: ADOBE_RGB_GAMMA,
+                ..d65(
+                    sys_ty::JxlPrimaries::CUSTOM,
+                    sys_ty::JxlTransferFunction::GAMMA,
+                )
             }
         }
     };

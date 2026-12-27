@@ -350,13 +350,18 @@ impl JxlDecoded {
 /// Butteraugli [`Distance`], the [`Effort`] dial, the [`ModularMode`] coding-tool selection, the
 /// [`FrameSettings`] per-frame overrides, the alpha distance, the coded bit depth, the colour
 /// encoding (a [`ColorSpec`], or an embedded ICC profile borrowed from the encoder) and the
-/// [`Orientation`] metadata. Container-level requests are deliberately absent — they never reach a
+/// [`Orientation`] metadata. It also states the raster's [`PixelFormat`] and [`Dimensions`], so that
+/// a backend can decline a layout or a size it does not code. Container-level requests are deliberately absent — they never reach a
 /// backend (see the [container-feature veto](crate#container-feature-veto)).
 ///
 /// Requests are produced by the host and handed to a backend by reference; there is no public
 /// constructor.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct JxlEncodeRequest<'a> {
+    /// The pixel layout of the raster to encode.
+    pixel_format: PixelFormat,
+    /// The dimensions of the raster to encode.
+    dimensions: Dimensions,
     /// The lossy Butteraugli distance, or `None` for mathematically lossless.
     distance: Option<Distance>,
     /// The alpha channel's own distance, if the caller set one.
@@ -381,6 +386,8 @@ impl<'a> JxlEncodeRequest<'a> {
     /// Builds a request from the host's resolved configuration.
     #[expect(clippy::too_many_arguments, reason = "one argument per request field")]
     pub(crate) fn new(
+        pixel_format: PixelFormat,
+        dimensions: Dimensions,
         distance: Option<Distance>,
         alpha_distance: Option<AlphaDistance>,
         effort: Effort,
@@ -392,6 +399,8 @@ impl<'a> JxlEncodeRequest<'a> {
         orientation: Orientation,
     ) -> Self {
         Self {
+            pixel_format,
+            dimensions,
             distance,
             alpha_distance,
             effort,
@@ -402,6 +411,22 @@ impl<'a> JxlEncodeRequest<'a> {
             icc_profile,
             orientation,
         }
+    }
+
+    /// The pixel layout of the raster to encode: the
+    /// [`format`](JxlImageRef::format) of the [`JxlImageRef`] the backend is then given.
+    ///
+    /// A backend that does not code this layout, one with alpha say, should decline the job: once it
+    /// accepts, a failure is final.
+    #[must_use]
+    pub fn pixel_format(&self) -> PixelFormat {
+        self.pixel_format
+    }
+
+    /// The dimensions of the raster to encode.
+    #[must_use]
+    pub fn dimensions(&self) -> Dimensions {
+        self.dimensions
     }
 
     /// Whether the job is mathematically lossless (the decoded image must be bit-exact).
@@ -608,8 +633,9 @@ pub trait JxlCodestreamEncoder {
     /// Reports whether this backend can satisfy `req`. Returning `false` is a decline — the only
     /// one: the host moves on to the next backend, and finally to the built-in tail.
     ///
-    /// Called before every encode, so the decision may depend on the distance, effort, coded bit
-    /// depth, colour encoding and orientation the request carries.
+    /// Called before every encode, so the decision may depend on everything the request carries: the
+    /// pixel format and dimensions, distance, effort, coded bit depth, colour encoding, orientation
+    /// and the rest.
     fn supports(&mut self, req: &JxlEncodeRequest<'_>) -> bool;
 
     /// Encodes `image` under `req`, returning a **bare JPEG XL codestream** (signature `FF 0A`).
@@ -827,7 +853,10 @@ mod tests {
     #[test]
     fn encode_request_reports_its_configuration() {
         let d = Distance::new(2.0).unwrap();
+        let dims = Dimensions::new(3, 2).unwrap();
         let lossy = JxlEncodeRequest::new(
+            PixelFormat::Rgba16,
+            dims,
             Some(d),
             Some(AlphaDistance::LOSSLESS),
             Effort::Kitten,
@@ -838,6 +867,8 @@ mod tests {
             Some(&[1, 2, 3]),
             Orientation::Rotate90Cw,
         );
+        assert_eq!(lossy.pixel_format(), PixelFormat::Rgba16);
+        assert_eq!(lossy.dimensions(), dims);
         assert!(!lossy.is_lossless());
         assert_eq!(lossy.distance(), Some(d));
         assert_eq!(lossy.alpha_distance(), Some(AlphaDistance::LOSSLESS));
@@ -853,6 +884,8 @@ mod tests {
         assert_eq!(lossy.orientation(), Orientation::Rotate90Cw);
 
         let lossless = JxlEncodeRequest::new(
+            PixelFormat::Gray8,
+            dims,
             None,
             None,
             Effort::Squirrel,

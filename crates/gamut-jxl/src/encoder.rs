@@ -501,6 +501,8 @@ impl JxlEncoder {
     /// Builds the plain-data [`JxlEncodeRequest`] a backend sees for `image`.
     fn encode_request(&self, image: &JxlImageRef<'_>) -> Result<JxlEncodeRequest<'_>> {
         Ok(JxlEncodeRequest::new(
+            image.format(),
+            image.dimensions(),
             self.distance(),
             self.alpha_distance,
             self.effort,
@@ -1382,6 +1384,8 @@ mod tests {
         )
         .unwrap();
         let req = enc.encode_request(&image).unwrap();
+        assert_eq!(req.pixel_format(), image.format());
+        assert_eq!(req.dimensions(), image.dimensions());
         assert_eq!(req.distance(), Some(Distance::new(4.0).unwrap()));
         assert_eq!(req.alpha_distance(), Some(AlphaDistance::LOSSLESS));
         assert!(!req.is_lossless());

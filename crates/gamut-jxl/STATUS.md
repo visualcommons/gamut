@@ -32,7 +32,7 @@ on a hand-written golden bitstream.
   is a codestream backend in safe Rust, for every target. One Modular frame in 256 × 256 groups:
   YCoCg, the clamped-gradient predictor, a fixed context tree over the channel and two neighbour
   differences, clustered ANS distributions. It codes all eight layouts, every declared bit depth, the
-  four `ColorSpec`s and the eight orientations. It declines lossy requests, ICC profiles and any set
+  six `ColorSpec`s and the eight orientations. It declines lossy requests, ICC profiles and any set
   `FrameSettings`; the container features never reach a backend. The README states how its files
   compare in size with libjxl's.
 - **Lossy (VarDCT / XYB).** `JxlEncoder::lossy(Distance)` → VarDCT in XYB by Butteraugli
@@ -131,7 +131,8 @@ on a hand-written golden bitstream.
   image. Under `Auto` a pushed backend is still asked for a level-10 image, and its output stays bare,
   without a level; wrapping it waits on container ownership (Deferred, below).
 - **Colour signalling.** A fieldless `ColorSpec` (`repr(u8)`, `#[non_exhaustive]`): sRGB (default),
-  linear sRGB, **PQ** and **HLG** (BT.2100/D65 structured encodings, HDR-coded `u16` samples); or a
+  linear sRGB, **PQ** and **HLG** (BT.2100/D65 structured encodings, HDR-coded `u16` samples),
+  **Display P3** and **Adobe RGB** (1998: custom primaries and a gamma of 563/256; issue #1438); or a
   verbatim embedded **ICC profile** through `with_icc_profile(&[u8])` (`SetICCProfile`, with a
   structural gray/RGB pre-check), which replaces the `ColorSpec` while set (issue #1080). Signalling only — the encoder never
   converts pixels. The decoder surfaces embedded ICC bytes via `JxlDecoder::embedded_icc_profile`.
@@ -398,7 +399,8 @@ says so. The upstream issues' own open/closed state has not been re-read since 2
 - **Colour — signal pinned via oracle.** Every `ColorSpec` variant's structured encoding is read
   back field-by-field through `JxlDecoderGetColorAsEncodedProfile`; attached ICC bytes round-trip
   byte-exactly (and suppress the structured encoding); `JxlInfo::color_encoding` reports sRGB, linear
-  sRGB, Display P3, PQ and HLG, lossless and lossy, for streams whose encoding libjxl confirms; a
+  sRGB, Display P3, PQ and HLG, and the custom values of Adobe RGB, lossless and lossy, for streams
+  whose encoding libjxl confirms; a lossy Display P3 or Adobe RGB stream decodes in its own space; a
   lossy stream with an ICC profile is pinned to decode to sRGB; lossless stays bit-exact under every
   built-in spec; lossy XYB+PQ decodes back in the PQ domain at a sane PSNR.
 - **Orientation — all eight exercised.** gamut and the oracle decode every EXIF orientation
