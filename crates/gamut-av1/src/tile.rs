@@ -60,7 +60,7 @@ use std::sync::Arc;
 use gamut_color::{ChromaSubsampling, Planar8, Planar16};
 
 use self::coder::{Coder, encode_subexp_with_ref};
-use self::mode::{ALL_ANGLE_DELTAS, ALL_CFL_MAGNITUDES, DIRECTIONAL_MODES, Decided};
+use self::mode::{ALL_ANGLE_DELTAS, ALL_CFL_MAGNITUDES, DIRECTIONAL_MODES, Decided, RECT_MODES};
 use self::partition::DecidedPartition;
 use self::recon::TX_TYPE_TRIALS;
 use crate::cdf;
@@ -176,6 +176,14 @@ pub(crate) struct Search {
     select_levels: bool,
     /// The square sizes the partition search offers `PARTITION_HORZ`/`PARTITION_VERT` at.
     rect_sizes: &'static [usize],
+    /// The square sizes it offers the A, B and 4-way partitions at.
+    extended_sizes: &'static [usize],
+    /// The luma modes a rectangular block tries besides the `SMOOTH` family and `PAETH`.
+    rect_modes: &'static [u8],
+    /// The deepest `tx_depth` a rectangular block tries. A square one always tries every depth.
+    rect_tx_depth: usize,
+    /// Whether a rectangular luma transform tries [`Self::tx_type_trials`] too.
+    rect_tx_types: bool,
     /// The smallest square block side the partition search may *choose* to split: 8 lets it reach
     /// 4×4 leaves, 16 stops it at 8×8. A split the frame edge forces is taken whatever this says.
     /// Stored as the split threshold itself rather than as the leaf size, so the comparison that
@@ -196,11 +204,19 @@ impl Search {
             tx_type_trials: TX_TYPE_TRIALS.len(),
             select_levels: true,
             rect_sizes: &[16, 32],
+            extended_sizes: &[16, 32],
+            rect_modes: &RECT_MODES,
+            rect_tx_depth: 2,
+            rect_tx_types: true,
             split_from: 8,
             palette: true,
         };
         let balanced = Self {
             angle_deltas: &[0],
+            extended_sizes: &[],
+            rect_modes: &[],
+            rect_tx_depth: 0,
+            rect_tx_types: false,
             ..thorough
         };
         let fast = Self {
@@ -423,13 +439,9 @@ pub(crate) struct FrameEncoder<'a> {
     /// `Mi_Width_Log2` of the block covering each MI cell (for the partition context).
     mi_bsl: Vec<u8>,
     /// `Mi_Height_Log2` of the block covering each MI cell (the height counterpart of `mi_bsl`), for
-    /// the deblock filter to size a rectangular block's chroma horizontal edges.
+    /// the partition context, and for the deblock filter to size a rectangular block's chroma
+    /// horizontal edges.
     mi_bsl_h: Vec<u8>,
-    /// `AbovePartitionContext`/`LeftPartitionContext` (§5.11.4): per-column / per-row partition
-    /// context bitmasks updated from `AL_PART_CTX` after each terminal partition. A given block level
-    /// reads bit `bsl - 1`; this distinguishes HORZ/VERT/NONE neighbours (which `mi_bsl` alone cannot).
-    above_partition: Vec<u8>,
-    left_partition: Vec<u8>,
     /// The luma intra mode (`YMode`) chosen for each MI cell, for the `intra_frame_y_mode` context.
     mi_ymode: Vec<u8>,
     /// The `skip` flag of the block covering each MI cell, for the `skip` context (§8.3.2).
@@ -594,8 +606,6 @@ impl<'a> FrameEncoder<'a> {
             left_dc: std::array::from_fn(|p| vec![0; mi_rows >> geom[p].ss_y]),
             mi_bsl: vec![0; mi_cols * mi_rows],
             mi_bsl_h: vec![0; mi_cols * mi_rows],
-            above_partition: vec![0; mi_cols],
-            left_partition: vec![0; mi_rows],
             mi_ymode: vec![0; mi_cols * mi_rows],
             mi_skip: vec![0; mi_cols * mi_rows],
             mi_segid: vec![0; mi_cols * mi_rows],
@@ -701,6 +711,31 @@ impl<'a> FrameEncoder<'a> {
         self.filters = Some(first.filters);
         self.lr = Some(lr);
         self.lr_denom = superres_denom.unwrap_or(SUPERRES_NUM);
+        self
+    }
+
+    /// Codes each region of side 16 and up as the partition `partition(r, c, side)` names, whatever
+    /// the search would choose; the blocks' modes and transforms are still searched. For a test that
+    /// must reach every partition.
+    #[cfg(test)]
+    pub(crate) fn with_partitions(
+        mut self,
+        partition: impl Fn(usize, usize, usize) -> usize,
+    ) -> Self {
+        let mut replay = vec![SbDecisions::default(); self.record.len()];
+        for side in [64, 32, 16] {
+            for r in (0..self.mi_rows).step_by(side / 4) {
+                for c in (0..self.mi_cols).step_by(side / 4) {
+                    replay[self.sb_index(r, c)]
+                        .partitions
+                        .push(DecidedPartition {
+                            at: (r, c, side),
+                            bp: partition(r, c, side),
+                        });
+                }
+            }
+        }
+        self.replay = Some(Arc::new(replay));
         self
     }
 
@@ -1351,7 +1386,6 @@ mod tests {
         maps: Vec<Vec<u8>>,
         pcolors: Vec<[u16; 8]>,
         dlf: Vec<i8>,
-        partition: [Vec<u8>; 2],
         block_decoded: Vec<u8>,
         max_luma: (usize, usize),
         quant: (i32, i32, i32, i32, bool),
@@ -1373,7 +1407,6 @@ mod tests {
                 maps: e.mi_maps().iter().map(|m| m.to_vec()).collect(),
                 pcolors: e.mi_pcolors.clone(),
                 dlf: e.mi_dlf.clone(),
-                partition: [e.above_partition.clone(), e.left_partition.clone()],
                 block_decoded: e.block_decoded.clone(),
                 max_luma: (e.max_luma_w, e.max_luma_h),
                 quant: (

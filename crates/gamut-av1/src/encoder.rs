@@ -29,15 +29,15 @@ use crate::policy::EncodePolicy;
 ///
 /// | Preset | Pruned relative to the one above | Search time saved |
 /// |---|---|---|
-/// | [`Thorough`](Self::Thorough) (level 3) | nothing: every directional mode at `AngleDeltaY ∈ [-3, 3]`, five filter-intra modes, CfL `\|alpha\|` 1..=16, four `TX_SET_INTRA_2` types (`IDTX` is left out: it takes no quantizer matrix), rate–distortion selection of the luma coefficient levels, rectangular partitions, 4×4 leaves, palette | — |
-/// | [`Balanced`](Self::Balanced) (level 2) | directional modes are tried at `AngleDeltaY = 0` only | 48 of the 56 directional trials per ≥8×8 block |
+/// | [`Thorough`](Self::Thorough) (level 3) | nothing: every directional mode at `AngleDeltaY ∈ [-3, 3]` (at 0 in a rectangular block), five filter-intra modes, CfL `\|alpha\|` 1..=16, four `TX_SET_INTRA_2` types (`IDTX` is left out: it takes no quantizer matrix), rate–distortion selection of the luma coefficient levels, every partition, 4×4 leaves, palette | — |
+/// | [`Balanced`](Self::Balanced) (level 2) | directional modes are tried at `AngleDeltaY = 0` only; the A, B and 4-way partitions are not tried; a rectangular block codes one `DCT_DCT` transform, under a `SMOOTH*` or `PAETH` mode | 48 of the 56 directional trials per ≥8×8 block, 6 of 10 partition trials of every 16×16 and 32×32 region, and 9 of 13 modes and 2 of 3 transform depths per rectangular block |
 /// | [`Fast`](Self::Fast) (level 1) | filter-intra is not tried; CfL tries `\|alpha\|` ∈ {1, 2, 4, 8, 16} only; the transform type is `DCT_DCT` or `ADST_ADST`; every coefficient is coded at its nearest level | 5 filter-intra trials per block up to 32×32, 22 of 32 CfL trials per chroma plane, 2 of 3 extra transform-type trials per luma transform, a pass over the coefficients of the rest |
 /// | [`Fastest`](Self::Fastest) (level 0) | only the non-directional luma modes (`DC`, `SMOOTH*`, `PAETH`); no CfL (chroma is `DC_PRED`); `DCT_DCT` only; no rectangular partitions; blocks are not split below 8×8 by choice; no palette | every directional trial, the CfL trials and palette scan, the last extra transform-type trial, the `PARTITION_HORZ`/`PARTITION_VERT` rate–distortion trials of every 16×16 and 32×32 region, and the 8×8 split trials with the 4×4 mode searches they bring |
 ///
 /// **How candidates are weighed.** Every decision the presets prune — the partition of each 8×8 to
-/// 64×64 region (whole, two rectangular halves, or four quadrants), the luma mode, filter-intra,
-/// the transform type and the CfL alphas — and the transform depth, which every preset searches
-/// in full, ranks its candidates by rate–distortion cost: each candidate is trialled, its squared
+/// 64×64 region (whole, four quadrants, or a rectangular partition), the luma mode, filter-intra,
+/// the transform type and the CfL alphas — and a square block's transform depth, which every preset
+/// searches in full, ranks its candidates by rate–distortion cost: each candidate is trialled, its squared
 /// error measured on the reconstruction a decoder would produce, and weighed against its rate
 /// priced from the adapting CDFs. The partition search is bottom-up: a region's four-quadrant alternative codes each
 /// quadrant as the same search chooses for it, and every decision a trial reaches is kept and
@@ -1045,7 +1045,7 @@ mod tests {
             }
         });
         let cases: &[(Effort, u8, u64)] = &[
-            (Effort::Thorough, 40, 0x92c9_fd3d_6891_5f3d),
+            (Effort::Thorough, 40, 0x9705_8913_3efd_6bb9),
             (Effort::Balanced, 40, 0x6c91_d654_bc51_367f),
             (Effort::Fast, 40, 0x330f_81f9_e691_181e),
             (Effort::Fastest, 40, 0xab62_38d1_ee58_0fc8),

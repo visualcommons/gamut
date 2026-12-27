@@ -559,6 +559,7 @@ mod tests {
     #[cfg(feature = "decode")]
     use crate::encoder::{encode_still, encode_still16};
     use crate::headers::Tiling;
+    mod block_shapes;
     mod quantization;
     mod superres_restoration;
 
