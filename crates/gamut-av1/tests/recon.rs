@@ -842,8 +842,8 @@ fn loop_restoration_matches_dav1d() {
 #[test]
 fn restoration_units_decided_one_by_one_match_both_decoders() {
     // A frame three restoration units wide (640 / 256, the last absorbing the remainder) whose
-    // units the encoder decides differently — the smooth field's middle unit is restored and the
-    // others are not (pinned by the encoder's own unit test) — so each unit's `use_wiener` is
+    // units the encoder decides differently — the smooth field's first two units are restored and the
+    // last is not (pinned by the encoder's own unit test) — so each unit's `use_wiener` is
     // coded at its own superblock and applied to its own samples, and both decoders must agree.
     // That unit test codes the full search, so this one names `Thorough` to code the same frame.
     let encoded = encode_still_with_recon(
@@ -866,7 +866,7 @@ fn restoration_units_decided_one_by_one_match_both_decoders() {
     for denom in [3u8, 7] {
         let encoded = encode_still_with_recon(
             &planes(640, 64, smooth_field),
-            &Av1EncodeConfig::new(220).with_superres(denom),
+            &Av1EncodeConfig::new(224).with_superres(denom),
         )
         .unwrap();
         let header = gamut_av1::Av1Decoder::new()
@@ -877,7 +877,7 @@ fn restoration_units_decided_one_by_one_match_both_decoders() {
             gamut_av1::RestorationType::Wiener,
             "denom {denom}"
         );
-        check_with(encoded, 220);
+        check_with(encoded, 224);
     }
 }
 

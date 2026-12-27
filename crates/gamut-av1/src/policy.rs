@@ -35,7 +35,7 @@ pub(crate) struct EncodePolicy {
     pub(crate) block_variation: BlockVariation,
     /// How a candidate's distortion against the source is measured.
     pub(crate) distortion: Distortion,
-    /// Which quantizer step the rate–distortion multiplier `λ` is scaled from.
+    /// What the rate–distortion multiplier `λ` is scaled from, and by how much.
     pub(crate) lambda: Lambda,
     /// `loop_filter_sharpness` (§5.9.11).
     pub(crate) sharpness: Sharpness,
@@ -82,11 +82,16 @@ impl Distortion {
     }
 }
 
-/// Which quantizer step the rate–distortion multiplier `λ = q² / LAMBDA_DIV` is scaled from.
+/// What the rate–distortion multiplier `λ` is, in units of `1 / LAMBDA_DIV`.
+///
+/// High-rate quantization theory puts the distortion of a step `q` at `q² / 12` and the slope of the
+/// distortion–rate curve at `2 ln 2` times that. The step tables count eighths of a sample, so that
+/// is `q² / 554`; the encoder uses `q² / 512`. Half of it, and one and a half times it, both need
+/// more bits for the same score (`experiments/1217/RESULTS.md`).
 ///
 /// It is asked per block — it is given the step the block being decided is quantized with — but
 /// the one variant answers frame-wide, so that a partition decision whose alternatives fall in
-/// different segments weighs them on one scale.
+/// different segments or superblocks weighs them on one scale.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 #[repr(u8)]
 pub(crate) enum Lambda {
@@ -96,12 +101,12 @@ pub(crate) enum Lambda {
 }
 
 impl Lambda {
-    /// The step `λ` is scaled from, given the frame's AC step and the AC step of the block whose
-    /// decision is being weighed.
+    /// `λ · LAMBDA_DIV`, given the frame's AC step and the AC step of the block whose decision is
+    /// being weighed.
     #[inline]
-    pub(crate) fn step(self, frame_ac: u64, _block_ac: u64) -> u64 {
+    pub(crate) fn scaled(self, frame_ac: u64, _block_ac: u64) -> u64 {
         match self {
-            Self::FrameAcStep => frame_ac,
+            Self::FrameAcStep => 2 * frame_ac * frame_ac,
         }
     }
 }
@@ -252,7 +257,7 @@ mod tests {
 
     #[test]
     fn the_default_lambda_is_frame_wide_whatever_the_block_step() {
-        assert_eq!(Lambda::FrameAcStep.step(52, 104), 52);
-        assert_eq!(Lambda::FrameAcStep.step(52, 26), 52);
+        assert_eq!(Lambda::FrameAcStep.scaled(52, 104), 2 * 52 * 52);
+        assert_eq!(Lambda::FrameAcStep.scaled(52, 26), 2 * 52 * 52);
     }
 }

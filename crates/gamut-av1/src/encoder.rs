@@ -747,12 +747,12 @@ mod tests {
             (0, 40, 24, 0, 0x5728_aabc_5720_858a),
             (1, 64, 64, 1, 0xa5d0_f531_2d1e_386f),
             (2, 32, 32, 40, 0x2023_4467_74b7_e375),
-            (3, 48, 48, 16, 0x5c57_ba3f_f674_64e3),
-            (4, 64, 48, 90, 0x25cc_12bf_012b_e0e1),
-            (0, 100, 80, 8, 0xf7e2_fb69_45e1_410c),
-            (0, 130, 70, 120, 0x8a48_ad62_3af4_4e28),
-            (2, 64, 64, 200, 0x25f0_63c3_0556_5ec3),
-            (3, 96, 96, 60, 0x3273_70c1_72ce_3d04),
+            (3, 48, 48, 16, 0x8a81_6e2a_470c_6361),
+            (4, 64, 48, 90, 0xd913_25ff_a727_5fdc),
+            (0, 100, 80, 8, 0x2f8b_0b6f_d68d_d124),
+            (0, 130, 70, 120, 0x8eb8_02a5_29ec_3b0f),
+            (2, 64, 64, 200, 0x1a42_bff7_8b4b_c6c6),
+            (3, 96, 96, 60, 0xc43c_a408_86c2_7a38),
             (4, 128, 64, 30, 0x5d38_7189_6a36_4682),
         ];
         // Every case is encoded before any is compared, so one run reports every pin that moved.
@@ -1045,12 +1045,12 @@ mod tests {
             }
         });
         let cases: &[(Effort, u8, u64)] = &[
-            (Effort::Thorough, 40, 0x3c1a_3953_5e97_d85d),
-            (Effort::Balanced, 40, 0x99ea_01e3_e90b_7ddf),
-            (Effort::Fast, 40, 0xc874_da27_d352_85c0),
+            (Effort::Thorough, 40, 0xa8fc_1287_7f3e_c481),
+            (Effort::Balanced, 40, 0x3496_c496_a0e9_788d),
+            (Effort::Fast, 40, 0xa338_d734_baab_8385),
             (Effort::Fastest, 40, 0x8f0c_11a3_87e7_f90f),
-            (Effort::Balanced, 120, 0xeb15_9ab1_e001_cea5),
-            (Effort::Fast, 120, 0x7327_05ce_663b_d82a),
+            (Effort::Balanced, 120, 0xd467_5f74_ee13_b70c),
+            (Effort::Fast, 120, 0xae54_b275_d0bc_d036),
             (Effort::Fastest, 120, 0xdae2_c104_0c89_1dfe),
         ];
         // Every case is encoded before any is compared, so one run reports every pin that moved.

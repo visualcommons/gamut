@@ -57,10 +57,12 @@ encoder's reconstruction — takes an `Av1EncodeConfig` carrying every knob belo
   `DC_PRED` and the forced `TX_4X4` Walsh–Hadamard transform.
 - **Lossy** (`Av1EncodeConfig::new(qindex)`): the eight directional modes with `angle_delta`,
   `SMOOTH`/`SMOOTH_V`/`SMOOTH_H`/`PAETH`, recursive filter-intra, chroma-from-luma and palette;
-  DCT/ADST/identity transforms with variable `tx_depth` and `TX_SET_INTRA_2` type selection;
+  DCT/ADST transforms with variable `tx_depth` and type selection from `TX_SET_INTRA_2`;
   recursive partitioning; uniform multi-tile; and the in-loop filters (deblocking, CDEF, loop
   restoration, superres). Quantizer matrices (§9.5) coarsen the high frequencies, by a level the
-  quantizer picks. Every block is coded at the frame-level quantizer and loop-filter level.
+  quantizer picks, and `IDTX`, which takes no matrix, is not tried. From `Effort::Balanced` up, luma
+  coefficient levels are weighed against the bits they cost. Every block is coded at the frame-level
+  quantizer and loop-filter level.
 - **Adapting CDFs** (`disable_cdf_update = 0`, AV1 §8.2.6): each tile starts from the §9.4
   defaults and nudges every context toward what it codes.
 - **Colour signalling**: `Av1EncodeConfig::with_color` takes an `Av1Color` (the CICP

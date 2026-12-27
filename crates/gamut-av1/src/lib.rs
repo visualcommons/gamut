@@ -76,7 +76,8 @@
 //! context (§9.2/§9.4/§8.2.6/§8.3.2),
 //! `quant` = quantizer tables, matrices and dequant (§7.12, §9.5), `filter` = in-loop filters (§7.14-§7.17).
 //! `policy` gathers the decisions a lossy encode leaves to the encoder (distortion measure, `λ`,
-//! sharpness, quantizer matrices, screen-content tools) into one crate-internal value.
+//! sharpness, quantizer matrices, coefficient levels, screen-content tools) into one crate-internal
+//! value, and `variance` = the quantizers one of its non-default choices gives the superblocks.
 #![forbid(unsafe_code)]
 
 // Compiles README.md's code blocks as doctests; exists only while rustdoc collects them.
