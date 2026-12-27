@@ -5,12 +5,17 @@
 //! byte-identical RGBA. That is the only assertion that matters, and it is why every test here
 //! goes through the oracle rather than round-tripping gamut against itself — the key is written
 //! by gamut and interpreted by libpng, so a round trip could agree on a wrong convention.
+//!
+//! A key competes with a palette for the same images, so the palette's side of the auto-reduce race
+//! is pinned here too, against a key and against the encodings that carry no chunk.
 
 mod common;
 
 use std::collections::BTreeSet;
 
-use gamut_core::{Dimensions, EncodeImage, Gray8, GrayAlpha8, ImageRef, Rgb8, Rgba8};
+use gamut_core::{
+    Dimensions, EncodeImage, Gray8, Gray16, GrayAlpha8, ImageRef, Pixel, Rgb8, Rgba8,
+};
 use gamut_png::{PngEncoder, deconstruct};
 
 /// 128, not something smaller, and the reason is the whole design of the reduction.
@@ -460,6 +465,24 @@ fn a_colour_key_beats_a_palette_the_raw_estimate_preferred() {
     assert_eq!(rgba, src, "the colour key resolves losslessly");
 }
 
+/// `count` greys at 21 unevenly spaced levels, each one level away from the one before.
+fn uneven_grey_walk(count: usize) -> Vec<u8> {
+    let mut walk = 0x2545_F491u32;
+    let mut level = 10u32;
+    (0..count)
+        .map(|_| {
+            // xorshift32 decides the direction; the walk turns back at either end of 0..=20.
+            walk ^= walk << 13;
+            walk ^= walk >> 17;
+            walk ^= walk << 5;
+            let up = level == 0 || (level < 20 && walk & 0x100 != 0);
+            level = if up { level + 1 } else { level - 1 };
+            // Triangular numbers: 21 levels, no two gaps equal, the lowest 8.
+            (8 + level * (level + 1) / 2) as u8
+        })
+        .collect()
+}
+
 /// The reverse: the palette wins a race the raw estimate had already given to the key.
 ///
 /// More than 16 greys need 8-bit indices, so palette and key both store one byte a pixel and
@@ -468,22 +491,15 @@ fn a_colour_key_beats_a_palette_the_raw_estimate_preferred() {
 /// and that saves far more than `PLTE` costs.
 #[test]
 fn a_palette_beats_a_colour_key_the_raw_estimate_preferred() {
+    // The key's grey 7 is below every level of the walk.
+    let mut greys = uneven_grey_walk((SIDE * SIDE) as usize).into_iter();
     let mut src = Vec::with_capacity((SIDE * SIDE * 2) as usize);
-    let mut walk = 0x2545_F491u32;
-    let mut level = 10u32;
     for y in 0..SIDE {
         for x in 0..SIDE {
             if outside(x, y) {
                 src.extend_from_slice(&[7, 0]);
             } else {
-                // xorshift32 decides the direction; the walk turns back at either end of 0..=20.
-                walk ^= walk << 13;
-                walk ^= walk >> 17;
-                walk ^= walk << 5;
-                let up = level == 0 || (level < 20 && walk & 0x100 != 0);
-                level = if up { level + 1 } else { level - 1 };
-                // Triangular numbers: 21 levels, no two gaps equal, none the key's grey 7.
-                src.extend_from_slice(&[(8 + level * (level + 1) / 2) as u8, 255]);
+                src.extend_from_slice(&[greys.next().expect("a grey per pixel"), 255]);
             }
         }
     }
@@ -510,4 +526,57 @@ fn a_palette_beats_a_colour_key_the_raw_estimate_preferred() {
         .flat_map(|&[grey, alpha]| [grey, grey, grey, alpha])
         .collect();
     assert_eq!(rgba, expected, "the palette resolves losslessly");
+}
+
+/// The palette also wins where the raw estimate gave the image to an encoding that carries no
+/// chunk: the input itself for `Gray8`, the greyscale reduction for the wider layouts, the 16→8
+/// demotion for `Gray16`.
+///
+/// The greys are those of [`a_palette_beats_a_colour_key_the_raw_estimate_preferred`] without the
+/// transparent region, so there is no key to compete and the grey file is the one to beat.
+#[test]
+fn a_palette_beats_the_chunk_free_encoding_the_raw_estimate_preferred() {
+    fn encode_as<P: Pixel>(samples: &[P::Sample], auto_reduce: bool) -> Vec<u8>
+    where
+        PngEncoder: EncodeImage<P>,
+    {
+        let dims = Dimensions::new(SIDE, SIDE).expect("valid dimensions");
+        let mut png = Vec::new();
+        encoder()
+            .with_auto_reduce(auto_reduce)
+            .encode_image(
+                ImageRef::<P>::new(samples, dims).expect("buffer matches dimensions"),
+                &mut png,
+            )
+            .expect("encode");
+        png
+    }
+
+    let greys = uneven_grey_walk((SIDE * SIDE) as usize);
+    let grey_alpha: Vec<u8> = greys.iter().flat_map(|&v| [v, 255]).collect();
+    let rgb: Vec<u8> = greys.iter().flat_map(|&v| [v; 3]).collect();
+    let rgba: Vec<u8> = greys.iter().flat_map(|&v| [v, v, v, 255]).collect();
+    let wide: Vec<u16> = greys.iter().map(|&v| u16::from(v) * 257).collect();
+    let as_grey = encode_as::<Gray8>(&greys, false).len();
+
+    for (name, png) in [
+        ("Gray8", encode_as::<Gray8>(&greys, true)),
+        ("GrayAlpha8", encode_as::<GrayAlpha8>(&grey_alpha, true)),
+        ("Rgb8", encode_as::<Rgb8>(&rgb, true)),
+        ("Rgba8", encode_as::<Rgba8>(&rgba, true)),
+        ("Gray16", encode_as::<Gray16>(&wide, true)),
+    ] {
+        assert_eq!(
+            libpng_oracle::decode(&png).color_type,
+            libpng_oracle::COLOR_PALETTE,
+            "{name}: the palette is the smaller file"
+        );
+        assert!(
+            png.len() < as_grey,
+            "{name}: indexed {} against {as_grey} as grey",
+            png.len()
+        );
+        let (_, _, decoded) = libpng_oracle::decode_rgba8(&png);
+        assert_eq!(decoded, rgba, "{name}: the palette resolves losslessly");
+    }
 }

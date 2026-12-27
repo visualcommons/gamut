@@ -370,16 +370,20 @@ fn indexed_candidate(input: &Input) -> Option<Candidate> {
         Layout::Rgb8 => stages::analyze8(&input.samples, 3),
         Layout::Rgba8 => stages::analyze8(&input.samples, 4),
     };
-    let Reductions::Chunked {
-        chunked:
-            Reduced::Indexed {
-                indices,
-                plte,
-                trns,
-                ..
-            },
+    let palette = match reductions {
+        Reductions::Unreduced { palette } | Reductions::ChunkFree { palette, .. } => palette,
+        Reductions::Chunked {
+            chunked: indexed @ Reduced::Indexed { .. },
+            ..
+        } => Some(indexed),
+        Reductions::Chunked { other_chunked, .. } => other_chunked,
+    };
+    let Some(Reduced::Indexed {
+        indices,
+        plte,
+        trns,
         ..
-    } = reductions
+    }) = palette
     else {
         return None;
     };
