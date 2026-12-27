@@ -74,16 +74,6 @@ pub(crate) fn encode(
     image: &JxlImageRef<'_>,
     out: &mut Vec<u8>,
 ) -> Result<usize> {
-    // Metadata boxes only exist in the ISO BMFF container. Rejecting the combination up front
-    // keeps the configured framing authoritative instead of letting libjxl silently force the
-    // container on.
-    let has_boxes = cfg.exif().is_some() || cfg.xmp().is_some();
-    if has_boxes && cfg.container() != crate::Container::IsoBmff {
-        return Err(Error::invalid_input(
-            env!("CARGO_PKG_NAME"),
-            "JXL: Exif/XMP metadata requires the ISO BMFF container",
-        ));
-    }
     if cfg.exif().is_some_and(<[u8]>::is_empty) || cfg.xmp().is_some_and(<[u8]>::is_empty) {
         return Err(Error::invalid_input(
             env!("CARGO_PKG_NAME"),
@@ -135,8 +125,12 @@ pub(crate) fn encode(
     }
     let enc = Encoder(handle);
 
-    // Container framing. Must be set before any output is produced.
-    let use_container = if cfg.container() == crate::Container::IsoBmff {
+    // Container framing. Must be set before any output is produced. `FALSE` is not a promise of a
+    // bare codestream: libjxl still writes the container for an image that needs level 10. That is
+    // what `Container::Auto` means, and `JxlEncoder::dispatch_encode` has already refused such an
+    // image, and any metadata, under `Container::Codestream`.
+    let has_boxes = cfg.exif().is_some() || cfg.xmp().is_some();
+    let use_container = if has_boxes || cfg.container() == crate::Container::IsoBmff {
         sys_ty::JxlBool::TRUE
     } else {
         sys_ty::JxlBool::FALSE

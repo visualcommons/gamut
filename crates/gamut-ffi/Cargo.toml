@@ -41,6 +41,8 @@ gamut-color = { workspace = true }
 default = []
 avif = ["gamut/avif"]
 jxl = ["gamut/jxl"]
+# Mirror only: no C entry point selects the pure-Rust encoder yet, so it adds no exported symbol.
+jxl-encode-pure = ["gamut/jxl-encode-pure"]
 webp = ["gamut/webp"]
 heic = ["gamut/heic"]
 vvc = ["gamut/vvc"]
@@ -65,6 +67,7 @@ codec-abi = ["gamut/codec-abi"]
 all = [
     "avif",
     "jxl",
+    "jxl-encode-pure",
     "webp",
     "heic",
     "vvc",

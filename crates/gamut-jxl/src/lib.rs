@@ -10,6 +10,8 @@
 //!   libjxl org's Rust decoder), so decoding needs no C toolchain and works on every `wasm32`
 //!   target.
 //!
+//! The `encode-pure` feature adds a second encoder, written here: `PureJxlEncoder`, lossless only.
+//!
 //! The departure from the workspace's "pure Rust" norm — and its licensing and build implications —
 //! is a maintainer-confirmed decision recorded in the crate `README.md`.
 //!
@@ -21,7 +23,8 @@
 //! [`JxlEncoder::with_frame_settings`] for libjxl's progression, decoding-speed, invisible-pixel,
 //! Brotli, photon-noise, group-order, resampling, Modular-tuning and coding-tool settings,
 //! [`JxlEncoder::with_alpha_distance`] to code alpha at its own [`AlphaDistance`],
-//! [`JxlEncoder::with_container`], [`JxlEncoder::with_color`] for sRGB/linear/PQ/HLG signalling or
+//! [`JxlEncoder::with_container`] to fix the framing [`Container::Auto`] otherwise picks,
+//! [`JxlEncoder::with_color`] for sRGB/linear/PQ/HLG signalling or
 //! [`JxlEncoder::with_icc_profile`] for an embedded profile, [`JxlEncoder::with_orientation`], and
 //! [`JxlEncoder::with_exif`] / [`JxlEncoder::with_xmp`] for container metadata boxes), then encode
 //! any of the eight supported
@@ -105,6 +108,11 @@
 //! [`JxlEncoder::recompress_jpeg`] is requested, the registry is skipped entirely: the seam is the
 //! bare codestream, so a backend has no way to express container framing.
 //!
+//! Under the default [`Container::Auto`], an image that needs the container only for its
+//! [codestream level](Container#which-images-need-the-container) is not vetoed: backends are asked
+//! first, and one that accepts supplies the output as a bare codestream. Only the built-in encoder
+//! adds the container.
+//!
 //! ## What the `encode` / `decode` features mean
 //!
 //! They select **whether the built-in tail is compiled in** — they do *not* enable or disable the
@@ -114,6 +122,9 @@
 //!   [`JxlEncoder`] still exists and still encodes — through whatever backend was pushed. With
 //!   neither, encoding returns an [`ErrorKind::Unsupported`](gamut_core::ErrorKind::Unsupported)
 //!   error.
+//! - `encode-pure` (off by default) adds `PureJxlEncoder`, a lossless encoder in safe Rust for every
+//!   target. It is not a tail: add it with [`JxlEncoder::with_backend`], and libjxl, where compiled
+//!   in, still takes what it declines. Its files are larger than libjxl's; the README has figures.
 //! - `decode` (default) includes the jxl-rs decode tail, and additionally provides the header-only
 //!   accessors ([`JxlDecoder::info`], [`JxlDecoder::embedded_icc_profile`], [`JxlInfo`], whose
 //!   [`JxlColorEncoding`] reports the signalled colour as code points), the
@@ -157,10 +168,8 @@
 //!
 //! - **`wasm32-unknown-emscripten`** gets the full encoder: libjxl officially supports wasm via
 //!   emscripten, and `gamut-jxl-sys` builds it with the emsdk toolchain (`emcc` on `PATH`).
-//! - **`wasm32-unknown-unknown`** (the wasm-bindgen/browser target) is decode-only, permanently by
-//!   toolchain boundary rather than by workaround: no C/C++ compiler emits archives for that ABI,
-//!   so no build configuration could link libjxl there. A pure-Rust JPEG XL encoder is the only
-//!   thing that could ever change this (jxl-rs ships none).
+//! - **`wasm32-unknown-unknown`** (the wasm-bindgen/browser target) never gets libjxl: no C/C++
+//!   compiler emits archives for that ABI. It decodes, and with `encode-pure` it encodes losslessly.
 #![deny(unsafe_code)]
 
 // Compiles README.md's code blocks as doctests; exists only while rustdoc collects them.
@@ -195,6 +204,8 @@ mod error;
 mod ffi;
 #[cfg(feature = "decode")]
 mod jxlrs;
+#[cfg(feature = "encode-pure")]
+mod pure;
 
 pub use abi::{AbiJxlDecoder, AbiJxlEncoder, JXL_CODEC_ID};
 pub use backend::{
@@ -226,3 +237,14 @@ pub use gamut_jxl_sys::LIBJXL_VERSION;
 // `JxlEncoder::with_metadata` and read a `RawMetadata` as a `Metadata` without a direct dependency.
 #[cfg(feature = "metadata")]
 pub use gamut_metadata::{EncodedMetadata, Metadata, MetadataSink, TypedMetadata};
+#[cfg(feature = "encode-pure")]
+pub use pure::PureJxlEncoder;
+/// The executable law of [`PureJxlEncoder`], shared by its property test and the out-of-tree fuzz
+/// tier (`test-support`). Not part of the stable API; see `docs/testing.md`.
+#[cfg(all(
+    feature = "encode-pure",
+    feature = "decode",
+    any(test, feature = "test-support")
+))]
+#[doc(hidden)]
+pub mod invariants;

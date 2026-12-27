@@ -42,6 +42,11 @@
 //! [`recompress_jpeg`](crate::JxlEncoder::recompress_jpeg) is requested, the registry is skipped
 //! entirely. The seam is the bare codestream, so a backend has no way to express container framing;
 //! consulting it would either lose the request or invite a silently mis-framed stream.
+//!
+//! An image that needs the container only for its codestream level (16-bit lossless, say) is not
+//! such a request. Under the default [`Container::Auto`](crate::Container) backends are asked for it
+//! as for any other, and an accepted one's bare codestream is the output as it stands. An explicit
+//! [`Container::Codestream`](crate::Container) refuses it before any backend is asked.
 
 use gamut_codec_abi::{Registry, RegistryError};
 use gamut_core::{Dimensions, Error, Orientation, PixelFormat, Result};

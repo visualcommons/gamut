@@ -10,6 +10,9 @@
     any(not(target_arch = "wasm32"), target_os = "emscripten")
 ))]
 
+mod common;
+
+use common::{gen_u8, gen_u16};
 use gamut_core::convert::{AlphaPolicy, ConvertPolicy, LumaPolicy};
 use gamut_core::{
     DecodeImage, Dimensions, EncodeImage, ErrorKind, Gray8, Gray16, GrayAlpha8, GrayAlpha16,
@@ -19,42 +22,6 @@ use gamut_jxl::{BitDepth, Container, JxlDecoder, JxlEncoder};
 
 /// The size grid: 1x1 up to a non-square textured image, including odd dimensions.
 const SIZES: [(u32, u32); 5] = [(1, 1), (3, 7), (16, 16), (17, 13), (64, 100)];
-
-/// A deterministic per-sample value in `0..=max`, non-flat so lossless is meaningfully exercised.
-fn raw(x: u32, y: u32, c: u32, max: u32) -> u32 {
-    let gradient = x.wrapping_mul(4).wrapping_add(y.wrapping_mul(3));
-    let texture = ((x / 8) ^ (y / 8)).wrapping_mul(5);
-    let channel = c.wrapping_mul(37);
-    let base = gradient.wrapping_add(texture).wrapping_add(channel);
-    let scale = if max > 0xFF { 251 } else { 1 };
-    base.wrapping_mul(scale) & max
-}
-
-/// Generates interleaved 8-bit samples.
-fn gen_u8(w: u32, h: u32, ch: usize) -> Vec<u8> {
-    let mut v = Vec::with_capacity(w as usize * h as usize * ch);
-    for y in 0..h {
-        for x in 0..w {
-            for c in 0..ch as u32 {
-                v.push(raw(x, y, c, 0xFF) as u8);
-            }
-        }
-    }
-    v
-}
-
-/// Generates interleaved 16-bit samples.
-fn gen_u16(w: u32, h: u32, ch: usize) -> Vec<u16> {
-    let mut v = Vec::with_capacity(w as usize * h as usize * ch);
-    for y in 0..h {
-        for x in 0..w {
-            for c in 0..ch as u32 {
-                v.push(raw(x, y, c, 0xFFFF) as u16);
-            }
-        }
-    }
-    v
-}
 
 /// Emits a lossless round-trip test for one 8-bit layout, over the size grid and both containers.
 macro_rules! roundtrip_u8 {
@@ -84,29 +51,25 @@ macro_rules! roundtrip_u8 {
     };
 }
 
-/// Emits a lossless round-trip test for one 16-bit layout.
+/// Emits a lossless round-trip test for one 16-bit layout. It is always
+/// a container, so there is no framing to sweep.
 macro_rules! roundtrip_u16 {
     ($name:ident, $pixel:ty) => {
         #[test]
         fn $name() {
             let ch = <$pixel as Pixel>::CHANNELS;
             for (w, h) in SIZES {
-                for container in [Container::Codestream, Container::IsoBmff] {
-                    let px = gen_u16(w, h, ch);
-                    let dims = Dimensions::new(w, h).unwrap();
-                    let img = ImageRef::<$pixel>::new(&px, dims).unwrap();
-                    let bytes = JxlEncoder::lossless()
-                        .with_container(container)
-                        .encode_to_vec(img)
-                        .unwrap();
-                    let out: ImageBuf<$pixel> = JxlDecoder::new().decode_image(&bytes).unwrap();
-                    assert_eq!(out.dimensions(), dims, "dims {w}x{h} {container:?}");
-                    assert_eq!(
-                        out.as_samples(),
-                        px.as_slice(),
-                        "lossless not bit-exact at {w}x{h} {container:?}"
-                    );
-                }
+                let px = gen_u16(w, h, ch);
+                let dims = Dimensions::new(w, h).unwrap();
+                let img = ImageRef::<$pixel>::new(&px, dims).unwrap();
+                let bytes = JxlEncoder::lossless().encode_to_vec(img).unwrap();
+                let out: ImageBuf<$pixel> = JxlDecoder::new().decode_image(&bytes).unwrap();
+                assert_eq!(out.dimensions(), dims, "dims {w}x{h}");
+                assert_eq!(
+                    out.as_samples(),
+                    px.as_slice(),
+                    "lossless not bit-exact at {w}x{h}"
+                );
             }
         }
     };

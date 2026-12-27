@@ -99,6 +99,7 @@ over normalised inputs, per the section above.
 | `heif_decode_limits` | `gamut-heif` | `decoding_stays_within_limits` |
 | `deflate_inflate_zlib` | `gamut-deflate` | `inflation_stays_within_cap` |
 | `color_gray8_view` | `gamut-color` | `gray8_view_is_lossless_widening_then_gray16_view` |
+| `jxl_pure_encode` | `gamut-jxl` | `a_lossless_stream_decodes_to_its_image`, for the pure-Rust encoder and for libjxl's, decoded by jxl-rs and by libjxl |
 
 One file per crate, deliberately, so adding a crate is an additive change — with two exceptions,
 both because a crate's laws need different inputs. `gamut-ifd` has two: `ifd_read_ledger` reads
@@ -119,6 +120,11 @@ codec crate in front of it, under the same trailer-borne limits and the same cei
 a two-byte little-endian cap, to `inflate_zlib`, an untrusted-input entry point `docs/testing.md`
 names for `gamut-deflate`. The other, `inflate_zlib_into`, is the function it calls, here over an empty
 buffer; `tiff_decode` can reach it over one that holds earlier strips.
+
+`jxl_pure_encode` is the one target that links a C++ library: its reference is libjxl, built from
+source, so it needs cmake and a C++ compiler. Its `[[bin]]` asks for the `libjxl` feature, which
+`mise run fuzz` turns on for it alone, and it runs without AddressSanitizer, whose runtime the C++
+compiler and rustc do not share. `mise run check-fuzz` does not compile it.
 
 `Drago` is held to monotonicity only where `Drago::is_monotonic` says it claims it (#439); every
 other operator promises it unconditionally, and all of them are driven through the other three
@@ -503,8 +509,8 @@ width, so no row is a multiple of a filter stride: `png_decode/` an RGB and an R
 before its tile bodies are read; `xmp_parse/` an `XmpMeta::to_bytes` packet with two properties;
 and `iptc_read_irb/` `IptcWriter::write_irb`'s block for a headline and a city.
 
-`jxl_decode/` has **no seed**: the only JPEG XL encoder here is libjxl through `gamut-jxl-sys`, and
-the target is built without it. It starts cold: the engine synthesised the `FF 0A` signature and a
+`jxl_decode/` has **no seed**: it was added when the only JPEG XL encoder here was libjxl through
+`gamut-jxl-sys`, and the target is built without that. It starts cold: the engine synthesised the `FF 0A` signature and a
 header the decoder accepts within a 60-second local run, but a seed written once by libjxl and
 committed would start it at a frame instead.
 

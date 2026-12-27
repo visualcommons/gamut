@@ -14,11 +14,13 @@ name: Coverage
 #     job's concurrency group, so a burst of merges is verified once, at its end, rather than
 #     queueing one ~2 h run per commit. A failure turns that master commit red.
 #   * nightly and manual — the same wait, capped, so the tree is verified at least daily.
-#   * release PRs (`release-plz-*`) — straight away, no wait, so the code that will be published
-#     is verified. release.yml dispatches this on the PR's branch, because a pull request
-#     pushed with the default token starts no workflow itself (issue #826). It is not a required
-#     check, and the release PR is opened without waiting for this workflow on master (issue
-#     #1354), so whoever merges the release PR checks this run's result first.
+#   * release PRs (`release-plz-*`) — the same capped wait, then the PR's own head, so the code
+#     that will be published is verified. Every green push to master refreshes the PR and
+#     dispatches this on its branch (release.yml does it, because a pull request pushed with the
+#     default token starts no workflow itself, issue #826), so without the wait each run cancelled
+#     the one before it (issue #1413). It is not a required check, and the release PR is opened
+#     without waiting for this workflow on master (issue #1354), so whoever merges the release PR
+#     checks this run's result first.
 
 on:
   push:
@@ -34,15 +36,16 @@ env:
 jobs:
   quiet:
     name: Wait for master to go quiet
-    if: ${{ !startsWith(github.ref_name, 'release-plz-') }}
     runs-on: ubuntu-latest
     # Push runs supersede each other: a newer push cancels this wait, and its own run verifies
-    # the newer head. Scheduled and manual runs get a group of their own so a push cannot cancel
-    # them; they wait at most MAX_WAIT_SECS instead.
+    # the newer head. Runs on a release PR's branch supersede each other the same way. Scheduled
+    # and manual runs get a group of their own so a push cannot cancel them. All but push runs
+    # wait at most MAX_WAIT_SECS: a release PR is refreshed only when CI passes on master, so the
+    # run that would replace this one may never come.
     concurrency:
-      group: coverage-quiet-${{ github.event_name == 'push' && 'push' || github.run_id }}
-      cancel-in-progress: ${{ github.event_name == 'push' }}
-    # The hour of quiet plus the scheduled runs' four-hour cap, with room for the API calls.
+      group: coverage-quiet-${{ github.event_name == 'push' && 'push' || startsWith(github.ref_name, 'release-plz-') && github.ref || github.run_id }}
+      cancel-in-progress: ${{ github.event_name == 'push' || startsWith(github.ref_name, 'release-plz-') }}
+    # The four-hour cap on the wait, with room for the hour of quiet and the API calls.
     timeout-minutes: 300
     permissions:
       contents: read
@@ -57,32 +60,28 @@ jobs:
         id: wait
         env:
           GH_TOKEN: ${{ github.token }}
-          EXPECT_SHA: ${{ github.event_name == 'push' && github.sha || '' }}
+          EXPECT_BRANCH: ${{ startsWith(github.ref_name, 'release-plz-') && github.ref_name || 'master' }}
+          EXPECT_SHA: ${{ (github.event_name == 'push' || startsWith(github.ref_name, 'release-plz-')) && github.sha || '' }}
           MAX_WAIT_SECS: ${{ github.event_name == 'push' && '0' || '14400' }}
         run: tooling/ci-quiet/run.sh wait
 
   coverage:
     name: Coverage (test gate)
     needs: quiet
-    # A release PR runs straight away; master runs only when `quiet` says master settled, at the
-    # head it settled on. `!cancelled()` lets the release-PR case through `quiet` being skipped.
-    if: >-
-      !cancelled() && (
-        startsWith(github.ref_name, 'release-plz-') ||
-        needs.quiet.outputs.run == 'true'
-      )
+    # Only when `quiet` says master settled and this run is still the one to verify the result.
+    if: needs.quiet.outputs.run == 'true'
     # On master: one run at a time plus the newest pending, and a running one is never cancelled,
-    # since it may be the only verification a tree gets. A release PR's newer push supersedes it.
+    # since it may be the only verification a tree gets. A release PR's older head can no longer be
+    # merged, so its run gives way once a newer head's own wait is over, not when it is pushed.
     concurrency:
       group: coverage-run-${{ startsWith(github.ref_name, 'release-plz-') && github.ref || 'master' }}
       cancel-in-progress: ${{ startsWith(github.ref_name, 'release-plz-') }}
     runs-on: ubuntu-latest
-    # About 2.5x the job's measured time: 2h11m on PR #961, the run that set this (#960). Not
-    # tighter, because runner speed alone has varied by up to 2.9x: a cold run on the same day
-    # reached the same test 2.9x later. Without it GitHub's 360-minute default was the only bound on
-    # a job that had drifted to 4h31m. Tighten it when the `Level::Best` parse speed-up (#959)
-    # brings the job back down.
-    timeout-minutes: 330
+    # Just under GitHub's own 360-minute limit, which is as much room as a job can have. The job
+    # usually takes about two hours, but runner speed alone has varied by up to 2.9x (#960), and four
+    # runs in December 2026 were stopped at the earlier 330. GitHub reports a job that hits this
+    # limit as `cancelled`, and only its annotation says that it ran out of time.
+    timeout-minutes: 355
     env:
       MISE_TASK_RUN_AUTO_INSTALL: false
       # Same jobs × cores OOM as ci.yml's lint job: this one also builds every C++ oracle
@@ -95,72 +94,13 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with:
-          # The head `quiet` found master settled on; a release PR its own SHA.
+          # The head `quiet` settled on: master's, or the release PR's own. `quiet` always sets it
+          # when this job runs. The fallback, which is also checkout's default, keeps CodeQL's
+          # cache-poisoning query from taking a lone `outputs.sha` for a pull request's head.
           ref: ${{ needs.quiet.outputs.sha || github.sha }}
           submodules: recursive
       - name: Install system build deps (pkg-config; nasm is vendored, rest via mise)
-        # Same third-party apt-source guard as ci.yml's `lint` job (issue #517): a broken
-        # Chrome/Microsoft source on the runner image makes `apt-get update` exit 100, so drop
-        # the entries this project does not consume, then update and install unmasked. Full
-        # rationale, and why classification is per source entry, is in ci.yml.
-        run: |
-          # Print an apt source file with only Ubuntu's own entries; exit 10 if it had none.
-          # SC2016: `$0` is awk's, not the shell's; the program is single-quoted so it stays literal.
-          # shellcheck disable=SC2016
-          prune='
-          function ok(u) { u = tolower(u); return u ~ /apt-mirrors\.txt/ || u ~ /\/\/[a-z0-9._-]+\.ubuntu\.com/ }
-          function flush(  i) {
-            if (n == 0) return
-            if (uri == "" || ok(uri)) { for (i = 0; i < n; i++) print s[i]; if (uri != "") keep++ } else drop++
-            n = 0; uri = ""
-          }
-          /^[ \t]*(deb|deb-src)[ \t]/ { flush(); if (ok($0)) { print; keep++ } else drop++; next }
-          /^[ \t]*$/ { flush(); print; next }
-          /^[ \t]*URIs:/ { uri = $0 }
-          { s[n++] = $0 }
-          END { flush(); exit (keep > 0 ? 0 : 10) }'
-          work=$(mktemp -d)
-          ubuntu=0
-          for f in /etc/apt/sources.list /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources; do
-            [ -f "$f" ] || continue
-            out="$work/$(echo "$f" | tr / _)"
-            rc=0
-            # SC2024: only the read of "$f" needs root; "$out" is our own mktemp file.
-            # shellcheck disable=SC2024
-            sudo awk "$prune" "$f" > "$out" || rc=$?
-            case "$rc" in
-              0) ubuntu=$((ubuntu + 1)) ;;
-              10) ;;
-              *) echo "::error::could not read or classify $f (awk exit $rc); not guessing at it"
-                 exit 1 ;;
-            esac
-            echo "$rc" > "$out.rc"
-          done
-          if [ "$ubuntu" -eq 0 ]; then
-            # Classification recognised nothing as Ubuntu's -- a re-hosted archive, a renamed mirrorlist.
-            # Prune nothing and carry on: that is exactly how this step behaved before the guard existed,
-            # whereas failing here would turn one runner-image change into a total outage across every
-            # job. A genuinely unreachable archive, or a missing package, still fails loudly at the
-            # unmasked `update`/`install` below.
-            echo "::warning::no Ubuntu apt source recognised; standing down and leaving sources as they are"
-          else
-            for f in /etc/apt/sources.list /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources; do
-              [ -f "$f" ] || continue
-              out="$work/$(echo "$f" | tr / _)"
-              if [ "$(cat "$out.rc")" = 10 ]; then
-                echo "removing third-party source $f"
-                sudo rm -f "$f"
-              elif sudo cmp -s "$out" "$f"; then
-                echo "keeping $f"
-              else
-                echo "dropping third-party entries from $f"
-                sudo rm -f "$f"
-                sudo cp "$out" "$f"
-              fi
-            done
-          fi
-          sudo apt-get update
-          sudo apt-get install -y pkg-config
+        run: tooling/ci-apt/run.sh pkg-config
       - uses: jdx/mise-action@v4
         with:
           install_args: cmake ninja meson aqua:taiki-e/cargo-llvm-cov
@@ -184,9 +124,6 @@ jobs:
         run: mise run coverage-lcov
       - name: Generate coverage summary
         run: cargo llvm-cov report --summary-only
-      - name: sccache stats
-        if: always()
-        run: sccache --show-stats
       - name: Upload coverage artifact
         uses: actions/upload-artifact@v6
         with:
@@ -197,11 +134,7 @@ jobs:
     name: Swift & Kotlin bindings
     needs: quiet
     # The same trees as `coverage` above, for the same reasons; both conditions are explained there.
-    if: >-
-      !cancelled() && (
-        startsWith(github.ref_name, 'release-plz-') ||
-        needs.quiet.outputs.run == 'true'
-      )
+    if: needs.quiet.outputs.run == 'true'
     concurrency:
       group: bindings-run-${{ startsWith(github.ref_name, 'release-plz-') && github.ref || 'master' }}
       cancel-in-progress: ${{ startsWith(github.ref_name, 'release-plz-') }}

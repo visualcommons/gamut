@@ -22,7 +22,7 @@
 
 mod common;
 
-use common::{DecodedSamples, decode, encode_animated_rgb8, psnr_u8};
+use common::{DecodedSamples, decode, encode_animated_rgb8, gen_u8, gen_u16, psnr_u8};
 use gamut_core::{
     DecodeImage, Dimensions, EncodeImage, Gray8, Gray16, GrayAlpha8, GrayAlpha16, ImageBuf,
     ImageRef, Pixel, Rgb8, Rgb16, Rgba8, Rgba16,
@@ -31,31 +31,6 @@ use gamut_jxl::{Container, Distance, Effort, JxlDecoder, JxlEncoder, ModularMode
 
 /// The size grid: 1x1 up to a non-square textured image, including odd dimensions.
 const SIZES: [(u32, u32); 5] = [(1, 1), (3, 7), (16, 16), (17, 13), (64, 100)];
-
-/// A deterministic gradient + coarse-texture sample value in `0..=max`. Low-frequency enough that
-/// lossy at distance 1.0 stays high-PSNR, but non-flat so lossless is meaningfully exercised.
-fn raw(x: u32, y: u32, c: u32, max: u32) -> u32 {
-    let gradient = x.wrapping_mul(4).wrapping_add(y.wrapping_mul(3));
-    let texture = ((x / 8) ^ (y / 8)).wrapping_mul(5);
-    let channel = c.wrapping_mul(37);
-    let base = gradient.wrapping_add(texture).wrapping_add(channel);
-    // Spread across the full range for 16-bit; identity for 8-bit.
-    let scale = if max > 0xFF { 251 } else { 1 };
-    base.wrapping_mul(scale) & max
-}
-
-/// Generates interleaved 8-bit samples.
-fn gen_u8(w: u32, h: u32, ch: usize) -> Vec<u8> {
-    let mut v = Vec::with_capacity(w as usize * h as usize * ch);
-    for y in 0..h {
-        for x in 0..w {
-            for c in 0..ch as u32 {
-                v.push(raw(x, y, c, 0xFF) as u8);
-            }
-        }
-    }
-    v
-}
 
 /// Generates smooth, photographic-like 8-bit content: 2D gradients with a gentle product term and
 /// no hard edges, so a distance-1.0 (visually lossless) lossy encode stays high-PSNR — the textured
@@ -70,19 +45,6 @@ fn gen_smooth_u8(w: u32, h: u32, ch: usize) -> Vec<u8> {
             for c in 0..ch as u32 {
                 let val = (fx + fy + bump) / 3 + c * 7;
                 v.push((val & 0xFF) as u8);
-            }
-        }
-    }
-    v
-}
-
-/// Generates interleaved 16-bit samples.
-fn gen_u16(w: u32, h: u32, ch: usize) -> Vec<u16> {
-    let mut v = Vec::with_capacity(w as usize * h as usize * ch);
-    for y in 0..h {
-        for x in 0..w {
-            for c in 0..ch as u32 {
-                v.push(raw(x, y, c, 0xFFFF) as u16);
             }
         }
     }

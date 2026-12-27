@@ -157,10 +157,10 @@ checks only that they do not crash, hang or over-allocate; the writers are not f
 - **A non-zero pad byte fails its chunk.** The byte "MUST be 0 to conform with RIFF" (§2.3) and is
   attacker-controlled otherwise; a chunk whose framing is already known bad is never handed out. A
   pad byte *absent* from a final chunk still parses — there is then nothing to check.
-- **The crate stays consumer-only.** Unlike the `gamut-isobmff` v1 precedent it gets no `gamut`
-  umbrella feature and no CLI subcommand: it is reached through `gamut-webp`, which is its only
-  dependent, and a demonstration surface for a container with no codec of its own would duplicate
-  `gamut webp`. Revisit if a second dependent appears.
+- **The crate gets no CLI subcommand.** The umbrella re-exports it behind `gamut`'s `riff` feature,
+  but `gamut-webp` is the only format crate that depends on it, and a demonstration surface for a
+  container with no codec of its own would duplicate `gamut webp`. Revisit if a second format crate
+  depends on it.
 
 ## Deferred (all additive — none blocks v1)
 

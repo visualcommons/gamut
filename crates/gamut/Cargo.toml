@@ -21,8 +21,8 @@ gamut-core.workspace = true
 # Optional format crates, enabled via the features below.
 gamut-avif = { workspace = true, optional = true }
 # The workspace entry disables default features (so gamut-dng can be decode-only); the umbrella
-# re-enables both halves (encode remains target-gated off non-emscripten wasm32 inside gamut-jxl).
-gamut-jxl = { workspace = true, optional = true, features = ["decode", "encode"] }
+# re-enables the decoder here and leaves the encoders to the `jxl` and `jxl-encode-pure` features.
+gamut-jxl = { workspace = true, optional = true, features = ["decode"] }
 gamut-webp = { workspace = true, optional = true }
 gamut-heic = { workspace = true, optional = true }
 gamut-vvc = { workspace = true, optional = true }
@@ -74,10 +74,14 @@ gamut-codec-abi = { workspace = true, optional = true }
 [features]
 default = []
 avif = ["dep:gamut-avif"]
+# The decoder and the libjxl encoder (target-gated off non-emscripten wasm32 inside gamut-jxl).
 # Weakly forwards gamut-dng's JPEG XL *encode* path (Compression = 52546): with `dng` also on, the
 # DNG encoder gets the libjxl backend the umbrella's gamut-jxl already builds. Weak, so `jxl` alone
 # never compiles gamut-dng.
-jxl = ["dep:gamut-jxl", "gamut-dng?/jxl-encode"]
+jxl = ["dep:gamut-jxl", "gamut-jxl/encode", "gamut-dng?/jxl-encode"]
+# The decoder and the pure-Rust lossless encoder, `gamut::jxl::PureJxlEncoder`. On its own it needs
+# no C++ toolchain; together with `jxl` both encoders are there and the caller picks one.
+jxl-encode-pure = ["dep:gamut-jxl", "gamut-jxl/encode-pure"]
 webp = ["dep:gamut-webp"]
 heic = ["dep:gamut-heic"]
 vvc = ["dep:gamut-vvc"]
@@ -128,6 +132,7 @@ cmm = ["dep:gamut-cmm", "dep:gamut-icc", "gamut-jpeg?/cmm"]
 all = [
     "avif",
     "jxl",
+    "jxl-encode-pure",
     "webp",
     "heic",
     "vvc",

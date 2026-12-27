@@ -30,8 +30,8 @@ exclude = [
     # dependency tree carrying signing and verification crypto, and the epic's "no crypto in the
     # shipped graph" criterion means no shipped crate may ever reach it. Being outside the
     # workspace also puts it outside `mise run check-release-deps`. Run it with `mise run
-    # test-c2pa`, or `mise run check-c2pa` for the compile-only half. No workflow under `.github/`
-    # calls either task yet, so nothing in CI reaches this crate; wiring them up is issue #541.
+    # test-c2pa`, or `mise run check-c2pa` for the compile-only half. CI runs `check-c2pa` on every
+    # pull request (`ci.yml`) and `test-c2pa` in `extended.yml`.
     "tooling/c2pa-oracle",
     "tooling/gamut-iptc-oracle",
     "tooling/zlib-oracle",
@@ -96,7 +96,6 @@ geocoordinates = { version = "0.16.0", default-features = false }
 md-5 = { version = "0.11", default-features = false }
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", default-features = false, features = ["env-filter", "fmt"] }
-bitflags = "2.6"
 clap = { version = "4.5", features = ["derive"] }
 # XML reader for gamut-xmp's RDF/XML parser. Used only internally — gamut-xmp's public API (its
 # error type included) exposes no quick-xml types, so this stays an implementation detail that can

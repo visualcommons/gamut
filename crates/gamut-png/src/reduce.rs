@@ -13,7 +13,9 @@
 //! candidate it beat on raw bytes. Whenever the estimate picks a chunk-carrying candidate, the
 //! other chunk-carrying one (a palette and a colour key can both be lawful) and the best
 //! *chunk-free* one are handed over beside it, and [`PngEncoder`](crate::PngEncoder) encodes them
-//! all — and the unreduced image — and keeps the smallest.
+//! all — and the unreduced image — and keeps the smallest. The estimate errs the other way too: a
+//! palette it ranks behind a chunk-free reduction or the input can have indices that filter better
+//! than the samples they replace, so that palette is handed over beside the winner as well.
 
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
@@ -113,14 +115,26 @@ pub enum Reduced {
 /// candidate and the best one that carries no chunk, and [`PngEncoder`](crate::PngEncoder) encodes
 /// them all plus the unreduced image and keeps the smallest file.
 ///
-/// A chunk-free winner arrives alone and is written directly: it adds nothing DEFLATE cannot
-/// compress. A palette it beat can still make the smaller file, when its indices filter better than
-/// the samples they replace; that palette is not offered (`STATUS.md`, axis 3).
+/// A winner that adds no chunk — a chunk-free reduction, or the input layout itself — is challenged
+/// only by the palette it beat, whose indices can filter better than the samples they replace:
+/// unevenly spaced greys one level apart have index deltas of ±1 and grey deltas of many values.
+/// `palette` is `None` where no palette is lawful, and where its indices would be the winner's own
+/// samples, so that it could only add a `PLTE` to the same scanlines. A colour key such a winner
+/// beat is not offered: it loses only on images so small that its `tRNS` is no smaller than the
+/// alpha plane it removes.
 pub enum Reductions {
-    /// No reduction stores fewer bytes than the input layout: encode the image as it arrived.
-    None,
-    /// The estimate's winner adds no chunk, so it is the whole answer.
-    ChunkFree(Reduced),
+    /// No reduction stores fewer bytes than the input layout.
+    Unreduced {
+        /// The palette to race against the image as it arrived.
+        palette: Option<Reduced>,
+    },
+    /// The estimate's winner is a reduction that adds no chunk.
+    ChunkFree {
+        /// The estimate's winner.
+        chunk_free: Reduced,
+        /// The palette to race against it.
+        palette: Option<Reduced>,
+    },
     /// The estimate's winner carries a chunk, so it must be raced.
     Chunked {
         /// The chunk-carrying candidate the estimate ranked smallest.
@@ -313,8 +327,8 @@ fn build_keyed(pixels: &[u8], channels: usize, all_gray: bool, key: [u8; 4]) -> 
 }
 
 /// Analyses interleaved 8-bit samples (`channels`: 1 = grey, 2 = grey+alpha, 3 = RGB, 4 = RGBA)
-/// and returns the lossless reductions that beat the input encoding — see `Reductions` for why
-/// that is up to three candidates rather than always one.
+/// and returns the lossless reductions worth encoding — see `Reductions` for why that is up to
+/// three candidates rather than always one.
 ///
 /// The encoder itself calls `analyze8_for`; this `Family::Any` entry exists only for the unit
 /// tests and the `stages` re-export the benchmarks drive, so it is compiled only for them.
@@ -360,18 +374,6 @@ pub(crate) fn analyze8_for(pixels: &[u8], channels: usize, family: Family) -> Re
     // A greyscale profile takes away the palette (colour type 3) — the one colour-family
     // candidate grey content can reach, since the alpha drop and the colour key follow `all_gray`.
     let palette_excluded = all_gray && family == Family::Grey;
-    let palette_lawful = !too_many_colors && !palette_excluded;
-
-    // Estimate the raw size (bytes before compression) of each viable encoding; smaller is better.
-    let input_size = pixel_count * channels;
-    let palette_size = if palette_lawful {
-        let depth = index_bit_depth(palette.len());
-        let needs_trns = palette.iter().any(|c| c[3] != 255);
-        let overhead = palette.len() * 3 + if needs_trns { palette.len() } else { 0 } + 24;
-        pixel_count * depth as usize / 8 + overhead
-    } else {
-        usize::MAX
-    };
     let gray_depth = if fits1 {
         1
     } else if fits2 {
@@ -380,6 +382,28 @@ pub(crate) fn analyze8_for(pixels: &[u8], channels: usize, family: Family) -> Re
         4
     } else {
         8
+    };
+    // Opaque greys at the codes 0, 1, 2, … of `gray_depth` index to those same codes, luma being
+    // the palette's order. At one depth the two encodings then store identical scanlines and the
+    // palette adds a `PLTE`, so it cannot win. A photograph using every grey level is this case,
+    // which spares it a second whole encode.
+    let palette_is_the_grey_codes = all_gray
+        && all_opaque
+        && index_bit_depth(palette.len()) == gray_depth
+        && palette
+            .iter()
+            .all(|c| usize::from(c[0] / gray8_scale(gray_depth)) < palette.len());
+    let palette_offered = !too_many_colors && !palette_excluded && !palette_is_the_grey_codes;
+
+    // Estimate the raw size (bytes before compression) of each viable encoding; smaller is better.
+    let input_size = pixel_count * channels;
+    let palette_size = if palette_offered {
+        let depth = index_bit_depth(palette.len());
+        let needs_trns = palette.iter().any(|c| c[3] != 255);
+        let overhead = palette.len() * 3 + if needs_trns { palette.len() } else { 0 } + 24;
+        pixel_count * depth as usize / 8 + overhead
+    } else {
+        usize::MAX
     };
     let gray_size = if all_gray && all_opaque {
         pixel_count * gray_depth as usize / 8
@@ -401,13 +425,17 @@ pub(crate) fn analyze8_for(pixels: &[u8], channels: usize, family: Family) -> Re
         .flatten();
     let keyed_size = key.map_or(usize::MAX, |_| keyed_size(pixel_count, all_gray));
 
+    let indexed = || build_indexed(pixels, channels, &palette, &palette_index);
     let best = palette_size
         .min(gray_size)
         .min(gray_alpha_size)
         .min(rgb_size)
         .min(keyed_size);
     if best >= input_size {
-        return Reductions::None; // no reduction is smaller
+        // No reduction is smaller.
+        return Reductions::Unreduced {
+            palette: palette_offered.then(indexed),
+        };
     }
 
     // The chunk-free family: greyscale, grey+alpha, alpha drop. Their three gates are mutually
@@ -450,29 +478,29 @@ pub(crate) fn analyze8_for(pixels: &[u8], channels: usize, family: Family) -> Re
     // The chunk-carrying family: a colour key's `tRNS`, or a palette's `PLTE` (+ `tRNS`), the
     // estimate's favourite first and the other, where it is lawful too, beside it. Built only if
     // one of them is the estimate's winner, since building either walks the pixels again.
-    let chunk_carrying = || {
-        let indexed = || build_indexed(pixels, channels, &palette, &palette_index);
-        match key {
-            None => (indexed(), None),
-            Some(key) => {
-                let keyed = build_keyed(pixels, channels, all_gray, key);
-                if !palette_lawful {
-                    (keyed, None)
-                } else if keyed_size <= palette_size {
-                    (keyed, Some(indexed()))
-                } else {
-                    (indexed(), Some(keyed))
-                }
+    let chunk_carrying = || match key {
+        None => (indexed(), None),
+        Some(key) => {
+            let keyed = build_keyed(pixels, channels, all_gray, key);
+            if !palette_offered {
+                (keyed, None)
+            } else if keyed_size <= palette_size {
+                (keyed, Some(indexed()))
+            } else {
+                (indexed(), Some(keyed))
             }
         }
     };
 
     match chunk_free {
-        // The estimate's own winner is the chunk-free candidate, so nothing carries a chunk and
-        // there is nothing to race. The second arm is therefore reached only when a palette or a
-        // colour key beat it -- `best < free_size`, which is also why `chunk_free` is `None` there
-        // whenever no chunk-free reduction exists at all.
-        Some(reduced) if best == free_size => Reductions::ChunkFree(reduced),
+        // The estimate's own winner is the chunk-free candidate, so only the palette it beat is
+        // left to race. The second arm is therefore reached only when a palette or a colour key
+        // beat it -- `best < free_size`, which is also why `chunk_free` is `None` there whenever no
+        // chunk-free reduction exists at all.
+        Some(chunk_free) if best == free_size => Reductions::ChunkFree {
+            chunk_free,
+            palette: palette_offered.then(indexed),
+        },
         chunk_free => {
             let (chunked, other_chunked) = chunk_carrying();
             Reductions::Chunked {
@@ -519,8 +547,11 @@ pub(crate) fn analyze16_for(samples: &[u16], channels: usize, family: Family) ->
             _ => Reduced::Rgba8(demoted),
         };
         return match analyze8_for(&demoted, channels, family) {
-            Reductions::None => Reductions::ChunkFree(plain(demoted)),
-            Reductions::ChunkFree(reduced) => Reductions::ChunkFree(reduced),
+            Reductions::Unreduced { palette } => Reductions::ChunkFree {
+                chunk_free: plain(demoted),
+                palette,
+            },
+            chunk_free @ Reductions::ChunkFree { .. } => chunk_free,
             Reductions::Chunked {
                 chunked,
                 other_chunked,
@@ -553,20 +584,20 @@ pub(crate) fn analyze16_for(samples: &[u16], channels: usize, family: Family) ->
     // grey+alpha of a GrayAlpha16 input). None of them carries a chunk -- PNG has no 16-bit
     // palette and this arm found no demotion -- so there is never anything here to race.
     let px16 = samples.chunks_exact(channels);
-    if all_gray && all_opaque && channels > 1 {
-        Reductions::ChunkFree(Reduced::Gray16Be(be_bytes(px16.map(|px| px[0]))))
+    let chunk_free = if all_gray && all_opaque && channels > 1 {
+        Reduced::Gray16Be(be_bytes(px16.map(|px| px[0])))
     } else if all_gray && channels > 2 {
         // Not all-opaque (that is the branch above), so the alpha channel must be kept.
-        Reductions::ChunkFree(Reduced::GrayAlpha16Be(be_bytes(
-            px16.flat_map(|px| [px[0], px[channels - 1]]),
-        )))
+        Reduced::GrayAlpha16Be(be_bytes(px16.flat_map(|px| [px[0], px[channels - 1]])))
     } else if channels == 4 && all_opaque {
         // Not all-grey (the branches above), so only the opaque alpha channel can be dropped.
-        Reductions::ChunkFree(Reduced::Rgb16Be(be_bytes(
-            px16.flat_map(|px| [px[0], px[1], px[2]]),
-        )))
+        Reduced::Rgb16Be(be_bytes(px16.flat_map(|px| [px[0], px[1], px[2]])))
     } else {
-        Reductions::None
+        return Reductions::Unreduced { palette: None };
+    };
+    Reductions::ChunkFree {
+        chunk_free,
+        palette: None,
     }
 }
 
@@ -732,7 +763,10 @@ mod tests {
         // Opaque, non-grey RGBA -> RGB.
         let rgba = [10, 20, 30, 255, 40, 50, 60, 255];
         match analyze8(&rgba, 4) {
-            Reductions::ChunkFree(Reduced::Rgb8(rgb)) => {
+            Reductions::ChunkFree {
+                chunk_free: Reduced::Rgb8(rgb),
+                ..
+            } => {
                 assert_eq!(rgb, vec![10, 20, 30, 40, 50, 60]);
             }
             _ => panic!("expected a chunk-free Rgb8"),
@@ -744,7 +778,10 @@ mod tests {
         // Opaque R=G=B RGB with many levels -> 8-bit grey.
         let rgb: Vec<u8> = (0..60u8).flat_map(|v| [v, v, v]).collect();
         match analyze8(&rgb, 3) {
-            Reductions::ChunkFree(Reduced::Gray { depth: 8, samples }) => {
+            Reductions::ChunkFree {
+                chunk_free: Reduced::Gray { depth: 8, samples },
+                ..
+            } => {
                 assert_eq!(samples, (0..60u8).collect::<Vec<_>>());
             }
             _ => panic!("expected a chunk-free 8-bit Gray"),
@@ -769,7 +806,10 @@ mod tests {
             rgba.extend_from_slice(&[g, g, g, a]);
         }
         match analyze8(&rgba, 4) {
-            Reductions::ChunkFree(Reduced::GrayAlpha8(samples)) => {
+            Reductions::ChunkFree {
+                chunk_free: Reduced::GrayAlpha8(samples),
+                ..
+            } => {
                 assert_eq!(samples.len(), 600, "two bytes per pixel");
             }
             _ => panic!("expected a chunk-free GrayAlpha8"),
@@ -952,7 +992,7 @@ mod tests {
         let rgba: Vec<u8> = (0..200u8)
             .flat_map(|c| [c, c.wrapping_add(64), 200, 128])
             .collect();
-        assert!(matches!(analyze8(&rgba, 4), Reductions::None));
+        assert!(matches!(analyze8(&rgba, 4), Reductions::Unreduced { .. }));
     }
 
     /// Trailing opaque entries are trimmed from tRNS; the first non-opaque one is kept.
@@ -1022,7 +1062,10 @@ mod tests {
         let rgb: Vec<u8> = (0..300u32)
             .flat_map(|i| [i as u8, (i >> 1) as u8, (i >> 2) as u8])
             .collect();
-        assert!(matches!(analyze8(&rgb, 3), Reductions::None));
+        assert!(matches!(
+            analyze8(&rgb, 3),
+            Reductions::Unreduced { palette: None }
+        ));
     }
 
     /// Rec. 601 luma is the *only* thing separating these five opaque entries -- same alpha, so
@@ -1115,10 +1158,14 @@ mod tests {
     /// Asserts `pixels` (of `channels`) reduces to grey at `depth` with the expected codes.
     fn expect_gray(pixels: &[u8], channels: usize, depth: u8, codes: &[u8]) {
         match analyze8(pixels, channels) {
-            Reductions::ChunkFree(Reduced::Gray {
-                depth: got,
-                samples,
-            }) => {
+            Reductions::ChunkFree {
+                chunk_free:
+                    Reduced::Gray {
+                        depth: got,
+                        samples,
+                    },
+                ..
+            } => {
                 assert_eq!(got, depth, "depth");
                 assert_eq!(samples, codes, "codes");
             }
@@ -1168,9 +1215,12 @@ mod tests {
     #[test]
     fn grey_input_with_full_range_keeps_its_encoding() {
         // 8-bit grey using values off every sub-byte grid and >16 distinct levels: nothing beats
-        // the input.
+        // the input, and a palette over every level would index each grey to itself.
         let gray: Vec<u8> = (0..=255u8).collect();
-        assert!(matches!(analyze8(&gray, 1), Reductions::None));
+        assert!(matches!(
+            analyze8(&gray, 1),
+            Reductions::Unreduced { palette: None }
+        ));
     }
 
     #[test]
@@ -1252,9 +1302,13 @@ mod tests {
                         chunked: Reduced::Rgb8Keyed { .. },
                         ..
                     } => "Rgb8Keyed",
-                    Reductions::ChunkFree(Reduced::GrayAlpha8(_)) => "GrayAlpha8",
-                    Reductions::ChunkFree(_) | Reductions::Chunked { .. } => "some other reduction",
-                    Reductions::None => "no reduction",
+                    Reductions::ChunkFree {
+                        chunk_free: Reduced::GrayAlpha8(_),
+                        ..
+                    } => "GrayAlpha8",
+                    Reductions::ChunkFree { .. } | Reductions::Chunked { .. } =>
+                        "some other reduction",
+                    Reductions::Unreduced { .. } => "no reduction",
                 }
             ),
         }
@@ -1342,12 +1396,89 @@ mod tests {
         ));
     }
 
+    /// Whether the palette is offered although the estimate preferred a candidate without a chunk.
+    fn offers_a_losing_palette(reductions: &Reductions) -> bool {
+        match reductions {
+            Reductions::Unreduced { palette } | Reductions::ChunkFree { palette, .. } => {
+                matches!(palette, Some(Reduced::Indexed { .. }))
+            }
+            Reductions::Chunked { .. } => panic!("the palette won the estimate"),
+        }
+    }
+
+    /// A palette is raw-larger than 8-bit grey at more than 16 levels, whichever layout the greys
+    /// arrive in. It is offered beside the winner in each: the input itself for grey, the greyscale
+    /// reduction for the rest, and the demotion for 16-bit grey.
+    #[test]
+    fn a_palette_that_loses_the_estimate_is_offered_beside_the_winner() {
+        let greys: Vec<u8> = (0..60u8).map(|i| i % 20 * 3 + 1).collect();
+        let spread = |copies: usize, alpha: &[u8]| -> Vec<u8> {
+            greys
+                .iter()
+                .flat_map(|&grey| [vec![grey; copies], alpha.to_vec()].concat())
+                .collect()
+        };
+        let input_won = analyze8(&greys, 1);
+        assert!(matches!(input_won, Reductions::Unreduced { .. }));
+        assert!(offers_a_losing_palette(&input_won));
+
+        let wide: Vec<u16> = greys.iter().map(|&v| u16::from(v) * 257).collect();
+        for (name, reductions) in [
+            ("grey + alpha", analyze8(&spread(1, &[255]), 2)),
+            ("RGB", analyze8(&spread(3, &[]), 3)),
+            ("RGBA", analyze8(&spread(3, &[255]), 4)),
+            ("16-bit grey", analyze16(&wide, 1)),
+        ] {
+            assert!(
+                matches!(
+                    reductions,
+                    Reductions::ChunkFree {
+                        chunk_free: Reduced::Gray { depth: 8, .. },
+                        ..
+                    }
+                ),
+                "{name}"
+            );
+            assert!(offers_a_losing_palette(&reductions), "{name}");
+        }
+    }
+
+    /// Opaque greys at the codes 0, 1, 2, … of their depth would be indexed to those same codes, so
+    /// a palette stores the same scanlines and a `PLTE` on top. Anything that makes the indices
+    /// differ from the codes brings the palette back.
+    #[test]
+    fn a_palette_that_repeats_the_grey_codes_is_not_offered() {
+        for codes in [
+            &[0u8, 255][..],                // depth 1
+            &[0, 85, 170],                  // depth 2
+            &[0, 17, 34, 51, 68],           // depth 4
+            &(0..20u8).collect::<Vec<_>>(), // depth 8
+        ] {
+            assert!(!offers_a_losing_palette(&analyze8(codes, 1)), "{codes:?}");
+        }
+        for (name, reductions) in [
+            ("one level up", analyze8(&(1..=20).collect::<Vec<_>>(), 1)),
+            ("a gap at depth 4", analyze8(&[0, 17, 34, 51, 85], 1)),
+            ("2-bit indices for depth-8 codes", analyze8(&[0, 1, 2], 1)),
+            (
+                "not opaque",
+                analyze8(&(0..20).flat_map(|v| [v, 9]).collect::<Vec<_>>(), 2),
+            ),
+            (
+                "not grey",
+                analyze8(&(0..20).flat_map(|v| [v, 9, 9]).collect::<Vec<_>>(), 3),
+            ),
+        ] {
+            assert!(offers_a_losing_palette(&reductions), "{name}");
+        }
+    }
+
     #[test]
     fn grey_alpha_noise_keeps_its_encoding() {
         let ga: Vec<u8> = (0..600u32)
             .flat_map(|i| [(i % 251) as u8, (i % 249) as u8])
             .collect();
-        assert!(matches!(analyze8(&ga, 2), Reductions::None));
+        assert!(matches!(analyze8(&ga, 2), Reductions::Unreduced { .. }));
     }
 
     #[test]
@@ -1360,7 +1491,10 @@ mod tests {
             })
             .collect();
         match analyze16(&rgba16, 4) {
-            Reductions::ChunkFree(Reduced::Gray { depth: 8, samples }) => {
+            Reductions::ChunkFree {
+                chunk_free: Reduced::Gray { depth: 8, samples },
+                ..
+            } => {
                 assert_eq!(samples, (0..80).map(|i| (i % 60) as u8).collect::<Vec<_>>());
             }
             _ => panic!("expected a chunk-free 8-bit Gray"),
@@ -1381,7 +1515,10 @@ mod tests {
             })
             .collect();
         match analyze16(&rgba16, 4) {
-            Reductions::ChunkFree(Reduced::Rgba8(demoted)) => {
+            Reductions::ChunkFree {
+                chunk_free: Reduced::Rgba8(demoted),
+                ..
+            } => {
                 assert_eq!(demoted.len(), 600 * 4);
                 assert_eq!(demoted[0..4], [0, 0, 0, 0]);
                 assert_eq!(demoted[4 * 250], 250u8);
@@ -1394,7 +1531,7 @@ mod tests {
     fn two_matching_channels_are_not_grey() {
         // R == G but B differs on every pixel: not greyscale, too many colours to palette.
         let rgb: Vec<u8> = (0..60u8).flat_map(|v| [v, v, 200]).collect();
-        assert!(matches!(analyze8(&rgb, 3), Reductions::None));
+        assert!(matches!(analyze8(&rgb, 3), Reductions::Unreduced { .. }));
         // The 16-bit twin (non-demotable): same verdict.
         let rgb16: Vec<u16> = (0..60u32)
             .flat_map(|i| {
@@ -1402,14 +1539,17 @@ mod tests {
                 [v, v, 200]
             })
             .collect();
-        assert!(matches!(analyze16(&rgb16, 3), Reductions::None));
+        assert!(matches!(analyze16(&rgb16, 3), Reductions::Unreduced { .. }));
     }
 
     #[test]
     fn sixteen_bit_identity_reductions_are_rejected() {
         // Non-demotable grey noise arriving as Gray16 is already minimal.
         let gray16: Vec<u16> = (0..90u32).map(|i| (i * 501 + 1) as u16).collect();
-        assert!(matches!(analyze16(&gray16, 1), Reductions::None));
+        assert!(matches!(
+            analyze16(&gray16, 1),
+            Reductions::Unreduced { .. }
+        ));
     }
 
     #[test]
@@ -1420,7 +1560,10 @@ mod tests {
             .flat_map(|i| [((i % 251) * 257) as u16, ((i % 33) * 7 * 257) as u16])
             .collect();
         match analyze16(&ga16, 2) {
-            Reductions::ChunkFree(Reduced::GrayAlpha8(demoted)) => {
+            Reductions::ChunkFree {
+                chunk_free: Reduced::GrayAlpha8(demoted),
+                ..
+            } => {
                 assert_eq!(demoted.len(), 600 * 2);
             }
             _ => panic!("expected a chunk-free demoted GrayAlpha8"),
@@ -1437,7 +1580,10 @@ mod tests {
             })
             .collect();
         match analyze16(&rgb16, 3) {
-            Reductions::ChunkFree(Reduced::Rgb8(demoted)) => {
+            Reductions::ChunkFree {
+                chunk_free: Reduced::Rgb8(demoted),
+                ..
+            } => {
                 assert_eq!(demoted.len(), 600 * 3);
             }
             _ => panic!("expected a chunk-free demoted Rgb8"),
@@ -1457,7 +1603,10 @@ mod tests {
         rgba16[1] = 0x0100;
         rgba16[2] = 0x0100; // keep the pixel grey so the native grey reduction still applies
         match analyze16(&rgba16, 4) {
-            Reductions::ChunkFree(Reduced::Gray16Be(bytes)) => {
+            Reductions::ChunkFree {
+                chunk_free: Reduced::Gray16Be(bytes),
+                ..
+            } => {
                 assert_eq!(&bytes[0..2], &[0x01, 0x00], "big-endian, undemoted");
             }
             _ => panic!("expected a chunk-free Gray16Be"),
@@ -1471,7 +1620,10 @@ mod tests {
             .flat_map(|i| [(i * 501 + 1) as u16, (i * 703 + 2) as u16, 3, u16::MAX])
             .collect();
         match analyze16(&rgba16, 4) {
-            Reductions::ChunkFree(Reduced::Rgb16Be(bytes)) => {
+            Reductions::ChunkFree {
+                chunk_free: Reduced::Rgb16Be(bytes),
+                ..
+            } => {
                 assert_eq!(bytes.len(), 90 * 6);
                 assert_eq!(&bytes[0..6], &[0, 1, 0, 2, 0, 3]);
             }
@@ -1487,7 +1639,7 @@ mod tests {
             .collect();
         assert!(matches!(
             analyze16(&rgb16, 3),
-            Reductions::ChunkFree(Reduced::Gray16Be(bytes)) if bytes.len() == 90 * 2
+            Reductions::ChunkFree { chunk_free: Reduced::Gray16Be(bytes), .. } if bytes.len() == 90 * 2
         ));
 
         // Opaque non-demotable GrayAlpha16 -> Gray16.
@@ -1496,7 +1648,7 @@ mod tests {
             .collect();
         assert!(matches!(
             analyze16(&ga16, 2),
-            Reductions::ChunkFree(Reduced::Gray16Be(bytes)) if bytes.len() == 90 * 2
+            Reductions::ChunkFree { chunk_free: Reduced::Gray16Be(bytes), .. } if bytes.len() == 90 * 2
         ));
 
         // A translucent grey+alpha pair -> gets a full 16-bit gray+alpha only when smaller, which
@@ -1504,7 +1656,10 @@ mod tests {
         let translucent: Vec<u16> = (0..90u32)
             .flat_map(|i| [(i * 501 + 1) as u16, (i * 703) as u16 | 1])
             .collect();
-        assert!(matches!(analyze16(&translucent, 2), Reductions::None));
+        assert!(matches!(
+            analyze16(&translucent, 2),
+            Reductions::Unreduced { .. }
+        ));
         let noise: Vec<u16> = (0..600u32)
             .flat_map(|i| {
                 [
@@ -1515,7 +1670,7 @@ mod tests {
                 ]
             })
             .collect();
-        assert!(matches!(analyze16(&noise, 4), Reductions::None));
+        assert!(matches!(analyze16(&noise, 4), Reductions::Unreduced { .. }));
     }
 
     #[test]
@@ -1528,7 +1683,10 @@ mod tests {
             })
             .collect();
         match analyze16(&rgba16, 4) {
-            Reductions::ChunkFree(Reduced::GrayAlpha16Be(bytes)) => {
+            Reductions::ChunkFree {
+                chunk_free: Reduced::GrayAlpha16Be(bytes),
+                ..
+            } => {
                 assert_eq!(bytes.len(), 90 * 4);
             }
             _ => panic!("expected a chunk-free GrayAlpha16Be"),
@@ -1590,7 +1748,10 @@ mod tests {
     fn a_greyscale_profile_takes_the_palette_away_from_grey_content_only() {
         assert!(matches!(
             analyze8_for(&four_greys(), 4, Family::Grey),
-            Reductions::ChunkFree(Reduced::Gray { depth: 8, .. })
+            Reductions::ChunkFree {
+                chunk_free: Reduced::Gray { depth: 8, .. },
+                palette: None,
+            }
         ));
         let four_colours: Vec<u8> = (0..64u8).flat_map(|i| [i % 4 + 1, 9, 9, 255]).collect();
         assert!(matches!(
@@ -1613,11 +1774,17 @@ mod tests {
             .collect();
         assert!(matches!(
             analyze16(&rgba16, 4),
-            Reductions::ChunkFree(Reduced::Gray16Be(_))
+            Reductions::ChunkFree {
+                chunk_free: Reduced::Gray16Be(_),
+                ..
+            }
         ));
         assert!(matches!(
             analyze16_for(&rgba16, 4, Family::Colour),
-            Reductions::ChunkFree(Reduced::Rgb16Be(_))
+            Reductions::ChunkFree {
+                chunk_free: Reduced::Rgb16Be(_),
+                ..
+            }
         ));
     }
 }

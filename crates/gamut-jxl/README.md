@@ -9,6 +9,9 @@ pure-Rust codec. JPEG XL is a large, evolving ISO/IEC 18181 standard with no ref
 libjxl for encode, jxl-rs for decode — rather than a from-scratch bitstream implementation. The
 departure is deliberate and maintainer-confirmed; see [Why a wrapper](#why-a-wrapper) below.
 
+One part is written here: a small [lossless encoder in pure Rust](#lossless-encoding-without-libjxl),
+off by default, for builds that cannot compile libjxl.
+
 ## Architecture
 
 Two independent halves. Each is the **built-in tail** of a pushable backend registry (issue #276),
@@ -32,9 +35,9 @@ The two are wired so the crate degrades gracefully by target: the encoder is com
 `all(feature = "encode", any(not(target_arch = "wasm32"), target_os = "emscripten"))`. On
 **`wasm32-unknown-emscripten`** the full encoder works — libjxl officially supports wasm via
 emscripten, and `gamut-jxl-sys` builds it with the emsdk toolchain. On **`wasm32-unknown-unknown`**
-(the wasm-bindgen/browser target) the crate builds as a **decode-only** codec with zero cmake in
-the build graph — an upstream toolchain boundary (no C/C++ compiler targets that ABI), not a gamut
-workaround.
+(the wasm-bindgen/browser target) libjxl cannot be built, an upstream toolchain boundary (no C/C++
+compiler targets that ABI), so the crate decodes there and encodes only through an added backend,
+such as the pure-Rust encoder of the `encode-pure` feature.
 
 ## Why a wrapper
 
@@ -95,7 +98,7 @@ let image = ImageRef::<Rgb8>::new(&pixels, dims).expect("buffer length matches d
 let encoder = JxlEncoder::lossy(Distance::new(1.0).expect("valid distance"))
     .with_effort(Effort::Squirrel)        // libjxl effort 1..=10 (default = Squirrel, 7)
     .with_modular(ModularMode::Modular)   // pin the coding tool (default = Auto, libjxl chooses)
-    .with_container(Container::IsoBmff);  // .jxl box framing (default = bare Codestream)
+    .with_container(Container::IsoBmff);  // .jxl box framing (default: Auto)
 let stream = encoder.encode_to_vec(image).expect("encode");
 ```
 
@@ -184,7 +187,7 @@ are to be interpreted), or losslessly re-pack an existing JPEG:
 
 ```rust
 use gamut_core::{Dimensions, EncodeImage, ImageRef, Rgb16};
-use gamut_jxl::{ColorSpec, Container, JxlEncoder, Orientation};
+use gamut_jxl::{ColorSpec, JxlEncoder, Orientation};
 
 let dims = Dimensions::new(64, 64).expect("non-zero dimensions");
 let pixels = vec![0u16; (64 * 64 * 3) as usize];
@@ -194,8 +197,7 @@ let image = ImageRef::<Rgb16>::new(&pixels, dims).expect("buffer length matches 
 let encoder = JxlEncoder::lossless()
     .with_color(ColorSpec::Pq)                   // also: LinearSrgb, Hlg; or with_icc_profile(bytes)
     .with_orientation(Orientation::Rotate90Cw)   // the eight EXIF orientations
-    .with_container(Container::IsoBmff)          // metadata boxes need the container
-    .with_xmp(br#"<x:xmpmeta xmlns:x="adobe:ns:meta/"/>"#);
+    .with_xmp(br#"<x:xmpmeta xmlns:x="adobe:ns:meta/"/>"#); // a box, so the output is the container
 let stream = encoder.encode_to_vec(image).expect("encode");
 
 // jbrd: reversibly transcode a JPEG — the original .jpg is reconstructible bit-for-bit.
@@ -203,6 +205,12 @@ let jpeg: &[u8] = include_bytes!("tests/fixtures/tiny_baseline.jpg");
 let mut jxl = Vec::new();
 JxlEncoder::new().recompress_jpeg(jpeg, &mut jxl).expect("recompress");
 ```
+
+`Container::Auto`, the default, writes a bare codestream unless the image or its metadata needs the
+ISO BMFF container: Exif or XMP is attached, or the image is past JPEG XL's codestream level 5. That
+is more than 12 coded bits when lossless or with alpha, a side above 2^18, more than 2^28 pixels, or
+an ICC profile above 4 MiB (which libjxl may still drop from a lossy image, keeping it bare). So 16-bit lossless output is a container. `Container::Codestream` returns
+a typed `InvalidInput` error for all of those, and `Container::IsoBmff` always writes the container.
 
 `JxlEncoder` implements [`gamut_core::EncodeImage`] and `JxlDecoder` implements
 [`gamut_core::DecodeImage`] for exactly eight pixel layouts — 8- and 16-bit **Gray**, **GrayAlpha**,
@@ -237,6 +245,52 @@ holds an ICC profile decodes to **sRGB**, not to the space the profile describes
 `JxlInfo::uses_original_profile` is `false` for a lossy stream. The `JxlDecoder` documentation
 lists every case.
 
+### Lossless encoding without libjxl
+
+The `encode-pure` feature adds `PureJxlEncoder`, a lossless encoder in safe Rust. It needs no C++
+toolchain and builds for every target, `wasm32-unknown-unknown` included. Add it as a backend, and the
+rest of the API stays the same:
+
+```rust,ignore
+use gamut_core::{Dimensions, EncodeImage, ImageRef, Rgb8};
+use gamut_jxl::{JxlEncoder, PureJxlEncoder};
+
+let image = ImageRef::<Rgb8>::new(&pixels, Dimensions::new(width, height)?)?;
+let stream = JxlEncoder::lossless()
+    .with_backend(PureJxlEncoder::new())
+    .encode_to_vec(image)?;
+```
+
+It codes all eight pixel layouts, 8- and 16-bit, and honours `with_color`, `with_orientation` and
+`with_bit_depth`. A sample above the declared bit depth is an `ErrorKind::InvalidInput` error.
+
+**Both encoders can be compiled in.** libjxl then stays the default, and an encoder uses
+`PureJxlEncoder` only where it was added.
+
+**What still needs libjxl:** lossy encoding, an embedded ICC profile, any `FrameSettings`, the ISO BMFF
+container, Exif and XMP, and `recompress_jpeg`. With `encode` compiled in, an encoder that has
+`PureJxlEncoder` added passes such a request on to libjxl; without it, the request is an
+`ErrorKind::Unsupported` error. `with_effort` is accepted and changes nothing: there is one speed. The
+output is always a bare codestream, for 16-bit images too, where libjxl writes the container that
+signals codestream level 10.
+
+**Files are larger than libjxl's.** The encoder searches nothing: it uses one predictor, one colour
+transform and a fixed context tree, with no palette and no LZ77. Its size compared with libjxl
+0.13.0's, on 8-bit RGB images:
+
+| Compared with | 21 photographs, in total | A page of text, 3300 × 2400 |
+| --- | --- | --- |
+| libjxl effort 1 | 13% smaller | 13% smaller |
+| libjxl effort 2 | 5% smaller | 15% smaller |
+| libjxl effort 3 | 2% larger | 38% smaller |
+| libjxl effort 7, the default | 7% larger | 76% larger |
+| libjxl effort 9 | 8% larger | 101% larger |
+
+Against effort 7, single photographs range from 6% smaller to 17% larger. The photographs are the held-out set that
+[`experiments/1216/fetch.sh`](../../experiments/1216/fetch.sh) downloads (GB82, CC0, 576 × 576 each);
+the page is the type specimen of the Red Hat Text font. The photographs took 0.6 s in total on one
+core, where libjxl took 0.5 s at effort 3 and 3.6 s at effort 7.
+
 ### Pluggable codestream backends
 
 Neither half is a fixed implementation. The seam is the **bare JPEG XL codestream** (signature
@@ -250,27 +304,31 @@ propagates its error rather than being silently retried. `Send` is bound where a
 not on the traits, and cloning a host copies its backend list while sharing the instances.
 
 This is also how the encode direction works where libjxl cannot be built: on
-`wasm32-unknown-unknown` there is no tail, so an added backend *is* the encoder. With neither, the
+`wasm32-unknown-unknown` there is no tail, so an added backend, `PureJxlEncoder` for one, *is* the
+encoder. With neither, the
 direction returns an `ErrorKind::Unsupported` error.
 
 Container-dependent features — ISO BMFF output, `with_exif`/`with_xmp`, and `recompress_jpeg` — are
 written by libjxl today, so they are pinned to the built-in path by a host-side veto and never reach
-a backend. Giving gamut-jxl its own container writer is a recorded follow-up ([STATUS.md](STATUS.md)).
+a backend. An image that needs the container only for its codestream level is still offered to
+backends under `Container::Auto`, and an accepted one's output stays a bare codestream. Giving gamut-jxl its own container writer is a recorded follow-up ([STATUS.md](STATUS.md)).
 
 ## Features
 
 | Feature  | Default | What it pulls in | Toolchain / targets |
 | -------- | ------- | ---------------- | ------------------- |
 | `encode` | yes | the built-in **libjxl** encode tail (`gamut-jxl-sys`) | needs **cmake + a C++ toolchain** (emsdk on `wasm32-unknown-emscripten`); inert — not a build error — on other `wasm32` targets |
+| `encode-pure` | no | `PureJxlEncoder`, the [lossless encoder in pure Rust](#lossless-encoding-without-libjxl), a backend to add with `with_backend` | pure safe Rust; builds **everywhere** |
 | `decode` | yes | the built-in **jxl-rs** decode tail (the pure-Rust `jxl` crate, with `brotli-decompressor` for compressed metadata boxes), plus the header-only accessors `JxlDecoder::info` (with the signalled colour encoding) / `embedded_icc_profile` and the best-effort `JxlDecoder::decode_partial` | pure safe Rust; builds **everywhere**, every `wasm32` target included |
 
-Each feature means "**include the built-in tail**", not "enable the direction": without `encode`,
+`encode` and `decode` mean "**include the built-in tail**", not "enable the direction": without `encode`,
 `JxlEncoder` still exists and still encodes through any backend added with `with_backend`; without
 `decode`, likewise for `JxlDecoder`. With neither a tail nor a backend, that direction returns an
 `ErrorKind::Unsupported` error.
 
 For a C-toolchain-free build — a pure-Rust decoder, e.g. for `wasm32` or CI without cmake — depend
-with `default-features = false, features = ["decode"]`. On `wasm32` the encoder is compiled out
+with `default-features = false, features = ["decode"]`, and add `"encode-pure"` to write lossless
+files too. On `wasm32` the encoder is compiled out
 automatically even with `encode` enabled, so the umbrella `gamut` crate's `jxl` feature yields a
 decode-only JXL there by construction.
 

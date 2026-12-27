@@ -653,6 +653,8 @@ impl PngEncoder {
     /// The profile is written under the name
     /// [`with_icc_profile_name`](Self::with_icc_profile_name) sets, or `"ICC profile"` when none
     /// is set. Setting a profile again replaces it.
+    ///
+    /// If this crate has another major version, this method will be renamed `with_icc`.
     #[must_use]
     pub fn with_icc_profile(mut self, profile: &[u8]) -> Self {
         self.ancillary.set_icc_profile(profile);
@@ -1256,11 +1258,12 @@ impl PngEncoder {
     /// the input. See [the module's tie-break rule](self#how-a-tie-is-broken), and
     /// [`prefers_runner_up`] / [`prefers_native`], where each step is stated on its own.
     ///
-    /// Only a reduction that *carries a chunk* pays for the extra encodes — a palette's `PLTE`
-    /// (+ `tRNS`), or a colour key's `tRNS`. A chunk-free winner adds nothing DEFLATE cannot
-    /// compress and is written immediately, although a palette it beat can still make the smaller
-    /// file (`STATUS.md`, axis 3); that case is [`Reductions::ChunkFree`], and the analysis, not
-    /// this function, decides it.
+    /// **The palette that lost the estimate.** A winner that adds no chunk — a chunk-free
+    /// reduction, or the unreduced image — is raced against the palette it beat, whose indices can
+    /// filter better than the samples they replace: 21 uneven grey levels at 128x128 are 3 534
+    /// bytes as grey and 2 857 indexed (`tests/colour_key.rs` pins the case). The unreduced image
+    /// stays out of a race a chunk-free reduction won, since that reduction only removes bytes.
+    /// Where the analysis has no palette to offer there, the winner is written immediately.
     ///
     /// **An embedded ICC profile narrows the reductions, not the race.** §11.3.2.3 pins the colour
     /// type to the profile's family, and the analysis already withheld the reductions outside it
@@ -1278,19 +1281,28 @@ impl PngEncoder {
         native: impl FnOnce(&mut Vec<u8>) -> Result<usize>,
         out: &mut Vec<u8>,
     ) -> Result<usize> {
-        let (chunked, runners_up) = match reductions {
-            Reductions::None => return native(out),
-            Reductions::ChunkFree(reduced) => {
-                return self.write_reduced(dims, source_depth, reduced, out);
-            }
+        // The candidates in tie order, and whether the unreduced image is one of them.
+        let (first, runners_up, native) = match reductions {
+            Reductions::Unreduced { palette: None } => return native(out),
+            Reductions::ChunkFree {
+                chunk_free,
+                palette: None,
+            } => return self.write_reduced(dims, source_depth, chunk_free, out),
+            Reductions::Unreduced {
+                palette: Some(palette),
+            } => (palette, [None, None], Some(native)),
+            Reductions::ChunkFree {
+                chunk_free,
+                palette: Some(palette),
+            } => (palette, [Some(chunk_free), None], None),
             Reductions::Chunked {
                 chunked,
                 other_chunked,
                 chunk_free,
-            } => (chunked, [other_chunked, chunk_free]),
+            } => (chunked, [other_chunked, chunk_free], Some(native)),
         };
         let mut reduced_encoding = Vec::new();
-        self.write_reduced(dims, source_depth, chunked, &mut reduced_encoding)?;
+        self.write_reduced(dims, source_depth, first, &mut reduced_encoding)?;
         for runner_up in runners_up.into_iter().flatten() {
             let mut encoding = Vec::new();
             self.write_reduced(dims, source_depth, runner_up, &mut encoding)?;
@@ -1298,16 +1310,15 @@ impl PngEncoder {
                 reduced_encoding = encoding;
             }
         }
-        let mut native_encoding = Vec::new();
-        native(&mut native_encoding)?;
-
-        let winner = if prefers_native(native_encoding.len(), reduced_encoding.len()) {
-            native_encoding
-        } else {
-            reduced_encoding
-        };
-        out.extend_from_slice(&winner);
-        Ok(winner.len())
+        if let Some(native) = native {
+            let mut encoding = Vec::new();
+            native(&mut encoding)?;
+            if prefers_native(encoding.len(), reduced_encoding.len()) {
+                reduced_encoding = encoding;
+            }
+        }
+        out.extend_from_slice(&reduced_encoding);
+        Ok(reduced_encoding.len())
     }
 
     /// Writes a reduced encoding chosen by [`reduce::analyze8_for`] / [`reduce::analyze16_for`],
@@ -2355,6 +2366,23 @@ mod tests {
         );
         assert_eq!(
             reduced_color_type::<Gray8>(&greys, Some(&icc_profile(b"RGB "))),
+            ColorType::Grayscale.code()
+        );
+    }
+
+    /// A palette that lost the raw estimate is raced, not trusted: evenly spaced greys filter as
+    /// well as their indices do, so the `PLTE` decides it and the file stays greyscale, whether the
+    /// palette's opponent is the input itself or the greyscale reduction.
+    #[test]
+    fn auto_reduce_declines_a_raw_losing_palette_that_costs_bytes() {
+        let greys: Vec<u8> = (0..64u8).map(|i| i * 3 + 1).collect();
+        let rgb: Vec<u8> = greys.iter().flat_map(|&grey| [grey; 3]).collect();
+        assert_eq!(
+            reduced_color_type::<Gray8>(&greys, None),
+            ColorType::Grayscale.code()
+        );
+        assert_eq!(
+            reduced_color_type::<Rgb8>(&rgb, None),
             ColorType::Grayscale.code()
         );
     }

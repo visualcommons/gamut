@@ -4,7 +4,8 @@ Tracking GitHub issue [#243](https://github.com/visualcommons/gamut/issues/243):
 **encoder and decoder** into gamut. Unlike every other codec here, gamut-jxl **wraps the format's
 reference implementations** rather than implementing the ISO/IEC 18181 bitstream clean-slate —
 libjxl for encode, jxl-rs for decode — a deliberate, maintainer-confirmed departure justified in the
-crate [README](README.md#why-a-wrapper).
+crate [README](README.md#why-a-wrapper). The one exception is the opt-in lossless encoder of
+`encode-pure` (issue [#1397](https://github.com/visualcommons/gamut/issues/1397)), written here.
 
 **Public API: stable since 1.0 (#1355).** Further work lands without breaking it; encoder output
 bytes are not part of the promise except where a section below freezes them.
@@ -14,7 +15,8 @@ bytes are not part of the promise except where a section below freezes them.
 bundled skcms, no lcms2); decode wraps the pure-Rust [`jxl` crate v0.8.0](https://crates.io/crates/jxl)
 (jxl-rs). The encoder is available on all targets except `wasm32` without emscripten:
 `wasm32-unknown-emscripten` links the emsdk-built libjxl (full encoder), while
-`wasm32-unknown-unknown`/`wasm32-wasip*` are decode-only — no C/C++ toolchain targets those ABIs.
+`wasm32-unknown-unknown`/`wasm32-wasip*` have no libjxl, since no C/C++ toolchain targets those ABIs:
+they decode, and encode losslessly with `encode-pure`.
 
 **Oracle:** that libjxl is both the encode core and the decode **oracle** — the same static
 archive exposes a decode surface (via `gamut-jxl-sys`) that the differential tests cross-check the
@@ -26,6 +28,13 @@ on a hand-written golden bitstream.
 
 - **Lossless (Modular).** `JxlEncoder::lossless()` (also `new`/`Default`) → libjxl Modular via
   `SetFrameLossless` + `uses_original_profile`; the decoded image is bit-exact to the input.
+- **Lossless without libjxl (issue #1397).** `PureJxlEncoder` (feature `encode-pure`, off by default)
+  is a codestream backend in safe Rust, for every target. One Modular frame in 256 × 256 groups:
+  YCoCg, the clamped-gradient predictor, a fixed context tree over the channel and two neighbour
+  differences, clustered ANS distributions. It codes all eight layouts, every declared bit depth, the
+  four `ColorSpec`s and the eight orientations. It declines lossy requests, ICC profiles and any set
+  `FrameSettings`; the container features never reach a backend. The README states how its files
+  compare in size with libjxl's.
 - **Lossy (VarDCT / XYB).** `JxlEncoder::lossy(Distance)` → VarDCT in XYB by Butteraugli
   `SetFrameDistance`. `Distance` is a validated newtype over the half-open `(0.0, 25.0]`; `1.0` is
   "visually lossless" and the default. `0.0` (libjxl's lossless sentinel) is rejected so the two
@@ -112,8 +121,15 @@ on a hand-written golden bitstream.
   yields a stream with alpha. No setting exposes the stripping yet.
 - **Pixel layouts.** 8- and 16-bit **Gray / GrayAlpha / RGB / RGBA** (eight `EncodeImage` /
   `DecodeImage` impls); 16-bit samples handed to libjxl as native-endian bytes.
-- **Container framing.** Bare codestream (default, signature `FF 0A`) and the ISO BMFF `.jxl`
-  container (`Container`, `repr(u8)`).
+- **Container framing.** `Container` (`repr(u8)`): a bare codestream (signature `FF 0A`), the ISO BMFF
+  `.jxl` container, or `Auto`, the default (issue #1406), which is bare unless Exif/XMP is attached or
+  the image needs codestream level 10. libjxl writes the container for level 10 whatever it is asked,
+  so an explicit `Codestream` for such an image is a typed `InvalidInput`, ahead of every backend. The
+  triggers mirror the pinned libjxl's `VerifyLevelSettings`: more than 12 coded bits when lossless or
+  with alpha, a side above 2^18, more than 2^28 pixels, an ICC profile above 2^22 bytes. The profile
+  is counted as given, although libjxl drops one that a structured encoding can state from a lossy
+  image. Under `Auto` a pushed backend is still asked for a level-10 image, and its output stays bare,
+  without a level; wrapping it waits on container ownership (Deferred, below).
 - **Colour signalling.** A fieldless `ColorSpec` (`repr(u8)`, `#[non_exhaustive]`): sRGB (default),
   linear sRGB, **PQ** and **HLG** (BT.2100/D65 structured encodings, HDR-coded `u16` samples); or a
   verbatim embedded **ICC profile** through `with_icc_profile(&[u8])` (`SetICCProfile`, with a
@@ -126,8 +142,8 @@ on a hand-written golden bitstream.
 - **Orientation.** `gamut_core::Orientation` (all eight EXIF values) via `with_orientation`; metadata-only
   (samples stay in coded order, decoders apply the transform).
 - **Exif / XMP container boxes.** `with_exif` (raw EXIF; the 4-byte tiff-offset prefix is added
-  automatically) and `with_xmp(&[u8])`, written as uncompressed `Exif` / `xml ` boxes; requires
-  `Container::IsoBmff` (a typed error otherwise). **Read back** by `JxlDecoder::metadata` →
+  automatically) and `with_xmp(&[u8])`, written as uncompressed `Exif` / `xml ` boxes; selects the
+  container under `Container::Auto` (a typed error under `Container::Codestream`). **Read back** by `JxlDecoder::metadata` →
   the shared `gamut_core::RawMetadata { exif, xmp, icc }` (issue #420; #1080): the crate walks the container's top-level box
   sequence itself (jxl-rs does not expose auxiliary boxes — ledger below), applies the `Exif`
   payload's tiff-header offset, takes the first box of a kind, and reports the codestream ICC profile
@@ -201,7 +217,8 @@ on a hand-written golden bitstream.
   "**include the built-in tail**", not "enable the direction".
 - **WebAssembly.** Decode on every `wasm32` target; **encode on `wasm32-unknown-emscripten`**
   (emsdk-built libjxl, full differential suite in the extended-CI wasm lane).
-  `wasm32-unknown-unknown` stays decode-only — a toolchain boundary, not a workaround.
+  `wasm32-unknown-unknown` has no libjxl, a toolchain boundary, and encodes losslessly with
+  `encode-pure`.
 
 ## Deferred (planned; additive — semver-minor, no surface reshape)
 
@@ -236,6 +253,11 @@ unlocks it.
   the `.jxl` container over *any* backend's codestream, most naturally on `gamut-isobmff` — would let
   a pushed backend serve container output and metadata embedding too. Recorded, **not implemented**;
   it is purely additive to the seam (the traits and the fallback contract do not change).
+- **A denser `encode-pure`.** It has no palette, LZ77 or weighted predictor, learns no context tree
+  and has one speed, so text and graphics cost it most (README). Each is an encoder-side addition
+  that leaves the API alone. An embedded ICC profile needs the codestream's ICC coding.
+- **`encode-pure` from C.** gamut-ffi forwards the feature but has no function that adds
+  `PureJxlEncoder` to an encoder handle.
 - **Chunked / streaming decode input.** Partial *output* ships (`decode_partial`, above), but the
   decoder still consumes a whole buffer per call: there is no `feed(&[u8])` entry point that keeps a
   decoder alive across chunks and re-renders as bytes arrive. Unlocks by holding jxl-rs's event
@@ -267,7 +289,8 @@ jxl-rs 0.4.3; each gap below was re-checked against the published jxl 0.8.0 sour
 `JxlDecoderOptions`, `Event` and render stages), and where 0.8.0 changed the picture the entry
 says so. The upstream issues' own open/closed state has not been re-read since 2026-07-11.
 
-- **No encoder.** jxl-rs ships a decoder only — the reason gamut wraps libjxl for the encode half.
+- **No encoder.** jxl-rs ships a decoder only — the reason gamut wraps libjxl for the encode half and
+  writes `encode-pure` itself.
 - **jbrd JPEG reconstruction.** Bit-exact JPEG-from-jbrd reconstruction is **not yet in a release**:
   it lands with [libjxl/jxl-rs#590](https://github.com/libjxl/jxl-rs/pull/590) (open PR, behind a
   `jpeg-reconstruction` flag, disabled by default). Separately,
@@ -317,10 +340,15 @@ says so. The upstream issues' own open/closed state has not been re-read since 2
 - **Oracle:** the linked libjxl, reached through the `gamut-jxl-sys` decode bindings (a `tests/common`
   unsafe helper). The `gamut-jxl-sys` `tests/version.rs` holds `JxlEncoderVersion()` /
   `JxlDecoderVersion()` to `LIBJXL_VERSION` so a header/transcription drift is caught.
-- **Lossless — three-way bit-exact.** For all eight layouts across a size grid (incl. odd sizes) and
-  both container framings: encode with libjxl, decode with jxl-rs, and the result is **bit-exact to
+- **Lossless — three-way bit-exact.** For all eight layouts across a size grid (incl. odd sizes),
+  and both container framings at 8 bits (16-bit lossless is always a container): encode with libjxl, decode with jxl-rs, and the result is **bit-exact to
   the source**; the libjxl oracle decode of the same stream agrees, giving a source ⇄ gamut ⇄ libjxl
   three-way match.
+- **`encode-pure` — exact in both decoders.** `tests/pure.rs` encodes all eight layouts with
+  `PureJxlEncoder`, from 1 × 1 to several groups and two LF groups, with the widest residuals and a
+  coded context map; libjxl and jxl-rs both return every sample. Colour encodings and orientations
+  read back as they do from libjxl's own streams. The suite also runs with `encode-pure` alone. The
+  law behind it is a pinned-seed property here and the fuzz target `jxl_pure_encode`.
 - **Lossy — bounded agreement + PSNR floors.** At distances `{0.5, 1.0, 3.0}` on smooth generators,
   the jxl-rs and libjxl decoders agree within **≤ 2** per 8-bit sample / **≤ 514** per 16-bit sample,
   each stays above a **PSNR floor** (≥ 35 dB at distance 1.0), lossy bytes differ from lossless, and a
@@ -383,6 +411,12 @@ says so. The upstream issues' own open/closed state has not been re-read since 2
   `metadata` refuses, and an empty result for a bare codestream), and with the `metadata` feature
   the facade's typed extract → embed → extract equality holds through the container
   (`tests/metadata_facade.rs`).
+- **Container choice.** `tests/container.rs` encodes each level-10 trigger with libjxl on both sides of
+  its limit (12 and 16 coded bits, a side of 2^18 and one more, a 4 MiB ICC profile and one byte more)
+  and requires `Auto` to switch framing exactly there and `Codestream` to refuse exactly there; a
+  16-bit `Auto` container decodes bit-exact in both decoders. A lossy image whose 4 MiB-plus profile
+  libjxl drops stays bare under `Auto` and is refused under `Codestream`. The 2^28-pixel limit is tested on the
+  predicate alone, since libjxl would have to encode an image that size.
 - **Signatures / conversions.** Codestream vs. container signature bytes and the
   gray→RGB / RGBA→RGB / RGB→gray-rejection conversion contracts are pinned.
 - **Mutants:** zero unjustified survivors; the only `exclude_re` entries carry strong justifications

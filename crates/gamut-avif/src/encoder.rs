@@ -959,6 +959,8 @@ impl AvifEncoder {
     /// codestream itself declares, and the two are required to agree (AV1-ISOBMFF v1.3.0 §2.3.4).
     /// A colour-managed reader prefers the ICC profile; everything else falls back to the CICP
     /// code points.
+    ///
+    /// If this crate has another major version, this method will be renamed `with_icc`.
     #[must_use]
     pub fn with_icc_profile(mut self, profile: &[u8]) -> Self {
         self.icc = Some(profile.to_vec());

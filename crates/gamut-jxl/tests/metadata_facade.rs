@@ -161,12 +161,13 @@ fn a_typed_profile_refuses_to_replace_an_explicit_color_spec() {
 }
 
 #[test]
-fn typed_metadata_still_needs_the_container_framing() {
-    // The raw setters' rule holds unchanged: boxes need the ISO BMFF container.
+fn typed_metadata_is_refused_by_an_explicit_codestream() {
+    // The raw setters' rule holds unchanged: a bare codestream has no boxes.
     let dims = Dimensions::new(12, 9).unwrap();
     let samples = gen_u8(12, 9, 3);
     let image = ImageRef::<Rgb8>::new(&samples, dims).unwrap();
     let err = JxlEncoder::lossless()
+        .with_container(Container::Codestream)
         .with_metadata(&typed())
         .unwrap()
         .encode_to_vec(image)

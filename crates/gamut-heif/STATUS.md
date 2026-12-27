@@ -27,6 +27,6 @@ bind onto it — `gamut-avif` with `Av1` (#1085), `gamut-heic` with `Hevc` (#108
 | ICC-only `colr` on the RGBA surfaces: no matrix or range signal, so the item presents as one without a `colr` does — a source's `nclx`, else the backend-reported colour, else the codestream's; the profile stays available through `HeifItem::icc_profile` | ISO/IEC 14496-12 §12.1.5 | ✅ (#1374) |
 | Colour conversion through an ICC profile on the RGBA surfaces (needs a CMM) | ISO/IEC 14496-12 §12.1.5 | ☐ |
 | Typed metadata (`gamut-metadata` facade) over the item model | — | ☐ — stays in the codec crates |
-| Fuzz driver for `invariants::decoding_stays_within_limits` | — | ☐ — the law and its pinned-seed property ship |
+| Fuzz driver for `invariants::decoding_stays_within_limits` | — | ✅ — `heif_decode_limits` in `tooling/gamut-fuzz` |
 | Image sequences (`moov` tracks) | — | OOS — gamut is image-first |
 | Coded-picture decode (AV1, HEVC) | — | OOS — the codec crates' backends and built-in tails |
