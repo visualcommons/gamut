@@ -163,8 +163,9 @@ pub(crate) struct ConvertArgs {
     /// modular). Ignored for other output formats.
     #[arg(long = "jxl-modular", value_enum, default_value = "auto")]
     jxl_modular: JxlModular,
-    /// Emit JPEG XL in the ISO BMFF (`.jxl` box) container instead of a bare codestream. Ignored
-    /// for other output formats.
+    /// Always emit JPEG XL in the ISO BMFF (`.jxl` box) container, which also carries the input's
+    /// Exif and XMP. By default only an image or ICC profile too large for a bare codestream gets
+    /// the container. Ignored for other output formats.
     #[arg(long)]
     jxl_container: bool,
     /// Drop the input's metadata instead of carrying it into the output. By default the Exif,
@@ -923,7 +924,7 @@ fn encode(
             let container = if args.jxl_container {
                 JxlContainer::IsoBmff
             } else {
-                JxlContainer::Codestream
+                JxlContainer::Auto
             };
             // `Auto` leaves the coding tool to libjxl; forcing VarDCT on the lossless default is a
             // contradiction the codec reports as `InvalidInput` through `CliError::Codec`.
@@ -947,11 +948,10 @@ fn encode(
                     attached = true;
                 }
             } else if carried.exif.is_some() || carried.xmp.is_some() {
-                // Exif and XMP are container boxes, which a bare codestream has nowhere to put
-                // (`JxlEncoder::with_exif` refuses the pair). The framing is the caller's choice,
-                // so it is not changed behind their back.
+                // Exif and XMP are container boxes, so attaching them would select the container.
+                // That is the caller's choice to make, so it is not made for them.
                 tracing::warn!(
-                    "input metadata not carried — a bare JPEG XL codestream holds no Exif or XMP; \
+                    "input Exif and XMP not carried — they need the JPEG XL container; \
                      pass --jxl-container to carry them"
                 );
             }
