@@ -16,7 +16,7 @@
 
 use gamut_av1::SequenceHeader;
 use gamut_core::{Error, Result};
-use gamut_heif::{HeifImage, ItemKind};
+use gamut_heif::{HeifImage, HeifItem, ItemKind};
 // `Segment`, `SegmentKind` and `UnknownBox` are `gamut-isobmff`'s: the walk that produces them is
 // shared with `gamut-heic` (#436), and the crate root re-exports them.
 use gamut_isobmff::{IsoBmffImage, Segment, SegmentKind, UnknownBox};
@@ -189,7 +189,7 @@ impl<'a> AvifContainer<'a> {
     /// An [`ErrorKind::InvalidInput`](gamut_core::ErrorKind::InvalidInput) error if `item_id`
     /// names no item or the item carries no `av1C`, and [`Av1Config::parse`]'s errors.
     pub fn av1_config(&self, item_id: u32) -> Result<Av1Config> {
-        self.av1_item(item_id).map(|(config, _)| config)
+        config(self.item(item_id)?)
     }
 
     /// Parses the AV1 sequence header (AV1 §5.5) of coded item `item_id` through `gamut-av1`: the
@@ -204,25 +204,13 @@ impl<'a> AvifContainer<'a> {
     ///
     /// As [`av1_config`](Self::av1_config), and [`Av1Config::sequence_header`]'s errors.
     pub fn av1_sequence_header(&self, item_id: u32) -> Result<SequenceHeader> {
-        let (config, payload) = self.av1_item(item_id)?;
-        config.sequence_header(payload)
+        sequence_header(self.item(item_id)?)
     }
 
-    /// Item `item_id`'s parsed `av1C` and its payload.
-    fn av1_item(&self, item_id: u32) -> Result<(Av1Config, &[u8])> {
-        let item = self.image.item(item_id).ok_or_else(|| {
+    fn item(&self, item_id: u32) -> Result<HeifItem<'_>> {
+        self.image.item(item_id).ok_or_else(|| {
             Error::invalid_input(env!("CARGO_PKG_NAME"), "AVIF: item id names no item")
-        })?;
-        let config = item
-            .codec_configuration()
-            .filter(|(kind, _)| *kind == b"av1C")
-            .ok_or_else(|| {
-                Error::invalid_input(
-                    env!("CARGO_PKG_NAME"),
-                    "AVIF: item has no av1C configuration",
-                )
-            })?;
-        Ok((Av1Config::parse(config.1)?, &item.as_isobmff_item().payload))
+        })
     }
 
     /// The boxes inside `meta`/`iprp` that the semantic parse did not consume, surfaced verbatim.
@@ -230,4 +218,22 @@ impl<'a> AvifContainer<'a> {
     pub fn unknown_meta_boxes(&self) -> &[UnknownBox<'a>] {
         &self.unknown_meta_boxes
     }
+}
+/// The parsed `av1C` of a coded item.
+fn config(item: HeifItem<'_>) -> Result<Av1Config> {
+    let (_, config) = item
+        .codec_configuration()
+        .filter(|(kind, _)| *kind == b"av1C")
+        .ok_or_else(|| {
+            Error::invalid_input(
+                env!("CARGO_PKG_NAME"),
+                "AVIF: item has no av1C configuration",
+            )
+        })?;
+    Av1Config::parse(config)
+}
+
+/// The AV1 sequence header of a coded item.
+pub(crate) fn sequence_header(item: HeifItem<'_>) -> Result<SequenceHeader> {
+    config(item)?.sequence_header(&item.as_isobmff_item().payload)
 }

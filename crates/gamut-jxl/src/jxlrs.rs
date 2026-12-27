@@ -87,6 +87,12 @@ pub(crate) fn info(data: &[u8]) -> Result<JxlInfo> {
         is_float: matches!(basic.bit_depth, JxlBitDepth::Float { .. }),
         color_channels: if stream_is_gray(&decoder) { 1 } else { 3 },
         has_alpha,
+        extra_channels: basic.extra_channels.len(),
+        is_cmyk: basic
+            .extra_channels
+            .iter()
+            .any(|c| c.ec_type == ExtraChannel::Black),
+        has_gain_map: crate::decoder::has_gain_map(data),
         animated: basic.animation.is_some(),
         uses_original_profile: basic.uses_original_profile,
         color_encoding: JxlColorEncoding::from_profile(profile),
@@ -144,6 +150,15 @@ pub struct JxlInfo {
     pub color_channels: u8,
     /// Whether an alpha channel is present.
     pub has_alpha: bool,
+    /// How many channels the stream has beside colour, the alpha channel included. Of the others,
+    /// spot colours are drawn into the decoded image, and the rest, a second alpha among them, are
+    /// left out of it.
+    pub extra_channels: usize,
+    /// Whether one of them is black, so that the colour channels are the CMY of a CMYK image.
+    pub is_cmyk: bool,
+    /// Whether the container holds a gain map (a `jhgm` box, ISO/IEC 18181-2), as far as the given
+    /// data goes. Decoding does not apply it.
+    pub has_gain_map: bool,
     /// Whether the stream is animated (which pixel decoding rejects).
     pub animated: bool,
     /// Whether the samples are coded in the stream's original colour space, so decoded pixels are

@@ -21,7 +21,7 @@ links = "dav1d"
 doctest = false
 
 [build-dependencies]
-bindgen = "0.71"
+bindgen = "0.73"
 # Builds a vendored nasm from a committed source tarball so meson can assemble dav1d's
 # x86 SIMD without a system nasm (no-op on non-x86 targets). See its crate docs.
 nasm-vendor = { path = "../nasm-vendor" }

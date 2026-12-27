@@ -77,10 +77,10 @@ in this crate that is not pure Rust — `gamut-cli` takes the umbrella's `all` f
 workspace build already needs; every other test here still needs none.
 
 `Reader::remote_url` reports a URL only once c2pa-rs has *fetched* the store from it, which takes its
-`fetch_remote_manifests` feature and a network; this crate has neither. Without them c2pa 0.90.21
+`fetch_remote_manifests` feature and a network; this crate has neither. Without them c2pa 0.92.10
 reports the same URL — the `dcterms:provenance` value its own XMP reader found — as
-`Error::RemoteManifestUrl` (`src/store.rs:3540-3563`), and `remote_manifest_url` in `src/lib.rs`
-reads that. What a fetch would return is checked in its place: the store c2pa-rs signed for the URL
+`Error::RemoteManifestUrl` (`src/store/store_io.rs:1162-1184`), and `remote_manifest_url` in
+`src/lib.rs` reads that. What a fetch would return is checked in its place: the store c2pa-rs signed for the URL
 validates against the asset carrying the reference.
 
 ## The `update`-purpose finding
@@ -173,9 +173,11 @@ the reference implementation does:
 - a store signed around `gamut-riff`'s span, then carried by a same-length re-encode, validates.
 
 That is evidence for the decision, not the decision: it says the header-inclusive range is what
-c2pa-rs writes and accepts, not what §18.5.1 requires. A payload-only binding would validate too
-under a same-length fill, which never changes the header, so direction 1 cannot tell the two
-readings apart and does not try.
+c2pa-rs writes and accepts, not what §18.5.1 requires. c2pa-rs goes further and
+rejects a payload-only binding: one exclusion must be exactly the range its own parser gives the
+store (`src/claim/claim_verify.rs:107-125`), and for RIFF that range includes the header. The digest
+itself would still match under a same-length fill, which never changes the header. That rejection is
+read from source, not exercised here; 0.90.21 had no such rule.
 
 ## The TIFF and DNG findings
 
@@ -184,18 +186,18 @@ of its own. `tests/dng_tiff.rs` compares, on files c2pa-rs embedded into, the tw
 wrote with the `C2paExclusions` `gamut-tiff` and `gamut-dng` locate: **they are the same two
 ranges**, store and `count` field, for both containers.
 
-How c2pa-rs arrives at its second range is worth knowing before trusting that agreement beyond
-these fixtures. It does not look the C2PA entry up: it takes the `count` field of the **first**
-entry of the last IFD (`src/asset_handlers/tiff_io.rs:1969-1977`). On the files above that is the
-same field, because c2pa-rs's embedder places the store in a **new** IFD of its own, whose only
-entry is tag 52545 — one of the two placements §A.3.6 allows, observed by reading back a gamut TIFF
-c2pa-rs had embedded into: the original IFD's twelve entries, then a second IFD holding 52545
-alone. gamut's encoders take the other allowed placement, the entry inside the existing last IFD
-among its other tags, where the first entry is not the C2PA one. c2pa-rs's *validation* follows the
-ranges the assertion lists, so a store gamut reserved and signed around its own two ranges reads
-`Valid`; but a c2pa-rs workflow that derives the ranges itself for such a file would, by that
-source line, name the wrong `count` field. That second half is read from source, not exercised
-here.
+How c2pa-rs arrives at its second range matters for trusting that agreement beyond these fixtures.
+It looks the C2PA entry up: it finds tag 52545's position among the entries of the last IFD and
+takes the `count` field at that position (`src/asset_handlers/tiff_io.rs:2558-2567`). On the files
+above the entry is alone, because c2pa-rs's embedder places the store in a **new** IFD of its own —
+one of the two placements §A.3.6 allows, observed by reading back a gamut TIFF c2pa-rs had embedded
+into: the original IFD's twelve entries, then a second IFD holding 52545 alone. gamut's encoders
+take the other allowed placement, the entry inside the existing last IFD among its other tags.
+c2pa-rs's *validation* follows the ranges the assertion lists, provided one of them is exactly the
+store's own, so a store gamut reserved and signed around its own two ranges reads `Valid`. A c2pa-rs
+workflow that derives the ranges itself for such a file would, by those source lines, name the right
+`count` field too; 0.90.21 took the **first** entry's, whatever its tag. That second half is read
+from source, not exercised here.
 
 ## What this oracle does not check
 
@@ -257,7 +259,7 @@ settings can *disable* verification — and that is exactly the trap, because
 >
 > **This case may also occur if validation is disabled in the SDK.**
 >
-> — `c2pa` 0.90.21, `src/validation_results.rs:36-41`
+> — `c2pa` 0.92.10, `src/validation_results.rs:40-45`
 
 So a caller who turns validation off to use `c2pa-rs` as a locator gets back a verdict
 indistinguishable from "this file is broken". A container library cannot build on that. Worse, the
@@ -279,7 +281,7 @@ in `tooling/`, where a dev-dependency tree costs a shipped consumer nothing.
 ## Build configuration is not optional
 
 ```toml
-c2pa = { version = "=0.90.21", default-features = false, features = ["rust_native_crypto"] }
+c2pa = { version = "=0.92.10", default-features = false, features = ["rust_native_crypto"] }
 ```
 
 `c2pa`'s default feature set is `["openssl", "default_http"]`, and its own manifest declares
@@ -300,8 +302,8 @@ only dependent in the repository, so nothing else can turn the feature back on b
 manifest line is the whole determinant, which is what makes a drift guard over it sufficient.
 
 The version is pinned with `=`, not a caret range, and that is a separate guarantee from the
-features. This file cites c2pa-rs's own source **by line number** — `src/validation_results.rs:36-41`
-below, `src/jumbf_io.rs:246` and `:258` at the end — and a caret range lets any patch release move
+features. This file cites c2pa-rs's own source **by line number** — `src/validation_results.rs:40-45`
+below, `src/jumbf_io.rs:114` and `:129` at the end — and a caret range lets any patch release move
 those lines while the citation stands as written. `tests/build_configuration.rs` guards the pin, so
 raising the version is a deliberate act that also means re-reading every citation here.
 
@@ -309,13 +311,13 @@ raising the version is a deliberate act that also means re-reading every citatio
 `tooling/*/Cargo.lock` — a `tooling/` crate normally resolves through the root lockfile, so a local
 one is redundant — and this crate is the one exception, with the negation and its reason recorded
 beside the rule. The reason is that the `=` pin holds exactly one line: everything *under* `c2pa`,
-307 transitive packages, re-resolves on every invocation without a lockfile. The no-OpenSSL check
+328 transitive packages, re-resolves on every invocation without a lockfile. The no-OpenSSL check
 above is an assertion about the resolved graph, and with the graph re-resolved moments earlier it
 could only ever inspect what cargo had just written for it. Committing the lockfile is what makes
 it a check; the exception is itself pinned by a drift guard, so it cannot be reverted in one line
 without a test going red.
 
-307 is the version-aware closure of `c2pa`'s entries in the committed lockfile, `c2pa` itself
+328 is the version-aware closure of `c2pa`'s entries in the committed lockfile, `c2pa` itself
 excluded: the packages whose versions the `=` pin does **not** hold, which is the population this
 argument is about — an `openssl` package can only arrive beneath `c2pa`, and it is *resolution*, not
 compilation, that a missing lockfile redoes. Re-derive it from the lockfile:
@@ -334,7 +336,7 @@ def key(dependency):
     field = dependency.split()
     return (field[0], field[1] if len(field) > 1 else versions[field[0]][0])
 
-seen, todo = set(), [("c2pa", "0.90.21")]
+seen, todo = set(), [("c2pa", "0.92.10")]
 while todo:
     node = todo.pop()
     if node in seen:
@@ -346,32 +348,32 @@ print(len(seen) - 1)
 PY
 ```
 
-The version has to be carried through the walk: 21 package names occur at more than one version
-here (`syn` and `getrandom` at three), so a name-keyed walk counts names rather than packages and
-lands on 285. The whole file holds 341 entries
-(`grep -c '^name = ' tooling/c2pa-oracle/Cargo.lock`) — those 307, `c2pa` itself, this crate, and 32
-reachable only through its eight `gamut-*` dev-dependencies. Those 32 are resolved **here**, not by
+The version has to be carried through the walk: 30 package names occur at more than one version
+under `c2pa` (`syn`, `getrandom` and `rand_core` at three), so a name-keyed walk counts names rather
+than packages and lands on 295. The whole file holds 365 entries
+(`grep -c '^name = ' tooling/c2pa-oracle/Cargo.lock`) — those 328, `c2pa` itself, this crate, and 35
+reachable only through its eight `gamut-*` dev-dependencies. Those 35 are resolved **here**, not by
 the root workspace lockfile: this crate is `exclude`d from the workspace, so its lockfile records
-every package it reaches, and 22 of the 32 are the `gamut-*` crates it reaches by `path` (see
+every package it reaches, and 24 of the 35 are the `gamut-*` crates it reaches by `path` (see
 [Refreshing the lockfile](#refreshing-the-lockfile-after-a-gamut-crate-changes) for what that
-costs). Fewer are ever compiled: 240 with default features off
+costs). Fewer are ever compiled: 256 with default features off
 (`cargo tree --manifest-path tooling/c2pa-oracle/Cargo.toml --locked -e normal -p c2pa
 --prefix none | sed 's/ (\*)$//' | sort -u | wc -l`, `c2pa` included), because a lockfile pins
 optional dependencies this build never turns on. That smaller figure is not the one the argument
-needs: re-resolution moves all 307.
+needs: re-resolution moves all 328.
 
 Committing it is only half. Cargo regenerates a missing or stale lockfile without complaint, so
 `mise run test-c2pa` and `mise run check-c2pa` pass **`--locked`**: the resolution in the tree is
 the resolution that was used, or the task fails. That is *not* the same claim as "nothing else in
 the tree depends on `c2pa`" — true, but it bears on the feature line, saying no other dependent can
-unify `openssl` back on, and says nothing about which versions those 307 packages resolve to.
+unify `openssl` back on, and says nothing about which versions those 328 packages resolve to.
 
 ### Refreshing the lockfile after a gamut crate changes
 
-`--locked` holds the path-reached `gamut-*` entries exactly as it holds the 307: the lockfile
+`--locked` holds the path-reached `gamut-*` entries exactly as it holds the 328: the lockfile
 records each one's version and its dependency list. So a change that touches none of this crate's
 files still fails both tasks with `cannot update the lock file … because --locked was passed` when
-it moves any of those 22 crates' lock entries — a release-plz version bump (`gamut-core` 2.0.1 →
+it moves any of those 24 crates' lock entries — a release-plz version bump (`gamut-core` 2.0.1 →
 2.0.2 is enough), or a dependency added to or removed from one of them. That failure says the
 lockfile is stale, not that the oracle found anything. Refresh it, and commit the result with the
 change that caused it:
@@ -381,7 +383,7 @@ cargo update --workspace --manifest-path tooling/c2pa-oracle/Cargo.toml
 ```
 
 `--workspace` rewrites only the local path crates' entries and adds a package only when one of them
-needs one the file does not yet hold; it leaves every locked registry version, and so the 307 under
+needs one the file does not yet hold; it leaves every locked registry version, and so the 328 under
 `c2pa`, where it was. Check that with `git diff tooling/c2pa-oracle/Cargo.lock` before committing:
 for a version bump the diff is that one `version =` line. A bare `cargo update` or
 `cargo generate-lockfile` re-resolves the whole graph instead, which is exactly what the committed
@@ -413,8 +415,8 @@ The module is `pub` and looks like exactly the low-level seam this crate wants. 
 two reasons.
 
 Half of it is not usable at all. `load_jumbf_from_stream` and `save_jumbf_to_stream`
-(`src/jumbf_io.rs:246`, `:258`) take `&mut dyn CAIRead` / `&mut dyn CAIReadWrite`, and `asset_io` —
-the module those traits live in — is crate-private. An external caller cannot spell the argument
+(`src/jumbf_io.rs:114`, `:129`) take `&mut dyn ReadSeek` / `&mut dyn ReadWriteSeek`, and `read_seek`
+— the module those traits live in — is crate-private. An external caller cannot spell the argument
 types. That is a private-in-public leak, not an API.
 
 The other half (`load_jumbf_from_memory`, `save_jumbf_to_memory`) *is* spellable, and is

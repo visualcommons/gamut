@@ -222,6 +222,7 @@ mod config;
 mod container;
 mod decoder;
 mod encoder;
+mod info;
 /// Executable laws for this crate's sample transforms, shared by its property tests and the
 /// out-of-tree fuzz tier (`test-support`). Not part of the stable API; see `docs/testing.md`.
 #[cfg(any(test, feature = "test-support"))]
@@ -263,3 +264,4 @@ pub use gamut_isobmff::{
 // `RawMetadata` `AvifDecoder::metadata` returns.
 #[cfg(feature = "metadata")]
 pub use gamut_metadata::{EncodedMetadata, Metadata, MetadataSink, TypedMetadata};
+pub use info::AvifInfo;

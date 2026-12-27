@@ -51,7 +51,8 @@ use crate::{planes, tags};
 /// (unspecified), or no `ExtraSamples` at all, is read as associated alpha; a grey page carries
 /// alpha only under codes 1 and 2. Un-premultiplying is exact only up to the
 /// precision premultiplying kept, so re-premultiplying the result reproduces a well-formed
-/// associated page exactly.
+/// associated page exactly. Colour above its alpha is malformed and is clamped;
+/// [`TiffDecoder::with_unpremultiply`] turns the division off for a caller that has to notice.
 ///
 /// # Choosing a pixel type
 ///
@@ -85,6 +86,8 @@ use crate::{planes, tags};
 pub struct TiffDecoder {
     policy: ConvertPolicy,
     limits: DecodeLimits,
+    /// The negation of [`TiffDecoder::with_unpremultiply`], so that the derived default is its.
+    keep_premultiplied: bool,
 }
 
 /// Rejects a byte count `limits` does not admit ([`DecodeLimits::admits_bytes`], against
@@ -369,6 +372,20 @@ impl TiffDecoder {
         self
     }
 
+    /// Selects whether colour that is associated with (premultiplied by) its alpha is divided back
+    /// out by it. The default is `true`, as in libtiff's RGBA reader; `false` returns the colour
+    /// as stored, in the same `Rgba*`/`GrayAlpha*` layouts, whose alpha is then *not* straight.
+    ///
+    /// Which pages this concerns is what [`TiffInfo::extra_sample`] says: associated alpha, and on
+    /// a four-sample RGB page also [`ExtraSample::Unspecified`] and an absent tag. Every other page
+    /// decodes the same either way. A [`ConvertPolicy`] that drops alpha drops it from the stored
+    /// colour, too.
+    #[must_use]
+    pub fn with_unpremultiply(mut self, unpremultiply: bool) -> Self {
+        self.keep_premultiplied = !unpremultiply;
+        self
+    }
+
     /// Decodes page `page` of a multi-page TIFF to interleaved 8-bit [`Rgb8`] (page 0 is the
     /// first). Multi-page access is TIFF-specific, so it stays inherent; the [`DecodeImage`] impls
     /// present page 0.
@@ -395,7 +412,7 @@ impl TiffDecoder {
     /// conversion to `P` that would lose information this decoder's [`ConvertPolicy`] does not
     /// permit.
     pub fn decode_page_as<P: Pixel>(&self, data: &[u8], page: usize) -> Result<ImageBuf<P>> {
-        let img = decode_page_samples(data, page, self.limits)?;
+        let img = decode_page_samples(data, page, self.limits, !self.keep_premultiplied)?;
         match img.samples {
             Samples::U8(samples) => convert_from_vec(samples, img.format, img.dims, self.policy),
             // CMYK is the one 16-bit layout with no `PixelFormat` to name it: the ink model has no
@@ -470,7 +487,7 @@ impl TiffDecoder {
     /// [`ErrorKind::Unsupported`](gamut_core::ErrorKind::Unsupported) error for a page that is not
     /// palette colour, since no other layout carries indices.
     pub fn decode_page_indexed8(&self, data: &[u8], page: usize) -> Result<IndexedPage> {
-        let img = decode_page_samples(data, page, self.limits)?;
+        let img = decode_page_samples(data, page, self.limits, !self.keep_premultiplied)?;
         let Samples::Indexed(indices, table) = img.samples else {
             return Err(Error::unsupported(
                 env!("CARGO_PKG_NAME"),
@@ -616,7 +633,12 @@ impl DecodeImage<Indexed8> for TiffDecoder {
     }
 }
 
-fn decode_page_samples(data: &[u8], page: usize, limits: DecodeLimits) -> Result<DecodedImage> {
+fn decode_page_samples(
+    data: &[u8],
+    page: usize,
+    limits: DecodeLimits,
+    unpremultiply: bool,
+) -> Result<DecodedImage> {
     let file = read(data)?;
     let ifd = file.ifds.get(page).ok_or_else(|| {
         Error::invalid_input(env!("CARGO_PKG_NAME"), "TIFF: page index out of range")
@@ -753,7 +775,7 @@ fn decode_page_samples(data: &[u8], page: usize, limits: DecodeLimits) -> Result
     // Whether an alpha sample is premultiplied (TIFF 6.0 §18 ExtraSamples). Only unassociated
     // alpha is straight: associated alpha is, and so — as libtiff's RGBA reader reads them
     // (`tif_getimage.c`), the crate's oracle — are `Unspecified` and an absent tag.
-    let associated = info.extra_sample != Some(ExtraSample::UnassociatedAlpha);
+    let associated = unpremultiply && info.extra_sample != Some(ExtraSample::UnassociatedAlpha);
 
     // How stored samples become the decoded output (TIFF 6.0 §8 PhotometricInterpretation).
     let mode = match (spp, bps, info.photometric) {

@@ -30,9 +30,9 @@ doctest = false
 
 [build-dependencies]
 # libheif's public headers forward-declare several structs before defining them; bindgen 0.72
-# resolves the complete definitions under recent libclang (the same reason libavif-oracle pins
-# 0.72), so match that pin here.
-bindgen = "0.72"
+# and later resolve the complete definitions under recent libclang (libavif-oracle has the same
+# floor for the same reason).
+bindgen = "0.73"
 # Normalises ambient compiler-launcher env (sccache/ccache) so this build is hermetic to
 # exactly what it configures. See its crate docs.
 build-env = { path = "../build-env" }

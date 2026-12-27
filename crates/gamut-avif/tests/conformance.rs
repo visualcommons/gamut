@@ -383,6 +383,37 @@ fn default_presentation_matches_libavif_default_upsampling() {
     );
 }
 
+/// `bytes` with the `full_range_flag` of its only `nclx` `colr` cleared.
+fn with_limited_range(mut bytes: Vec<u8>) -> Vec<u8> {
+    let at = bytes.windows(8).position(|w| w == b"colrnclx").unwrap();
+    // Primaries, transfer and matrix take two bytes each (ISO/IEC 14496-12 §12.1.5).
+    let range = &mut bytes[at + 14];
+    assert_eq!(*range, 0x80, "the encoder writes full range");
+    *range = 0;
+    bytes
+}
+
+#[test]
+fn limited_range_identity_agrees_with_libavif() {
+    // Lossless keeps every code, so each of the 256 reaches the range expansion in R, G and B.
+    let rgb: Vec<u8> = (0..=255u8)
+        .flat_map(|v| [v, v.wrapping_add(85), v.wrapping_add(170)])
+        .collect();
+    let data = with_limited_range(encode(AvifEncoder::lossless(), &rgb, 16, 16));
+    let (_, _, oracle) = libavif_oracle::decode_rgba(&data).unwrap();
+    let ours = AvifContainer::parse(&data)
+        .unwrap()
+        .primary_rgba8(&mut Dav1dDecoder)
+        .unwrap();
+    let differing: Vec<_> = ours
+        .as_samples()
+        .iter()
+        .zip(&oracle)
+        .filter(|(a, b)| a.abs_diff(**b) > 0)
+        .collect();
+    assert!(differing.is_empty(), "(ours, libavif): {differing:?}");
+}
+
 // ---- t2b/t4: the crate's own encoder output --------------------------------------------------
 
 #[test]

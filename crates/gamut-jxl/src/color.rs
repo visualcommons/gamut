@@ -14,8 +14,10 @@ use jxl::api::{
 /// This is the encoding of the *original* image.
 /// [`JxlDecoder`](crate::JxlDecoder#colour-of-the-decoded-samples) states when the decoded samples
 /// are in it.
+///
+/// Not `Eq`: custom colour is stated in floats.
 #[non_exhaustive]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum JxlColorEncoding {
     /// A structured encoding that ITU-T H.273 code points state.
     ///
@@ -28,7 +30,9 @@ pub enum JxlColorEncoding {
     Cicp(Cicp),
     /// A structured encoding that code points cannot state: custom primaries, a white point its
     /// primaries have no code point with (for grayscale, any but D65), or a pure gamma transfer.
-    NotCicp,
+    Custom(JxlCustomColor),
+    /// XYB as the encoding of the original image, which is not RGB or grayscale.
+    Xyb,
     /// An ICC profile, which
     /// [`JxlDecoder::embedded_icc_profile`](crate::JxlDecoder::embedded_icc_profile) returns.
     ///
@@ -37,13 +41,36 @@ pub enum JxlColorEncoding {
     Icc,
 }
 
+/// A structured encoding that code points cannot state ([`JxlColorEncoding::Custom`]).
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct JxlCustomColor {
+    /// The CIE 1931 *xy* chromaticity of the white point.
+    pub white_point: [f32; 2],
+    /// Those of the red, green and blue primaries, or `None` for a grayscale stream.
+    pub primaries: Option<[[f32; 2]; 3]>,
+    /// The transfer function.
+    pub transfer: JxlTransfer,
+}
+
+/// The transfer function of a [`JxlCustomColor`].
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum JxlTransfer {
+    /// An H.273 `TransferCharacteristics` code point.
+    Cicp(u16),
+    /// A pure power law that encodes light as `light^gamma`, so `gamma` is at most 1: about 0.4545
+    /// for what is commonly called a gamma of 2.2. The stream stores it in steps of 1e-7.
+    Gamma(f32),
+}
+
 impl JxlColorEncoding {
     /// The code points, or `None` where the stream's colour is not stated by them.
     #[must_use]
     pub fn cicp(self) -> Option<Cicp> {
         match self {
             Self::Cicp(cicp) => Some(cicp),
-            Self::NotCicp | Self::Icc => None,
+            Self::Custom(_) | Self::Xyb | Self::Icc => None,
         }
     }
 
@@ -56,52 +83,74 @@ impl JxlColorEncoding {
         };
         // An H.273 `ColourPrimaries` value fixes the white point too, so the pair is looked up as
         // one.
-        let (primaries, transfer) = match encoding {
+        let (code, white_point, primaries, transfer) = match encoding {
             JxlRsColorEncoding::RgbColorSpace {
                 white_point,
                 primaries,
                 transfer_function,
                 ..
             } => {
-                let primaries = match (white_point, primaries) {
-                    (JxlWhitePoint::D65, JxlPrimaries::SRGB) => ColorPrimaries::Bt709.code_point(),
+                let code = match (white_point, primaries) {
+                    (JxlWhitePoint::D65, JxlPrimaries::SRGB) => {
+                        Some(ColorPrimaries::Bt709.code_point())
+                    }
                     (JxlWhitePoint::D65, JxlPrimaries::BT2100) => {
-                        ColorPrimaries::Bt2020.code_point()
+                        Some(ColorPrimaries::Bt2020.code_point())
                     }
                     (JxlWhitePoint::D65, JxlPrimaries::P3) => {
-                        ColorPrimaries::DisplayP3.code_point()
+                        Some(ColorPrimaries::DisplayP3.code_point())
                     }
                     // SMPTE RP 431-2 (DCI-P3), which gamut-color does not model.
-                    (JxlWhitePoint::DCI, JxlPrimaries::P3) => 11,
-                    _ => return Self::NotCicp,
+                    (JxlWhitePoint::DCI, JxlPrimaries::P3) => Some(11),
+                    _ => None,
                 };
-                (primaries, transfer_function)
+                let primaries = primaries.to_xy_coords().map(<[f32; 2]>::from);
+                (code, white_point, Some(primaries), transfer_function)
             }
             JxlRsColorEncoding::GrayscaleColorSpace {
-                white_point: JxlWhitePoint::D65,
+                white_point,
                 transfer_function,
                 ..
-            } => (ColorPrimaries::Unspecified.code_point(), transfer_function),
-            JxlRsColorEncoding::GrayscaleColorSpace { .. } | JxlRsColorEncoding::XYB { .. } => {
-                return Self::NotCicp;
+            } => {
+                let code = (*white_point == JxlWhitePoint::D65)
+                    .then(|| ColorPrimaries::Unspecified.code_point());
+                (code, white_point, None, transfer_function)
             }
+            JxlRsColorEncoding::XYB { .. } => return Self::Xyb,
         };
         let transfer = match transfer {
-            JxlTransferFunction::BT709 => TransferCharacteristics::Bt709.code_point(),
-            JxlTransferFunction::Linear => TransferCharacteristics::Linear.code_point(),
-            JxlTransferFunction::SRGB => TransferCharacteristics::Srgb.code_point(),
-            JxlTransferFunction::PQ => TransferCharacteristics::Pq.code_point(),
-            JxlTransferFunction::HLG => TransferCharacteristics::Hlg.code_point(),
+            JxlTransferFunction::BT709 => {
+                JxlTransfer::Cicp(TransferCharacteristics::Bt709.code_point())
+            }
+            JxlTransferFunction::Linear => {
+                JxlTransfer::Cicp(TransferCharacteristics::Linear.code_point())
+            }
+            JxlTransferFunction::SRGB => {
+                JxlTransfer::Cicp(TransferCharacteristics::Srgb.code_point())
+            }
+            JxlTransferFunction::PQ => JxlTransfer::Cicp(TransferCharacteristics::Pq.code_point()),
+            JxlTransferFunction::HLG => {
+                JxlTransfer::Cicp(TransferCharacteristics::Hlg.code_point())
+            }
             // SMPTE ST 428-1, which gamut-color does not model.
-            JxlTransferFunction::DCI => 17,
-            JxlTransferFunction::Gamma(_) => return Self::NotCicp,
+            JxlTransferFunction::DCI => JxlTransfer::Cicp(17),
+            JxlTransferFunction::Gamma(gamma) => JxlTransfer::Gamma(*gamma),
         };
-        Self::Cicp(Cicp {
-            color_primaries: primaries,
-            transfer_characteristics: transfer,
-            matrix_coefficients: MatrixCoefficients::Identity.code_point(),
-            full_range: true,
-        })
+        match (code, transfer) {
+            (Some(color_primaries), JxlTransfer::Cicp(transfer_characteristics)) => {
+                Self::Cicp(Cicp {
+                    color_primaries,
+                    transfer_characteristics,
+                    matrix_coefficients: MatrixCoefficients::Identity.code_point(),
+                    full_range: true,
+                })
+            }
+            _ => Self::Custom(JxlCustomColor {
+                white_point: white_point.to_xy_coords().into(),
+                primaries,
+                transfer,
+            }),
+        }
     }
 }
 
@@ -219,8 +268,12 @@ mod tests {
     #[test]
     fn color_that_code_points_cannot_state_is_told_apart_from_an_icc_profile() {
         assert_eq!(
-            JxlColorEncoding::from_profile(&gray(JxlWhitePoint::E, JxlTransferFunction::SRGB)),
-            JxlColorEncoding::NotCicp
+            JxlColorEncoding::from_profile(&gray(JxlWhitePoint::DCI, JxlTransferFunction::SRGB)),
+            JxlColorEncoding::Custom(JxlCustomColor {
+                white_point: [0.314, 0.351],
+                primaries: None,
+                transfer: JxlTransfer::Cicp(13),
+            })
         );
         assert_eq!(
             JxlColorEncoding::from_profile(&JxlColorProfile::Icc(vec![0; 128])),

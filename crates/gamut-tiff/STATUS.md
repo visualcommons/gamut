@@ -319,6 +319,10 @@ The API was frozen after a full-surface review; the additions and breaks:
   `deconstruct` no longer reports their codes as `Anomaly::UnknownCode`. Decoding their data is
   still refused with `ErrorKind::Unsupported`, and encoding them is too; decoders for them are
   not yet planned (each needs an external codec — zstd, libwebp, a JPEG 2000 codec, LERC).
+- **Stored alpha and reduced images.** `TiffDecoder::with_unpremultiply(false)` returns associated
+  colour as stored, as `AvifDecoder`'s option of that name does, so a caller can notice colour
+  above its alpha, which un-premultiplying clamps. `TiffInfo::reduced_resolution` reports bit 0 of
+  `NewSubfileType`. Both are additive.
 - **`ExtraSamples` and grey + alpha (#1234).** The decoder reads `ExtraSamples` (338), reported
   as `TiffInfo::extra_sample` (the new `ExtraSample` enum; a field on a `#[non_exhaustive]`
   struct), and presents alpha the way libtiff's RGBA reader does: associated alpha is

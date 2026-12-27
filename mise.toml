@@ -14,22 +14,22 @@
 
 [tools]
 # Dev workflow
-hk                            = "1.48.0"  # git hook runner (jdx); config in hk.pkl, `hk install` registers hooks
-jq                            = "1.8.1"
-"cargo:convco"                = "0.6.4"   # conventional-commit linter (built from source: its release assets are named convco-{ubuntu,deb,macos}.zip, which the ubi/github backend can't match, and there's no macOS-arm64 asset)
-"aqua:taiki-e/cargo-llvm-cov" = "0.8.7"   # coverage (taiki-e prebuilt binary)
+hk                            = "2.19.0"  # git hook runner (jdx); config in hk.pkl, `hk install` registers hooks
+jq                            = "1.8.2"
+"cargo:convco"                = "0.7.2"   # conventional-commit linter (built from source: its release assets are named convco-{ubuntu,deb,macos}.zip, which the ubi/github backend can't match, and there's no macOS-arm64 asset)
+"aqua:taiki-e/cargo-llvm-cov" = "0.9.4"   # coverage (taiki-e prebuilt binary)
 "aqua:nextest-rs/nextest/cargo-nextest" = "0.9.154" # the second arm of experiments/1202 (prebuilt binary); no gate runs it
-"cargo:cargo-edit"            = "0.13.11" # `cargo set-version` for `mise run bump` (compiled from source)
+"cargo:cargo-edit"            = "0.13.14" # `cargo set-version` for `mise run bump` (compiled from source)
 "cargo:cargo-mutants"         = "27.1.0"
-"cargo:cargo-fuzz"            = "0.13.1"
+"cargo:cargo-fuzz"            = "0.13.2"
 "cargo:cbindgen"              = "0.29.4"  # gamut-ffi C header generation (gen-ffi-header / check-ffi-header)
 actionlint                    = "1.7.12"  # GitHub Actions workflow linter (lint-workflows)
-shellcheck                    = "0.11.0"  # actionlint runs it over every `run:` block when it is on PATH
+shellcheck                    = "0.12.0"  # actionlint runs it over every `run:` block when it is on PATH
 
 # Native build deps for the cross-check tests (build vendored dav1d/libavif from third_party/)
-cmake                         = "4.3.3"
+cmake                         = "4.5.2"
 ninja                         = "1.13.2"
-meson                         = "1.11.1"  # pipx backend — needs a python3 on PATH
+meson                         = "1.13.1"  # pipx backend — needs a python3 on PATH
 
 # What the Swift and Kotlin binding tasks fetch on demand (see `gen-swift-bindings`). JNA is the
 # library UniFFI's Kotlin calls the native one through.
@@ -146,7 +146,7 @@ GAMUT_JXL_SYS_SKIP_NATIVE=1 cargo check --workspace --exclude gamut-cli --all-fe
 # wasm-built libjxl oracle) under node. Needs an installed AND activated emsdk (`emcc` on PATH).
 # emsdk version: a recent release is required — rustc's own CI builds the target's std with
 # `emsdk install latest`, and old emsdks fail at link time (e.g. 3.1.68's wasm-opt predates the
-# `--enable-bulk-memory-opt` feature flag rustc 1.97 emits). CI pins 6.0.2 (verified); bump it
+# `--enable-bulk-memory-opt` feature flag rustc 1.97 emits). CI pins 7.0.5 (verified); bump it
 # together with toolchain updates.
 # -sALLOW_MEMORY_GROWTH=1: rustc's default emscripten link uses a fixed 16 MiB heap and passes
 # -sABORTING_MALLOC=0, so a large libjxl allocation (brotli in the jbrd path) gets a NULL malloc
@@ -319,7 +319,7 @@ run = "cargo clippy --manifest-path tooling/gamut-dng-real-conformance/Cargo.tom
 # shipped crate must never gain an edge to it, and the excluded manifest is what enforces that.
 #
 # `--locked` is what makes the committed `tooling/c2pa-oracle/Cargo.lock` load-bearing. Without it
-# cargo silently re-resolves the 307 transitive packages under the pinned `c2pa` (the figure is
+# cargo silently re-resolves the 328 transitive packages under the pinned `c2pa` (the figure is
 # derived in `tooling/c2pa-oracle/README.md`) and writes the result over the committed file, so the
 # crate's own resolved-graph assertion would be reading a resolution cargo had produced moments
 # earlier. With it, a lockfile that is missing or out of date fails the task instead of being

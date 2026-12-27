@@ -70,6 +70,9 @@ pub struct TiffInfo {
     /// samples than one is described here but refused by the decoder. Use
     /// [`deconstruct`](crate::deconstruct) to read the whole list.
     pub extra_sample: Option<ExtraSample>,
+    /// Whether the page is a reduced-resolution version of another image in the file (bit 0 of
+    /// `NewSubfileType`, 254), such as the preview that camera raw files put first.
+    pub reduced_resolution: bool,
 }
 
 /// What an extra component carries, stored in the `ExtraSamples` tag (338, TIFF 6.0 §18).
@@ -235,6 +238,7 @@ pub(crate) fn page_info(ifd: &Ifd, byte_order: ByteOrder) -> Result<TiffInfo> {
         tiled: ifd.get(tags::TILE_WIDTH).is_some(),
         byte_order,
         extra_sample,
+        reduced_resolution: ifd.get_u32(tags::NEW_SUBFILE_TYPE).unwrap_or(0) & 1 != 0,
     })
 }
 
@@ -310,6 +314,25 @@ mod tests {
         ifd.set(tags::PHOTOMETRIC_INTERPRETATION, Value::Short(vec![2]));
         ifd.set(tags::EXTRA_SAMPLES, Value::Short(extra));
         ifd
+    }
+
+    /// Only bit 0 of `NewSubfileType` marks a reduced image: bit 1 is a page of several, bit 2 a mask.
+    #[test]
+    fn page_info_reports_a_reduced_resolution_page() {
+        for (subfile_type, reduced) in [
+            (None, false),
+            (Some(0), false),
+            (Some(6), false),
+            (Some(1), true),
+            (Some(3), true),
+        ] {
+            let mut ifd = extra_samples_ifd(vec![]);
+            if let Some(bits) = subfile_type {
+                ifd.set(tags::NEW_SUBFILE_TYPE, Value::Long(vec![bits]));
+            }
+            let info = page_info(&ifd, ByteOrder::LittleEndian).unwrap();
+            assert_eq!(info.reduced_resolution, reduced, "{subfile_type:?}");
+        }
     }
 
     /// Only the first `ExtraSamples` value is read — so an unassigned code after it goes unread —

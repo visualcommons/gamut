@@ -347,7 +347,7 @@ impl AvifDecoder {
 
     /// The semantic view of `data` — the parse [`AvifContainer::parse`] starts with, without its
     /// byte-accounting walk, which no decode reads.
-    fn parse(data: &[u8]) -> Result<HeifImage> {
+    pub(crate) fn parse(data: &[u8]) -> Result<HeifImage> {
         HeifImage::new(IsoBmffImage::parse(data)?)
     }
 }
@@ -763,6 +763,27 @@ mod tests {
             IsoBmffImage::new(*b"avif", vec![*b"avif", *b"mif1", *b"miaf"], 1, items)
                 .to_bytes()
                 .expect("the generated model is writable")
+        }
+
+        #[test]
+        fn info_follows_derivations_to_the_coded_item() {
+            let info = |items| crate::AvifDecoder::new().info(&file(items));
+            let coded = || coded(3, (3, 4), None, true);
+            let direct = info(vec![derived(1, *b"iden", vec![], &[3]), coded()]).unwrap();
+            let nested = vec![
+                derived(1, *b"iden", vec![], &[2]),
+                derived(2, *b"iden", vec![], &[3]),
+                coded(),
+            ];
+            assert_eq!(info(nested).unwrap(), direct);
+            for sources in [&[1][..], &[9], &[]] {
+                let error = info(vec![derived(1, *b"iden", vec![], sources), coded()]).unwrap_err();
+                assert_eq!(
+                    error.kind(),
+                    gamut_core::ErrorKind::InvalidInput,
+                    "{sources:?}"
+                );
+            }
         }
 
         fn frame_bytes() -> impl Strategy<Value = (u8, u8)> {

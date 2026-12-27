@@ -107,7 +107,7 @@ impl HeifImage {
     /// describes, and [`icc_profile`](HeifItem::icc_profile) returns it.
     ///
     /// - **Matrix 0 (identity / GBR)** — requires 4:4:4; samples are mapped directly
-    ///   (`R=Cr, G=Y, B=Cb`) with no range expansion.
+    ///   (`R=Cr, G=Y, B=Cb`), range-expanded for limited range as libavif does.
     /// - **Matrix 1 (BT.709), 2 (unspecified, presented as BT.601), 5/6 (BT.601, BT.470 B,G),
     ///   9 (BT.2020 non-constant luminance)** — with the `full_range` flag selecting
     ///   [`ColorRange`].

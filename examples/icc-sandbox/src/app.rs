@@ -751,7 +751,7 @@ fn show_image(
         ui.label(caption);
         match texture {
             Ok(t) => {
-                let size = t.size_vec2() * 2.0;
+                let size = t.resolution_vec2() * 2.0;
                 ui.add(egui::Image::from_texture(&t).fit_to_exact_size(size));
             }
             Err(e) => {
