@@ -14,8 +14,11 @@ use mozjpeg_oracle::Tuning;
 use crate::jpegli;
 
 /// The qualities every curve is sampled at, on each encoder's own scale. They are never compared:
-/// BD-rate compares bytes at equal score.
-pub const LADDER: [u8; 12] = [20, 30, 40, 50, 60, 65, 70, 75, 80, 85, 90, 95];
+/// BD-rate compares bytes at equal score, interpolating between these points: on four tuning images a
+/// ladder of 7 of them moved the mean gaps by 0.5 points on average against one of 12.
+pub const LADDER: [u8; 16] = [
+    20, 25, 30, 35, 40, 45, 50, 55, 60, 65, 70, 75, 80, 85, 90, 95,
+];
 
 /// How the chroma is sampled. Encoders are compared only within one layout.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]

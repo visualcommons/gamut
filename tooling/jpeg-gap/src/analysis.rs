@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use rd_harness::{BdRate, NotComparable, RdCurve, RdPoint, bd_rate};
 
 /// The header of `measure`'s output.
-pub const RD_HEADER: &str = "set,image,layout,config,quality,bytes,ssimulacra2,butteraugli";
+pub const RD_HEADER: &str = "image,layout,config,quality,bytes,ssimulacra2,butteraugli";
 
 /// The metrics a BD-rate is taken over, in the order [`Curves`] holds them.
 const METRICS: [&str; 2] = ["ssimulacra2", "butteraugli"];
@@ -44,13 +44,13 @@ impl Curves {
         let mut points: BTreeMap<_, BTreeMap<String, [Vec<RdPoint>; 2]>> = BTreeMap::new();
         for row in rows(rd, RD_HEADER) {
             let curves = points
-                .entry((row[2].to_owned(), row[3].to_owned()))
+                .entry((row[1].to_owned(), row[2].to_owned()))
                 .or_default()
-                .entry(row[1].to_owned())
+                .entry(row[0].to_owned())
                 .or_default();
-            let bytes = number(row[5]);
-            curves[0].push(RdPoint::new(bytes, number(row[6])));
-            curves[1].push(RdPoint::new(bytes, -number(row[7])));
+            let bytes = number(row[4]);
+            curves[0].push(RdPoint::new(bytes, number(row[5])));
+            curves[1].push(RdPoint::new(bytes, -number(row[6])));
         }
         let curves = |images: BTreeMap<String, [Vec<RdPoint>; 2]>| {
             images
@@ -217,7 +217,7 @@ mod tests {
                 let bytes = 1000.0 * f64::from(1 << q);
                 let score = |scale: f64| 10.0 * (bytes / scale).log2();
                 format!(
-                    "set,{image},420,{config},{q},{bytes},{},{}\n",
+                    "{image},420,{config},{q},{bytes},{},{}\n",
                     score(scale),
                     200.0 - score(butteraugli_scale)
                 )

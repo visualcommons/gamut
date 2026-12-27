@@ -45,9 +45,9 @@ mkdir -p "$work"
 cp "$crate"/target/release/{jpeg-gap,butteraugli-score} "$work/"
 arm=$work/jpeg-gap
 
-"$arm" measure --set tuning --dir "$corpus/tuning" --only jpegli:,mozjpeg: --jobs "$jobs" >"$work/tuning.csv"
+"$arm" measure --dir "$corpus/tuning" --only jpegli:,mozjpeg: --jobs "$jobs" >"$work/tuning.csv"
 "$arm" references "$work/tuning.csv" >"$work/references.csv"
-"$arm" measure --set held-out --dir "$corpus/held-out" --jobs "$jobs" >"$work/held-out.csv"
+"$arm" measure --dir "$corpus/held-out" --jobs "$jobs" >"$work/held-out.csv"
 "$arm" gaps "$work/references.csv" "$work/held-out.csv" >"$work/gaps.csv"
 
 # The SHA names what was built, so a commit landing mid-run would make it name something else.

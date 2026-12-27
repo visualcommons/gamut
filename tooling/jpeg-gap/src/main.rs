@@ -4,9 +4,9 @@
 //!
 //! Every subcommand prints CSV to stdout:
 //!
-//! - `measure --set NAME --dir DIR [--jobs N] [--only PREFIXES]` codes every
+//! - `measure --dir DIR [--jobs N] [--only PREFIXES]` codes every
 //!   `DIR/*.png` in every layout, configuration and quality, and prints
-//!   `set,image,layout,config,quality,bytes,ssimulacra2,butteraugli`, sorted. `bytes` is the whole
+//!   `image,layout,config,quality,bytes,ssimulacra2,butteraugli`, sorted. `bytes` is the whole
 //!   file. `--only` keeps the configurations whose names start with one of its comma-separated
 //!   prefixes. Images run `N` at once (default 1); the output does not depend on it. An image that is
 //!   not opaque 8-bit sRGB is refused.
@@ -102,7 +102,6 @@ fn show(config: &Config, jpeg: &[u8]) -> Vec<u8> {
 /// The rows of one image. Configurations that differ only in entropy coding decode alike, so each
 /// distinct picture is scored once.
 fn measure_image(
-    set: &str,
     source: &Source,
     configs: &[&Config],
     butteraugli: &mut Butteraugli,
@@ -125,7 +124,7 @@ fn measure_image(
                     )
                 });
                 rows.push(format!(
-                    "{set},{},{},{},{quality},{},{ssimulacra2:.3},{distance:.4}",
+                    "{},{},{},{quality},{},{ssimulacra2:.3},{distance:.4}",
                     source.name,
                     layout.name(),
                     config.name,
@@ -137,7 +136,7 @@ fn measure_image(
     rows
 }
 
-fn measure(set: &str, sources: &[Source], configs: &[&Config], jobs: usize) -> String {
+fn measure(sources: &[Source], configs: &[&Config], jobs: usize) -> String {
     let next = AtomicUsize::new(0);
     let rows = Mutex::new(Vec::new());
     std::thread::scope(|scope| {
@@ -145,7 +144,7 @@ fn measure(set: &str, sources: &[Source], configs: &[&Config], jobs: usize) -> S
             scope.spawn(|| {
                 let mut butteraugli = Butteraugli::start();
                 while let Some(source) = sources.get(next.fetch_add(1, Ordering::Relaxed)) {
-                    let measured = measure_image(set, source, configs, &mut butteraugli);
+                    let measured = measure_image(source, configs, &mut butteraugli);
                     rows.lock().expect("no worker panicked").extend(measured);
                 }
                 butteraugli.stop();
@@ -168,7 +167,6 @@ fn run(args: &[String]) -> Result<String, String> {
     let sources = || source::load(Path::new(option(args, "--dir").ok_or("--dir is missing")?));
     match args {
         [command, ..] if command == "measure" => {
-            let set = option(args, "--set").ok_or("--set is missing")?;
             let jobs = option(args, "--jobs").unwrap_or("1");
             let jobs: usize = jobs.parse().map_err(|_| "--jobs takes a count")?;
             let only: Vec<&str> = option(args, "--only").unwrap_or("").split(',').collect();
@@ -176,7 +174,7 @@ fn run(args: &[String]) -> Result<String, String> {
                 .iter()
                 .filter(|c| only.iter().any(|prefix| c.name.starts_with(prefix)))
                 .collect();
-            Ok(measure(set, &sources()?, &configs, jobs.max(1)))
+            Ok(measure(&sources()?, &configs, jobs.max(1)))
         }
         [command, tuning] if command == "references" => Ok(analysis::references(&read(tuning)?)),
         [command, references, rd] if command == "gaps" => {
