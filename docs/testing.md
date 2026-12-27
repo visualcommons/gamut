@@ -264,7 +264,7 @@ row's parser built is **not** caller-built — every value in a profile or metad
 is still the file writer's choice — so `gamut-cmm` and `gamut-metadata`, which consume such models,
 carry entry points (#311's audit, `docs/security-audit.md`). The binary, binding
 and stub crates (`gamut`, `gamut-cli`, `gamut-ffi`, `gamut-jxl-sys`, `gamut-av2`,
-`gamut-vvc`) have no row: they are excluded from the coverage and mutation gates, and the stubs
+`gamut-meridian`, `gamut-vvc`) have no row: they are excluded from the coverage and mutation gates, and the stubs
 carry no function bodies. `gamut-uniffi` is the one binding crate with a row, because both gates
 cover it.
 

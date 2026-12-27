@@ -1,0 +1,18 @@
+[package]
+name = "gamut-meridian"
+description = "Experimental: a lossy JPEG XL encoder for camera photographs. No encoder yet."
+version = "0.1.0"
+# An experiment, not a release. The published umbrella and CLI therefore cannot depend on it.
+publish = false
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme = "README.md"
+keywords.workspace = true
+categories.workspace = true
+
+[lints]
+workspace = true
