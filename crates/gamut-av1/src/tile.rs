@@ -1111,7 +1111,7 @@ impl<'a> FrameEncoder<'a> {
 
 #[cfg(test)]
 mod tests {
-    use gamut_color::Planar8;
+    use gamut_color::{BitDepth, Planar8};
     use gamut_core::Dimensions;
 
     use super::*;
@@ -1272,6 +1272,61 @@ mod tests {
             }
         }
         e
+    }
+
+    #[test]
+    fn the_variance_map_reads_each_superblocks_own_8x8_blocks_at_either_depth() {
+        // Four superblocks, three of them cut by the frame edge, whose 8×8 variances are known: a
+        // checkerboard of ±d varies by d², and a block with a share `p` of its samples `d` above the
+        // rest by d²·p·(1 − p). The mean is far from 0, so a formula that leaves it in reads every
+        // block as busy, and the replicated edge samples are part of the count.
+        const CURVE: VarianceCurve = VarianceCurve {
+            strength: 150,
+            octile: 5,
+            res: 2,
+        };
+        let (w, h) = (70usize, 67usize);
+        let luma = |x: usize, y: usize| -> u16 {
+            let checker = |d: u16| 128 - d + 2 * d * ((x + y) % 2) as u16;
+            match (x < 64, y < 64) {
+                // Five rows of blocks vary by 16 and three by 400: the fifth octile weighs them 3:1.
+                (true, true) => checker(if y < 40 { 4 } else { 20 }),
+                // Columns 64 to 66, then 67 to 69 and its two replicas.
+                (false, true) => 100 + 16 * u16::from(x >= 67),
+                // Rows 64 and 65, then 66 and its five replicas.
+                (true, false) => 100 + 64 * u16::from(y >= 66),
+                (false, false) => 100,
+            }
+        };
+        let at_8_bits: Vec<u16> = (0..w * h).map(|i| luma(i % w, i / w)).collect();
+        let variances = [
+            (3 * 16 + 400 + 2) / 4,
+            16 * 16 * 15 / 64,
+            64 * 64 * 3 / 16,
+            0,
+        ];
+        let policy = EncodePolicy {
+            block_variation: BlockVariation::Variance(CURVE),
+            ..EncodePolicy::default()
+        };
+        for depth in [BitDepth::Eight, BitDepth::Ten] {
+            let bits = u32::from(depth.bits());
+            let deep = at_8_bits.iter().map(|v| v << (bits - 8)).collect();
+            let p = Planar16::from_planes_subsampled(
+                dims(w as u32, h as u32),
+                ChromaSubsampling::Cs400,
+                depth,
+                [deep, Vec::new(), Vec::new()],
+            )
+            .unwrap();
+            let map = FrameEncoder::new16(&p, 200).with_policy(policy).sb_qindex;
+            let expected = variances.map(|v| CURVE.qindex(200, bits, &mut [v]));
+            assert_eq!(map.unwrap()[..], expected, "{bits} bits");
+            assert!(
+                expected[3] < expected[1] && expected[1] < expected[0] && expected[0] < expected[2],
+                "each superblock is told apart: {expected:?}"
+            );
+        }
     }
 
     #[test]
