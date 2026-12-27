@@ -36,8 +36,9 @@ implementation wins.
   The one deliberate exception to both of the above is `gamut-jxl`'s optional `encode` feature,
   which statically builds the BSD-3-Clause libjxl reference encoder (plus its permissive bundled
   highway, brotli and skcms) and so needs cmake and a C++ toolchain at build time — a
-  maintainer-approved departure documented in that crate. Its pure-Rust `decode` feature keeps
-  JPEG XL C-free on every target, and every other codec links no C at all.
+  maintainer-approved departure documented in that crate. Its `decode` and
+  `encode-pure` features are pure Rust, so decoding and lossless encoding are available C-free on
+  every target, and every other codec links no C at all.
 
 - **Encoder-first, size-first — the gap the Rust ecosystem actually has.** Most Rust imaging
   is decode-only and hands the hard encoders off to C wrappers. gamut is built the other way
@@ -70,9 +71,11 @@ compatibility tradeoff today:
 - **AVIF**, **WebP**, **JPEG** and **PNG** — clean-slate encoders and decoders. AVIF decode parses
   the container natively and decodes the AV1 codestream with `gamut-av1`, which refuses the coding
   tools it does not reconstruct yet with a typed error; a pluggable backend can go ahead of it.
-- **JPEG XL** — uniquely, a wrapper over the format's reference implementations (libjxl for
+- **JPEG XL** — uniquely, mostly a wrapper over the format's reference implementations (libjxl for
   encode, the pure-Rust jxl-rs for decode) rather than clean-slate, a maintainer decision
-  documented in `gamut-jxl`.
+  documented in `gamut-jxl`. One encoder is written here: the off-by-default `encode-pure` feature
+  (`jxl-encode-pure` on the umbrella) adds a pure-Rust lossless encoder that needs no libjxl, and
+  `gamut convert --jxl-encoder` picks between the two.
 - **TIFF 6.0** and **DNG 1.7.1** — encoder + decoder pairs on the shared `gamut-ifd` container
   core, DNG as a TIFF/EP raw profile. TIFF's YCbCr/Lab photometrics are deferred.
 - **HEIC** — decode-only by charter: the HEIF container is parsed here, the HEVC bitstream is left
@@ -159,7 +162,7 @@ it supports and what it defers.
 | `gamut-av1`       | AV1 still-image encoder and decoder, the codec layer beneath AVIF      | 0.x; the [decoder ledger][av1-decoder-ledger] lists the tools it refuses |
 | `gamut-av2`       | AV2 still-image codec                                                  | placeholder                            |
 | `gamut-avif`      | AVIF encoder and decoder                                               | released, but its API is not frozen (#1355) |
-| `gamut-jxl`       | JPEG XL encoder and decoder, wrapping libjxl and jxl-rs                | stable                                 |
+| `gamut-jxl`       | JPEG XL encoder and decoder, wrapping libjxl and jxl-rs; `encode-pure` adds a pure-Rust lossless encoder | stable                                 |
 | `gamut-jxl-sys`   | Static libjxl build and FFI declarations for `gamut-jxl`               | 0.x                                    |
 | `gamut-jpeg`      | JPEG-1 (ISO/IEC 10918-1) encoder and decoder                           | stable                                 |
 | `gamut-webp`      | WebP encoder and decoder                                               | stable                                 |
