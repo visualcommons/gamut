@@ -315,8 +315,8 @@ fn analysis(input: &Input) -> (&'static str, u8) {
         layout => stages::analyze8(&input.samples, layout.channels()),
     };
     match reductions {
-        Reductions::None => ("none", 1),
-        Reductions::ChunkFree(_) => ("chunk_free", 1),
+        Reductions::Unreduced { palette } => ("none", 1 + u8::from(palette.is_some())),
+        Reductions::ChunkFree { palette, .. } => ("chunk_free", 1 + u8::from(palette.is_some())),
         Reductions::Chunked {
             other_chunked,
             chunk_free: None,
