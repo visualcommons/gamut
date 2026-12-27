@@ -12,10 +12,19 @@ use iqa::{ButteraugliOptions, Image, Srgb8, butteraugli};
 fn main() {
     let mut input = std::io::stdin().lock();
     let mut output = std::io::stdout().lock();
-    let mut size = [0u8; 8];
-    // The end of the input falls between two pairs; anywhere else is an error below.
-    while input.read_exact(&mut size).is_ok() {
-        let [w0, w1, w2, w3, h0, h1, h2, h3] = size;
+    loop {
+        let mut size = Vec::with_capacity(8);
+        (&mut input)
+            .take(8)
+            .read_to_end(&mut size)
+            .expect("readable input");
+        // The input may end between two pairs and nowhere else.
+        if size.is_empty() {
+            break;
+        }
+        let [w0, w1, w2, w3, h0, h1, h2, h3] = size[..] else {
+            panic!("the input ends inside a pair's size");
+        };
         let width = u32::from_le_bytes([w0, w1, w2, w3]);
         let height = u32::from_le_bytes([h0, h1, h2, h3]);
         let mut image = || -> Image<Srgb8> {

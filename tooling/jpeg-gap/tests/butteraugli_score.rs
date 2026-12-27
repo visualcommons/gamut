@@ -1,4 +1,5 @@
-//! `butteraugli-score` answers each pair on its input with that pair's distance, in order.
+//! `butteraugli-score` answers each pair on its input with that pair's distance, in order, and fails
+//! on an input that ends inside a pair.
 
 use std::io::{Read, Write};
 use std::process::{Command, Stdio};
@@ -58,4 +59,31 @@ fn each_pair_is_answered_with_its_own_distance() {
     });
     assert_eq!(distances, expected);
     assert!(expected[0] == 0.0 && expected[0] < expected[1] && expected[1] < expected[2]);
+}
+
+#[test]
+fn an_input_that_ends_inside_a_pair_is_an_error() {
+    let mut pair = [SIZE.0.to_le_bytes(), SIZE.1.to_le_bytes()].concat();
+    pair.extend(image(0));
+    pair.extend(image(5));
+    for (length, ends_between_pairs) in [
+        (0, true),
+        (1, false),
+        (7, false),
+        (8, false),
+        (pair.len() - 1, false),
+        (pair.len(), true),
+    ] {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_butteraugli-score"))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut input = child.stdin.take().unwrap();
+        input.write_all(&pair[..length]).unwrap();
+        drop(input);
+        let success = child.wait().unwrap().success();
+        assert_eq!(success, ends_between_pairs, "{length} bytes");
+    }
 }
