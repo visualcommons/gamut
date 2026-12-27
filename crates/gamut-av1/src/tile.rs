@@ -7,9 +7,9 @@
 //!   source samples (which equal the reconstruction under lossless); partitions are
 //!   `PARTITION_NONE` except at the right/bottom frame edges.
 //! - **Lossy** (`qindex > 0`): recursive `PARTITION_NONE`/`HORZ`/`VERT`/`SPLIT` down to 4×4, every
-//!   block at the frame quantizer and loop-filter level — per-superblock `delta_q`/`delta_lf` and
-//!   segmentation (`SEG_LVL_ALT_Q`) are coded only under a non-default [`BlockVariation`], one of
-//!   the lossy decisions the frame reads from its [`EncodePolicy`]. Each luma
+//!   block at the frame loop-filter level and its superblock's quantizer (`delta_q`). What varies by
+//!   block is the [`BlockVariation`], one of the lossy decisions the frame reads from its
+//!   [`EncodePolicy`]; only a test one codes `delta_lf` and segmentation (`SEG_LVL_ALT_Q`). Each luma
 //!   block codes a transform under `TX_MODE_SELECT` (square `tx_depth` 0..2; sizes `TX_4X4`..
 //!   `TX_64X64`, with `TX_32X32`/`TX_64X64` DCT-only). The luma prediction mode is chosen per block
 //!   from all 13 intra modes (`DC`, the eight directional `V`/`H`/`D45`/`D135`/`D113`/`D157`/`D203`/
@@ -271,10 +271,9 @@ impl PlaneSource<'_> {
 
 /// Whether a lossy frame varies its quantizer and loop-filter level from block to block.
 ///
-/// A default encode codes every block at the frame's `base_q_idx` and loop-filter level:
-/// `segmentation_enabled = 0` and `delta_q_present = 0` (which also leaves `delta_lf_present`
-/// uncoded, §5.9.18). [`Self::Variance`] is the content-driven variation, measured but not the
-/// default (`experiments/1217/RESULTS.md`).
+/// A default encode varies the quantizer by content, [`Self::Variance`]: `delta_q_present = 1`, with
+/// `segmentation_enabled = 0` and `delta_lf_present = 0`. The curve was chosen on photographs and
+/// checked on screen images and drawings (`experiments/1402/RESULTS.md`).
 ///
 /// The variation the lossy path used to apply unconditionally is kept as [`Self::SyntaxExercise`] so
 /// the segmentation, `delta_q` and `delta_lf` syntax stays under oracle test: there a block's segment
@@ -282,20 +281,21 @@ impl PlaneSource<'_> {
 /// a `delta_q` cycling `+1/−1/+2` and a `delta_lf` of `0/1`, all by position alone. That is a
 /// content-blind quality penalty on two thirds of the blocks (#1011), so nothing outside this
 /// crate's tests selects it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum BlockVariation {
-    /// Every block at the frame-level quantizer and loop-filter level.
-    #[default]
+    /// Every block at the frame-level quantizer and loop-filter level: `delta_q_present = 0`.
     Frame,
     /// Position-only segment, `delta_q` and `delta_lf` assignment, to exercise their syntax.
     SyntaxExercise,
     /// Each superblock's quantizer follows its luma variance ([`crate::variance`]), through
     /// `delta_q` alone: no segmentation, and every block at the frame loop-filter level.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "not the default; experiments and tests set it")
-    )]
     Variance(VarianceCurve),
+}
+
+impl Default for BlockVariation {
+    fn default() -> Self {
+        Self::Variance(VarianceCurve::default())
+    }
 }
 
 impl BlockVariation {
@@ -414,8 +414,8 @@ pub(crate) struct FrameEncoder<'a> {
     /// Whether the frame codes the position-only block variation ([`BlockVariation::exercised`]):
     /// segmentation is enabled, so every block codes a segment id, and `delta_q_present` /
     /// `delta_lf_present` are set, so the first block of each superblock signals a `delta_q` and a
-    /// `delta_lf`, gated by `read_deltas`. Off by default, when every block keeps the frame's
-    /// quantizer and loop-filter level.
+    /// `delta_lf`, gated by `read_deltas`. Off by default, when only [`Self::sb_qindex`]
+    /// moves the quantizer.
     block_variation: bool,
     /// `CurrentQIndex` each superblock is to be coded at, raster order, under
     /// [`BlockVariation::Variance`].
@@ -860,8 +860,8 @@ impl<'a> FrameEncoder<'a> {
             for c in (tile.c0..tile.c1).step_by(SB4) {
                 self.sb_r = r;
                 self.sb_c = c;
-                // ReadDeltas is armed per superblock (§7.18) under the block-variation exercise;
-                // the first block then signals delta_q and delta_lf.
+                // ReadDeltas is armed per superblock (§7.18) where the frame codes deltas; the first
+                // block then signals delta_q, and delta_lf under the block-variation exercise.
                 self.read_deltas = self.block_variation || self.sb_qindex.is_some();
                 self.clear_block_decoded(r, c);
                 let sb = self.sb_index(r, c);

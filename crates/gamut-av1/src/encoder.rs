@@ -745,15 +745,15 @@ mod tests {
         };
         let cases: &[(u8, u32, u32, u8, u64)] = &[
             (0, 40, 24, 0, 0x5728_aabc_5720_858a),
-            (1, 64, 64, 1, 0x6421_9584_b863_9e2f),
-            (2, 32, 32, 40, 0x1a38_abe1_4ae1_21b5),
-            (3, 48, 48, 16, 0x7222_7e10_f058_1523),
-            (4, 64, 48, 90, 0xbf9b_8859_87d3_24a1),
-            (0, 100, 80, 8, 0x9785_3b19_36b6_817c),
-            (0, 130, 70, 120, 0xed01_7dfa_5c93_8e01),
-            (2, 64, 64, 200, 0x18e6_7a63_d2d2_9683),
-            (3, 96, 96, 60, 0xadd0_c90b_b223_1634),
-            (4, 128, 64, 30, 0xbbea_40cd_2a1e_aee2),
+            (1, 64, 64, 1, 0x1c06_85cf_3a4a_0827),
+            (2, 32, 32, 40, 0xc010_2053_22e9_05f3),
+            (3, 48, 48, 16, 0x563b_f3ca_8e53_d65b),
+            (4, 64, 48, 90, 0x490b_45c0_cad2_4b48),
+            (0, 100, 80, 8, 0x33ad_1e94_1765_746a),
+            (0, 130, 70, 120, 0x6347_cf49_4ea1_5142),
+            (2, 64, 64, 200, 0x6b8a_d2f2_7a6c_b4d8),
+            (3, 96, 96, 60, 0xf8bd_1601_6ddd_e389),
+            (4, 128, 64, 30, 0x67f3_d885_681b_43e7),
         ];
         // Every case is encoded before any is compared, so one run reports every pin that moved.
         let got: Vec<(u8, u32, u32, u8, u64)> = cases
@@ -1045,13 +1045,13 @@ mod tests {
             }
         });
         let cases: &[(Effort, u8, u64)] = &[
-            (Effort::Thorough, 40, 0x9705_8913_3efd_6bb9),
-            (Effort::Balanced, 40, 0x6c91_d654_bc51_367f),
-            (Effort::Fast, 40, 0x330f_81f9_e691_181e),
-            (Effort::Fastest, 40, 0xab62_38d1_ee58_0fc8),
-            (Effort::Balanced, 120, 0x8bd2_52e6_fe47_abe0),
-            (Effort::Fast, 120, 0x890c_5b4b_13aa_eb01),
-            (Effort::Fastest, 120, 0xcc88_3ef1_12f7_93d2),
+            (Effort::Thorough, 40, 0x5ef1_60eb_e781_e1f6),
+            (Effort::Balanced, 40, 0x9d25_8130_cf94_de11),
+            (Effort::Fast, 40, 0x2bab_9684_3e94_7e33),
+            (Effort::Fastest, 40, 0xb7e1_f17e_9584_9150),
+            (Effort::Balanced, 120, 0x424f_bbe1_5ead_1bf6),
+            (Effort::Fast, 120, 0xd55f_301d_56e0_8d94),
+            (Effort::Fastest, 120, 0xe0d7_abed_32a4_2f07),
         ];
         // Every case is encoded before any is compared, so one run reports every pin that moved.
         let got: Vec<(Effort, u8, u64)> = cases

@@ -26,6 +26,17 @@ pub(crate) struct VarianceCurve {
     pub(crate) res: u32,
 }
 
+impl Default for VarianceCurve {
+    /// What a lossy encode codes with, chosen on photographs (`experiments/1217/RESULTS.md`).
+    fn default() -> Self {
+        Self {
+            strength: 150,
+            octile: 5,
+            res: 2,
+        }
+    }
+}
+
 /// The largest step ratio the curve may ask for, and the most quantizer indices it may take off.
 const MAX_RATIO: u64 = 8;
 const MAX_BOOST: i32 = 80;
