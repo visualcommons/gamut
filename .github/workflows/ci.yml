@@ -9,8 +9,7 @@ on:
   push:
     branches: [master]
   pull_request:
-  # How release.yml starts these checks on the release PR: a pull request pushed with the default
-  # token does not start them itself (issue #826). Also works by hand on any branch.
+  # By hand, on any branch.
   workflow_dispatch:
 
 # Supersede in-flight runs for the same ref. Deliberately never on master, where a rapid second
