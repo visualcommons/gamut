@@ -179,6 +179,8 @@ struct ReadmeDoctests;
 
 mod abi;
 mod backend;
+#[cfg(feature = "encode-pure")]
+pub mod codestream;
 #[cfg(feature = "decode")]
 mod color;
 mod config;

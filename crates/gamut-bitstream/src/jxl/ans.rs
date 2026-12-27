@@ -10,7 +10,7 @@ const TOTAL: u32 = 1 << LOG_TOTAL;
 
 /// Log2 of the alphabet every table here is built over (the format allows 5 to 8).
 ///
-/// 128 symbols hold every token the encoder makes: the widest residual, 18 bits, is token 71.
+/// 128 symbols hold every token there is: that of the largest 32-bit integer is 127.
 pub(super) const LOG_ALPHABET: u32 = 7;
 /// The number of symbols in the alphabet.
 pub(super) const ALPHABET: usize = 1 << LOG_ALPHABET;
@@ -36,6 +36,10 @@ const MAGNITUDE_CODES: [(u32, u32); 13] = [
     (0b10_0001, 6),
     (0b000_0001, 7),
 ];
+
+/// The most symbols whose frequencies can be scaled to [`TOTAL`] before the ones rounded up to 1 could
+/// leave nothing for the remainder: the largest `n` with `n * n < 2 * TOTAL`.
+const UNRESERVED_SYMBOLS: usize = 90;
 
 /// The precisions, coarsest to finest, a coded distribution can ask for; at 12 every frequency is
 /// exact.
@@ -93,16 +97,20 @@ impl Distribution {
     /// Every symbol but the remainder is rounded down, and up to 1 where that gives 0. The
     /// remainder has the largest magnitude, so more than half the largest share: with `n` symbols
     /// the others take at most `TOTAL` less that share plus one per rounded-up symbol, which
-    /// leaves it positive for every `n * n < 2 * TOTAL`, so for the 72 tokens there are.
+    /// leaves it positive for every `n * n < 2 * TOTAL`. Above that, a unit per symbol is set aside
+    /// before scaling, which pays for all the rounding up.
     fn at_precision(counts: &[u64], precision: u32) -> Self {
         let total: u64 = counts.iter().sum();
+        let used = counts.iter().filter(|&&count| count > 0).count();
+        let reserved = if used > UNRESERVED_SYMBOLS { used } else { 0 };
+        let scale = u64::from(TOTAL) - reserved as u64;
         let mut freqs: Vec<u32> = counts
             .iter()
             .map(|&count| {
                 if count == 0 {
                     return 0;
                 }
-                let freq = ((count * u64::from(TOTAL) / total) as u32).max(1);
+                let freq = ((count * scale / total) as u32).max(1);
                 let log = freq.ilog2();
                 let dropped = log - mantissa_bits(log, precision);
                 freq >> dropped << dropped
@@ -308,5 +316,48 @@ impl State {
     /// The state the decoder starts from, once every symbol is in.
     pub(super) fn value(self) -> u32 {
         self.0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Distribution, TOTAL};
+
+    /// The frequencies `counts` get at the coarsest and the finest precision.
+    fn frequencies(counts: &[u64]) -> [Vec<u32>; 2] {
+        [0, 12].map(
+            |precision| match Distribution::at_precision(counts, precision) {
+                Distribution::Many { freqs, .. } => freqs,
+                Distribution::Single(symbol) => panic!("only symbol {symbol}"),
+            },
+        )
+    }
+
+    /// Whatever the alphabet in use, the frequencies add up and none that is needed is absent. The
+    /// counts are the worst there are for the remainder: many symbols rounded up from nearly
+    /// nothing, and the others just below a power of two.
+    #[test]
+    fn every_symbol_in_use_keeps_a_frequency() {
+        for rare in 1..128 {
+            for common in 1..=128 - rare {
+                let mut counts = vec![1_000_000; common];
+                counts.resize(common + rare, 1);
+                for freqs in frequencies(&counts) {
+                    assert_eq!(freqs.iter().sum::<u32>(), TOTAL, "{common} + {rare}");
+                    assert!(freqs.iter().all(|&freq| freq > 0), "{common} + {rare}");
+                }
+            }
+        }
+    }
+
+    /// Up to 90 symbols are scaled to the whole total; from 91 on, a unit each is set aside.
+    #[test]
+    fn only_a_large_alphabet_has_units_set_aside() {
+        for (symbols, one_in_1024) in [(90, 4096 / 1024), (91, (4096 - 91) / 1024)] {
+            let mut counts = vec![1; symbols];
+            counts[0] = 1024 - (symbols as u64 - 1);
+            let [_, finest] = frequencies(&counts);
+            assert_eq!(finest[1..], vec![one_in_1024; symbols - 1]);
+        }
     }
 }

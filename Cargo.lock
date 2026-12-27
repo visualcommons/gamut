@@ -1099,6 +1099,7 @@ name = "gamut-jxl"
 version = "1.0.0"
 dependencies = [
  "brotli-decompressor",
+ "gamut-bitstream",
  "gamut-codec-abi",
  "gamut-color",
  "gamut-core",

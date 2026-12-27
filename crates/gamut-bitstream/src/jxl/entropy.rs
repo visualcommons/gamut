@@ -1,6 +1,6 @@
 //! JPEG XL's entropy-coded streams (ISO/IEC 18181-1, C.1 to C.3): integers split into a coded token
 //! and raw bits, contexts clustered onto a few distributions, and the tokens coded with
-//! [rANS](super::ans).
+//! rANS.
 
 use super::ans::{ALPHABET, Distribution, LOG_ALPHABET, State, SymbolCoder};
 use super::bits::BitWriter;
@@ -10,11 +10,11 @@ const SPLIT: u32 = 16;
 
 /// One integer to code, in the context it is coded in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct Symbol {
+pub struct Symbol {
     /// The context, an index into the stream's histograms.
-    pub(super) context: usize,
+    pub context: usize,
     /// The integer.
-    pub(super) value: u32,
+    pub value: u32,
 }
 
 /// An integer split by the one hybrid-integer configuration used here: [`SPLIT`] literal tokens,
@@ -61,16 +61,24 @@ impl Token {
 
 /// How often each token occurs in a context.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct Histogram([u64; ALPHABET]);
+pub struct Histogram([u64; ALPHABET]);
+
+impl Default for Histogram {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 impl Histogram {
     /// A histogram of nothing.
-    pub(super) const fn new() -> Self {
+    #[must_use]
+    pub const fn new() -> Self {
         Self([0; ALPHABET])
     }
 
-    /// One histogram per context, counting `symbols`.
-    pub(super) fn of(symbols: &[Symbol], contexts: usize) -> Vec<Self> {
+    /// One histogram per context, counting `symbols`, whose contexts are all below `contexts`.
+    #[must_use]
+    pub fn of(symbols: &[Symbol], contexts: usize) -> Vec<Self> {
         let mut histograms = vec![Self::new(); contexts];
         for symbol in symbols {
             histograms[symbol.context].add(symbol.value);
@@ -79,7 +87,7 @@ impl Histogram {
     }
 
     /// Counts one more `value`.
-    pub(super) fn add(&mut self, value: u32) {
+    pub fn add(&mut self, value: u32) {
         self.0[Token::new(value).token as usize] += 1;
     }
 
@@ -176,14 +184,15 @@ fn write_context_map(w: &mut BitWriter, map: &[usize], clusters: usize) {
     }
 }
 
-/// Writes the tables for `symbols` in `contexts` contexts, then the symbols themselves.
-pub(super) fn write_stream(w: &mut BitWriter, symbols: &[Symbol], contexts: usize) {
+/// Writes the tables for `symbols` in `contexts` contexts, then the symbols themselves: a stream that
+/// carries its own code.
+pub fn write_stream(w: &mut BitWriter, symbols: &[Symbol], contexts: usize) {
     EntropyCode::write(w, &Histogram::of(symbols, contexts)).write_symbols(w, symbols);
 }
 
 /// The distributions of a stream, ready to code its symbols.
 #[derive(Debug, Clone)]
-pub(super) struct EntropyCode {
+pub struct EntropyCode {
     /// Each context's cluster.
     map: Vec<usize>,
     /// Each cluster's coder, or `None` where the cluster has one token, which costs nothing.
@@ -192,7 +201,7 @@ pub(super) struct EntropyCode {
 
 impl EntropyCode {
     /// Chooses distributions for `histograms`, one per context, and writes them.
-    pub(super) fn write(w: &mut BitWriter, histograms: &[Histogram]) -> Self {
+    pub fn write(w: &mut BitWriter, histograms: &[Histogram]) -> Self {
         // No LZ77.
         w.put(0, 1);
         let (map, clusters) = cluster(histograms);
@@ -216,8 +225,9 @@ impl EntropyCode {
         Self { map, coders }
     }
 
-    /// Writes `symbols` as one ANS stream.
-    pub(super) fn write_symbols(&self, w: &mut BitWriter, symbols: &[Symbol]) {
+    /// Writes `symbols` as one ANS stream. Each symbol's context and value were counted in the
+    /// histograms this code was made for.
+    pub fn write_symbols(&self, w: &mut BitWriter, symbols: &[Symbol]) {
         // The state runs backwards, so what each symbol writes is known only once all later ones
         // are in.
         let mut state = State::new();

@@ -26,6 +26,10 @@ gamut-codec-abi = { workspace = true, features = ["std"] }
 gamut-color.workspace = true
 gamut-core.workspace = true
 
+# The bit writer and rANS streams of the pure-Rust encoder. Its types stay out of this crate's public
+# API, which is 1.0 where that crate is 0.x.
+gamut-bitstream = { workspace = true, optional = true }
+
 # The pure-Rust JPEG XL decoder (jxl-rs). Not target-gated: it is 100% safe Rust and compiles for
 # every target, wasm32 included, so the `decode` feature works even where the native encoder cannot
 # build.
@@ -65,8 +69,9 @@ default = ["decode", "encode"]
 encode = ["dep:gamut-jxl-sys"]
 # `PureJxlEncoder`: a lossless Modular encoder written here, for builds that cannot compile libjxl.
 # It is a codestream backend the caller adds with `JxlEncoder::with_backend`, not a tail, so turning
-# it on changes no output by itself. No dependencies, and available on every target.
-encode-pure = []
+# it on changes no output by itself. Also the `codestream` module it is written on, for another
+# encoder to use. Pure Rust, and available on every target.
+encode-pure = ["dep:gamut-bitstream"]
 # The pure-Rust JPEG XL decoder wrapping the `jxl` crate (jxl-rs), and the Brotli decoder for its
 # compressed metadata boxes. Pure safe Rust with no native
 # build, so — unlike `encode` — it is available on every target, wasm32 included.

@@ -38,7 +38,8 @@ The list is the one place edges are written; each crate's oracle is kept in the 
   `serde` (optional, `serde` feature).
 - **gamut-color** — shared primitive: coded-plane formats, CICP code points, planar buffers and
   `f64` colour science. ← core, dsp, `serde` (optional, `serde` feature).
-- **gamut-bitstream** — shared primitive: bit readers/writers and entropy coders. ← core.
+- **gamut-bitstream** — shared primitive: bit readers/writers and entropy coders, JPEG XL's rANS
+  encoder among them. ← core.
 - **gamut-dsp** — shared primitive: per-spec transform kernels, the reference decoders' chroma
   upsampling kernels, and integer arithmetic (rounding, pixel-range clamps). ← nothing.
 - **gamut-tonemap** — tone-mapping math for HDR→SDR pipelines, between `gamut-color`'s transfer
@@ -58,7 +59,8 @@ The list is the one place edges are written; each crate's oracle is kept in the 
   libjxl via `gamut-jxl-sys` (off wasm32), decode the pure-Rust external `jxl` crate. Both are
   backend tails over `gamut-codec-abi`, so the `encode`/`decode` features mean "include the
   built-in tail", not "enable the direction". The opt-in `encode-pure` feature adds a lossless
-  encoder written here, as a backend callers push. ← core, codec-abi, color, jxl-sys (optional,
+  encoder written here, as a backend callers push. ← core, codec-abi, color, bitstream (optional, `encode-pure` feature: the
+  rANS streams), jxl-sys (optional,
   `encode` feature; off wasm32 except emscripten), `jxl` (optional, `decode` feature), `brotli-decompressor`
   (optional, `decode` feature), metadata (optional, `metadata` feature).
 - **gamut-jxl-sys** — declarations-only `-sys` crate statically building and linking libjxl from

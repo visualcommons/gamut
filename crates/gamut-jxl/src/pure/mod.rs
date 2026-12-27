@@ -6,19 +6,15 @@
 //! tree picks from the local gradient. Nothing is searched, which keeps the encoder small and its
 //! time linear in the image; the price is density, which the crate's README measures.
 
-mod ans;
-mod bits;
-mod entropy;
-mod headers;
-mod modular;
+use core::ops::Range;
 
-use gamut_core::{Dimensions, Error, Result};
+use gamut_bitstream::jxl::{BitWriter, EntropyCode};
+use gamut_core::{Error, Result};
 
-use self::bits::BitWriter;
-use self::entropy::{EntropyCode, Histogram};
-use self::headers::ImageHeader;
-use self::modular::{GROUP_DIM, Group, Tree};
 use crate::backend::{JxlCodestreamEncoder, JxlEncodeRequest, JxlImageRef, JxlSamples};
+use crate::codestream::{
+    Channel, ContextTree, FlatTree, ImageHeader, TreeProperty, residuals, table_of_contents,
+};
 use crate::config::FrameSettings;
 
 /// A lossless JPEG XL encoder written in Rust, for builds that cannot compile libjxl.
@@ -87,44 +83,28 @@ impl JxlCodestreamEncoder for PureJxlEncoder {
     /// the 2^30 the format can state, or if a sample exceeds the declared bit depth, which a decoder
     /// would clip.
     fn encode(&mut self, req: &JxlEncodeRequest<'_>, image: &JxlImageRef<'_>) -> Result<Vec<u8>> {
-        let (dimensions, bit_depth) = (image.dimensions(), req.coded_bit_depth());
-        validate(dimensions, largest_sample(image), bit_depth)?;
+        let header = ImageHeader::new(req)?;
+        let bit_depth = req.coded_bit_depth();
+        if largest_sample(image) >> bit_depth != 0 {
+            return Err(Error::invalid_input(
+                env!("CARGO_PKG_NAME"),
+                "JXL: a sample exceeds the coded bit depth",
+            ));
+        }
 
         let mut out = BitWriter::default();
-        ImageHeader {
-            dimensions,
-            bit_depth,
-            gray: image.color_channels() == 1,
-            alpha: image.has_alpha(),
-            color: req.color(),
-            orientation: req.orientation(),
-        }
-        .write(&mut out);
-        headers::write_frame_header(&mut out, image.has_alpha());
+        out.put_bytes(&header.to_bytes());
+        write_frame_header(&mut out, image.has_alpha());
         let sections = code_frame(image, bit_depth);
-        headers::write_toc(&mut out, sections.iter().map(Vec::len));
+        // The sections are not permuted.
+        out.put(0, 1);
+        out.align();
+        out.put_bytes(&table_of_contents(sections.iter().map(Vec::len))?);
         for section in &sections {
             out.put_bytes(section);
         }
         Ok(out.finish())
     }
-}
-
-/// Refuses what the format cannot state: a side above 2^30, or a sample above `bit_depth` bits.
-fn validate(dimensions: Dimensions, largest_sample: u32, bit_depth: u32) -> Result<()> {
-    if dimensions.width().max(dimensions.height()) > headers::MAX_SIDE {
-        return Err(Error::invalid_input(
-            env!("CARGO_PKG_NAME"),
-            "JXL: a side exceeds the format's limit of 2^30",
-        ));
-    }
-    if largest_sample >> bit_depth != 0 {
-        return Err(Error::invalid_input(
-            env!("CARGO_PKG_NAME"),
-            "JXL: a sample exceeds the coded bit depth",
-        ));
-    }
-    Ok(())
 }
 
 /// The largest sample of `image`, or 0 where it has none.
@@ -150,6 +130,136 @@ fn thresholds(pixels: usize, bit_depth: u32) -> Vec<i32> {
     at_8_bits.iter().map(|value| value << scale).collect()
 }
 
+/// The decision tree for `channels` channels: contexts split by channel, then by how much the west and
+/// north neighbours differ from the north-west one, each at `thresholds`.
+fn context_tree(channels: usize, thresholds: &[i32]) -> ContextTree {
+    let channel_thresholds: Vec<i32> = (0i32..).take(channels - 1).collect();
+    split(&[
+        (TreeProperty::Channel, &channel_thresholds),
+        (TreeProperty::WestLessNorthWest, thresholds),
+        (TreeProperty::NorthWestLessNorth, thresholds),
+    ])
+}
+
+/// The tree that tells apart every range the ascending thresholds of each property bound, by halving
+/// the ranges of the first property that has any left.
+fn split(properties: &[(TreeProperty, &[i32])]) -> ContextTree {
+    let Some((&(property, thresholds), rest)) = properties.split_first() else {
+        return ContextTree::Leaf;
+    };
+    // The lower of the two in the middle.
+    let middle = thresholds.len().saturating_sub(1) / 2;
+    let Some(&threshold) = thresholds.get(middle) else {
+        return split(rest);
+    };
+    let half = |thresholds| {
+        let mut properties = properties.to_vec();
+        properties[0] = (property, thresholds);
+        split(&properties)
+    };
+    ContextTree::split(
+        property,
+        threshold,
+        half(&thresholds[middle + 1..]),
+        half(&thresholds[..middle]),
+    )
+}
+
+/// The size of a group's side: the frame header's `group_size_shift` of 1.
+const GROUP_DIM: usize = 256;
+
+/// The forward YCoCg-R transform (reversible colour transform type 6) of one pixel.
+fn ycocg([r, g, b]: [i32; 3]) -> [i32; 3] {
+    let co = r - b;
+    let mid = b + (co >> 1);
+    let cg = g - mid;
+    [mid + (cg >> 1), co, cg]
+}
+
+/// The samples of one group, one plane per channel, colour already transformed.
+struct Group {
+    /// The group's width.
+    width: usize,
+    /// Each channel's samples, row-major.
+    planes: Vec<Vec<i32>>,
+}
+
+impl Group {
+    /// Reads the pixels of `image` in columns `xs` of rows `ys`.
+    fn read(image: &JxlImageRef<'_>, xs: Range<usize>, ys: Range<usize>) -> Self {
+        let channels = image.channels() as usize;
+        let stride = image.dimensions().width() as usize * channels;
+        let mut planes = vec![Vec::with_capacity(xs.len() * ys.len()); channels];
+        let mut pixel = vec![0; channels];
+        for y in ys {
+            let row = y * stride + xs.start * channels..y * stride + xs.end * channels;
+            for start in row.step_by(channels) {
+                let samples = start..start + channels;
+                match image.samples() {
+                    JxlSamples::U8(all) => {
+                        for (to, &from) in pixel.iter_mut().zip(&all[samples]) {
+                            *to = i32::from(from);
+                        }
+                    }
+                    JxlSamples::U16(all) => {
+                        for (to, &from) in pixel.iter_mut().zip(&all[samples]) {
+                            *to = i32::from(from);
+                        }
+                    }
+                }
+                if let Some(rgb) = pixel.first_chunk_mut::<3>() {
+                    *rgb = ycocg(*rgb);
+                }
+                for (plane, &sample) in planes.iter_mut().zip(&pixel) {
+                    plane.push(sample);
+                }
+            }
+        }
+        Self {
+            width: xs.len(),
+            planes,
+        }
+    }
+
+    /// The planes, as the channels of a Modular sub-stream.
+    fn channels(&self) -> Vec<Channel<'_>> {
+        self.planes
+            .iter()
+            .map(|plane| Channel::rows(self.width, plane))
+            .collect()
+    }
+}
+
+/// Writes the header of the only frame: Modular, the full image, replacing what is below it.
+fn write_frame_header(w: &mut BitWriter, alpha: bool) {
+    // Not all default, a regular frame.
+    w.put(0, 3);
+    // Modular.
+    w.put(1, 1);
+    // No flags, no YCbCr, no upsampling.
+    w.put(0, 5);
+    if alpha {
+        // Nor of the alpha channel.
+        w.put(0, 2);
+    }
+    // Groups of 256 samples a side.
+    w.put(1, 2);
+    // One pass.
+    w.put(0, 2);
+    // No crop, and blending that replaces.
+    w.put(0, 3);
+    if alpha {
+        w.put(0, 2);
+    }
+    // The last frame.
+    w.put(1, 1);
+    // Unnamed.
+    w.put(0, 2);
+    // Restoration filters, not all default: no smoothing, no edge-preserving filter, no
+    // extensions; and no extensions of the frame header either.
+    w.put(0, 8);
+}
+
 /// Codes `image` into the sections of its frame, in table-of-contents order.
 ///
 /// An image of one group is one section. A larger one has a section for the tables, an empty one
@@ -167,19 +277,21 @@ fn code_frame(image: &JxlImageRef<'_>, bit_depth: u32) -> Vec<Vec<u8>> {
         })
     };
 
-    let tree = Tree::new(
+    let tree = FlatTree::new(&context_tree(
         image.channels() as usize,
         &thresholds(dimensions.num_pixels().unwrap_or(usize::MAX), bit_depth),
-    );
-    let mut histograms = vec![Histogram::new(); tree.contexts()];
+    ));
+    let mut histograms = tree.histograms();
     for group in groups() {
-        group.residuals(&tree, |symbol| histograms[symbol.context].add(symbol.value));
+        residuals(&group.channels(), &tree, |symbol| {
+            histograms[symbol.context].add(symbol.value);
+        });
     }
 
     let mut global = BitWriter::default();
     // The default LF quantization, which Modular does not use, and a global tree.
     global.put(0b11, 2);
-    entropy::write_stream(&mut global, tree.symbols(), modular::TREE_CONTEXTS);
+    tree.write(&mut global);
     let code = EntropyCode::write(&mut global, &histograms);
     // The global tree, and the default parameters of the predictor this encoder does not use.
     global.put(0b11, 2);
@@ -192,7 +304,7 @@ fn code_frame(image: &JxlImageRef<'_>, bit_depth: u32) -> Vec<Vec<u8>> {
     }
     let write_group = |w: &mut BitWriter, group: &Group| {
         let mut symbols = Vec::new();
-        group.residuals(&tree, |symbol| symbols.push(symbol));
+        residuals(&group.channels(), &tree, |symbol| symbols.push(symbol));
         code.write_symbols(w, &symbols);
     };
 
@@ -219,39 +331,82 @@ fn code_frame(image: &JxlImageRef<'_>, bit_depth: u32) -> Vec<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
-    use gamut_core::{Dimensions, ErrorKind};
+    use super::{ContextTree, context_tree, thresholds};
 
-    use super::{thresholds, validate};
-
+    /// A single-group image whose samples are a sub-stream with a tree of its own, not the frame's.
+    /// Sub-streams of the global tree are in every image `tests/pure.rs` decodes.
+    #[cfg(feature = "decode")]
     #[test]
-    fn what_the_format_cannot_state_is_refused() {
-        let side = |width, height| Dimensions::new(width, height).unwrap();
-        assert!(validate(side(1 << 30, 1 << 30), 0xFFFF, 16).is_ok());
-        assert!(validate(side(1, 1), 1023, 10).is_ok());
-        for (dimensions, largest, bits, message) in [
-            (
-                side((1 << 30) + 1, 1),
-                0,
-                8,
-                "JXL: a side exceeds the format's limit of 2^30",
-            ),
-            (
-                side(1, (1 << 30) + 1),
-                0,
-                8,
-                "JXL: a side exceeds the format's limit of 2^30",
-            ),
-            (
-                side(1, 1),
-                1024,
-                10,
-                "JXL: a sample exceeds the coded bit depth",
-            ),
-        ] {
-            let error = validate(dimensions, largest, bits).unwrap_err();
-            assert_eq!(error.kind(), ErrorKind::InvalidInput);
-            assert_eq!(error.static_message(), Some(message));
+    fn a_sub_stream_with_its_own_tree_decodes() {
+        use gamut_bitstream::jxl::BitWriter;
+        use gamut_core::{DecodeImage, Dimensions, ImageBuf, Orientation, Rgb8};
+
+        use super::write_frame_header;
+        use crate::JxlDecoder;
+        use crate::codestream::{Channel, ImageHeader, table_of_contents};
+        use crate::config::ColorSpec;
+
+        let samples: Vec<i32> = (0..40 * 30 * 3).map(|at| at * at % 251).collect();
+        let planes = [0, 1, 2].map(|channel| -> Vec<i32> {
+            samples.iter().skip(channel).step_by(3).copied().collect()
+        });
+        let channels = planes
+            .each_ref()
+            .map(|plane| Channel::new(40, plane).unwrap());
+        for tree in [ContextTree::Leaf, context_tree(3, &[-9, -1, 0, 8])] {
+            let mut section = BitWriter::default();
+            // The default LF quantization, and no global tree.
+            section.put(0b01, 2);
+            let stream = tree.encode(&channels);
+            section.put_bits(stream.bytes(), stream.bit_len());
+            let section = section.finish();
+
+            let header = ImageHeader {
+                dimensions: Dimensions::new(40, 30).unwrap(),
+                bit_depth: 8,
+                gray: false,
+                alpha: false,
+                color: ColorSpec::Srgb,
+                orientation: Orientation::Identity,
+                xyb: false,
+            };
+            let mut w = BitWriter::default();
+            w.put_bytes(&header.to_bytes());
+            write_frame_header(&mut w, false);
+            w.put(0, 1);
+            w.align();
+            w.put_bytes(&table_of_contents([section.len()]).unwrap());
+            w.put_bytes(&section);
+            let decoded: ImageBuf<Rgb8> = JxlDecoder::new().decode_image(&w.finish()).unwrap();
+            assert!(
+                decoded
+                    .as_samples()
+                    .iter()
+                    .map(|&s| i32::from(s))
+                    .eq(samples.iter().copied())
+            );
         }
+    }
+
+    /// How many decisions lead to each leaf.
+    fn depths(tree: &ContextTree, depth: usize, leaves: &mut Vec<usize>) {
+        match tree {
+            ContextTree::Leaf => leaves.push(depth),
+            ContextTree::Split { above, below, .. } => {
+                depths(above, depth + 1, leaves);
+                depths(below, depth + 1, leaves);
+            }
+        }
+    }
+
+    /// A lopsided tree is as exact, only slower to code with, so no decoder shows it.
+    #[test]
+    fn the_tree_is_balanced() {
+        let mut leaves = Vec::new();
+        depths(&context_tree(4, &[-9, -1, 0, 8]), 0, &mut leaves);
+        assert_eq!(leaves.len(), 4 * 5 * 5);
+        assert_eq!(leaves.iter().min(), Some(&(2 + 2 + 2)));
+        assert_eq!(leaves.iter().max(), Some(&(2 + 3 + 3)));
     }
 
     #[test]

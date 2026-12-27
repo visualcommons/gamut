@@ -313,6 +313,10 @@ written by libjxl today, so they are pinned to the built-in path by a host-side 
 a backend. An image that needs the container only for its codestream level is still offered to
 backends under `Container::Auto`, and an accepted one's output stays a bare codestream. Giving gamut-jxl its own container writer is a recorded follow-up ([STATUS.md](STATUS.md)).
 
+The same feature opens the `codestream` module, the parts that encoder shares with any other: the
+image header, the table of contents, and a writer of Modular sub-streams. An encoder of your own can use
+them behind `JxlCodestreamEncoder`.
+
 ## Features
 
 | Feature  | Default | What it pulls in | Toolchain / targets |

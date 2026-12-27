@@ -3,7 +3,7 @@
 
 /// An append-only, least-significant-bit-first bit buffer.
 #[derive(Debug, Clone, Default)]
-pub(super) struct BitWriter {
+pub struct BitWriter {
     /// The completed bytes.
     bytes: Vec<u8>,
     /// The bits not yet forming a byte, from bit 0 up.
@@ -14,7 +14,7 @@ pub(super) struct BitWriter {
 
 impl BitWriter {
     /// Appends the low `n` bits of `value`, which must fit in them. `n` is at most 32.
-    pub(super) fn put(&mut self, value: u32, n: u32) {
+    pub fn put(&mut self, value: u32, n: u32) {
         self.pending += u64::from(value) << self.pending_bits;
         self.pending_bits += n;
         let whole = self.pending_bits / 8;
@@ -27,8 +27,9 @@ impl BitWriter {
     /// Appends `value` in the `U32` form: a 2-bit selector for the first of four
     /// `(bits, offset)` classes that holds it, then `value - offset` in that class's bits.
     ///
-    /// The classes are contiguous from 0, and the callers' values are all inside them.
-    pub(super) fn put_u32(&mut self, value: u32, classes: [(u32, u32); 4]) {
+    /// The classes are contiguous from 0, each of at most 30 bits. A value above the last one has
+    /// no form: a debug build panics, and a release build writes nothing.
+    pub fn put_u32(&mut self, value: u32, classes: [(u32, u32); 4]) {
         for (selector, (bits, offset)) in (0u32..).zip(classes) {
             if value < offset + (1 << bits) {
                 self.put(selector, 2);
@@ -41,7 +42,7 @@ impl BitWriter {
 
     /// Appends `value` in the `U8` form of the distribution tables: a zero flag, then the position
     /// of the leading one in 3 bits and the bits below it. `value` is below 256.
-    pub(super) fn put_u8(&mut self, value: u32) {
+    pub fn put_u8(&mut self, value: u32) {
         match value.checked_ilog2() {
             None => self.put(0, 1),
             Some(log) => {
@@ -53,22 +54,36 @@ impl BitWriter {
     }
 
     /// Pads with zero bits to the next byte boundary, and nothing when already on one.
-    pub(super) fn align(&mut self) {
+    pub fn align(&mut self) {
         self.put(0, (8 - self.pending_bits) % 8);
     }
 
     /// Appends whole bytes. The writer must be on a byte boundary.
-    pub(super) fn put_bytes(&mut self, bytes: &[u8]) {
+    pub fn put_bytes(&mut self, bytes: &[u8]) {
         self.bytes.extend_from_slice(bytes);
     }
 
     /// The number of bits written so far.
-    pub(super) fn bit_len(&self) -> usize {
+    #[must_use]
+    pub fn bit_len(&self) -> usize {
         8 * self.bytes.len() + self.pending_bits as usize
     }
 
+    /// Appends the first `len` bits of `bytes`, taken from the low bit of each byte upward. `bytes`
+    /// holds at least that many.
+    pub fn put_bits(&mut self, bytes: &[u8], len: usize) {
+        for &byte in &bytes[..len / 8] {
+            self.put(u32::from(byte), 8);
+        }
+        if let Some(&last) = bytes[..len.div_ceil(8)].get(len / 8) {
+            let bits = (len % 8) as u32;
+            self.put(u32::from(last) % (1 << bits), bits);
+        }
+    }
+
     /// Pads to a byte boundary and returns the bytes.
-    pub(super) fn finish(mut self) -> Vec<u8> {
+    #[must_use]
+    pub fn finish(mut self) -> Vec<u8> {
         self.align();
         self.bytes
     }
@@ -100,6 +115,18 @@ mod tests {
         w.align();
         w.put_bytes(&[7, 9]);
         assert_eq!(w.finish(), [1, 7, 9]);
+    }
+
+    #[test]
+    fn a_run_of_bits_lands_at_any_position() {
+        let mut w = BitWriter::default();
+        w.put(1, 1);
+        // Whole bytes, then the low 3 bits of one whose others are set, then none at all.
+        w.put_bits(&[0x81, 0xFF], 11);
+        w.put_bits(&[], 0);
+        assert_eq!(w.bit_len(), 12);
+        w.put_bits(&[0x5A], 8);
+        assert_eq!(w.finish(), [0x03, 0xAF, 0x05]);
     }
 
     /// The bits a `put` closure writes, as a value and a count.
