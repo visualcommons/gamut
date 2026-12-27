@@ -131,6 +131,32 @@ mod tests {
         read(&png::<Rgb8>(encoder, &RGB))
     }
 
+    /// An RGB8 file whose `tRNS` chunk makes one colour transparent: a disc of more colours than a
+    /// palette holds, on a transparent ground large enough for the encoder to pay for the chunk.
+    fn colour_keyed() -> Vec<u8> {
+        const SIDE: u8 = 128;
+        let samples: Vec<u8> = (0..SIDE)
+            .flat_map(|y| (0..SIDE).map(move |x| (x, y)))
+            .flat_map(|(x, y)| {
+                let (dx, dy) = (i32::from(x) - 64, i32::from(y) - 64);
+                if dx * dx + dy * dy < 42 * 42 {
+                    [x * 2, y * 2, 200, 255]
+                } else {
+                    [1, 2, 3, 0]
+                }
+            })
+            .collect();
+        let dims = Dimensions::new(SIDE.into(), SIDE.into()).unwrap();
+        let image = ImageRef::<Rgba8>::new(&samples, dims).unwrap();
+        let file = PngEncoder::new()
+            .with_auto_reduce(true)
+            .encode_to_vec(image)
+            .unwrap();
+        let decoded = PngDecoder::new().decode(&file).unwrap();
+        assert!(matches!(decoded.image, PngImage::Rgb8(_)) && decoded.transparency.is_some());
+        file
+    }
+
     fn profile(builtin: BuiltinProfile) -> Vec<u8> {
         IccProfile::builtin(builtin).unwrap().to_bytes().unwrap()
     }
@@ -154,6 +180,7 @@ mod tests {
             png::<Gray8>(encoder(), &[1, 200]),
             png::<Rgb16>(encoder(), &[1, 2, 3, 4, 5, 60_001]),
             png::<Rgba8>(encoder(), &[10, 20, 30, 40, 50, 60, 70, 80]),
+            colour_keyed(),
         ] {
             assert!(read(&file).unwrap_err().contains("not opaque"));
         }
