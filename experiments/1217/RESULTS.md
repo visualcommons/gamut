@@ -255,6 +255,11 @@ exactly: no matrices, matrices alone, matrices swept, coefficient selection, the
 larger `λ`. The CPU times outside the two `time` files were taken with up to eighty encodes at once and mean
 nothing.
 
+`knobs.patch` has changed once since, so its hash is no longer the one in `run.json`: the superblock's own
+step for `λ`, which the encoder used to keep, is now looked up in the patch. On two tuning photographs at
+qualities 25, 45 and 70, 4:2:0, the binaries before and after gave the same sizes and scores for the defaults,
+the variance curve, the curve with `λ` from the superblock, and the larger `λ`.
+
 ## Limits
 
 - 8-bit SDR photographs of at most 576 pixels a side. Nothing was scored at 10 or 12 bits, in HDR, at 4:2:2
