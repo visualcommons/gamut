@@ -119,7 +119,6 @@ impl Lambda {
 )]
 pub(crate) enum Sharpness {
     /// `loop_filter_sharpness = 0`: an edge's level alone sets its thresholds.
-    #[default]
     Zero = 0,
     /// `loop_filter_sharpness = 1`.
     One = 1,
@@ -131,7 +130,8 @@ pub(crate) enum Sharpness {
     Four = 4,
     /// `loop_filter_sharpness = 5`.
     Five = 5,
-    /// `loop_filter_sharpness = 6`.
+    /// `loop_filter_sharpness = 6`. Chosen on photographs (`experiments/1036/RESULTS.md`).
+    #[default]
     Six = 6,
     /// `loop_filter_sharpness = 7`.
     Seven = 7,
