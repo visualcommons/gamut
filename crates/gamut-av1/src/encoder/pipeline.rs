@@ -640,8 +640,8 @@ mod tests {
     #[test]
     fn restoration_units_are_decided_one_by_one() {
         // 640 columns make three 256-wide units, the last absorbing the remainder. On this field
-        // the Wiener filter brings the first two units closer to the source and the last further
-        // from it, so only those two are restored — and the frame, having one, is coded twice.
+        // the Wiener filter brings the middle unit closer to the source and the other two further
+        // from it, so only the middle one is restored — and the frame, having one, is coded twice.
         // `recon.rs` decodes the same frame with both oracles.
         let frame = coded_frame(&planes(640, 64, smooth_field), 138);
         assert_eq!(
@@ -649,7 +649,7 @@ mod tests {
             LrUnits {
                 cols: 3,
                 rows: 1,
-                wiener: vec![true, true, false],
+                wiener: vec![false, true, false],
             }
         );
     }
@@ -757,9 +757,9 @@ mod tests {
             })
         }
         let cases: &[(u32, u32, u8, u64)] = &[
-            (64, 48, 40, 0xf806_efa2_38b7_d234),
-            (160, 96, 90, 0x930c_eba5_a474_959d),
-            (200, 136, 200, 0x81d8_d4b3_9e19_b484),
+            (64, 48, 40, 0xb9e0_eb56_8470_1461),
+            (160, 96, 90, 0x9ea6_7266_f179_9284),
+            (200, 136, 200, 0xfb7b_4158_f561_7a91),
         ];
         let got: Vec<(u32, u32, u8, u64)> = cases
             .iter()

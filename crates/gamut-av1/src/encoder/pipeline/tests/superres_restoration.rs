@@ -49,7 +49,7 @@ fn superres_wiener_stills_restore_at_least_two_units() {
     // superblock column (§5.11.57).
     let p = planes(640, 64, smooth_field);
     for coded_denom in [3u8, 7] {
-        let config = Av1EncodeConfig::new(224).with_superres(coded_denom);
+        let config = Av1EncodeConfig::new(220).with_superres(coded_denom);
         let frame = coded_superres_frame(&p, &config);
         // The tile group ends the stream, so this ties the frame examined to the public encode.
         let obus = encode_with(&p, &config, EncodePolicy::default())
