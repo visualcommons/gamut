@@ -7,8 +7,9 @@
 //! the variance of 8×8 luma blocks in 8-bit sample units, read near the middle of the superblock's
 //! sorted ones, and `q` is the quantizer step.
 //!
-//! A block of variance 0 is left out (#1402). It has no detail for a coarse quantizer to lose, so a finer one
-//! only spends bits on the blocks around it: text on a plain ground would take the largest boost of all.
+//! A block of variance 0, rounded down, is left out (#1402). It has next to no detail for a coarse quantizer
+//! to lose, so a finer one only spends bits on the blocks around it: text on a plain ground would take the
+//! largest boost of all.
 //!
 //! Everything is integer arithmetic, so the superblocks' quantizers are the same on every target.
 

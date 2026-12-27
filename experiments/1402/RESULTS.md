@@ -57,7 +57,8 @@ Mean and per-image range:
 The curve reads the variance of a superblock's 8×8 luma blocks and makes flat superblocks finer. Around text or a
 drawing on a plain ground most blocks are constant. They have no detail to lose, but they pulled the superblock to
 the largest boost, and the bits went to the busy blocks between them. Now they are left out, and a superblock of
-nothing else keeps the frame's quantizer.
+nothing else keeps the frame's quantizer. "Constant" is a variance below 1 in 8-bit units, so a block that differs by
+one step here and there is left out too, in a photograph as well.
 
 It was chosen on this, the tuning images at qualities 25, 45 and 70, against no curve:
 
