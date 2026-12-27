@@ -49,7 +49,7 @@ reset_api() {
     mkdir "$work/api"
     jq -n --arg sha "$sha" '[{
         number: 7, merged_at: "2026-12-24T00:00:00Z", merge_commit_sha: $sha,
-        base: {ref: "master"}, user: {login: "github-actions[bot]"},
+        base: {ref: "master"}, user: {login: "gamut-release[bot]"},
         head: {ref: "release-plz-2026-12-19T19-42-07Z", repo: {full_name: "o/r"}}
     }]' > "$work/api/$pulls"
     jq -n --arg sha "$sha" '{sha: $sha}' > "$work/api/commits_master.json"
@@ -107,6 +107,8 @@ late_association() {
 
 check "a merged release PR publishes" publish 0 true "release pull request #7"
 check "the PR is associated only on the second look" publish 0 true "try 1 of 2" late_association
+check "a release PR opened before the app" publish 0 true "#7" edit "$pulls" '.[0].user.login = "github-actions[bot]"'
+check "another app's branch named like a release" publish 0 false "$no" edit "$pulls" '.[0].user.login = "other[bot]"'
 check "a direct push" publish 0 false "$no" edit "$pulls" '[]'
 check "an ordinary merged PR" publish 0 false "$no" edit "$pulls" '.[0].head.ref = "feat/thing"'
 check "a person's branch named like a release" publish 0 false "$no" edit "$pulls" '.[0].user.login = "someone"'
@@ -149,14 +151,16 @@ w=.github/workflows
 holds "release.yml wakes on CI alone" $w/release.yml "    workflows: [CI]"
 holds "CI keeps the name release.yml wakes on" $w/ci.yml "name: CI"
 holds "the publish job obeys the gate" $w/release.yml "    if: needs.release-merged.outputs.run == 'true'"
-holds "the release PR job obeys the gate" $w/release.yml "    if: needs.master-green.outputs.run == 'true'"
-# Losing either half of a dispatch leaves the release PR without those checks: the line that starts
-# the workflow, and the trigger that lets it be started. That GitHub then runs them, and counts them
-# towards the required checks, only a live release PR can show.
-for workflow in ci coverage; do
-    holds "release.yml starts $workflow.yml on the release PR" $w/release.yml "          gh workflow run $workflow.yml --ref \"\${HEAD_BRANCH}\""
-    holds "$workflow.yml can be started by name" "$w/$workflow.yml" "  workflow_dispatch:"
-done
+holds "the release PR job obeys the gate" $w/release.yml "    if: needs.master-green.outputs.run == 'true' && vars.RELEASE_APP_CLIENT_ID != ''"
+# The app's pushes start ci.yml by its `pull_request` trigger; with any other token they start nothing.
+# coverage.yml has no such trigger, so losing either half of its dispatch leaves the release PR without
+# it: the line that starts it, and the trigger that lets it be started. That GitHub then runs them, and
+# counts ci.yml towards the required checks, only a live release PR can show.
+holds "release-plz opens the release PR as the app" $w/release.yml '          GITHUB_TOKEN: ${{ steps.app.outputs.token }}'
+holds "the lockfile refresh pushes as the app" $w/release.yml '          token: ${{ steps.app.outputs.token }} # the lockfile refresh below pushes with it'
+holds "ci.yml runs on the release PR" $w/ci.yml "  pull_request:"
+holds "release.yml starts coverage.yml on the release PR" $w/release.yml '        run: gh workflow run coverage.yml --ref "${HEAD_BRANCH}"'
+holds "coverage.yml can be started by name" $w/coverage.yml "  workflow_dispatch:"
 # Not this gate's name: `tooling/ci-quiet/run.sh mutants-base` finds the last clean survey by this job
 # name, and has no fixtures of its own. After a rename it would find none and fall back to the last
 # push's diff with only a warning, dropping earlier changes nobody scored.
