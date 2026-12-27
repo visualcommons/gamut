@@ -54,8 +54,8 @@ jobs:
       - uses: jdx/mise-action@v5
         with:
           # convco for the commit check, jq for the feature-table check, actionlint + shellcheck
-          # for the workflow lint. No cmake/ninja/meson: nothing here builds native code.
-          install_args: cargo:convco jq actionlint shellcheck
+          # for the workflow lint, pkl for the experiment records. No cmake/ninja/meson: nothing here builds native code.
+          install_args: cargo:convco jq actionlint shellcheck pkl
       - name: Clear pre-installed Rust toolchain
         # Same rustup `bin/cargo-fmt` reinstall-conflict guard as the heavy jobs below.
         run: rustup toolchain uninstall stable || true
@@ -72,6 +72,8 @@ jobs:
         # Builds nothing and needs no apt deps, so a broken workflow script fails here in seconds
         # instead of as a red heavy job.
         run: mise run lint-workflows
+      - name: Experiment records
+        run: mise run check-experiments
       - name: gamut-ffi feature sync
         run: mise run check-ffi-features
       - name: Release dependency graph

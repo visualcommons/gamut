@@ -1,0 +1,42 @@
+/// Where and on what an experiment ran.
+///
+/// `experiments/<issue>/run.pkl` amends this module. `tooling/check-experiments/write-run.sh`
+/// generates it; it is never edited by hand.
+@ModuleInfo { minPklVersion = "0.33.0" }
+module gamut.experiments.Run
+
+/// `Experiment.planSha256` when the run started.
+planSha256: Sha256
+
+/// The commit that was built. A squash merge can drop it from `master`, so the hashes below also pin
+/// what matters.
+gitSha: String(matches(Regex("[0-9a-f]{40}")))
+
+/// `rustc -vV`, joined with semicolons.
+rustc: String(startsWith("rustc "))
+
+/// Each lockfile that took part, and its hash.
+lockfiles: Mapping<String, Sha256>(!isEmpty)
+
+/// Each corpus manifest that took part, and its hash. A manifest pins its files in turn.
+corpora: Mapping<String, Sha256>(!isEmpty)
+
+/// Other tools the numbers depend on, and their exact versions.
+tools: Mapping<String, String>
+
+cpuModel: String(!isBlank)
+
+/// Logical processors.
+cpuCount: Int(isPositive)
+
+ramGiB: Int(isPositive)
+
+/// The 1, 5 and 15 minute load averages as the run started.
+loadStart: Load
+
+/// The same as it ended.
+loadEnd: Load
+
+typealias Sha256 = String(matches(Regex("[0-9a-f]{64}")))
+
+typealias Load = Listing<Float(this >= 0)>(length == 3)

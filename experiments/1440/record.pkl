@@ -1,0 +1,49 @@
+amends "../schema/Experiment.pkl"
+
+issue = 1440
+title = "A photographic corpus in sRGB, Display P3 and Adobe RGB, developed from public-domain raw files"
+
+plan {
+  hypothesis = """
+    Raw files from raw.pixls.us give photographs that develop to the same samples on every run, and
+    most of them hold colours sRGB cannot.
+    """
+  sources {
+    new {
+      reference = "raw.pixls.us, whose upload form releases each file under CC0 1.0"
+      url = "https://raw.pixls.us"
+      claim = "It has enough good photographs, though many files are test shots"
+    }
+    new {
+      reference = "Our experiment 1216"
+      claim = "Its 45 tuning and 21 held-out images are 8-bit sRGB of at most 576 pixels, so they show neither wide gamuts nor full-size photographs"
+    }
+  }
+  arms {
+    ["first"] = "Every raw file developed once, darktable on 4 threads"
+    ["second"] = "Every raw file developed again into an empty directory, darktable on 2 threads"
+  }
+  baseline = "first"
+  sets {
+    ["tuning"] = new { role = "tuning"; manifest = "experiments/1440/corpus.tsv"; images = 24 }
+    ["held-out"] = new { role = "held-out"; manifest = "experiments/1440/corpus.tsv"; images = 16 }
+  }
+  metrics {
+    ["identical"] = new {
+      role = "primary"
+      definition = "Masters whose samples have the same SHA-256 in both arms"
+    }
+    ["visibly outside sRGB"] = new {
+      role = "primary"
+      definition = "The share of a full-size image's pixels that clipping to sRGB changes by a CIEDE2000 difference of 1 or more"
+    }
+    ["outside"] = new {
+      role = "context"
+      definition = "The share of pixels with a channel below 0 or above 1 in linear sRGB, Display P3 or Adobe RGB, beyond a tolerance of 0.0001"
+    }
+  }
+  bar {
+    "All 40 masters are identical in both arms"
+    "In each set, more than half of the images have at least 1% of their pixels visibly outside sRGB"
+  }
+}

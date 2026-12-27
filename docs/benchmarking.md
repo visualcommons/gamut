@@ -98,8 +98,51 @@ no measured result is lost and none is quoted as current after it stopped being 
 Record negative results too. A heuristic that did not beat the one it was meant to replace is a
 finding, and re-deriving it later costs more than writing it down.
 
+## An experiment's record
+
+From #1440 on, an experiment is a directory `experiments/<issue>/` with a record that says what was
+decided before the run and what came of it. Older experiments stay as they are.
+
+| file | written by | holds |
+| --- | --- | --- |
+| `record.pkl` | hand | the plan, the verdict, and every use of the held-out set |
+| `run.sh` | hand | what regenerates the files below, `mise run experiment <issue>` |
+| `run.pkl` | `tooling/check-experiments/write-run.sh` | the commit, toolchain, lockfile and corpus hashes, CPU, memory and load |
+| `raw/*.csv` | `run.sh` | the measured rows |
+| `RESULTS.md` | hand | the result, the method and what the numbers cannot show |
+
+`record.pkl` amends [`experiments/schema/Experiment.pkl`](../experiments/schema/Experiment.pkl),
+whose comments define every field. [`experiments/1440`](../experiments/1440/record.pkl) is the model.
+
+1. **Write the plan first**: the hypothesis, its sources, the arms, the sets, the metrics, the seeds
+   and the bar the result must pass. Commit it.
+2. **Run.** `run.pkl` stores a digest of the plan. If the plan changes afterwards, the record no
+   longer evaluates, so a bar cannot follow its result.
+3. **Add the outcome**: `adopted`, `rejected` or `inconclusive`, a summary and the CPU hours. All
+   three verdicts are kept.
+
+**The held-out set reports; it never chooses.** Tune on the tuning set, look at the held-out set once
+per stage, and add an entry to `heldOutUses` each time.
+
+`mise run check-experiments` evaluates every record.
+
+### Comparing photographic encoders
+
+[`tooling/meridian-lab`](../tooling/meridian-lab/src/main.rs) codes, decodes, scores and compares, on
+the photographs of #1216 and #1440. What makes its numbers comparable:
+
+- Every encoder gets the same samples, one thread and no container, and libjxl decodes every stream
+  to 16 bits in the source's own colour space.
+- Encoders are compared at equal score, never at equal distance. The result is the BD-rate of
+  `rd-harness`, taken on each image and then averaged, with a paired bootstrap 95% interval.
+- SSIMULACRA 2 decides. Butteraugli's 3-norm and CVVDP are guards.
+- Full-size images and images of 2048 pixels are reported apart and never averaged. So are the colour
+  spaces.
+- CPU times count only from a run with `--jobs 1` on an idle machine.
+
 ## What CI does
 
+- **Every PR**: `mise run check-experiments`, which measures nothing.
 - **Every PR**: `mise run lint` is `cargo clippy --workspace --all-targets --all-features`, and
   `--all-targets` includes benches. They compile, so they cannot rot silently.
 - **Extended lane**: `mise run bench-test` is `cargo bench --workspace --benches -- --test`, which
