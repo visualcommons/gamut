@@ -2,21 +2,24 @@
 //! the rules; `experiments/1440` holds the photographs.
 //!
 //! Every subcommand but `preview` prints CSV to stdout. `DIR` holds masters, `*.tif`; `--jobs N`
-//! works on N images at once (default 1), and no output depends on it.
+//! works on N images at once (default 1), and no output depends on it. `measure` also takes `*.png`,
+//! opaque 8-bit sRGB images such as those of experiment #1216: they are coded as they are, so only at
+//! the size `full` and the variant `srgb-8`.
 //!
 //! - `digest FILE...` prints the SHA-256 of each master's samples, as `sha256sum` prints a file's.
 //! - `describe --dir DIR [--jobs N]` prints, per image and size, its dimensions, the share of pixels
 //!   each colour space does not hold, and the SHA-256 of the samples of every variant.
-//! - `measure --dir DIR [--jobs N] [--size S] [--variant V] [--arm A]` codes every image in every
-//!   size, variant and arm at every distance, and scores it. The filters take a comma-separated list
-//!   of names. `bytes` is the bare codestream and `cpu_ms` what Linux charged the encoding thread.
+//! - `measure --dir DIR [--jobs N] [--images LIST] [--size S] [--variant V] [--arm A]` codes every
+//!   image in every size, variant and arm at every distance, and scores it. `LIST` is a file that
+//!   names the images to take, one per line; those of another directory are passed over. The other
+//!   filters take a comma-separated list of names. `bytes` is the bare codestream and `cpu_ms` what Linux charged the encoding thread.
 //!   Take times from a run with `--jobs 1` on an idle machine.
 //! - `compare --anchor ARM RD.csv` prints the BD-rate of every other arm against `ARM`.
 //! - `preview --dir DIR --out OUT [--jobs N]` writes each image as an 8-bit sRGB PNG with a long
 //!   edge of 1600 pixels, to look at.
 //!
-//! An image keeps about 12 bytes per pixel in memory, and scoring it several times that: measure
-//! full-size images with few jobs.
+//! `measure` and its `score` together peak at about a third of a GiB per megapixel: 3.2 GiB were
+//! measured on a 10-megapixel image, so expect some 16 GiB for the largest of experiment #1440.
 
 mod analysis;
 mod arms;
@@ -31,8 +34,8 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use arms::{ARMS, Arm, DISTANCES, SIZES, VARIANTS, Variant};
-use gamut_core::{Dimensions, EncodeImage, ImageRef, Rgb8};
-use gamut_png::{Effort, PngEncoder};
+use gamut_core::{DecodeImage, Dimensions, EncodeImage, ImageBuf, ImageRef, Rgb8};
+use gamut_png::{Effort, PngDecoder, PngEncoder};
 use picture::{Light, Master, Samples, little_endian};
 use space::Space;
 
@@ -111,19 +114,22 @@ fn name(path: &Path) -> String {
         .into_owned()
 }
 
-/// The masters in `dir`, by name.
-fn masters(dir: &str) -> Result<Vec<PathBuf>, String> {
+/// The files in `dir` with one of the `extensions`, by name.
+fn images(dir: &str, extensions: &[&str]) -> Result<Vec<PathBuf>, String> {
     let explain = |e: std::io::Error| format!("{dir}: {e}");
     let mut paths = Vec::new();
     for entry in std::fs::read_dir(dir).map_err(explain)? {
         let path = entry.map_err(explain)?.path();
-        if path.extension().is_some_and(|e| e == "tif") {
+        if path
+            .extension()
+            .is_some_and(|e| extensions.iter().any(|x| e == *x))
+        {
             paths.push(path);
         }
     }
     paths.sort();
     if paths.is_empty() {
-        return Err(format!("{dir}: no masters"));
+        return Err(format!("{dir}: no {}", extensions.join(" or ")));
     }
     Ok(paths)
 }
@@ -192,35 +198,62 @@ struct Selection {
     arms: Vec<Arm>,
 }
 
-fn measure(path: &Path, selection: &Selection, scorer: &mut Scorer) -> Result<String, String> {
+/// Calls `on` with the samples of every selected size and variant of the image, one at a time since a
+/// full-size one is large.
+fn sources(
+    path: &Path,
+    selection: &Selection,
+    mut on: impl FnMut(&str, Variant, (usize, usize), Samples),
+) -> Result<(), String> {
+    if path.extension().is_some_and(|e| e == "png") {
+        let explain = |e: &dyn std::fmt::Display| format!("{}: {e}", path.display());
+        let file = std::fs::read(path).map_err(|e| explain(&e))?;
+        let image: ImageBuf<Rgb8> = PngDecoder::new()
+            .decode_image(&file)
+            .map_err(|e| explain(&e))?;
+        let size = image.dimensions();
+        let dims = (size.width() as usize, size.height() as usize);
+        let whole = selection.sizes.iter().any(|(_, edge)| *edge == usize::MAX);
+        let srgb = selection.variants.iter().find(|v| **v == VARIANTS[0]);
+        if let (true, Some(variant)) = (whole, srgb) {
+            on("full", *variant, dims, Samples::Eight(image.into_samples()));
+        }
+        return Ok(());
+    }
     let master = Master::load(path)?;
-    let mut rows = String::new();
     for (size, edge) in &selection.sizes {
         let light: Light = master.light().shrink(*edge);
-        let dims = (light.width, light.height);
         for variant in &selection.variants {
-            let source = light.convert(variant.space, variant.sixteen);
-            let reference = little_endian(&source.to_sixteen());
-            for arm in selection.arms.iter().filter(|a| a.codes(variant.space)) {
-                for distance in DISTANCES {
-                    let start = thread_cpu_ms();
-                    let stream = arm.encode(&source, dims, variant.space, distance);
-                    let cpu_ms = thread_cpu_ms() - start;
-                    let shown = libjxl::decode(&stream, dims, variant.space);
-                    let [ssimulacra2, butteraugli, cvvdp] =
-                        scorer.score(dims, variant.space, &reference, &shown);
-                    rows += &format!(
-                        "{},{size},{},{},{distance},{},{cpu_ms:.0},{ssimulacra2:.4},\
-                         {butteraugli:.5},{cvvdp:.5}\n",
-                        name(path),
-                        variant.name,
-                        arm.name,
-                        stream.len(),
-                    );
-                }
-            }
+            let samples = light.convert(variant.space, variant.sixteen);
+            on(size, *variant, (light.width, light.height), samples);
         }
     }
+    Ok(())
+}
+
+fn measure(path: &Path, selection: &Selection, scorer: &mut Scorer) -> Result<String, String> {
+    let mut rows = String::new();
+    sources(path, selection, |size, variant, dims, source| {
+        let reference = little_endian(&source.to_sixteen());
+        for arm in selection.arms.iter().filter(|a| a.codes(variant.space)) {
+            for distance in DISTANCES {
+                let start = thread_cpu_ms();
+                let stream = arm.encode(&source, dims, variant.space, distance);
+                let cpu_ms = thread_cpu_ms() - start;
+                let shown = libjxl::decode(&stream, dims, variant.space);
+                let [ssimulacra2, butteraugli, cvvdp] =
+                    scorer.score(dims, variant.space, &reference, &shown);
+                rows += &format!(
+                    "{},{size},{},{},{distance},{},{cpu_ms:.0},{ssimulacra2:.4},\
+                     {butteraugli:.5},{cvvdp:.5}\n",
+                    name(path),
+                    variant.name,
+                    arm.name,
+                    stream.len(),
+                );
+            }
+        }
+    })?;
     Ok(rows)
 }
 
@@ -274,7 +307,8 @@ fn run(args: &[String]) -> Result<String, String> {
     let (command, args) = args.split_first().ok_or("no command")?;
     let jobs = option(args, "--jobs").unwrap_or("1");
     let jobs: usize = jobs.parse().map_err(|_| "--jobs takes a count")?;
-    let paths = || masters(option(args, "--dir").ok_or("--dir is missing")?);
+    let paths =
+        |extensions: &[&str]| images(option(args, "--dir").ok_or("--dir is missing")?, extensions);
     match command.as_str() {
         "digest" => args
             .iter()
@@ -285,14 +319,22 @@ fn run(args: &[String]) -> Result<String, String> {
                 ))
             })
             .collect(),
-        "describe" => Ok(describe_header() + &each(&paths()?, jobs, || describe)?),
+        "describe" => Ok(describe_header() + &each(&paths(&["tif"])?, jobs, || describe)?),
         "measure" => {
             let selection = Selection {
                 sizes: select(args, "--size", &SIZES, |s| s.0)?,
                 variants: select(args, "--variant", &VARIANTS, |v| v.name)?,
                 arms: select(args, "--arm", &ARMS, |a| a.name)?,
             };
-            let rows = each(&paths()?, jobs, || {
+            let mut images = paths(&["png", "tif"])?;
+            if let Some(list) = option(args, "--images") {
+                let text = std::fs::read_to_string(list).map_err(|e| format!("{list}: {e}"))?;
+                images.retain(|path| text.lines().any(|line| line == name(path)));
+                if images.is_empty() {
+                    return Err(format!("{list}: names none of the images"));
+                }
+            }
+            let rows = each(&images, jobs, || {
                 |path: &Path| {
                     let mut scorer = Scorer::start();
                     let rows = measure(path, &selection, &mut scorer);
@@ -310,7 +352,7 @@ fn run(args: &[String]) -> Result<String, String> {
         }
         "preview" => {
             let out = Path::new(option(args, "--out").ok_or("--out is missing")?);
-            each(&paths()?, jobs, || |path: &Path| preview(path, out))
+            each(&paths(&["tif"])?, jobs, || |path: &Path| preview(path, out))
         }
         _ => Err(format!("{command}: no such command, see src/main.rs")),
     }
@@ -327,5 +369,46 @@ fn main() -> ExitCode {
             eprintln!("{message}");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An sRGB PNG is given to the encoders as it is, and only where that is what was asked for.
+    #[test]
+    fn a_png_is_one_source_with_its_own_samples() {
+        let samples: Vec<u8> = (0..6 * 4 * 3).collect();
+        let mut file = Vec::new();
+        let size = Dimensions::new(6, 4).unwrap();
+        PngEncoder::new()
+            .encode_image(ImageRef::<Rgb8>::new(&samples, size).unwrap(), &mut file)
+            .unwrap();
+        let path = std::env::temp_dir().join(format!("meridian-lab-{}.png", std::process::id()));
+        std::fs::write(&path, file).unwrap();
+        let of = |sizes: &[(&'static str, usize)], variants: &[Variant]| {
+            let selection = Selection {
+                sizes: sizes.to_vec(),
+                variants: variants.to_vec(),
+                arms: Vec::new(),
+            };
+            let mut seen = Vec::new();
+            sources(&path, &selection, |size, variant, dims, samples| {
+                seen.push((size.to_owned(), variant.name, dims, samples));
+            })
+            .unwrap();
+            seen
+        };
+        let whole = (
+            "full".to_owned(),
+            "srgb-8",
+            (6, 4),
+            Samples::Eight(samples.clone()),
+        );
+        assert_eq!(of(&SIZES, &VARIANTS), [whole]);
+        assert_eq!(of(&SIZES[1..], &VARIANTS), []);
+        assert_eq!(of(&SIZES, &VARIANTS[1..]), []);
+        std::fs::remove_file(path).unwrap();
     }
 }

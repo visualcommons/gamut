@@ -47,3 +47,24 @@ plan {
     "In each set, more than half of the images have at least 1% of their pixels visibly outside sRGB"
   }
 }
+
+run = import("run.pkl")
+
+outcome {
+  verdict = "rejected"
+  summary = """
+    All 40 masters are identical in both arms, so the first condition holds. The second does not: 10 of
+    24 tuning and 6 of 16 held-out images have 1% or more of their pixels visibly outside sRGB.
+    Display P3 and Adobe RGB results are to use those 16 images, named in wide-gamut.txt.
+    """
+  decided = "2026-12-27"
+  cpuHours = 0.24
+}
+
+heldOutUses {
+  new {
+    stage = "corpus"
+    date = "2026-12-27"
+    purpose = "Developed twice and measured for its share outside each colour space. No encoder ran."
+  }
+}
