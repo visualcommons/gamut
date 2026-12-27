@@ -48,6 +48,8 @@ gamut convert input.png output.webp --lossy --webp-target-size 50000 --webp-pass
 gamut convert input.png output.jxl
 gamut convert input.png output.jxl --jxl-distance 1.0 --jxl-effort 7
 gamut convert input.png output.jxl --jxl-container
+# --jxl-encoder pure codes losslessly with gamut's own Rust encoder instead of libjxl.
+gamut convert input.png output.jxl --jxl-encoder pure
 
 # Encode PNG (lossless). --png-effort 0..=3 picks a rung of gamut-png's size/time ladder (default
 # 2; 3 adds the whole-image filter search, much slower). --png-refinement-passes N overrides the
@@ -135,8 +137,11 @@ The sandbox exposes:
 
     A flag the chosen mode does not read is ignored with a warning.
   - **JPEG XL** — lossless (default) or lossy via `--jxl-distance`, with `--jxl-effort` (1–10) and
-    `--jxl-container` (ISO BMFF); transparency preserved. Encoded via libjxl; the `.jxl` input path
-    decodes through the pure-Rust jxl-rs backend.
+    `--jxl-container` (ISO BMFF); transparency preserved. `--jxl-encoder` picks the encoder: `libjxl`
+    (default), or `pure`, gamut's own lossless encoder in Rust, for which `--jxl-effort` does
+    nothing. With `pure`, `--jxl-distance`, `--jxl-container` or an ICC profile carried from the
+    input still goes to libjxl, with a warning. The `.jxl` input path decodes through the pure-Rust
+    jxl-rs backend.
   - **JPEG** (`.jpg`/`.jpeg`) — JPEG-1, baseline sequential or progressive (`--jpeg-progressive`),
     always lossy at `--quality`; colour is YCbCr with `--jpeg-subsampling` (444/422/420/440,
     default 420) and optional `--jpeg-restart-interval` restart markers. No alpha (JPEG has none).
