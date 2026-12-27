@@ -11,6 +11,7 @@
 #   raw/bd-rate.csv   -- their BD-rates against the arm each names, per image and summarised
 #   raw/bands.csv     -- where on the quality ladder each gain lies (bands.py)
 #   raw/time.csv      -- crops of three held-out photographs coded serially, the arms in turn
+#   raw/time-delta-q.csv -- the same for the variance curve alone, over more rounds
 #   run.json          -- provenance
 # The first three have the columns of experiment #1216's arm, whose module doc describes them, behind an
 # `arm` column.
@@ -171,6 +172,20 @@ done
     done
   done <<<$'Balanced base qm rdoq vaq lambda\nThorough qm rdoq'
 } >"$exp/raw/time.csv"
+# The curve again, on its own: the pass above left its cost unresolved (RESULTS.md). The order of the
+# two arms alternates.
+{
+  echo "round,arm,$(head -1 "$work/held-out-base-Balanced-420.csv")"
+  for ((round = 0; round < 40; round++)); do
+    names="rdoq vaq"
+    ((round % 2)) && names="vaq rdoq"
+    for name in $names; do
+      # shellcheck disable=SC2086 # a list of assignments
+      env ${arms[$name]} "$arm" measure --set held-out --dir "$work/serial" --effort Balanced \
+        --chroma 420 --quality 25,70 --jobs 1 | tail -n +2 | sed "s/^/$round,$name,/"
+    done
+  done
+} >"$exp/raw/time-delta-q.csv"
 
 # The SHA names what was built, so a commit landing mid-run would make it name something else.
 [ "$(git rev-parse HEAD)" = "$head_start" ] || {

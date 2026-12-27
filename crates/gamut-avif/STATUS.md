@@ -562,6 +562,36 @@ At equal SSIMULACRA 2, `Fastest` needs 10.0% more bits than `Balanced`, `Fast` 2
 tuning-set curves, and how an experiment is compared with this are in
 [`experiments/1216/RESULTS.md`](../../experiments/1216/RESULTS.md).
 
+## Quantisation tuning on photographs (issue #1217)
+
+Four techniques, each measured on 21 held-out photographs against the defaults the one before it left:
+two are now defaults, one is a non-default option and one was rejected.
+Negative means fewer bits at equal score; the figures are means at the default effort. 8-bit SDR
+photographs only, at most 576 pixels a side. A chosen setting was scored on this set once.
+The encode times are medians on a noisy shared host, good to within several percent.
+
+| technique | 4:2:0, SSIMULACRA 2 | 4:2:0, PSNR | 4:4:4, SSIMULACRA 2 | 4:4:4, PSNR | encode time | default |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| Quantizer matrices | −6.9% | +1.5% | −7.6% | +1.9% | −4% | yes |
+| Coefficient selection | −1.2% | −1.3% | −1.0% | −0.8% | +8% | yes, `Balanced` and `Thorough` |
+| Variance delta-q | −4.1% | +0.4% | −2.9% | +1.6% | +3% | no: internal, #1402 |
+| `λ` doubled | −2.2% | −2.1% | −0.7% | −0.7% | −1% | no: rejected, #1403 |
+| **The two defaults together** | −8.0% | +0.2% | −8.5% | +1.1% | +3% |  |
+
+- **Quantizer matrices:** luma level 8, 6 below about 0.4 bpp (`base_q_idx` above 150) and 2 below about
+  0.3 bpp (above 180); chroma level 5 at 4:4:4 and 8 otherwise. `IDTX` takes no matrix and undoes them, so
+  it is not tried. Drawings lose: 0.9% by SSIMULACRA 2 and 11% by PSNR on two of them (#1221).
+- **Coefficient selection:** luma only, at `Effort::Balanced` and up, with `λ` scaled down in sparse blocks.
+  At one `λ` for every block it lost 0.4% by SSIMULACRA 2.
+- **Variance delta-q:** each superblock finer the flatter its luma, along SVT-AV1's still-picture curve at
+  strength 1.5 and octile 5. It passed the bar of a default at `Effort::Balanced`, the only preset scored,
+  and is an internal policy that nothing sets. Adopting it is #1402.
+- **`λ`, rejected:** `q² / 512` instead of `q² / 1024` gains at `Effort::Balanced` and loses at the faster
+  presets, by up to 1.9% in SSIMULACRA 2. The default is unchanged; choosing per preset is #1403.
+
+`mise run experiment 1217` regenerates it. The method, the settings tried and the other efforts are in
+[`experiments/1217/RESULTS.md`](../../experiments/1217/RESULTS.md).
+
 ## What the current major guarantees
 
 Every emitted file is a conformant MIAF/AVIF still image (brands `avif`/`mif1`/`miaf`, plus
