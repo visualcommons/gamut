@@ -10,7 +10,7 @@
 #   raw/small.csv     -- 64- and 128-pixel crops of the tuning photographs, for what delta-q signals
 #   raw/bd-rate.csv   -- their BD-rates against the arm each names, per image and summarised
 #   raw/bands.csv     -- where on the quality ladder each gain lies (bands.py)
-#   raw/time.csv      -- three held-out photographs coded serially, the arms in turn
+#   raw/time.csv      -- crops of three held-out photographs coded serially, the arms in turn
 #   run.json          -- provenance
 # The first three have the columns of experiment #1216's arm, whose module doc describes them, behind an
 # `arm` column.
@@ -34,7 +34,7 @@ exp=experiments/1217
 work=target/experiments/1217/run
 corpus=target/experiments/1216/corpus
 jobs=${EXPERIMENT_JOBS:-$(($(nproc) > 1 ? $(nproc) - 1 : 1))}
-rounds=2
+rounds=20
 
 git diff --quiet HEAD -- crates Cargo.lock tooling "$exp/knobs.patch" "$exp/run.sh" || {
   echo "refusing: the encoder or the experiment's inputs have uncommitted changes; commit them first" >&2
@@ -152,8 +152,11 @@ printf '%s\n' "qm base" "rdoq qm" "vaq rdoq" "lambda rdoq" "rdoq base" >"$work/p
 } >"$exp/raw/bd-rate.csv"
 
 # Time: serially, every arm of a preset in turn at each quality, round after round. Needs an idle
-# machine.
-cp "$corpus"/held-out/{dog,night,nyc}.png "$work/serial/"
+# machine. Many rounds over small crops, because on a shared host two rounds over whole photographs
+# differed by up to 72%.
+for image in dog night nyc; do
+  python3 "$exp/crop.py" 128 "$corpus/held-out/$image.png" "$work/serial/$image.png"
+done
 {
   echo "round,arm,$(head -1 "$work/held-out-base-Balanced-420.csv")"
   while read -r effort names; do
