@@ -16,7 +16,7 @@ use gamut::core::{Dimensions, EncodeImage, ImageRef, Rgb8, Rgba8};
 use gamut::jpeg::{ChromaSubsampling as JpegChroma, JpegEncoder, Process, ProgressiveScript};
 use gamut::jxl::{
     Container as JxlContainer, Distance as JxlDistance, Effort as JxlEffort, JxlEncoder,
-    ModularMode as JxlModularMode, Orientation as JxlOrientation,
+    ModularMode as JxlModularMode, Orientation as JxlOrientation, PureJxlEncoder,
 };
 use gamut::metadata::{EncodedMetadata, MetadataSink};
 use gamut::png::{Effort as PngEffort, PngEncoder, PngMetadata};
@@ -163,6 +163,12 @@ pub(crate) struct ConvertArgs {
     /// modular). Ignored for other output formats.
     #[arg(long = "jxl-modular", value_enum, default_value = "auto")]
     jxl_modular: JxlModular,
+    /// JPEG XL encoder. `pure` is written in Rust and codes lossless images only, at one speed
+    /// (`--jxl-effort` does nothing). With it, `--jxl-distance`, `--jxl-container` or an ICC
+    /// profile carried from the input still goes to `libjxl`, with a warning. Ignored for other
+    /// output formats.
+    #[arg(long, value_enum, default_value = "libjxl")]
+    jxl_encoder: JxlEncoderChoice,
     /// Always emit JPEG XL in the ISO BMFF (`.jxl` box) container, which also carries the input's
     /// Exif and XMP. By default only an image or ICC profile too large for a bare codestream gets
     /// the container. Ignored for other output formats.
@@ -305,6 +311,15 @@ pub(crate) enum JxlModular {
     Vardct,
     /// Force the modular path (what lossless output already uses).
     Modular,
+}
+
+/// The implementation that encodes JPEG XL output.
+#[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub(crate) enum JxlEncoderChoice {
+    /// The reference encoder, libjxl; the default.
+    Libjxl,
+    /// The pure-Rust lossless encoder.
+    Pure,
 }
 
 /// The highest `--png-effort`: the top level of `gamut_png::Effort`'s ladder.
@@ -932,6 +947,10 @@ fn encode(
                 .with_effort(effort)
                 .with_modular(args.jxl_modular.to_codec())
                 .with_container(container);
+            let pure = args.jxl_encoder == JxlEncoderChoice::Pure;
+            if pure {
+                encoder = encoder.with_backend(PureJxlEncoder::new());
+            }
             let bare = encoder.clone();
             let mut attached = false;
             if let Some(icc) = carried.icc {
@@ -955,6 +974,10 @@ fn encode(
                      pass --jxl-container to carry them"
                 );
             }
+            // What the pure encoder does not code goes to libjxl: the flags' part of that stands
+            // whatever happens to the metadata below.
+            let flags_need_libjxl = args.jxl_distance.is_some() || args.jxl_container;
+            let mut used_libjxl = flags_need_libjxl || attached;
             // libjxl refuses an ICC profile it cannot use even where its header parses here.
             // Metadata failing must not fail a conversion whose pixels are fine, as on the JPEG
             // path: say so, and encode without it (the orientation, a header field, stays).
@@ -968,6 +991,13 @@ fn encode(
                 );
                 out.clear();
                 bare.encode_image(image, &mut out)?;
+                used_libjxl = flags_need_libjxl;
+            }
+            if pure && used_libjxl {
+                tracing::warn!(
+                    "encoded with libjxl — the pure encoder codes neither lossy images, nor \
+                     the JPEG XL container, nor an ICC profile"
+                );
             }
             (rgba.len(), dims)
         }

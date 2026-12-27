@@ -96,7 +96,7 @@ pub use gamut_iptc as iptc;
 pub use gamut_isobmff as isobmff;
 #[cfg(feature = "jpeg")]
 pub use gamut_jpeg as jpeg;
-#[cfg(feature = "jxl")]
+#[cfg(any(feature = "jxl", feature = "jxl-encode-pure"))]
 pub use gamut_jxl as jxl;
 #[cfg(feature = "metadata")]
 pub use gamut_metadata as metadata;

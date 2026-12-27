@@ -13,6 +13,16 @@ FUZZ_DIR="tooling/gamut-fuzz"
 # gnu triple is what makes the build reach a fuzz target at all.
 target="$(rustc -vV | sed -n 's/^host: //p')"
 
+# The build options a target needs. `jxl_pure_encode` (#1397) checks the pure-Rust JPEG XL encoder
+# against libjxl, whose build needs cmake and a C++ compiler; no other target pays for that. It runs
+# without AddressSanitizer, which the `cc` crate would hand on to the C++ compiler: GCC's runtime for
+# it is not rustc's, and the code searched is safe Rust, judged by the samples it decodes to.
+options_of() {
+	case "$1" in
+	jxl_pure_encode) echo --features=libjxl --sanitizer=none ;;
+	esac
+}
+
 if [ "$#" -eq 0 ]; then
 	echo "fuzz targets (run one with: mise run fuzz <target>):"
 	cargo +nightly fuzz list --fuzz-dir "$FUZZ_DIR"
@@ -36,7 +46,9 @@ fi
 # the target set to the files under `fuzz_targets/`.
 if [ "$1" = "cmin" ]; then
 	shift
-	exec cargo +nightly fuzz cmin --fuzz-dir "$FUZZ_DIR" --target "$target" "$@"
+	# Unquoted: it is no argument, or several.
+	# shellcheck disable=SC2046
+	exec cargo +nightly fuzz cmin --fuzz-dir "$FUZZ_DIR" --target "$target" $(options_of "${1:-}") "$@"
 fi
 
 # ── Reconstructing the `--` cargo-fuzz needs ────────────────────────────────────────────────
@@ -101,7 +113,8 @@ if [ ${#dicts[@]} -gt 0 ] && [ -z "$user_dict" ]; then
 	libfuzzer_args+=("-dict=$merged")
 fi
 
-invocation=(run --fuzz-dir "$FUZZ_DIR" --target "$target")
+# shellcheck disable=SC2207
+invocation=(run --fuzz-dir "$FUZZ_DIR" --target "$target" $(options_of "${cargo_args[0]:-}"))
 if [ ${#cargo_args[@]} -gt 0 ]; then
 	invocation+=("${cargo_args[@]}")
 fi

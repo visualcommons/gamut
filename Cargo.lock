@@ -1148,6 +1148,7 @@ dependencies = [
  "gamut-jxl-sys",
  "gamut-metadata",
  "jxl",
+ "proptest",
 ]
 
 [[package]]

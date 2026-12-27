@@ -57,7 +57,8 @@ The list is the one place edges are written; each crate's oracle is kept in the 
   rather than clean-slate (maintainer-approved departure from the pure-Rust rule): encode wraps
   libjxl via `gamut-jxl-sys` (off wasm32), decode the pure-Rust external `jxl` crate. Both are
   backend tails over `gamut-codec-abi`, so the `encode`/`decode` features mean "include the
-  built-in tail", not "enable the direction". ← core, codec-abi, color, jxl-sys (optional,
+  built-in tail", not "enable the direction". The opt-in `encode-pure` feature adds a lossless
+  encoder written here, as a backend callers push. ← core, codec-abi, color, jxl-sys (optional,
   `encode` feature; off wasm32 except emscripten), `jxl` (optional, `decode` feature), `brotli-decompressor`
   (optional, `decode` feature), metadata (optional, `metadata` feature).
 - **gamut-jxl-sys** — declarations-only `-sys` crate statically building and linking libjxl from
