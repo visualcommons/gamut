@@ -385,6 +385,26 @@ The API was frozen after a full-surface review; the additions and breaks:
   return additively with the colour-space work above. JPEG-in-TIFF needed neither: it reaches the
   DCT through `gamut-jpeg`.
 
+## Decode speed beside the `tiff` crate (#1401)
+
+`gamut-tiff` decodes these pages faster than the `tiff` crate 0.11.3. Ratios are gamut's time over that
+crate's on the same file, lower is better, for the file gamut wrote and the one the `tiff` crate wrote:
+
+| 1024×1024 RGB page | ratio | ratio before #1401 |
+| --- | ---: | ---: |
+| 16-bit uncompressed | 0.62, 0.66 | 2.68, 3.15 |
+| 8-bit Deflate, to 8-bit samples | 0.95, 0.87 | 0.95, 0.88 |
+| 8-bit Deflate, to 16-bit samples | 0.96, 0.88 | 1.50, 1.52 |
+
+Measured by `experiments/1401/run.sh` over `benches/codec.rs`, on one machine, so the ratios are the
+result. [`experiments/1401/RESULTS.md`](../../experiments/1401/RESULTS.md) has the times and the method.
+
+- **Strips decode straight into the page, and the page is handed over: kept.** Uncompressed 16-bit pages
+  take about a fifth of the time.
+- **Samples widen one by one, without taking pixels apart: kept.** An 8-bit page now decodes to 16-bit
+  samples in 1.02 times its time to 8-bit ones, down from 1.59 to 1.73.
+- **Inflating is unchanged**, so Deflate to 8-bit samples is no faster than before.
+
 ## The v1 guarantee
 
 `gamut-tiff` promises: every emitted file is a well-formed TIFF 6.0 (or BigTIFF) whose

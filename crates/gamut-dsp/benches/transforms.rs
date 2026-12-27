@@ -1,8 +1,8 @@
-//! DSP transform throughput benchmarks (issue #149).
+//! DSP transform throughput benchmarks (issues #149, #1395).
 //!
 //! Intentionally tight: the forward/inverse 1-D transform kernels codecs invoke per block —
 //! DCT and ADST across their supported block sizes, plus the 4×4 Walsh–Hadamard transform used
-//! for lossless residuals. Counters report coefficients processed per second. The `n` argument
+//! for lossless residuals — and the JPEG 8×8 pair with the fixed-point inverse beside it. Counters report coefficients processed per second. The `n` argument
 //! is the transform's size exponent: length `= 1 << n`. Run with `cargo bench -p gamut-dsp`.
 
 use divan::counter::ItemsCount;
@@ -10,6 +10,7 @@ use divan::{Bencher, black_box};
 use gamut_dsp::av1::{
     forward_adst, forward_dct, forward_wht4x4, inverse_adst, inverse_dct, inverse_wht4x4,
 };
+use gamut_dsp::jpeg::{forward_dct8x8, inverse_dct8x8, inverse_dct8x8_int};
 
 fn main() {
     divan::main();
@@ -83,4 +84,41 @@ fn inverse_wht_4x4(bencher: Bencher) {
     bencher
         .counter(ItemsCount::new(16usize))
         .bench_local(|| inverse_wht4x4(black_box(&quant)));
+}
+
+/// 64 level-shifted 8-bit samples, `-128..=127`, with energy at every frequency.
+fn jpeg_samples() -> [i32; 64] {
+    core::array::from_fn(|i| ((i as i32 * 73 + 11) % 256) - 128)
+}
+
+/// The coefficients [`forward_dct8x8`] makes of [`jpeg_samples`]: no zero column or row, so
+/// [`inverse_dct8x8_int`] takes none of its shortcuts.
+fn jpeg_coefficients() -> [i32; 64] {
+    let mut block = jpeg_samples();
+    forward_dct8x8(&mut block);
+    block
+}
+
+#[divan::bench]
+fn jpeg_forward_dct8x8(bencher: Bencher) {
+    bencher
+        .counter(ItemsCount::new(64usize))
+        .with_inputs(jpeg_samples)
+        .bench_local_refs(forward_dct8x8);
+}
+
+#[divan::bench]
+fn jpeg_inverse_dct8x8(bencher: Bencher) {
+    bencher
+        .counter(ItemsCount::new(64usize))
+        .with_inputs(jpeg_coefficients)
+        .bench_local_refs(inverse_dct8x8);
+}
+
+#[divan::bench]
+fn jpeg_inverse_dct8x8_int(bencher: Bencher) {
+    bencher
+        .counter(ItemsCount::new(64usize))
+        .with_inputs(jpeg_coefficients)
+        .bench_local_refs(inverse_dct8x8_int);
 }

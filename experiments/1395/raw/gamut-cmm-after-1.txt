@@ -1,0 +1,18 @@
+pipeline                        fastest       │ slowest       │ median        │ mean          │ samples │ iters
+├─ shaper_pair                                │               │               │               │         │
+│  ├─ lcms2_optimized           401.2 µs      │ 496.4 µs      │ 407.3 µs      │ 409.2 µs      │ 100     │ 100
+│  │                            163.3 Mitem/s │ 131.9 Mitem/s │ 160.8 Mitem/s │ 160.1 Mitem/s │         │
+│  ├─ mat_shaper_8              317.7 µs      │ 502.9 µs      │ 324.1 µs      │ 325.6 µs      │ 100     │ 100
+│  │                            206.2 Mitem/s │ 130.3 Mitem/s │ 202.1 Mitem/s │ 201.2 Mitem/s │         │
+│  ├─ precalculate_fixed16      878.5 µs      │ 900.6 µs      │ 884.4 µs      │ 884.5 µs      │ 100     │ 100
+│  │                            74.59 Mitem/s │ 72.76 Mitem/s │ 74.09 Mitem/s │ 74.09 Mitem/s │         │
+│  ╰─ precalculate_fixed16_u16  613.6 µs      │ 703.8 µs      │ 619.6 µs      │ 621.4 µs      │ 100     │ 100
+│                               106.7 Mitem/s │ 93.11 Mitem/s │ 105.7 Mitem/s │ 105.4 Mitem/s │         │
+╰─ shaper_to_lut                              │               │               │               │         │
+   ├─ lcms2_optimized           1.076 ms      │ 1.218 ms      │ 1.082 ms      │ 1.086 ms      │ 100     │ 100
+   │                            60.88 Mitem/s │ 53.78 Mitem/s │ 60.51 Mitem/s │ 60.33 Mitem/s │         │
+   ├─ precalculate_fixed16      1.01 ms       │ 1.049 ms      │ 1.012 ms      │ 1.014 ms      │ 100     │ 100
+   │                            64.83 Mitem/s │ 62.45 Mitem/s │ 64.73 Mitem/s │ 64.62 Mitem/s │         │
+   ╰─ precalculate_fixed16_u16  676.8 µs      │ 786.4 µs      │ 687.1 µs      │ 686.9 µs      │ 100     │ 100
+                                96.82 Mitem/s │ 83.33 Mitem/s │ 95.37 Mitem/s │ 95.4 Mitem/s  │         │
+

@@ -31,7 +31,7 @@ while never re-checking the invariant.
 | 11 pixel markers | `Gray8` `Bilevel` `Indexed8` `Rgb8` `Rgba8` `Cmyk8` `GrayAlpha8` `Gray16` `Rgb16` `Rgba16` `GrayAlpha16` | closed set, defined only here |
 | `luminance::*` | reference nit levels + BT.601/709/2020 fixed-point luma weights | shared by `gamut-color`, `gamut-tonemap`, and `convert` |
 | `segment::*` | `Segment<K>` (half-open byte range + format-defined kind) and the `covers`/`tiles` byte-tiling predicates | generic over the format's own kind; the walks stay in the format crates |
-| `convert::*` | `ConvertPolicy` + `AlphaPolicy`/`DepthPolicy`/`LumaPolicy`, `RawImage`, `convert`/`convert_from_raw`/`convert_from_raw_into` | policy enums `#[non_exhaustive]` `repr(u32)`, append-only |
+| `convert::*` | `ConvertPolicy` + `AlphaPolicy`/`DepthPolicy`/`LumaPolicy`, `RawImage`, `convert`/`convert_from_raw`/`convert_from_vec`/`convert_from_raw_into` | policy enums `#[non_exhaustive]` `repr(u32)`, append-only |
 | `DecodeLimits` / `Cicp` / `Orientation` / `Palette` / `RawMetadata` / `c2pa::*` | shared vocabulary for what every format carries: decode resource bounds, H.273 code points, the eight EXIF orientations, a 1–256-entry RGB(+alpha) colour table, verbatim EXIF/XMP/ICC payloads, and the C2PA report sentence and minimum store length | `RawMetadata` `#[non_exhaustive]`; `Orientation` `repr(u8)` |
 
 Adding items (new `ErrorKind`/`ColorModel` variants, more buffer helpers, more markers) stays

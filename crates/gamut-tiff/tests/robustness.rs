@@ -275,6 +275,44 @@ fn a_page_is_not_reserved_from_its_header_alone() {
     }
 }
 
+/// A decode into the layout the file stores holds the page once: its strips decompress onto the end
+/// of it, and it is handed to the caller rather than copied. Before #1401 a 16-bit page was held
+/// three times over. A Deflate page's size is only a claim until it has inflated, so it grows by
+/// doubling, and `realloc` counts both blocks: under one page of the old and two of the new.
+#[test]
+fn decoding_into_the_stored_layout_holds_the_page_once() {
+    let dims = Dimensions::new(512, 512).unwrap();
+    let bytes: Vec<u8> = (0..512 * 512 * 3u32)
+        .map(|i| (i.wrapping_mul(i) >> 7) as u8)
+        .collect();
+    let words: Vec<u16> = bytes
+        .iter()
+        .map(|&v| u16::from(v).wrapping_mul(259))
+        .collect();
+    // The strip arrays, the parsed directory and, for Deflate, the inflater's own state.
+    const REST: usize = 128 << 10;
+    for (compression, buffers) in [(Compression::None, 1), (Compression::Deflate, 3)] {
+        let encoder = TiffEncoder::new().with_compression(compression);
+        let file = encoder
+            .encode_to_vec(ImageRef::<Rgb8>::new(&bytes, dims).unwrap())
+            .expect("encode");
+        let (image, peak) = peak_live_during(|| budgeted().decode_image(&file));
+        let image: ImageBuf<Rgb8> = image.expect("decode");
+        assert_eq!(image.as_samples(), bytes, "{compression:?}");
+        let limit = buffers * bytes.len() + REST;
+        assert!(peak < limit, "{compression:?} 8-bit: {peak} >= {limit}");
+
+        let file = encoder
+            .encode_to_vec(ImageRef::<Rgb16>::new(&words, dims).unwrap())
+            .expect("encode");
+        let (image, peak) = peak_live_during(|| budgeted().decode_image(&file));
+        let image: ImageBuf<Rgb16> = image.expect("decode");
+        assert_eq!(image.as_samples(), words, "{compression:?}");
+        let limit = buffers * 2 * words.len() + REST;
+        assert!(peak < limit, "{compression:?} 16-bit: {peak} >= {limit}");
+    }
+}
+
 /// The tile reader crops each tile to the page as soon as it decompresses, so a decode holds the
 /// page and one tile rather than a band of whole tiles. A 4096 × 1 page (4 KiB) in 16 × 4096 tiles
 /// is one band of 256 tiles of 64 KiB, each a Deflate stream of about a hundred bytes. Before

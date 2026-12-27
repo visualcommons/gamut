@@ -54,9 +54,9 @@ libtiff-oracle = { path = "../../tooling/libtiff-oracle" }
 # workspace; see tooling/exiv2-oracle.
 exiv2-oracle = { path = "../../tooling/exiv2-oracle" }
 divan.workspace = true
-# The decoder `benches/codec.rs` measures LZW decoding against (issue #1389). Never an oracle for
-# the pixels: libtiff above is. LZW is the only scheme the benchmark reads.
-tiff = { version = "0.11.3", default-features = false, features = ["lzw"] }
+# The decoder `benches/codec.rs` measures decoding against (issues #1389 and #1401). Never an oracle
+# for the pixels: libtiff above is. LZW and Deflate are the compressed schemes the benchmark reads.
+tiff = { version = "0.11.3", default-features = false, features = ["deflate", "lzw"] }
 
 [[bench]]
 name = "codec"

@@ -8,6 +8,7 @@ Three runs, moved from `crates/gamut-cmm/STATUS.md`, which keeps the table that 
 was taken when its work landed: the optimization levels (P8, #372), the precision tiers (#423), and
 the 8-bit matrix-shaper (#992). The host's load differed between them, so compare within a run only.
 No raw output or run script was kept; each section names its command.
+[#1395](../1395/RESULTS.md) has since made the fixed-point CLUT about 1.6 times faster.
 
 ## P8 (#372): optimization levels
 

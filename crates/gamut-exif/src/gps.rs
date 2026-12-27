@@ -336,10 +336,11 @@ impl From<&Exif> for ExifGps {
     /// Hands the GPS sub-IFD to geocoordinates' EXIF adapter: position, altitude, datum, accuracy,
     /// date and time, image direction, speed and track.
     ///
-    /// The values are passed as stored, except the altitude, which is read by the file's
-    /// [`Exif::edition`] (see [`AltitudeRef`]) and left out where that edition reserves its
-    /// reference code. A tag of another field type than DC-008 gives it reads as absent, and
-    /// without a GPS sub-IFD every field is `None`.
+    /// The values are passed as stored, with two exceptions. An altitude whose reference code the
+    /// file's [`Exif::edition`] reserves is left out (see [`AltitudeRef`]). `exif_version` carries
+    /// that edition rather than the stored text: `"0300"` for [`ExifEdition::Exif3`], and `None`,
+    /// which the adapter reads as older, for [`ExifEdition::Exif2`]. A tag of another field type
+    /// than DC-008 gives it reads as absent, and without a GPS sub-IFD every field is `None`.
     ///
     /// Use this to choose the adapter's options, such as dropping an invalid auxiliary tag instead
     /// of failing on it; [`CaptureGeo`]'s `TryFrom<&Exif>` uses the defaults.
@@ -359,7 +360,8 @@ impl From<&Exif> for ExifGps {
         tags.latitude_ref = text(ExifTag::GpsLatitudeRef);
         tags.longitude = three(ExifTag::GpsLongitude);
         tags.longitude_ref = text(ExifTag::GpsLongitudeRef);
-        set_altitude(&mut tags, altitude(ifd, exif.edition()));
+        let edition = exif.edition();
+        set_altitude(&mut tags, altitude(ifd, edition), edition);
         tags.map_datum = text(ExifTag::GpsMapDatum);
         tags.h_positioning_error = one(ExifTag::GpsHPositioningError);
         tags.dop = one(ExifTag::GpsDop);
@@ -428,7 +430,8 @@ impl TryFrom<GpsInfo> for Coordinate {
             tags.longitude = Some(dms.map(exif_rational));
             tags.longitude_ref = Some(longitude.reference.as_str().to_owned());
         }
-        set_altitude(&mut tags, gps.altitude);
+        // The edition with a code for every surface a `GpsInfo` can hold.
+        set_altitude(&mut tags, gps.altitude, ExifEdition::Exif3);
         CaptureGeo::from_exif(&tags).map(|capture| capture.fix.coord)
     }
 }
@@ -456,21 +459,20 @@ fn exif_rational(value: Rational) -> ExifRational {
     ExifRational::Unsigned(value.num, value.den)
 }
 
-/// Sets the altitude pair of `tags`, in the codes geocoordinates 0.15.1 reads.
+/// Sets the altitude pair of `tags` in the codes of `edition`, and the `ExifVersion` that makes
+/// geocoordinates read them by that edition (Exif 3.0 §4.6.7.1.6).
 ///
-/// That adapter reads 0/1 as sea level and 2/3 as the ellipsoid, the reverse of Exif 3.0
-/// §4.6.7.1.6, so the surface is translated rather than passed through. Remove the translation
-/// together with the version that fixes it (justin13888/geocoordinates-rs#394); the height
-/// tests in `tests/geocoordinates.rs` fail if the two ever disagree.
+/// The version is derived from `edition`, not copied from the file, because the adapter refuses
+/// the altitude of a file whose `ExifVersion` is not four digits, which [`Exif::edition`] reads
+/// as [`ExifEdition::Exif2`].
 #[cfg(feature = "geocoordinates")]
-fn set_altitude(tags: &mut ExifGps, altitude: Option<GpsAltitude>) {
+fn set_altitude(tags: &mut ExifGps, altitude: Option<GpsAltitude>, edition: ExifEdition) {
     tags.altitude = altitude.map(|a| exif_rational(a.meters));
-    tags.altitude_ref = altitude.map(|a| match a.reference {
-        AltitudeRef::AboveSeaLevel => 0,
-        AltitudeRef::BelowSeaLevel => 1,
-        AltitudeRef::AboveEllipsoid => 2,
-        AltitudeRef::BelowEllipsoid => 3,
-    });
+    tags.altitude_ref = altitude.and_then(|a| a.reference.code(edition));
+    tags.exif_version = match edition {
+        ExifEdition::Exif2 => None,
+        ExifEdition::Exif3 => Some("0300".to_owned()),
+    };
 }
 
 /// Reads the latitude and its N/S reference from `ifd`.

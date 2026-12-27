@@ -1,8 +1,8 @@
 //! The `geocoordinates` bridge: each GPS tag reaches the field of the converted value it belongs to.
 //!
 //! What a value *means* once it arrives (units, ranges, datum spellings) is geocoordinates' own
-//! contract. What is pinned here is the hand-over, tag by tag, and the one translation gamut makes
-//! on the way: the altitude's surface, whose codes geocoordinates 0.15.1 reads in reverse.
+//! contract. What is pinned here is the hand-over, tag by tag, and that both crates read the
+//! altitude's surface by the same Exif edition.
 #![cfg(feature = "geocoordinates")]
 
 use std::time::{Duration, SystemTime};
@@ -74,8 +74,9 @@ fn position_reaches_the_coordinate_with_its_hemispheres() {
 
 #[test]
 fn height_is_measured_from_the_surface_the_file_means() {
-    // Every GPSAltitudeRef code under an Exif 3.0, an older, and a missing ExifVersion. A code
-    // the edition reserves leaves the height out and keeps the position.
+    // Every GPSAltitudeRef code under an Exif 3.0, an older, an unreadable, and a missing
+    // ExifVersion. A code the edition reserves leaves the height out and keeps the position; any
+    // other is handed over as stored.
     use Height::{Ellipsoidal, Orthometric};
     for (code, exif3, before) in [
         (0, Some(Ellipsoidal(35.5)), Some(Orthometric(35.5))),
@@ -86,6 +87,7 @@ fn height_is_measured_from_the_surface_the_file_means() {
         for (version, expected) in [
             (Some(b"0300"), exif3),
             (Some(b"0232"), before),
+            (Some(b"3.00"), before),
             (None, before),
         ] {
             let mut tags = vec![
@@ -98,6 +100,11 @@ fn height_is_measured_from_the_surface_the_file_means() {
             assert_eq!(
                 capture(&tags).fix.coord.height(),
                 expected,
+                "code {code} under {version:?}"
+            );
+            assert_eq!(
+                ExifGps::from(&photo(&tags)).altitude_ref,
+                expected.map(|_| code),
                 "code {code} under {version:?}"
             );
         }
@@ -223,6 +230,21 @@ fn gps_info_converts_to_the_coordinate_its_file_does() {
         assert_eq!(Some(coordinate.lon()), gps.longitude_deg());
         assert_eq!(coordinate.height(), Some(Height::Orthometric(35.0)));
         assert_eq!(coordinate.crs(), Crs::Wgs84);
+    }
+}
+
+#[test]
+fn gps_info_keeps_the_surface_its_altitude_is_measured_from() {
+    for (reference, height) in [
+        (AltitudeRef::AboveEllipsoid, Height::Ellipsoidal(35.0)),
+        (AltitudeRef::BelowEllipsoid, Height::Ellipsoidal(-35.0)),
+        (AltitudeRef::AboveSeaLevel, Height::Orthometric(35.0)),
+        (AltitudeRef::BelowSeaLevel, Height::Orthometric(-35.0)),
+    ] {
+        let mut gps = info();
+        gps.altitude.as_mut().unwrap().reference = reference;
+        let coordinate = Coordinate::try_from(gps).unwrap();
+        assert_eq!(coordinate.height(), Some(height), "{reference:?}");
     }
 }
 

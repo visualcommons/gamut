@@ -238,10 +238,6 @@ exclude_re = [
     # the `n` it shifts is only consumed on an iteration that never executes, so `n >>= 8` is dead.
     # `>>= → <<=` is unobservable. (The loop-bound and `e`/`n` init mutants stay live and are caught.)
     '^crates/gamut-bitstream/src/symbol\.rs:190:19: replace >>= with <<= in SymbolEncoder::finish$',
-    # gamut-color `vp8_clip8`: the `else if v < 0` branch is reached only when `v` is out of range
-    # (`v == 0` takes the `v & !MASK2 == 0` fast path), so `v != 0` always holds there and `v < 0`
-    # is equivalent to `v <= 0`. (`v < 0 → v == 0` *is* observable and is killed by a test.)
-    '^crates/gamut-color/src/ycbcr\.rs:95:17: replace < with <= in vp8_clip8$',
     # gamut-color `prophoto_rgb_eotf_standard`: the ROMM toe `x/16` and the power curve `x^1.8` are
     # equal at the x = 1/32 breakpoint (both 2^-9), so the curve is continuous and `x < 1/32` vs
     # `x <= 1/32` choose between two identical values there — unobservable. (`1.0/32.0 → 1.0%32.0`
@@ -652,7 +648,7 @@ exclude_re = [
     # agree. Every other mutant on the fast path (the per-pixel loops, the widening and narrowing,
     # the buffer checks) stays in the survey; `ClutTable::fixed16` stays too, since the clut.rs
     # unit tests call it directly.
-    '^crates/gamut-cmm/src/pipeline\.rs:448:9: replace Pipeline::fixed16 -> Option<Fixed16<._>> with None$',
+    '^crates/gamut-cmm/src/pipeline\.rs:446:9: replace Pipeline::fixed16 -> Option<Fixed16<._>> with None$',
     # gamut-cmm curve.rs — provably-equivalent mutants in tone-curve inversion/monotonicity.
     #   is_monotonic: deleting the tabulated arm falls through to the dense-probe path; both
     #   tabulated representations hold exactly MONOTONICITY_PROBES entries by construction

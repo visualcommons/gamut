@@ -23,6 +23,7 @@
 //! [`convert_from_raw`] is the decoder door. A decoder knows its target layout statically (it is
 //! implementing [`DecodeImage<Q>`](crate::DecodeImage)) but discovers the file's native layout at
 //! runtime, so its source is a [`RawImage`] carrying a [`PixelFormat`] tag rather than a brand.
+//! [`convert_from_vec`] takes the samples by value, and moves them when nothing needs converting.
 //! [`convert_from_raw_into`] writes into caller-provided storage, backing
 //! [`DecodeImage::decode_image_into`](crate::DecodeImage::decode_image_into).
 //!
@@ -66,6 +67,8 @@
 //! let rgb = convert::<Rgba8, Rgb8>(image, policy).unwrap();
 //! assert_eq!(rgb.as_samples(), &[255, 0, 0, 255, 0, 0]);
 //! ```
+
+use core::any::Any;
 
 use crate::luminance::{
     BT601_LUMA_WEIGHTS, BT709_LUMA_WEIGHTS, BT2020_LUMA_WEIGHTS, LUMA_FIX, LUMA_ONE,
@@ -420,11 +423,11 @@ struct Plan {
     dst_alpha: bool,
     src_bilevel: bool,
     dst_bilevel: bool,
-    /// Source and target layouts are the same: copy the samples through untouched. The only path
-    /// open to layouts with no colour-model-free interpretation ([`ColorModel::Cmyk`],
-    /// [`ColorModel::Indexed`]), for which a copy is the one conversion that is unambiguously
-    /// correct.
-    identity: bool,
+    /// Source and target have the same [`ColorModel`], so only the sample width can differ and each
+    /// sample converts on its own. The only path open to layouts with no colour-model-free
+    /// interpretation ([`ColorModel::Cmyk`], [`ColorModel::Indexed`]), for which a copy is the one
+    /// conversion that is unambiguously correct.
+    samplewise: bool,
     /// Set only when alpha is genuinely lost; `Drop` and `CompositeOver` differ only then.
     composite: bool,
     weights: [u32; 3],
@@ -444,7 +447,7 @@ impl Plan {
             dst_alpha: false,
             src_bilevel: false,
             dst_bilevel: false,
-            identity: true,
+            samplewise: true,
             composite: false,
             weights: BT709_LUMA_WEIGHTS,
             background: [0; 3],
@@ -506,7 +509,8 @@ impl Plan {
             dst_alpha,
             src_bilevel,
             dst_bilevel,
-            identity: false,
+            // One bilevel layout exists, so a bilevel pair is identical layouts and never gets here.
+            samplewise: src_model == dst_model,
             composite: drops_alpha && policy.alpha == AlphaPolicy::CompositeOver,
             // Unconditional for a grey target: the weights sum to LUMA_ONE, so applying them to an
             // already-grey pixel reproduces it exactly and needs no special case. Reject cannot
@@ -564,9 +568,10 @@ fn luma(rgb: [u16; 3], weights: [u32; 3]) -> u16 {
 /// Runs a derived plan over every pixel. Infallible: `derive` has already rejected the impossible
 /// and both slices are known to hold whole pixels of the right count.
 fn run<S: Sample, T: Sample>(src: &[S], dst: &mut [T], plan: &Plan) {
-    if plan.identity {
-        // Same layout, so same sample width: the widen/narrow pair round-trips exactly and is the
-        // only way to move between two distinct `Sample` types that happen to be the same width.
+    if plan.samplewise {
+        // For one width the widen/narrow pair round-trips exactly. For two it is what the loop
+        // below does to every sample, without taking the pixel apart, so the compiler can vectorise
+        // it (#1401): widening a decoded page then costs about as much as copying it.
         for (target, source) in dst.iter_mut().zip(src) {
             *target = T::from_full_range_u16(source.to_full_range_u16());
         }
@@ -635,6 +640,32 @@ pub fn convert_from_raw<S: Sample, Q: Pixel>(
     let mut out = ImageBuf::<Q>::zeroed(src.dims)?;
     run(src.samples, out.as_mut_samples(), &plan);
     Ok(out)
+}
+
+/// Converts an owned raw image into the branded layout `Q`, moving the samples instead of copying
+/// them when they are already in `Q`.
+///
+/// The entry point for a decoder that owns its native samples: [`convert_from_raw`] borrows them,
+/// so it must copy even when there is nothing to convert.
+///
+/// # Errors
+///
+/// As [`convert_from_raw`], plus an [`ErrorKind::InvalidInput`](crate::ErrorKind::InvalidInput)
+/// error if `samples` is not an image of `dims` in layout `format` (see [`RawImage::new`]).
+pub fn convert_from_vec<S: Sample, Q: Pixel>(
+    mut samples: Vec<S>,
+    format: PixelFormat,
+    dims: Dimensions,
+    policy: ConvertPolicy,
+) -> Result<ImageBuf<Q>> {
+    // Equal formats make `S` and `Q::Sample` one type, which only `Any` can tell the compiler
+    // without `unsafe`.
+    if format == Q::FORMAT
+        && let Some(owned) = (&mut samples as &mut dyn Any).downcast_mut::<Vec<Q::Sample>>()
+    {
+        return ImageBuf::new(core::mem::take(owned), dims);
+    }
+    convert_from_raw(RawImage::new(&samples, format, dims)?, policy)
 }
 
 /// Converts a runtime-tagged raw image into caller-provided storage for layout `Q`.
@@ -1094,6 +1125,60 @@ mod tests {
         assert_eq!(typed, via_raw);
         assert_eq!(typed.as_samples(), &[10, 20, 30, 40, 50, 60]);
         assert_eq!(typed.dimensions(), dimensions);
+    }
+
+    /// Every 8-bit value of every channel, widened within its own colour model, is the canonical
+    /// ×257, and narrowing gives it back: the sample-by-sample path agrees with the scale.
+    #[test]
+    fn a_depth_change_within_one_model_converts_every_sample_on_its_own() {
+        let bytes: Vec<u8> = (0..=u8::MAX).flat_map(|v| [v, 255 - v, v ^ 0x5A]).collect();
+        let words: Vec<u16> = bytes.iter().map(|&v| u16::from(v) * 257).collect();
+        let dims = dims(256, 1);
+        let wide: ImageBuf<Rgb16> = convert_from_raw(
+            RawImage::new(&bytes, PixelFormat::Rgb8, dims).unwrap(),
+            ConvertPolicy::lossless(),
+        )
+        .unwrap();
+        assert_eq!(wide.as_samples(), words);
+        let rescale = ConvertPolicy::lossless().with_depth(DepthPolicy::Rescale);
+        let back: ImageBuf<Rgb8> = convert(wide.as_ref(), rescale).unwrap();
+        assert_eq!(back.as_samples(), bytes);
+    }
+
+    /// Samples already in the target layout are moved, not copied; any other layout converts as
+    /// the borrowing door does, under the same policy.
+    #[test]
+    fn convert_from_vec_moves_matching_samples_and_converts_the_rest() {
+        let strict = ConvertPolicy::lossless();
+        let words = vec![1u16, 2, 3, 4, 5, 6];
+        let allocation = words.as_ptr();
+        let moved: ImageBuf<Rgb16> =
+            convert_from_vec(words, PixelFormat::Rgb16, dims(2, 1), strict).unwrap();
+        assert_eq!(moved.as_samples(), &[1, 2, 3, 4, 5, 6]);
+        assert_eq!(moved.as_samples().as_ptr(), allocation);
+
+        // One sample type, two layouts: a move would mislabel the samples.
+        let grey: ImageBuf<Rgb8> =
+            convert_from_vec(vec![7u8, 9], PixelFormat::Gray8, dims(2, 1), strict).unwrap();
+        assert_eq!(grey.as_samples(), &[7, 7, 7, 9, 9, 9]);
+        let refused: Result<ImageBuf<Gray8>> =
+            convert_from_vec(vec![7u16], PixelFormat::Gray16, dims(1, 1), strict);
+        assert_eq!(refused.unwrap_err().kind(), ErrorKind::Unsupported);
+    }
+
+    /// Both ways through `convert_from_vec` hold the samples to the description.
+    #[test]
+    fn convert_from_vec_validates_its_description() {
+        let strict = ConvertPolicy::lossless();
+        let short: Result<ImageBuf<Rgb8>> =
+            convert_from_vec(vec![0u8; 5], PixelFormat::Rgb8, dims(2, 1), strict);
+        assert_eq!(short.unwrap_err().kind(), ErrorKind::InvalidInput);
+        let short: Result<ImageBuf<Rgba8>> =
+            convert_from_vec(vec![0u8; 5], PixelFormat::Rgb8, dims(2, 1), strict);
+        assert_eq!(short.unwrap_err().kind(), ErrorKind::InvalidInput);
+        let wrong_width: Result<ImageBuf<Rgb8>> =
+            convert_from_vec(vec![0u16; 6], PixelFormat::Rgb8, dims(2, 1), strict);
+        assert_eq!(wrong_width.unwrap_err().kind(), ErrorKind::InvalidInput);
     }
 
     #[test]

@@ -1,0 +1,22 @@
+transforms                  fastest       │ slowest       │ median        │ mean          │ samples │ iters
+├─ forward_adst_n                         │               │               │               │         │
+│  ├─ 2                     36.72 ns      │ 37.09 ns      │ 36.75 ns      │ 36.82 ns      │ 100     │ 3200
+│  │                        108.9 Mitem/s │ 107.8 Mitem/s │ 108.8 Mitem/s │ 108.6 Mitem/s │         │
+│  ├─ 3                     145 ns        │ 1.466 µs      │ 145 ns        │ 165.1 ns      │ 100     │ 800
+│  │                        55.14 Mitem/s │ 5.455 Mitem/s │ 55.14 Mitem/s │ 48.44 Mitem/s │         │
+│  ╰─ 4                     870.8 ns      │ 12.09 µs      │ 871.8 ns      │ 1.021 µs      │ 100     │ 100
+│                           18.37 Mitem/s │ 1.323 Mitem/s │ 18.35 Mitem/s │ 15.65 Mitem/s │         │
+├─ inverse_adst_n                         │               │               │               │         │
+│  ├─ 2                     2.574 ns      │ 3.025 ns      │ 2.596 ns      │ 2.605 ns      │ 100     │ 51200
+│  │                        1.554 Gitem/s │ 1.322 Gitem/s │ 1.54 Gitem/s  │ 1.535 Gitem/s │         │
+│  ├─ 3                     12.26 ns      │ 12.56 ns      │ 12.41 ns      │ 12.38 ns      │ 100     │ 12800
+│  │                        652.4 Mitem/s │ 636.5 Mitem/s │ 644.2 Mitem/s │ 645.9 Mitem/s │         │
+│  ╰─ 4                     45.81 ns      │ 46.16 ns      │ 46.16 ns      │ 46.07 ns      │ 100     │ 3200
+│                           349.2 Mitem/s │ 346.6 Mitem/s │ 346.6 Mitem/s │ 347.2 Mitem/s │         │
+├─ jpeg_forward_dct8x8      630.8 ns      │ 7.724 µs      │ 640.8 ns      │ 713.7 ns      │ 100     │ 100
+│                           101.4 Mitem/s │ 8.284 Mitem/s │ 99.87 Mitem/s │ 89.66 Mitem/s │         │
+├─ jpeg_inverse_dct8x8      560.8 ns      │ 3.867 µs      │ 570.8 ns      │ 611 ns        │ 100     │ 100
+│                           114.1 Mitem/s │ 16.54 Mitem/s │ 112.1 Mitem/s │ 104.7 Mitem/s │         │
+╰─ jpeg_inverse_dct8x8_int  79.31 ns      │ 80.56 ns      │ 79.37 ns      │ 79.61 ns      │ 100     │ 1600
+                            806.8 Mitem/s │ 794.3 Mitem/s │ 806.2 Mitem/s │ 803.8 Mitem/s │         │
+

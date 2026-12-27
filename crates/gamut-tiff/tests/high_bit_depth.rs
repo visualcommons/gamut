@@ -16,9 +16,10 @@ use common::write_image;
 use gamut_ifd::read;
 use libtiff_oracle::Compression as OC;
 
-/// Sizes include 1x1, a size smaller than one tile, and 17x13 — deliberately not a multiple of 16,
-/// so every tiled case exercises the cropped right and bottom edge tiles.
-const SIZES: &[(u32, u32)] = &[(1, 1), (3, 7), (17, 13), (40, 24)];
+/// Sizes include 1x1, a size smaller than one tile, 200x30, which takes several strips, and 17x13 —
+/// deliberately not a multiple of 16, so every tiled case exercises the cropped right and bottom
+/// edge tiles.
+const SIZES: &[(u32, u32)] = &[(1, 1), (3, 7), (17, 13), (40, 24), (200, 30)];
 
 /// A 16-bit pattern whose low byte varies independently of its high byte.
 ///

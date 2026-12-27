@@ -16,10 +16,11 @@
 //! that reader* moves both sides together and this check sees nothing of it. What it does see is
 //! the path the reader's dimensions travel after that, to the buffer a caller receives:
 //!
-//! - the copy into locals, `let (width, height) = (info.width as usize, info.height as usize)`;
-//! - the copy back out, where `decode_page_samples` builds `DecodedImage { dims:
-//!   Dimensions::new(width as u32, height as u32)?, .. }`;
-//! - `convert_from_raw`, which gives its output `src.dims` through `ImageBuf::zeroed`.
+//! - the copy where `decode_page_samples` builds its `DecodedImage`, whose `dims` are
+//!   `Dimensions::new(info.width, info.height)?`;
+//! - `convert_from_vec`, which every image `decode_page` returns comes from. It gives its output the
+//!   `dims` it is passed: through `ImageBuf::new` where the samples it is passed are 8-bit RGB, as an
+//!   expanded palette page's are, and through `ImageBuf::zeroed` where it converts them.
 //!
 //! No crop, orientation or tile-rounding stage exists between those points today. Such a stage is
 //! the defect class this check would also report if one were added — accepted by every constructor
@@ -36,13 +37,12 @@
 //!
 //! An earlier revision anchored this target on the number of samples the decode physically yielded
 //! and claimed that count "is not read from the geometry reader at all". **That is false.**
-//! `convert_from_raw` allocates its output as `ImageBuf::<Q>::zeroed(src.dims)`, and
-//! `ImageBuf::zeroed` sizes that allocation with `expected_len::<P>(dims)` — so the returned
-//! `as_samples().len()` is `width × height × CHANNELS` of the *dimensions*, by construction, for
-//! every input. Asserting it against `info.width × info.height × CHANNELS` is therefore the
-//! geometry comparison above multiplied by a constant on both sides: it can separate the two sides
-//! only if `ImageBuf`'s own length-versus-dimensions invariant breaks, never if the decode pipeline
-//! miscounts.
+//! `ImageBuf::zeroed` sizes a converted image by its `dims`, and `ImageBuf::new` refuses samples of
+//! any other length — so the returned `as_samples().len()` is `width × height × CHANNELS` of the
+//! *dimensions*, by construction, for every input. Asserting it against `info.width × info.height ×
+//! CHANNELS` is therefore the geometry comparison above multiplied by a constant on both sides: it
+//! can separate the two sides only if `ImageBuf`'s own length-versus-dimensions invariant breaks,
+//! never if the decode pipeline miscounts.
 //!
 //! Measured, not reasoned: the transposition above gives **exit 0 and no report** under the sample
 //! count alone, because `w·h·3 == w·h·3` after a transposition for every input, while the geometry
@@ -50,9 +50,8 @@
 //!
 //! The sample count is kept — one comparison on values already in hand — and **named a pin at the
 //! site**: it pins `ImageBuf`'s constructor continuing to derive its length from its dimensions.
-//! (`ImageBuf::new`, which does validate a caller-supplied buffer against dimensions, is never
-//! called on this path; `RawImage::new` is the only gate the decoded samples pass through, and it
-//! runs before the output buffer exists.)
+//! (The samples `convert_from_vec` is passed go through one gate: `ImageBuf::new` where it moves
+//! them, `RawImage::new` where it converts them. Either refuses a length its `dims` do not give.)
 //!
 //! A second assertion is a pin for the same reason and labelled as one at the site: **"a page that
 //! decodes must also describe"**. `decode_page_samples` calls `info::page_info` before it reads a
@@ -66,12 +65,16 @@
 //! its own length. Injecting the defect it advertised — a count that over-reports the chain —
 //! produces no report, because the over-report moves both sides together.
 //!
-//! A defect that produces the wrong *volume* while leaving the dimensions alone does not arrive
-//! here as a report either: `RawImage::new` turns it into a typed error before a caller sees it, so
-//! the file is simply rejected. Measured — decoding `info.height + 1` rows produced **no** report,
-//! because the strip assembly runs out of bytes and the page is refused. The sibling `dng_decode`
-//! target has no live check of this kind at all: its decoder records linearisation, active area
-//! and crop without applying them, so its sample count is a structure pin.
+//! **The wrong *volume* under the right dimensions** is not this target's to assert. Where strip,
+//! tile or plane assembly returns the wrong number of bytes, `decode_page_samples`' own
+//! `debug_assert_eq!` against the stored size panics, and the crash oracle reports it: `cargo fuzz`
+//! builds with debug assertions by default. Where the unpacking after that assertion returns the
+//! wrong number of samples, the length check in `ImageBuf::new` or `RawImage::new` refuses them with
+//! a typed error, which is no report. Nor is a page refused before the assertion: decoding
+//! `info.height + 1` rows was measured to produce none, because the strip assembly runs out of
+//! bytes. The sibling `dng_decode` target has no live check of this kind at all: its decoder records
+//! linearisation, active area and crop without applying them, so its sample count is a structure
+//! pin.
 //!
 //! The policy is [`ConvertPolicy::permissive`] so the decode reaches the pixel and conversion
 //! paths for pages the default lossless policy would refuse at the layout gate.
@@ -121,7 +124,7 @@ fuzz_target!(|data: &[u8]| {
             (Ok(info), Ok(image)) => {
                 // The live check: the geometry that arrives, against the geometry the tags
                 // declare. Both come from one tag reader, so it reaches only the copies between
-                // that reader and this buffer, and `convert_from_raw`'s dims (module docs).
+                // that reader and this buffer, and `convert_from_vec`'s dims (module docs).
                 let decoded = image.dimensions();
                 assert_eq!(
                     (decoded.width(), decoded.height()),

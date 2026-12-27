@@ -364,6 +364,13 @@ progressive-stream walker (scan script, per-scan DHTs, restart cadence, EOBn-run
   **provided every component received its DC first pass** (§G.1.1.1.1); otherwise the frame has no
   baseline and is rejected as `InvalidInput`. A stream truncated mid-scan (EOF with no terminating
   marker) is an `InvalidInput` error, never a panic.
+- **Progressive decode speed (issue #1396).** Progressive decoding is 10.9% faster than before the
+  change, and baseline decoding 2.7–3.0% slower, with identical output (24 MP streams, one machine).
+  With gamut alone in its process the figures are 11.4% faster and 1.8–2.5% slower. A per-block word
+  marks the non-zero AC coefficients, so a refinement scan and the reconstruction skip what is empty,
+  and DC coefficients have their own array. The change does not touch the baseline code; its slowdown
+  is consistent and its cause is not established. `experiments/1396/RESULTS.md` has every run, the
+  first of which missed the 5% bar.
 - **Progressive quantization-table binding (§B.2.4.1).** Each component latches its dequantization
   table at its **first** scan; a later DQT redefinition of that destination does not retroactively
   change an already-latched component, matching the reference decoder.
