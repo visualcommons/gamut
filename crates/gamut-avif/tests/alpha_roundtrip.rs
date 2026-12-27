@@ -12,7 +12,9 @@
 //! and the checked-out submodules (`git submodule update --init --recursive` plus `mise run
 //! fetch-av1-oracles`).
 
-use gamut_avif::{AlphaMode, AvifContainer, AvifEncoder, ChromaSubsampling, HeifItem, OpaqueAlpha};
+use gamut_avif::{
+    AlphaMode, AvifContainer, AvifDecoder, AvifEncoder, ChromaSubsampling, HeifItem, OpaqueAlpha,
+};
 use gamut_color::{ColorPrimaries, MatrixCoefficients, TransferCharacteristics};
 use gamut_core::{Dimensions, EncodeImage, Gray8, ImageRef, Rgb8, Rgb16, Rgba8, Rgba16};
 
@@ -164,6 +166,9 @@ fn premultiplication_is_declared_only_when_asked() {
         let img = AvifContainer::parse(&avif).expect("parses");
         let img = img.image();
         assert_eq!(img.is_premultiplied(1), premultiplied);
+        let info = AvifDecoder::new().info(&avif).unwrap();
+        assert_eq!(info.premultiplied, premultiplied);
+        assert_eq!(info.alpha_bit_depth, Some(info.bit_depth));
         assert_eq!(
             targets(img.primary_item().as_isobmff_item(), b"prem"),
             premultiplied.then_some(&[2u32][..]),

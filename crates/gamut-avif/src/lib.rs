@@ -235,7 +235,7 @@ pub use backend::{
 };
 pub use config::{AlphaMode, AvifConfig, AvifMode, OpaqueAlpha};
 pub use container::AvifContainer;
-pub use decoder::{Av1, AvifDecoder};
+pub use decoder::{Av1, AvifDecoder, AvifInfo};
 pub use encoder::{AvifEncodeReport, AvifEncoder, RawPlanes};
 // The foreign types this crate's signatures name, so a caller needs no direct dependency to spell
 // them.
