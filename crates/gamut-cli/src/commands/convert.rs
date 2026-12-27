@@ -974,12 +974,10 @@ fn encode(
                      pass --jxl-container to carry them"
                 );
             }
-            if pure && (args.jxl_distance.is_some() || args.jxl_container || attached) {
-                tracing::warn!(
-                    "encoding with libjxl — the pure encoder codes neither lossy images, nor \
-                     the JPEG XL container, nor an ICC profile"
-                );
-            }
+            // What the pure encoder does not code goes to libjxl: the flags' part of that stands
+            // whatever happens to the metadata below.
+            let flags_need_libjxl = args.jxl_distance.is_some() || args.jxl_container;
+            let mut used_libjxl = flags_need_libjxl || attached;
             // libjxl refuses an ICC profile it cannot use even where its header parses here.
             // Metadata failing must not fail a conversion whose pixels are fine, as on the JPEG
             // path: say so, and encode without it (the orientation, a header field, stays).
@@ -993,6 +991,13 @@ fn encode(
                 );
                 out.clear();
                 bare.encode_image(image, &mut out)?;
+                used_libjxl = flags_need_libjxl;
+            }
+            if pure && used_libjxl {
+                tracing::warn!(
+                    "encoded with libjxl — the pure encoder codes neither lossy images, nor \
+                     the JPEG XL container, nor an ICC profile"
+                );
             }
             (rgba.len(), dims)
         }
