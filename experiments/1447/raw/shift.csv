@@ -1,0 +1,10 @@
+size,from,to,arm,metric,images,mean_points,ci95_lo,ci95_hi,largest_points
+2048,srgb-8,adobe-8,libjxl-e5,ssimulacra2,9,0.156,-0.048,0.371,0.808
+2048,srgb-8,adobe-8,libjxl-e5,butteraugli,9,-0.043,-0.154,0.037,0.443
+2048,srgb-8,adobe-8,libjxl-e5,cvvdp,9,-0.009,-0.065,0.042,0.184
+2048,srgb-8,p3-8,jixel-slow,ssimulacra2,9,-0.131,-0.358,0.086,0.809
+2048,srgb-8,p3-8,jixel-slow,butteraugli,9,-0.127,-0.569,0.184,1.702
+2048,srgb-8,p3-8,jixel-slow,cvvdp,9,0.110,-0.217,0.458,1.155
+2048,srgb-8,p3-8,libjxl-e5,ssimulacra2,9,-0.088,-0.352,0.160,0.884
+2048,srgb-8,p3-8,libjxl-e5,butteraugli,9,-0.052,-0.159,0.034,0.423
+2048,srgb-8,p3-8,libjxl-e5,cvvdp,9,-0.025,-0.109,0.031,0.337

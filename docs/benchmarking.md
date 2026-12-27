@@ -138,8 +138,10 @@ the photographs of #1216 and #1440. What makes its numbers comparable:
 - SSIMULACRA 2 decides. Butteraugli's 3-norm and CVVDP are guards.
 - Full-size images and images of 2048 pixels are reported apart and never averaged. So are the colour
   spaces.
-- Display P3 and Adobe RGB are measured on the images of `experiments/1440/wide-gamut.txt`, which have
-  1% or more of their pixels visibly outside sRGB. The others would repeat the sRGB result.
+- Display P3 and Adobe RGB are measured on the images of `experiments/1447/wide-gamut.tsv`, which have
+  1% or more of their pixels at least halfway from the edge of sRGB to that of Display P3. They check
+  that an encoder's colour is right; the choices are made in sRGB, since the space was found not to change
+  how encoders compare.
 - CPU times count only from a run with `--jobs 1` on an idle machine.
 
 ## What CI does
