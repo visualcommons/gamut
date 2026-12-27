@@ -65,6 +65,26 @@ tolerance-level, not bit-for-bit.
 - **`oklab_to_linear_srgb` is sRGB-only by design** — sRGB is the gamut-membership test target
   and the encode target; per-gamut inverses are additive later if a use case appears.
 
+## Throughput (#1395)
+
+`cargo bench -p gamut-color --bench color -- 'matrix|yuv'`: fastest of 100 samples for 256×256 pixels,
+on one quiet machine, so the ratios are the result. Lower is better.
+
+| conversion | pixel by pixel | now |
+| ---------- | -------------: | --: |
+| `Rgb8` / `Rgba8` to 8-bit planes | 189.2 / 175.8 µs | **117.1 / 103.9 µs** |
+| `Rgb16` / `Rgba16` to 10-bit planes | 205.6 / 205.8 µs | **109.3 / 110.1 µs** |
+| `Rgb16` / `Rgba16` to 12-bit planes | 205.7 / 205.7 µs | **181.7 / 180.2 µs** |
+| BT.601 4:2:0 to `Rgb8` | 130.4 µs | **117.6 µs** |
+
+- **Forward matrixing:** one scalar pass over fixed-size pixels, in 32 bits up to 10-bit depth.
+  Splitting pixels into channel arrays for the vectorizer is slower.
+- **BT.601 inverse:** libwebp's clip without its branch. 16-bit lanes gain nothing once the RGB is
+  interleaved again.
+
+Method, raw runs and the rejected variants:
+[`experiments/1395/RESULTS.md`](../../experiments/1395/RESULTS.md).
+
 ## Intentionally deferred (additive)
 
 - **16-bit is modeled, not an AV1 depth** — 10/12-bit planes ship (`Planar16`, coded end to end by
@@ -79,8 +99,10 @@ tolerance-level, not bit-for-bit.
   not a `Kr`/`Kb` matrix. `Identity` is deliberately *not* a `YcbcrMatrix` either —
   it is a GBR plane permutation the caller performs, not an affine transform — and `Unspecified` is
   a policy choice belonging to the format layer.
-- **Row / SIMD YCbCr ↔ RGB** — `YcbcrMatrix::to_rgb` and `RgbToYcbcr::convert` are scalar and
-  `#[inline]`; a subsampling-aware row API is additive if profiling asks for it.
+- **Public row / SIMD YCbCr ↔ RGB** — `YcbcrMatrix::to_rgb` and `RgbToYcbcr::convert` are scalar and
+  `#[inline]`; a subsampling-aware row API is additive if profiling asks for it. The `Planar8` and
+  `Planar16` constructors already matrix a run of pixels at a time through a crate-private kernel
+  ([issue #1395](#throughput-1395)).
 - **HLG display OOTF** — the HLG transfer (H.273 code point 18) is implemented scene-referred, as
   `hlg_oetf` / `hlg_inverse_oetf` (issue #555); the BT.2100 HLG *EOTF*, which adds a system gamma
   set by the display's peak luminance, is not modelled. The BT.709-family curve (H.273 code

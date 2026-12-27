@@ -38,31 +38,6 @@ fn rgb16_to_gbr_planes(px: &[u16], n: usize, stride: usize, shift: u32) -> [Vec<
     [g, b, r]
 }
 
-/// Maps an interleaved 16-bit buffer to `Y/Cb/Cr` planes through `matrix`, narrowing to the coded
-/// depth **first** — `matrix` is built at that depth and expects its inputs there.
-fn rgb16_to_ycbcr_planes(
-    px: &[u16],
-    n: usize,
-    stride: usize,
-    shift: u32,
-    matrix: RgbToYcbcr,
-) -> [Vec<u16>; 3] {
-    let mut y = vec![0u16; n];
-    let mut cb = vec![0u16; n];
-    let mut cr = vec![0u16; n];
-    for i in 0..n {
-        let (yy, u, v) = matrix.convert(
-            px[i * stride] >> shift,
-            px[i * stride + 1] >> shift,
-            px[i * stride + 2] >> shift,
-        );
-        y[i] = yy;
-        cb[i] = u;
-        cr[i] = v;
-    }
-    [y, cb, cr]
-}
-
 /// Three planes of 10-, 12-, or 16-bit samples, row-major, in AV1's `Y/U/V` order.
 ///
 /// The plane conventions are [`Planar8`](crate::Planar8)'s exactly: identity matrix coefficients
@@ -218,18 +193,13 @@ impl Planar16 {
         // claims — the state `from_planes_subsampled` rejects and this type's docs promise cannot
         // exist. One source of truth makes the disagreement unrepresentable.
         let bit_depth = matrix.bit_depth();
-        let (width, height) = (img.width(), img.height());
-        let n = width as usize * height as usize;
         Self {
             dims: img.dimensions(),
             subsampling: ChromaSubsampling::Cs444,
             bit_depth,
-            planes: rgb16_to_ycbcr_planes(
-                img.as_samples(),
-                n,
-                3,
+            planes: matrix.convert_run(
+                img.as_samples().as_chunks::<3>().0,
                 narrowing_shift(bit_depth),
-                matrix,
             ),
         }
     }
@@ -293,18 +263,13 @@ impl Planar16 {
         // claims — the state `from_planes_subsampled` rejects and this type's docs promise cannot
         // exist. One source of truth makes the disagreement unrepresentable.
         let bit_depth = matrix.bit_depth();
-        let (width, height) = (img.width(), img.height());
-        let n = width as usize * height as usize;
         Self {
             dims: img.dimensions(),
             subsampling: ChromaSubsampling::Cs444,
             bit_depth,
-            planes: rgb16_to_ycbcr_planes(
-                img.as_samples(),
-                n,
-                4,
+            planes: matrix.convert_run(
+                img.as_samples().as_chunks::<4>().0,
                 narrowing_shift(bit_depth),
-                matrix,
             ),
         }
     }

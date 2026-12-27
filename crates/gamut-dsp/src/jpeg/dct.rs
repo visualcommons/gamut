@@ -26,7 +26,7 @@
 //! both blocks are stored in **raster (row-major, natural) order** — element `y·8 + x` for samples
 //! and `v·8 + u` for coefficients. This is the *natural* order of §A.3.6, not the zig-zag order.
 
-use std::f64::consts::{FRAC_1_SQRT_2, PI};
+use std::f64::consts::FRAC_1_SQRT_2;
 
 /// The T.81 §A.3.3 normalization scale `C_k`: `1/√2` at the DC index `k = 0`, and `1` for every AC
 /// index `k = 1..=7`.
@@ -34,27 +34,101 @@ fn normalization(k: usize) -> f64 {
     if k == 0 { FRAC_1_SQRT_2 } else { 1.0 }
 }
 
-/// The DCT cosine basis `cos((2·i + 1)·k·π / 16)` for spatial index `i` and frequency index `k`,
-/// both spanning `0..8`. Recomputed per call from [`f64::cos`] (deterministic; no allocation, no
-/// precomputed table to drift out of sync with the spec).
-fn cosine_table() -> [[f64; 8]; 8] {
-    let mut table = [[0.0f64; 8]; 8];
-    for (i, row) in table.iter_mut().enumerate() {
-        for (k, cell) in row.iter_mut().enumerate() {
-            *cell = (((2 * i + 1) * k) as f64 * PI / 16.0).cos();
-        }
-    }
-    table
-}
+/// The DCT cosine basis `cos((2·i + 1)·k·π / 16)` for spatial index `i` (row) and frequency index
+/// `k` (column), as [`f64::cos`] evaluates it: the transforms' output is frozen, so each entry
+/// keeps the last place of its own argument (`cos(4π/16)` and `-cos(12π/16)` differ there) rather
+/// than sharing one literal per angle. `cosine_basis_is_the_formula` regenerates it.
+const COSINE_BASIS: [[f64; 8]; 8] = [
+    [
+        1.0,
+        0.9807852804032304,
+        0.9238795325112867,
+        0.8314696123025452,
+        FRAC_1_SQRT_2,
+        0.5555702330196023,
+        0.38268343236508984,
+        0.19509032201612833,
+    ],
+    [
+        1.0,
+        0.8314696123025452,
+        0.38268343236508984,
+        -0.1950903220161282,
+        -0.7071067811865475,
+        -0.9807852804032304,
+        -0.9238795325112868,
+        -0.5555702330196022,
+    ],
+    [
+        1.0,
+        0.5555702330196023,
+        -0.3826834323650897,
+        -0.9807852804032304,
+        -0.7071067811865477,
+        0.1950903220161283,
+        0.9238795325112865,
+        0.8314696123025455,
+    ],
+    [
+        1.0,
+        0.19509032201612833,
+        -0.9238795325112867,
+        -0.5555702330196022,
+        0.7071067811865474,
+        0.8314696123025455,
+        -0.3826834323650899,
+        -0.9807852804032307,
+    ],
+    [
+        1.0,
+        -0.1950903220161282,
+        -0.9238795325112868,
+        0.5555702330196018,
+        0.7071067811865477,
+        -0.8314696123025451,
+        -0.38268343236509056,
+        0.9807852804032304,
+    ],
+    [
+        1.0,
+        -0.555570233019602,
+        -0.38268343236509034,
+        0.9807852804032304,
+        -0.7071067811865467,
+        -0.19509032201612803,
+        0.9238795325112867,
+        -0.831469612302545,
+    ],
+    [
+        1.0,
+        -0.8314696123025453,
+        0.38268343236509,
+        0.19509032201612878,
+        -0.7071067811865471,
+        0.9807852804032307,
+        -0.9238795325112864,
+        0.5555702330196015,
+    ],
+    [
+        1.0,
+        -0.9807852804032304,
+        0.9238795325112865,
+        -0.8314696123025451,
+        0.7071067811865466,
+        -0.5555702330196015,
+        0.38268343236508956,
+        -0.19509032201612858,
+    ],
+];
 
 /// One 1-D 8-point forward DCT-II with the T.81 §A.3.3 normalization: `F_k = ½·C_k·Σ_i f_i·
 /// cos((2i+1)kπ/16)`. Two of these (over `x` then `y`) compose the separable 2-D FDCT.
-fn forward_1d(input: &[f64; 8], cos: &[[f64; 8]; 8]) -> [f64; 8] {
+fn forward_1d(input: &[f64; 8]) -> [f64; 8] {
     let mut out = [0.0f64; 8];
     for (k, out_k) in out.iter_mut().enumerate() {
         let mut sum = 0.0;
         for (i, &sample) in input.iter().enumerate() {
-            sum += sample * cos[i][k];
+            sum += sample * COSINE_BASIS[i][k];
         }
         *out_k = 0.5 * normalization(k) * sum;
     }
@@ -63,12 +137,12 @@ fn forward_1d(input: &[f64; 8], cos: &[[f64; 8]; 8]) -> [f64; 8] {
 
 /// One 1-D 8-point inverse DCT-III with the T.81 §A.3.3 normalization: `f_i = ½·Σ_k C_k·F_k·
 /// cos((2i+1)kπ/16)`. Two of these (over `v` then `u`) compose the separable 2-D IDCT.
-fn inverse_1d(input: &[f64; 8], cos: &[[f64; 8]; 8]) -> [f64; 8] {
+fn inverse_1d(input: &[f64; 8]) -> [f64; 8] {
     let mut out = [0.0f64; 8];
     for (i, out_i) in out.iter_mut().enumerate() {
         let mut sum = 0.0;
         for (k, &coeff) in input.iter().enumerate() {
-            sum += normalization(k) * coeff * cos[i][k];
+            sum += normalization(k) * coeff * COSINE_BASIS[i][k];
         }
         *out_i = 0.5 * sum;
     }
@@ -111,7 +185,6 @@ fn round_to_i32(value: f64) -> i32 {
 /// assert!(block[1..].iter().all(|&c| c == 0));
 /// ```
 pub fn forward_dct8x8(block: &mut [i32; 64]) {
-    let cos = cosine_table();
     let mut work = [0.0f64; 64];
 
     // Row pass: 1-D forward DCT along x within each row y → intermediate T[y][u].
@@ -120,7 +193,7 @@ pub fn forward_dct8x8(block: &mut [i32; 64]) {
         for (x, cell) in row.iter_mut().enumerate() {
             *cell = f64::from(block[y * 8 + x]);
         }
-        let transformed = forward_1d(&row, &cos);
+        let transformed = forward_1d(&row);
         for (u, &value) in transformed.iter().enumerate() {
             work[y * 8 + u] = value;
         }
@@ -132,7 +205,7 @@ pub fn forward_dct8x8(block: &mut [i32; 64]) {
         for (y, cell) in col.iter_mut().enumerate() {
             *cell = work[y * 8 + u];
         }
-        let transformed = forward_1d(&col, &cos);
+        let transformed = forward_1d(&col);
         for (v, &value) in transformed.iter().enumerate() {
             block[v * 8 + u] = round_to_i32(value);
         }
@@ -162,7 +235,6 @@ pub fn forward_dct8x8(block: &mut [i32; 64]) {
 /// assert!(block.iter().all(|&s| s == 10));
 /// ```
 pub fn inverse_dct8x8(block: &mut [i32; 64]) {
-    let cos = cosine_table();
     let mut work = [0.0f64; 64];
 
     // Column pass: 1-D inverse DCT along v for each frequency column u → intermediate P[y][u].
@@ -171,7 +243,7 @@ pub fn inverse_dct8x8(block: &mut [i32; 64]) {
         for (v, cell) in col.iter_mut().enumerate() {
             *cell = f64::from(block[v * 8 + u]);
         }
-        let transformed = inverse_1d(&col, &cos);
+        let transformed = inverse_1d(&col);
         for (y, &value) in transformed.iter().enumerate() {
             work[y * 8 + u] = value;
         }
@@ -183,7 +255,7 @@ pub fn inverse_dct8x8(block: &mut [i32; 64]) {
         for (u, cell) in row.iter_mut().enumerate() {
             *cell = work[y * 8 + u];
         }
-        let transformed = inverse_1d(&row, &cos);
+        let transformed = inverse_1d(&row);
         for (x, &value) in transformed.iter().enumerate() {
             block[y * 8 + x] = round_to_i32(value);
         }
@@ -350,6 +422,9 @@ pub fn inverse_dct8x8_int_dc(dc: i32) -> i32 {
 
 #[cfg(test)]
 mod tests {
+    use std::f64::consts::PI;
+    use std::hint::black_box;
+
     use super::*;
     use crate::testrng::Lcg;
 
@@ -359,6 +434,23 @@ mod tests {
     /// direct double sum (which only ever matters when the true value sits within an ULP of a `x.5`
     /// tie). Any mutation to an index, loop bound, or constant moves an output by ≫ 1 and trips this.
     const ROUND_TOL: f64 = 0.5 + 1e-6;
+
+    /// [`COSINE_BASIS`] against `f64::cos` at run time. Bit for bit where the literals come from,
+    /// x86-64 glibc, which is what makes the constants the values the transforms used to compute
+    /// per block; within one last place elsewhere, where `f64::cos` may round differently.
+    #[test]
+    fn cosine_basis_is_the_formula() {
+        let tolerance = u64::from(!cfg!(all(target_arch = "x86_64", target_env = "gnu")));
+        for (i, row) in COSINE_BASIS.iter().enumerate() {
+            for (k, &entry) in row.iter().enumerate() {
+                let want = (black_box((2 * i + 1) * k) as f64 * PI / 16.0).cos();
+                assert!(
+                    entry.to_bits().abs_diff(want.to_bits()) <= tolerance,
+                    "[{i}][{k}]: {entry:e} vs {want:e}"
+                );
+            }
+        }
+    }
 
     /// Independent, self-contained O(64²) evaluation of the ideal (unrounded) §A.3.3 FDCT equation
     /// (double sum over `x, y`). Deliberately *not* separable — the oracle the production kernel's
@@ -473,9 +565,8 @@ mod tests {
     /// back to the positive constant), so a negated accumulator trips the sign assertion here.
     #[test]
     fn one_dimensional_kernels_have_positive_dc_sign() {
-        let cos = cosine_table();
         let constant = [3.0f64; 8];
-        let spectrum = forward_1d(&constant, &cos);
+        let spectrum = forward_1d(&constant);
         let expected_dc = 8.0 * 3.0 * 0.5 * FRAC_1_SQRT_2;
         assert!(
             (spectrum[0] - expected_dc).abs() < 1e-12,
@@ -488,7 +579,7 @@ mod tests {
 
         let mut dc_only = [0.0f64; 8];
         dc_only[0] = expected_dc;
-        let reconstructed = inverse_1d(&dc_only, &cos);
+        let reconstructed = inverse_1d(&dc_only);
         for (i, &s) in reconstructed.iter().enumerate() {
             assert!(
                 (s - 3.0).abs() < 1e-12,

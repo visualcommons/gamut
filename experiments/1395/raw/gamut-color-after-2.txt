@@ -1,0 +1,23 @@
+color             fastest       │ slowest       │ median        │ mean          │ samples │ iters
+├─ rgb8_matrix    117.1 µs      │ 166 µs        │ 119.5 µs      │ 120.9 µs      │ 100     │ 100
+│                 559.4 Mitem/s │ 394.7 Mitem/s │ 548 Mitem/s   │ 541.6 Mitem/s │         │
+├─ rgb16_matrix                 │               │               │               │         │
+│  ├─ Ten         109.5 µs      │ 173.8 µs      │ 110.1 µs      │ 113.4 µs      │ 100     │ 100
+│  │              598.1 Mitem/s │ 376.9 Mitem/s │ 595.2 Mitem/s │ 577.5 Mitem/s │         │
+│  ╰─ Twelve      181.7 µs      │ 243.2 µs      │ 183.4 µs      │ 185.7 µs      │ 100     │ 100
+│                 360.5 Mitem/s │ 269.3 Mitem/s │ 357.1 Mitem/s │ 352.8 Mitem/s │         │
+├─ rgb_to_yuv420                │               │               │               │         │
+│  ├─ Box         126.4 µs      │ 181.9 µs      │ 126.5 µs      │ 128.1 µs      │ 100     │ 100
+│  │              518.4 Mitem/s │ 360.1 Mitem/s │ 518 Mitem/s   │ 511.5 Mitem/s │         │
+│  ╰─ Sharp       1.228 ms      │ 1.457 ms      │ 1.234 ms      │ 1.243 ms      │ 100     │ 100
+│                 53.32 Mitem/s │ 44.97 Mitem/s │ 53.07 Mitem/s │ 52.7 Mitem/s  │         │
+├─ rgba8_matrix   103.9 µs      │ 124.5 µs      │ 104.5 µs      │ 105.6 µs      │ 100     │ 100
+│                 630.4 Mitem/s │ 526 Mitem/s   │ 626.6 Mitem/s │ 620.3 Mitem/s │         │
+├─ rgba16_matrix                │               │               │               │         │
+│  ├─ Ten         110.7 µs      │ 127.1 µs      │ 111 µs        │ 112.7 µs      │ 100     │ 100
+│  │              591.9 Mitem/s │ 515.5 Mitem/s │ 590.2 Mitem/s │ 581.4 Mitem/s │         │
+│  ╰─ Twelve      180.5 µs      │ 213.3 µs      │ 181.4 µs      │ 183.7 µs      │ 100     │ 100
+│                 362.9 Mitem/s │ 307.1 Mitem/s │ 361.2 Mitem/s │ 356.7 Mitem/s │         │
+╰─ yuv420_to_rgb  117.9 µs      │ 129.3 µs      │ 118.3 µs      │ 119.8 µs      │ 100     │ 100
+                  555.8 Mitem/s │ 506.5 Mitem/s │ 553.5 Mitem/s │ 547 Mitem/s   │         │
+

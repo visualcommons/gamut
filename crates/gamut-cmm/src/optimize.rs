@@ -487,24 +487,20 @@ const SHAPER_OUT_ENTRIES: usize = 16_385;
 const ONE_Q14: i32 = 1 << 14;
 
 /// The precomputed 8-bit matrix-shaper (lcms2's `MatShaper8Data`, `cmsopt.c`): a
-/// shaper → 3×3 matrix → shaper chain as three 256-entry Q1.14 input tables, a Q1.14 matrix
-/// with its offset, and three 16 385-entry output tables already narrowed to 8 bits.
+/// shaper → 3×3 matrix → shaper chain as three 256-entry input tables, each already multiplied
+/// by its matrix column, and three 16 385-entry output tables already narrowed to 8 bits.
 ///
 /// Built by [`mat_shaper_8`] and run only by an 8-bit entry point
 /// ([`crate::IccTransform`]'s `transform_u8`): the input tables are indexed by the 8-bit code
-/// itself, so there is no 16-bit or `f64` form of it. About 52 KB (3 KB of input tables, 48 KB
-/// of output tables); lcms2 stores the output tables as 16-bit `FROM_8_TO_16(b)` words its
+/// itself, so there is no 16-bit or `f64` form of it. About 57 KB (9 KB of input tables, 48 KB
+/// of output tables); lcms2 keeps the 3 KB Q1.14 input tables apart from the matrix and
+/// multiplies per pixel, and stores the output tables as 16-bit `FROM_8_TO_16(b)` words its
 /// optimized 8-bit formatter narrows again, which this keeps as the byte `b` — the same result
 /// at half the memory.
 #[derive(Debug, Clone)]
 pub(crate) struct MatShaper8 {
-    /// Per channel, code `i` through the first shaper, in Q1.14 (`FillFirstShaper`).
-    input: [[i32; SHAPER_IN_ENTRIES]; 3],
-    /// The matrix in Q1.14, row-major (`DOUBLE_TO_1FIXED14` of each coefficient).
-    matrix: [[i32; 3]; 3],
-    /// The offset in Q2.28 — the scale of a coefficient times an input entry, which is the sum
-    /// it is added to ([`to_q28`] says where this departs from lcms2).
-    offset: [i32; 3],
+    /// Per input channel, what code `i` adds to each output row's Q2.28 sum ([`contributions`]).
+    input: Box<[[[i32; 3]; SHAPER_IN_ENTRIES]; 3]>,
     /// Per channel, Q1.14 value `i` through the second shaper, as the 8-bit code lcms2's
     /// 8-bit-output `FillSecondShaper` stores.
     output: [Box<[u8; SHAPER_OUT_ENTRIES]>; 3],
@@ -642,6 +638,33 @@ fn is_near_identity(m: &[[f64; 3]; 3]) -> bool {
     })
 }
 
+/// The first shapers and the matrix as one table per input channel: entry `[c][i][row]` is
+/// `matrix[row][c]` times code `i` through shaper `c`, a Q1.14 × Q1.14 product. The red channel
+/// also carries what every pixel adds, each row's `offset` and the `0x2000` that rounds the sum
+/// back to Q1.14, so the matrix is three table entries summed.
+///
+/// [`fits_q14_accumulator`] bounds the magnitudes' sum, so neither an entry nor any partial sum
+/// can overflow, and integer addition gives lcms2's sum whatever the order.
+fn contributions(
+    first: &[IccCurve],
+    matrix: &[[i32; 3]; 3],
+    offset: &[i32; 3],
+) -> Box<[[[i32; 3]; SHAPER_IN_ENTRIES]; 3]> {
+    let mut tables = Box::new([[[0; 3]; SHAPER_IN_ENTRIES]; 3]);
+    // A 3×3 matrix fixes the first curve set at three curves (the pipeline's validated seams).
+    for (channel, (table, curve)) in tables.iter_mut().zip(first).enumerate() {
+        for (entry, linear) in table.iter_mut().zip(first_shaper(curve)) {
+            *entry = [0, 1, 2].map(|row| matrix[row][channel] * linear);
+        }
+    }
+    for entry in &mut tables[0] {
+        for (sum, &off) in entry.iter_mut().zip(offset) {
+            *sum += off + 0x2000;
+        }
+    }
+    tables
+}
+
 /// lcms2's `OptimizeMatrixShaper` (`cmsopt.c`) for an 8-bit RGB → RGB transform: when the
 /// collapsed chain ([`collapse`]) is exactly curves → 3×3 matrix → curves, precompute it as a
 /// [`MatShaper8`]. `None` — the transform keeps its other paths — when:
@@ -687,34 +710,30 @@ pub(crate) fn mat_shaper_8(pipeline: &Pipeline) -> Result<Option<MatShaper8>> {
     if !fits_q14_accumulator(&matrix, &offset) {
         return Ok(None);
     }
-    // A 3×3 matrix fixes both curve sets at three curves (the pipeline's validated seams).
-    let mut input = [[0; SHAPER_IN_ENTRIES]; 3];
-    for (table, curve) in input.iter_mut().zip(first) {
-        *table = first_shaper(curve);
-    }
     let [r, g, b] = [0, 1, 2].map(|channel| second_shaper(&second[channel]));
     Ok(Some(MatShaper8 {
-        input,
-        matrix,
-        offset,
+        input: contributions(first, &matrix, &offset),
         output: [r, g, b],
     }))
 }
 
 impl MatShaper8 {
-    /// lcms2's `MatShaperEval16` over one 8-bit pixel: the input tables, the matrix in Q1.14
-    /// with `0x2000` rounding back to Q1.14, a clip to `0..=0x4000`, and the output tables —
-    /// with the offset at the product's scale ([`to_q28`]).
+    /// lcms2's `MatShaperEval16` over one 8-bit pixel: the input tables and the matrix in Q1.14
+    /// with `0x2000` rounding back to Q1.14 — one sum of three [`contributions`] entries — then a
+    /// clip to `0..=0x4000`, and the output tables. The offset is at the product's scale
+    /// ([`to_q28`]).
+    #[inline]
     fn eval(&self, pixel: [u8; 3]) -> [u8; 3] {
-        let linear: [i32; 3] = [0, 1, 2].map(|c| self.input[c][usize::from(pixel[c])]);
-        [0, 1, 2].map(|c| {
-            let row = self.matrix[c];
-            let sum = row[0] * linear[0] + row[1] * linear[1] + row[2] * linear[2];
-            let value = (sum + self.offset[c] + 0x2000) >> 14;
+        let [red, green, blue] = &*self.input;
+        let red = &red[usize::from(pixel[0])];
+        let green = &green[usize::from(pixel[1])];
+        let blue = &blue[usize::from(pixel[2])];
+        [0, 1, 2].map(|row| {
+            let value = (red[row] + green[row] + blue[row]) >> 14;
             // Clipped to 0..=0x4000, so the cast is exact and the index in bounds.
             #[expect(clippy::cast_sign_loss, reason = "clamped non-negative")]
             let index = value.clamp(0, ONE_Q14) as usize;
-            self.output[c][index]
+            self.output[row][index]
         })
     }
 
@@ -1421,6 +1440,53 @@ mod tests {
         shaper.transform(&[0, 0, 0], &mut black).unwrap();
         assert_eq!(black[..2], [0, 0]);
         assert!(black[2] > 0);
+    }
+
+    /// lcms2's `MatShaperEval16` as `cmsopt.c` writes it, multiplying per pixel, against the
+    /// premultiplied tables: a different curve per channel, both signs, an offset, and rows that
+    /// clip at each end.
+    #[test]
+    fn mat_shaper_is_the_per_pixel_matrix_code_for_code() {
+        let first = [gamma(0x0233), gamma(0x01CD), gamma(0x0100)];
+        let second = [gamma(0x0074), gamma(0x008E), gamma(0x0100)];
+        let m = [[1.75, -0.5, 0.25], [-0.75, 1.5, 0.125], [0.5, 0.25, -1.25]];
+        let offset = [-0.125, 0.0625, 0.5];
+        let pipeline = Pipeline::new(
+            3,
+            3,
+            vec![
+                Stage::Curves(first.to_vec()),
+                Stage::Matrix { m, offset },
+                Stage::Curves(second.to_vec()),
+            ],
+        )
+        .unwrap();
+        let shaper = mat_shaper_8(&pipeline).unwrap().unwrap();
+        let (matrix, offset) = (m.map(|row| row.map(to_q14)), offset.map(to_q28));
+        let (input, output) = (
+            first.each_ref().map(first_shaper),
+            second.each_ref().map(second_shaper),
+        );
+        let codes = || (0..=255_u8).step_by(5);
+        let src: Vec<u8> = codes()
+            .flat_map(|r| codes().flat_map(move |g| codes().flat_map(move |b| [r, g, b])))
+            .collect();
+        let mut got = vec![0_u8; src.len()];
+        shaper.transform(&src, &mut got).unwrap();
+        let mut clipped = [0_usize; 2];
+        for (pixel, out) in src.as_chunks::<3>().0.iter().zip(got.as_chunks::<3>().0) {
+            for row in 0..3 {
+                let sum: i32 = (0..3)
+                    .map(|c| matrix[row][c] * input[c][usize::from(pixel[c])])
+                    .sum();
+                let value = (sum + offset[row] + 0x2000) >> 14;
+                clipped[0] += usize::from(value < 0);
+                clipped[1] += usize::from(value > ONE_Q14);
+                let want = output[row][usize::try_from(value.clamp(0, ONE_Q14)).unwrap()];
+                assert_eq!(out[row], want, "{pixel:?} row {row}");
+            }
+        }
+        assert!(clipped[0] > 0 && clipped[1] > 0, "{clipped:?}");
     }
 
     #[test]

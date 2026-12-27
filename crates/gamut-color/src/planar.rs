@@ -35,36 +35,17 @@ fn rgb_to_gbr_planes(px: &[u8], n: usize, stride: usize) -> [Vec<u8>; 3] {
     [g, b, r]
 }
 
-/// Maps an interleaved buffer of `n` pixels, `stride` bytes apart with `R, G, B` first, to
-/// `Y/Cb/Cr` planes through `matrix`. `stride` carries RGBA exactly as it does for
-/// [`rgb_to_gbr_planes`].
-fn rgb_to_ycbcr_planes(px: &[u8], n: usize, stride: usize, matrix: RgbToYcbcr) -> [Vec<u8>; 3] {
-    let mut y = vec![0u8; n];
-    let mut cb = vec![0u8; n];
-    let mut cr = vec![0u8; n];
-    for i in 0..n {
-        let (yy, u, v) = matrix.convert(
-            u16::from(px[i * stride]),
-            u16::from(px[i * stride + 1]),
-            u16::from(px[i * stride + 2]),
-        );
-        // `matrix` is built at `BitDepth::Eight`, so every output is already in `0..=255`.
-        y[i] = yy as u8;
-        cb[i] = u as u8;
-        cr[i] = v as u8;
-    }
-    [y, cb, cr]
-}
-
-/// A sample type [`downsample_box`] can average: widened to `u32` for the sum, narrowed back after.
+/// A sample type [`downsample_box`] can average and
+/// [`RgbToYcbcr::convert_run`] can matrix: widened for the arithmetic, narrowed back after.
 ///
-/// Implemented for `u8` and `u16` so the 8-bit and high-bit-depth planar buffers share one
-/// averaging filter rather than keeping a copy each. Narrowing is a plain truncating cast, which is
-/// lossless here: a box average never exceeds the largest input sample.
+/// Implemented for `u8` and `u16` so the 8-bit and high-bit-depth planar buffers share each kernel
+/// rather than keeping a copy each. Narrowing is a plain truncating cast, which is lossless for an
+/// average (it never exceeds the largest input sample) and for a matrix built at the buffer's
+/// depth.
 pub(crate) trait BoxSample: Copy {
     /// Widens a sample for accumulation.
     fn widen(self) -> u32;
-    /// Narrows an averaged sample back. `value` is always within the type's range.
+    /// Narrows a computed sample back, truncating a `value` beyond the type's range.
     fn narrow(value: u32) -> Self;
 }
 
@@ -286,7 +267,7 @@ impl Planar8 {
         Ok(Self {
             dims,
             subsampling: ChromaSubsampling::Cs444,
-            planes: rgb_to_ycbcr_planes(rgb, n, 3, matrix),
+            planes: matrix.convert_run(rgb.as_chunks::<3>().0, 0),
         })
     }
 
@@ -295,14 +276,10 @@ impl Planar8 {
     /// boundary an encoder uses to turn a typed RGB image into AV1 YCbCr planes.
     #[must_use]
     pub fn from_rgb8_matrix_view(img: ImageRef<'_, Rgb8>, matrix: RgbToYcbcr) -> Self {
-        let (width, height) = (img.width(), img.height());
-        // No overflow check needed: `ImageRef` already validated that width * height * 3 fits
-        // `usize` (it equals the sample slice's length).
-        let n = width as usize * height as usize;
         Self {
             dims: img.dimensions(),
             subsampling: ChromaSubsampling::Cs444,
-            planes: rgb_to_ycbcr_planes(img.as_samples(), n, 3, matrix),
+            planes: matrix.convert_run(img.as_samples().as_chunks::<3>().0, 0),
         }
     }
 
@@ -331,12 +308,10 @@ impl Planar8 {
     /// `matrix`, ignoring alpha — the [`Planar8::from_rgb8_matrix_view`] of a four-channel source.
     #[must_use]
     pub fn from_rgba8_matrix_view(img: ImageRef<'_, Rgba8>, matrix: RgbToYcbcr) -> Self {
-        let (width, height) = (img.width(), img.height());
-        let n = width as usize * height as usize;
         Self {
             dims: img.dimensions(),
             subsampling: ChromaSubsampling::Cs444,
-            planes: rgb_to_ycbcr_planes(img.as_samples(), n, 4, matrix),
+            planes: matrix.convert_run(img.as_samples().as_chunks::<4>().0, 0),
         }
     }
 

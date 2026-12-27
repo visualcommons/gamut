@@ -1,4 +1,4 @@
-//! Buffer-throughput benchmarks for the pipeline-optimization knob (issues #372, #149).
+//! Buffer-throughput benchmarks for the pipeline-optimization knob (issues #372, #149, #1395).
 //!
 //! The question #372 asks is a throughput question: what does evaluating a transform stage by
 //! stage cost against collapsing it first, and how does either compare to lcms2 — the oracle
@@ -12,6 +12,7 @@
 //! | `precalculate` | + curve joining and CLUT resampling (lcms2's default construction) |
 //! | `precalculate_f32` | the same resampled CLUT at `f32` nodes and arithmetic (#423) |
 //! | `precalculate_fixed16` | the same resampled CLUT at `u16` nodes, 16.16 fixed point (#423) |
+//! | `precalculate_fixed16_u16` | the same table entered with 16-bit codes, `transform_u16` (#1395) |
 //! | `mat_shaper_8` | shaper pair only: lcms2's 8-bit matrix-shaper (#992) |
 //! | `lcms2_optimized` | lcms2 at `flags = 0`, its own default optimized path |
 //! | `lcms2_baseline` | lcms2 at `cmsFLAGS_NOOPTIMIZE`, its stage-by-stage path |
@@ -35,8 +36,8 @@
 use divan::counter::ItemsCount;
 use divan::{Bencher, black_box};
 use gamut_cmm::{
-    IccTransform, PipelineOptimization, TransformOptions, device_to_pcs, pcs_to_device,
-    transform_interleaved,
+    IccTransform, Pipeline, PipelineOptimization, Transform as _, TransformOptions, device_to_pcs,
+    pcs_to_device, transform_interleaved,
 };
 use gamut_core::{Dimensions, PixelFormat, RawImage};
 use gamut_icc::{BuiltinProfile, IccProfile, RenderingIntent};
@@ -142,21 +143,44 @@ fn bench_gamut(bencher: Bencher, scenario: &Scenario, level: PipelineOptimizatio
     });
 }
 
+/// The scenario's link as a bare `Pipeline` at the relative intent, optimized at `level`.
+fn link(scenario: &Scenario, level: PipelineOptimization) -> Pipeline {
+    let (src_profile, dst_profile) = scenario.profiles();
+    let (src, _) = reopen(&src_profile);
+    let (dst, _) = reopen(&dst_profile);
+    let intent = RenderingIntent::MediaRelativeColorimetric;
+    device_to_pcs(&src, intent)
+        .and_then(|first| first.compose(pcs_to_device(&dst, intent)?))
+        .and_then(|link| link.optimized(level))
+        .expect("the benchmark profiles link")
+}
+
+/// Times the resampled 16-bit CLUT from its 16-bit entry point: [`bench_pipeline`]'s link and
+/// gradient, the codes widened to the full 16-bit scale with low bits an 8-bit code cannot have.
+fn bench_pipeline_u16(bencher: Bencher, scenario: &Scenario) {
+    let (src_channels, dst_channels, ..) = scenario.layout();
+    let pipeline = link(scenario, PipelineOptimization::PrecalculateFixed16);
+    let input: Vec<u16> = gradient(src_channels)
+        .iter()
+        .enumerate()
+        .map(|(i, &v)| (u16::from(v) << 8) | (i * 37 % 256) as u16)
+        .collect();
+    let mut output = vec![0u16; pixels() * dst_channels];
+    bencher.counter(ItemsCount::new(pixels())).bench_local(|| {
+        pipeline
+            .transform_u16(black_box(&input), &mut output)
+            .expect("the buffers match the pipeline");
+    });
+}
+
 /// Runs one gamut-cmm bar over the scenario's link as a bare `Pipeline` — `device_to_pcs`
 /// composed with `pcs_to_device` at the relative intent, which is the chain `bench_gamut`'s
 /// transform links when no seam adjustment applies — optimized at `level`. A `Pipeline`
 /// carries no 8-bit matrix-shaper, so this times the resampled CLUT where `bench_gamut` would
 /// time the matrix-shaper.
 fn bench_pipeline(bencher: Bencher, scenario: &Scenario, level: PipelineOptimization) {
-    let (src_profile, dst_profile) = scenario.profiles();
     let (src_channels, dst_channels, _, _, dst_format) = scenario.layout();
-    let (src, _) = reopen(&src_profile);
-    let (dst, _) = reopen(&dst_profile);
-    let intent = RenderingIntent::MediaRelativeColorimetric;
-    let pipeline = device_to_pcs(&src, intent)
-        .and_then(|first| first.compose(pcs_to_device(&dst, intent)?))
-        .and_then(|link| link.optimized(level))
-        .expect("the benchmark profiles link");
+    let pipeline = link(scenario, level);
     let input = gradient(src_channels);
     let mut output = vec![0u8; pixels() * dst_channels];
     bencher.counter(ItemsCount::new(pixels())).bench_local(|| {
@@ -193,6 +217,7 @@ fn bench_lcms2(bencher: Bencher, scenario: &Scenario, flags: u32) {
 mod shaper_pair {
     use super::{
         Bencher, PipelineOptimization, Scenario, bench_gamut, bench_lcms2, bench_pipeline,
+        bench_pipeline_u16,
     };
 
     #[divan::bench]
@@ -237,6 +262,11 @@ mod shaper_pair {
     }
 
     #[divan::bench]
+    fn precalculate_fixed16_u16(bencher: Bencher) {
+        bench_pipeline_u16(bencher, &Scenario::ShaperPair);
+    }
+
+    #[divan::bench]
     fn mat_shaper_8(bencher: Bencher) {
         bench_gamut(
             bencher,
@@ -257,7 +287,9 @@ mod shaper_pair {
 }
 
 mod shaper_to_lut {
-    use super::{Bencher, PipelineOptimization, Scenario, bench_gamut, bench_lcms2};
+    use super::{
+        Bencher, PipelineOptimization, Scenario, bench_gamut, bench_lcms2, bench_pipeline_u16,
+    };
 
     #[divan::bench]
     fn off(bencher: Bencher) {
@@ -298,6 +330,11 @@ mod shaper_to_lut {
             &Scenario::ShaperToLut,
             PipelineOptimization::PrecalculateFixed16,
         );
+    }
+
+    #[divan::bench]
+    fn precalculate_fixed16_u16(bencher: Bencher) {
+        bench_pipeline_u16(bencher, &Scenario::ShaperToLut);
     }
 
     #[divan::bench]

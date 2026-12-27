@@ -1,7 +1,8 @@
-//! Color-conversion throughput benchmarks (issue #149).
+//! Color-conversion throughput benchmarks (issues #149, #1395).
 //!
 //! Intentionally tight: the per-pixel hot paths codecs actually lean on — RGB↔YCbCr 4:2:0
-//! (chroma subsampling and reconstruction), the sRGB transfer function, and the OKLab forward
+//! (chroma subsampling and reconstruction), the H.273 forward matrixing of 8- and 16-bit
+//! sources from three- and four-channel pixels, the sRGB transfer function, and the OKLab forward
 //! transform. Counters report pixels (or samples) processed per second. Run with
 //! `cargo bench -p gamut-color`.
 
@@ -9,8 +10,11 @@ use divan::counter::ItemsCount;
 use divan::{Bencher, black_box};
 use gamut_color::oklab::linear_rgb_to_oklab;
 use gamut_color::transfer::srgb_eotf;
-use gamut_color::{ChromaDownsampling, ChromaUpsampling, ColorRange, Planar8, RgbGamut};
-use gamut_core::{Dimensions, ImageRef, Rgb8};
+use gamut_color::{
+    BitDepth, ChromaDownsampling, ChromaUpsampling, ColorRange, MatrixCoefficients, Planar8,
+    Planar16, RgbGamut, RgbToYcbcr,
+};
+use gamut_core::{Dimensions, ImageRef, Pixel, Rgb8, Rgb16, Rgba8, Rgba16};
 
 fn main() {
     divan::main();
@@ -37,8 +41,27 @@ fn pixels() -> usize {
     (SIDE * SIDE) as usize
 }
 
-fn image(rgb: &[u8]) -> ImageRef<'_, Rgb8> {
-    ImageRef::new(rgb, Dimensions::new(SIDE, SIDE).unwrap()).unwrap()
+fn image<P: Pixel>(samples: &[P::Sample]) -> ImageRef<'_, P> {
+    ImageRef::new(samples, Dimensions::new(SIDE, SIDE).unwrap()).unwrap()
+}
+
+/// [`gradient_rgb`] with a fourth channel the colour conversions must step over.
+fn gradient_rgba() -> Vec<u8> {
+    gradient_rgb()
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .flat_map(|&[r, g, b]| [r, g, b, 0x55])
+        .collect()
+}
+
+/// `samples` on the full 16-bit scale, with low bits that narrowing has to drop.
+fn widened(samples: &[u8]) -> Vec<u16> {
+    samples.iter().map(|&v| u16::from(v) * 257).collect()
+}
+
+fn matrix(depth: BitDepth) -> RgbToYcbcr {
+    RgbToYcbcr::new(MatrixCoefficients::Bt709, ColorRange::Full, depth).unwrap()
 }
 
 #[divan::bench(args = [ChromaDownsampling::Box, ChromaDownsampling::Sharp])]
@@ -61,6 +84,38 @@ fn yuv420_to_rgb(bencher: Bencher) {
             .to_rgb8_bt601(ColorRange::Limited, ChromaUpsampling::Interpolated)
             .unwrap()
     });
+}
+
+#[divan::bench]
+fn rgb8_matrix(bencher: Bencher) {
+    let (rgb, m) = (gradient_rgb(), matrix(BitDepth::Eight));
+    bencher
+        .counter(ItemsCount::new(pixels()))
+        .bench_local(|| Planar8::from_rgb8_matrix_view(image::<Rgb8>(black_box(&rgb)), m));
+}
+
+#[divan::bench]
+fn rgba8_matrix(bencher: Bencher) {
+    let (rgba, m) = (gradient_rgba(), matrix(BitDepth::Eight));
+    bencher
+        .counter(ItemsCount::new(pixels()))
+        .bench_local(|| Planar8::from_rgba8_matrix_view(image::<Rgba8>(black_box(&rgba)), m));
+}
+
+#[divan::bench(args = [BitDepth::Ten, BitDepth::Twelve])]
+fn rgb16_matrix(bencher: Bencher, depth: BitDepth) {
+    let (rgb, m) = (widened(&gradient_rgb()), matrix(depth));
+    bencher
+        .counter(ItemsCount::new(pixels()))
+        .bench_local(|| Planar16::from_rgb16_matrix_view(image::<Rgb16>(black_box(&rgb)), m));
+}
+
+#[divan::bench(args = [BitDepth::Ten, BitDepth::Twelve])]
+fn rgba16_matrix(bencher: Bencher, depth: BitDepth) {
+    let (rgba, m) = (widened(&gradient_rgba()), matrix(depth));
+    bencher
+        .counter(ItemsCount::new(pixels()))
+        .bench_local(|| Planar16::from_rgba16_matrix_view(image::<Rgba16>(black_box(&rgba)), m));
 }
 
 #[divan::bench]

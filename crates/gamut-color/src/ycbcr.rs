@@ -59,6 +59,7 @@ use sharp::MatrixRow;
 
 use crate::cicp::{ColorRange, MatrixCoefficients};
 use crate::format::BitDepth;
+use crate::planar::BoxSample;
 
 /// Fixed-point fractional bits for the conversion coefficients.
 ///
@@ -80,23 +81,16 @@ const LUMA_B: i32 = BT601_LUMA_WEIGHTS[2] as i32;
 const HALF: i32 = 1 << (FIX - 1);
 /// Fractional bits of libwebp's YUV→RGB inverse (`YUV_FIX2` in `src/dsp/yuv.h`).
 const FIX2: i32 = 6;
-/// In-range mask for libwebp's `VP8Clip8` fast path (`YUV_MASK2 = (256 << YUV_FIX2) - 1`).
-const MASK2: i32 = (256 << FIX2) - 1;
 
 /// libwebp's `MultHi` (`src/dsp/yuv.h`): the high bits of a fixed-point product, `(v * coeff) >> 8`.
 fn mult_hi(v: i32, coeff: i32) -> i32 {
     (v * coeff) >> 8
 }
 
-/// libwebp's `VP8Clip8` (`src/dsp/yuv.h`): a `>> FIX2` shift for in-range values, else a hard clamp.
+/// libwebp's `VP8Clip8` (`src/dsp/yuv.h`): drops the fraction and saturates. libwebp tests for an
+/// in-range value first; the clamp alone gives the same bytes without the branch.
 fn vp8_clip8(v: i32) -> u8 {
-    if v & !MASK2 == 0 {
-        (v >> FIX2) as u8
-    } else if v < 0 {
-        0
-    } else {
-        255
-    }
+    clip_pixel8(v >> FIX2)
 }
 
 /// Converts one RGB triple to BT.601 YCbCr in the given [`ColorRange`] (each component `0..=255`).
@@ -535,11 +529,61 @@ impl RgbToYcbcr {
         )
     }
 
+    /// [`convert`](Self::convert) over a run of `N`-channel pixels, `R, G, B` first, into one plane
+    /// per component. Each sample is shifted down by `shift` first, which must bring it to this
+    /// matrix's depth. A component wider than `T` is truncated to it.
+    pub(crate) fn convert_run<T: BoxSample, const N: usize>(
+        self,
+        px: &[[T; N]],
+        shift: u32,
+    ) -> [Vec<T>; 3] {
+        let bits = u32::from(self.depth.bits());
+        if bits > NARROW_DEPTH {
+            return matrix_run(px, |rgb| {
+                let [r, g, b] = rgb.map(|v| (v.widen() >> shift) as u16);
+                <[u16; 3]>::from(self.convert(r, g, b)).map(|v| T::narrow(u32::from(v)))
+            });
+        }
+        let rows = [
+            (self.y_row, self.y_offset),
+            (self.cb_row, self.c_offset),
+            (self.cr_row, self.c_offset),
+        ];
+        matrix_run(px, |rgb| {
+            let [r, g, b] = rgb.map(|v| (v.widen() >> shift) as i32);
+            rows.map(|(row, offset)| {
+                let sum = row[0] * r + row[1] * g + row[2] * b;
+                // The offset is a whole number of samples, so adding it after the shift gives what
+                // `convert` gets by adding it, scaled, before.
+                let v = ((sum + (1 << (MATRIX_FIX - 1))) >> MATRIX_FIX) + offset;
+                T::narrow(u32::from(clip_pixel(v, bits)))
+            })
+        })
+    }
+
     /// The bit depth of both the RGB inputs and the YCbCr samples this matrix produces.
     #[must_use]
     pub fn bit_depth(self) -> BitDepth {
         self.depth
     }
+}
+
+/// The deepest samples whose matrixing fits `i32`. The coefficients of one sign in a row sum to at
+/// most `2^20` but for their rounding, so a rounded sum over 10-bit samples stays under `2^30` in
+/// magnitude, where one over 12-bit samples can pass `2^31`.
+const NARROW_DEPTH: u32 = 10;
+
+/// Applies `convert` to the first three channels of every pixel, writing one plane per component.
+fn matrix_run<T: BoxSample, const N: usize>(
+    px: &[[T; N]],
+    convert: impl Fn([T; 3]) -> [T; 3],
+) -> [Vec<T>; 3] {
+    let mut planes = [(); 3].map(|()| vec![T::narrow(0); px.len()]);
+    let [y, cb, cr] = &mut planes;
+    for (((p, y), cb), cr) in px.iter().zip(y).zip(cb).zip(cr) {
+        [*y, *cb, *cr] = convert([p[0], p[1], p[2]]);
+    }
+    planes
 }
 
 #[cfg(test)]
@@ -638,14 +682,19 @@ mod tests {
     }
 
     #[test]
-    fn vp8_clip8_fast_path_and_clamps() {
-        // In-range values (`v & !MASK2 == 0`) take the `>> FIX2` fast path; out-of-range values clamp
-        // hard to 0 (low) or 255 (high). The negative case pins `v < 0` against `v == 0`.
-        assert_eq!(vp8_clip8(0), 0);
-        assert_eq!(vp8_clip8(640), 10); // 640 >> 6
-        assert_eq!(vp8_clip8(MASK2), (MASK2 >> FIX2) as u8); // largest in-range value (= 255)
-        assert_eq!(vp8_clip8(MASK2 + 1), 255); // first out-of-range high
-        assert_eq!(vp8_clip8(-1), 0); // out-of-range low
+    fn vp8_clip8_is_libwebps_branching_definition() {
+        // `VP8Clip8` as `src/dsp/yuv.h` writes it, over every value the inverse can hand it.
+        const YUV_MASK2: i32 = (256 << 6) - 1;
+        for v in -(1 << 16)..1 << 16 {
+            let want = if v & !YUV_MASK2 == 0 {
+                (v >> 6) as u8
+            } else if v < 0 {
+                0
+            } else {
+                255
+            };
+            assert_eq!(vp8_clip8(v), want, "{v}");
+        }
     }
 
     // ---- YcbcrMatrix ------------------------------------------------------------------------
@@ -1232,6 +1281,57 @@ mod tests {
                             );
                         }
                     }
+                }
+            }
+        }
+    }
+
+    /// `convert_run` at every matrix, range and depth, over every triple of the sample values that
+    /// reach the row sums' extremes and a spread between them, against `convert` on each pixel.
+    #[test]
+    fn a_run_converts_exactly_as_its_pixels_do() {
+        /// The fourth channel is one no output may depend on.
+        fn check<T: BoxSample + PartialEq + core::fmt::Debug>(
+            m: RgbToYcbcr,
+            samples: &[T],
+            shift: u32,
+        ) {
+            let wide = |v: T| (v.widen() >> shift) as u16;
+            let mut rgba = Vec::new();
+            let mut want = [Vec::new(), Vec::new(), Vec::new()];
+            for &r in samples {
+                for &g in samples {
+                    for &b in samples {
+                        rgba.push([r, g, b, samples[rgba.len() % samples.len()]]);
+                        let (y, cb, cr) = m.convert(wide(r), wide(g), wide(b));
+                        for (plane, v) in want.iter_mut().zip([y, cb, cr]) {
+                            plane.push(T::narrow(u32::from(v)));
+                        }
+                    }
+                }
+            }
+            let rgb: Vec<[T; 3]> = rgba.iter().map(|&[r, g, b, _]| [r, g, b]).collect();
+            assert_eq!(m.convert_run(&rgb, shift), want, "{m:?}");
+            assert_eq!(m.convert_run(&rgba, shift), want, "{m:?}, four channels");
+        }
+
+        let eight = [0u8, 1, 2, 31, 64, 100, 127, 128, 129, 200, 253, 254, 255];
+        let sixteen = eight.map(|v| (u16::from(v) << 8) | u16::from(v ^ (v >> 3)));
+        for matrix in [
+            MatrixCoefficients::Bt709,
+            MatrixCoefficients::Bt601,
+            MatrixCoefficients::Bt2020Ncl,
+        ] {
+            for range in [ColorRange::Full, ColorRange::Limited] {
+                for depth in [
+                    BitDepth::Eight,
+                    BitDepth::Ten,
+                    BitDepth::Twelve,
+                    BitDepth::Sixteen,
+                ] {
+                    let m = RgbToYcbcr::new(matrix, range, depth).unwrap();
+                    check(m, &eight, 0);
+                    check(m, &sixteen, 16 - u32::from(depth.bits()));
                 }
             }
         }
