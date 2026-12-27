@@ -1,0 +1,37 @@
+# Dev-only oracle: NOT a member of the gamut workspace (listed under `[workspace].exclude` in the
+# root manifest). It statically links **mozjpeg** (built from the `third_party/mozjpeg` submodule,
+# pinned to tag v4.1.5) and exposes its encoder at `cjpeg`'s defaults, the other reference encoder
+# beside jpegli that issue #1414 measures gamut-jpeg's compression against (`tooling/jpeg-gap`).
+#
+# mozjpeg is a libjpeg-turbo fork and keeps its symbol names, so this crate **must not be linked into
+# a binary that also links `libjpeg-oracle`** (or anything over it): the linker would silently give
+# one of them the other's functions. Cargo cannot refuse that, because `links` compares names. A
+# binary that needs a libjpeg decoder beside mozjpeg's encoder uses this crate's own [`decode`].
+# jpegli defines only `jpegli_*` symbols, so `jpegli-oracle` links beside it.
+#
+# Like the other libjpeg oracles, the surface lives behind the `extern "C"` shim in `src/shim.c`,
+# which owns the `setjmp` guard libjpeg's error model needs.
+[package]
+name = "mozjpeg-oracle"
+version = "0.0.0"
+edition = "2024"
+publish = false
+description = "Dev-only FFI oracle: encodes JPEG with a vendored, statically-linked mozjpeg, for measuring gamut-jpeg's compression against it."
+license = "MIT OR Apache-2.0"
+build = "build.rs"
+# Declares this crate as the sole provider of the native `mozjpeg` library.
+links = "mozjpeg"
+
+[lib]
+doctest = false
+
+[build-dependencies]
+cc = "1"
+# Normalises ambient compiler-launcher env (sccache/ccache) so this build is hermetic to
+# exactly what it configures. See its crate docs.
+build-env = { path = "../build-env" }
+
+# Its own workspace root, so cargo never walks further up looking for one: a checkout nested
+# inside another gamut checkout (a worktree under `.claude/worktrees/`) would otherwise find the
+# outer manifest, which does not exclude this path.
+[workspace]

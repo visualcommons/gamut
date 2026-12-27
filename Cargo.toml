@@ -38,6 +38,13 @@ exclude = [
     "tooling/libpng-oracle",
     "tooling/libjpeg-oracle",
     "tooling/jpegli-oracle",
+    # Dev-only mozjpeg encoder (issue #1414), measured against and never part of a test build. It
+    # must not share a binary with `libjpeg-oracle`: both define libjpeg's symbols.
+    "tooling/mozjpeg-oracle",
+    # Dev-only measurement of gamut-jpeg against jpegli and mozjpeg (issue #1414), with Butteraugli
+    # from the published `iqa`. Nothing depends on it, so neither reaches a test build; it commits
+    # its own lockfile (see .gitignore). Run it with `mise run experiment 1414`.
+    "tooling/jpeg-gap",
     "tooling/exiv2-oracle",
     # Dev-only libwebp differential oracle (issue #1163): owns the `unsafe` FFI so gamut-webp's
     # inline tests can call libwebp under that crate's `#![forbid(unsafe_code)]`.
