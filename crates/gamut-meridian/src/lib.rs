@@ -27,6 +27,9 @@ mod readme {}
 
 mod dct;
 mod frame;
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub mod invariants;
 mod quant;
 mod tokens;
 mod xyb;

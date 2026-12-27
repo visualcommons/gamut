@@ -100,6 +100,7 @@ over normalised inputs, per the section above.
 | `deflate_inflate_zlib` | `gamut-deflate` | `inflation_stays_within_cap` |
 | `color_gray8_view` | `gamut-color` | `gray8_view_is_lossless_widening_then_gray16_view` |
 | `jxl_pure_encode` | `gamut-jxl` | `a_lossless_stream_decodes_to_its_image`, for the pure-Rust encoder and for libjxl's, decoded by jxl-rs and by libjxl |
+| `jxl_meridian_encode` | `gamut-meridian` | `a_stream_decodes_near_its_image`, decoded by jxl-rs and by libjxl |
 
 One file per crate, deliberately, so adding a crate is an additive change — with two exceptions,
 both because a crate's laws need different inputs. `gamut-ifd` has two: `ifd_read_ledger` reads
@@ -121,10 +122,10 @@ a two-byte little-endian cap, to `inflate_zlib`, an untrusted-input entry point 
 names for `gamut-deflate`. The other, `inflate_zlib_into`, is the function it calls, here over an empty
 buffer; `tiff_decode` can reach it over one that holds earlier strips.
 
-`jxl_pure_encode` is the one target that links a C++ library: its reference is libjxl, built from
-source, so it needs cmake and a C++ compiler. Its `[[bin]]` asks for the `libjxl` feature, which
-`mise run fuzz` turns on for it alone, and it runs without AddressSanitizer, whose runtime the C++
-compiler and rustc do not share. `mise run check-fuzz` compiles and lints it with the
+`jxl_pure_encode` and `jxl_meridian_encode` are the targets that link a C++ library: their reference is
+libjxl, built from source, so they need cmake and a C++ compiler. Their `[[bin]]`s ask for the `libjxl`
+feature, which `mise run fuzz` turns on for them alone, and they run without AddressSanitizer, whose
+runtime the C++ compiler and rustc do not share. `mise run check-fuzz` compiles and lints them with the
 rest, but does not build libjxl: Clippy links nothing, so the declarations are enough.
 
 `Drago` is held to monotonicity only where `Drago::is_monotonic` says it claims it (#439); every

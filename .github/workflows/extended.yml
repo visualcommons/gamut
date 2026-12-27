@@ -145,9 +145,10 @@ jobs:
           - exif_parse
           - xmp_parse
           - iptc_read_irb
-          # gamut-jxl's pure-Rust encoder against libjxl and jxl-rs (#1397): the one target that
-          # builds a C++ library, which the cmake step below serves.
+          # The pure-Rust JPEG XL encoders against libjxl and jxl-rs (#1397, #1448): the targets that
+          # build a C++ library, which the cmake step below serves.
           - jxl_pure_encode
+          - jxl_meridian_encode
           # The layers above the byte parsers (#311's audit): gamut-cmm's profile linking and
           # evaluation, and gamut-metadata's cross-carrier reconciliation.
           - cmm_transform
@@ -184,9 +185,9 @@ jobs:
         # false for this job, so `mise run fuzz` below will not silently reinstall it either.
         run: mise install cargo:cargo-fuzz
       - name: Install cmake for the libjxl build
-        # `mise run fuzz` turns the `libjxl` feature on for this target only; the C++ compiler is
+        # `mise run fuzz` turns the `libjxl` feature on for these targets only; the C++ compiler is
         # the runner's own.
-        if: matrix.target == 'jxl_pure_encode'
+        if: matrix.target == 'jxl_pure_encode' || matrix.target == 'jxl_meridian_encode'
         run: mise install cmake
       - name: Restore the ${{ matrix.target }} search corpus
         # The engine's search state persists between runs (#603), so a run resumes where the last

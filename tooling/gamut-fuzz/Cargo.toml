@@ -62,6 +62,7 @@ gamut-webp = { path = "../../crates/gamut-webp" }
 gamut-riff = { path = "../../crates/gamut-riff" }
 gamut-jxl = { path = "../../crates/gamut-jxl", default-features = false, features = ["decode", "encode-pure", "test-support"] }
 gamut-jxl-sys = { path = "../../crates/gamut-jxl-sys", features = ["oracle"], optional = true }
+gamut-meridian = { path = "../../crates/gamut-meridian", features = ["test-support"] }
 gamut-av1 = { path = "../../crates/gamut-av1" }
 gamut-icc = { path = "../../crates/gamut-icc" }
 gamut-exif = { path = "../../crates/gamut-exif" }
@@ -73,7 +74,8 @@ gamut-cmm = { path = "../../crates/gamut-cmm" }
 gamut-metadata = { path = "../../crates/gamut-metadata" }
 
 [features]
-# libjxl, encoder and decoder, for `jxl_pure_encode` (#1397). `run.sh` turns it on for that target.
+# libjxl, encoder and decoder, for `jxl_pure_encode` (#1397) and `jxl_meridian_encode` (#1448).
+# `run.sh` turns it on for those targets.
 libjxl = ["dep:gamut-jxl-sys", "gamut-jxl/encode"]
 
 [[bin]]
@@ -219,6 +221,14 @@ bench = false
 [[bin]]
 name = "jxl_pure_encode"
 path = "fuzz_targets/jxl_pure_encode.rs"
+required-features = ["libjxl"]
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "jxl_meridian_encode"
+path = "fuzz_targets/jxl_meridian_encode.rs"
 required-features = ["libjxl"]
 test = false
 doc = false

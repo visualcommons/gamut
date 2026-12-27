@@ -8,7 +8,9 @@ use common::DecodedSamples;
 use gamut_core::{
     DecodeImage, Dimensions, EncodeImage, ErrorKind, ImageBuf, ImageRef, Rgb8, Rgb16,
 };
-use gamut_jxl::{BitDepth, ColorSpec, Distance, Effort, JxlDecoder, JxlEncoder, ModularMode};
+use gamut_jxl::{
+    BitDepth, ColorSpec, Container, Distance, Effort, JxlDecoder, JxlEncoder, ModularMode,
+};
 use gamut_meridian::MeridianEncoder;
 
 /// A smooth picture with some texture and hard edges, 16 bits a sample.
@@ -116,6 +118,36 @@ fn a_larger_distance_loses_more_and_takes_fewer_bytes() {
         coded.is_sorted_by(|a, b| a.0 > b.0 && a.1 < b.1),
         "{coded:?}"
     );
+}
+
+/// The whole path of a file: the container, its metadata and the colour space, around this encoder.
+#[test]
+fn a_file_carries_its_metadata_and_colour_space() {
+    const EXIF: &[u8] = b"II*\0\x08\0\0\0\0\0\0\0\0\0";
+    const XMP: &[u8] = b"<x:xmpmeta xmlns:x='adobe:ns:meta/'/>";
+    let samples = picture(40, 30);
+    let image = ImageRef::<Rgb16>::new(&samples, Dimensions::new(40, 30).unwrap()).unwrap();
+    let file = encoder(1.0)
+        .with_color(ColorSpec::DisplayP3)
+        .with_container(Container::IsoBmff)
+        .with_exif(EXIF)
+        .with_xmp(XMP)
+        .encode_to_vec(image)
+        .unwrap();
+    assert!(file.starts_with(b"\0\0\0\x0CJXL "));
+    let decoder = JxlDecoder::new();
+    let metadata = decoder.metadata(&file).unwrap();
+    assert_eq!(metadata.exif.as_deref(), Some(EXIF));
+    assert_eq!(metadata.xmp.as_deref(), Some(XMP));
+    let info = decoder.info(&file).unwrap();
+    let cicp = info.color_encoding.cicp().unwrap();
+    // Display P3 and the curve of sRGB, in ITU-T H.273.
+    assert_eq!(
+        (cicp.color_primaries, cicp.transfer_characteristics),
+        (12, 13)
+    );
+    let decoded: ImageBuf<Rgb16> = decoder.decode_image(&file).unwrap();
+    assert!(error(&samples, decoded.as_samples(), 65535.0) < 3.0);
 }
 
 /// Without libjxl's encoder behind it, a request that is declined is an error.

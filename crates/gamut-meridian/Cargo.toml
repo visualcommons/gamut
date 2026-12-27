@@ -17,6 +17,12 @@ categories.workspace = true
 [lints]
 workspace = true
 
+[features]
+default = []
+# Exposes the `doc(hidden)` `invariants` module, the law that this crate's property test and the fuzz
+# tier both drive (`docs/testing.md`). Not part of the API.
+test-support = ["gamut-jxl/test-support", "gamut-jxl/decode"]
+
 [dependencies]
 gamut-core.workspace = true
 # The matrices and curves of the source colour spaces.

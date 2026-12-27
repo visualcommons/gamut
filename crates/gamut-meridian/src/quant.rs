@@ -10,16 +10,18 @@ use gamut_bitstream::jxl::BitWriter;
 use crate::dct::Coefficients;
 use crate::xyb::BLOCK;
 
-/// The first band and the change from each band to the next, for X, Y and B, of the 8 × 8 table.
+/// The first band and the fall from each band to the next, for X, Y and B, of the 8 × 8 table. A band
+/// is the one before it divided by one more than the fall; the format writes a fall as a negative
+/// number.
 const BANDS: [[f64; 6]; 3] = [
-    [3150.0, 0.0, -0.4, -0.4, -0.4, -2.0],
-    [560.0, 0.0, -0.3, -0.3, -0.3, -0.3],
-    [512.0, -2.0, -1.0, 0.0, -1.0, -2.0],
+    [3150.0, 0.0, 0.4, 0.4, 0.4, 2.0],
+    [560.0, 0.0, 0.3, 0.3, 0.3, 0.3],
+    [512.0, 2.0, 1.0, 0.0, 1.0, 2.0],
 ];
 /// Steps per unit of the LF image, for X, Y and B.
 const LF_WEIGHTS: [f32; 3] = [4096.0, 512.0, 256.0];
 /// What a decoder takes a coefficient of 1 for, and what it takes off a larger one times its size.
-const Y_ONE: f32 = 1.0 - 0.070_054_5;
+const Y_ONE: f32 = 0.929_945_5;
 const BIAS_NUMERATOR: f32 = 0.145;
 
 /// The factor on X's table is 1.25 to the power of this less 2, and on B's likewise.
@@ -54,15 +56,10 @@ pub struct Quantizer {
 
 /// The steps per unit of the 8 × 8 table: geometric between bands at equal distances from the lowest
 /// frequency.
-fn weights([first, changes @ ..]: [f64; 6]) -> Coefficients {
+fn weights([first, falls @ ..]: [f64; 6]) -> Coefficients {
     let mut bands = [first; 6];
-    for (i, change) in changes.into_iter().enumerate() {
-        let factor = if change > 0.0 {
-            1.0 + change
-        } else {
-            1.0 / (1.0 - change)
-        };
-        bands[i + 1] = bands[i] * factor;
+    for (i, fall) in falls.into_iter().enumerate() {
+        bands[i + 1] = bands[i] / (1.0 + fall);
     }
     core::array::from_fn(|i| {
         let (y, x) = ((i / BLOCK) as f64, (i % BLOCK) as f64);
@@ -210,6 +207,9 @@ mod tests {
             (3, 4.0 - 0.145 / 4.0),
         ];
         for (i, value) in decoded {
+            let steps = block[1][i] * q.steps(1, i);
+            let decoded = q.decoded_y(i, steps.round() as i32) * q.steps(1, i);
+            assert!((decoded - value).abs() < 1e-5, "{i}: {decoded} {value}");
             block[2][i] = value / q.steps(1, i) + 7.0 / q.steps(2, i);
         }
         let [x, y, b] = q.block(&block);

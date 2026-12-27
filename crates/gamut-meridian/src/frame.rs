@@ -127,17 +127,28 @@ pub fn encode(image: &Xyb, distance: f32) -> Result<Vec<u8>> {
 
 /// The header of the only frame: VarDCT, the full image, replacing what is below it.
 fn write_header(w: &mut BitWriter) {
-    // Not all default, a regular frame, VarDCT, no flags, no upsampling.
-    w.put(0, 1 + 2 + 1 + 2 + 2);
-    w.put(X_SCALE, 3);
-    w.put(B_SCALE, 3);
-    // One pass, no crop, and blending that replaces.
-    w.put(0, 2 + 1 + 2);
-    // The last frame.
-    w.put(1, 1);
-    // Unnamed. Restoration filters, not all default: no smoothing, no edge-preserving filter, no
-    // extensions; and no extensions of the frame header either.
-    w.put(0, 2 + 1 + 1 + 2 + 2 + 2);
+    // Each field as its value and its size in bits.
+    for (value, bits) in [
+        (0, 1), // Not all default.
+        (0, 2), // A regular frame.
+        (0, 1), // VarDCT.
+        (0, 2), // No flags.
+        (0, 2), // No upsampling.
+        (X_SCALE, 3),
+        (B_SCALE, 3),
+        (0, 2), // One pass.
+        (0, 1), // The full image.
+        (0, 2), // It replaces what is below it.
+        (1, 1), // The last frame.
+        (0, 2), // Unnamed.
+        (0, 1), // The restoration filters are not all default:
+        (0, 1), // no smoothing,
+        (0, 2), // no edge-preserving filter
+        (0, 2), // and no extensions.
+        (0, 2), // No extensions of this header either.
+    ] {
+        w.put(value, bits);
+    }
 }
 
 /// The section of what the whole frame shares.
@@ -211,7 +222,8 @@ fn write_channels(
         ContextTree::Leaf,
     );
     let tree = by(TreeProperty::WestLessNorthWest, thresholds, tree);
-    let last: Vec<i32> = (0i32..).take(channels.len() - 1).collect();
+    // One threshold fewer than there are channels.
+    let last: Vec<i32> = (0i32..).zip(&channels[1..]).map(|(i, _)| i).collect();
     let tree = by(TreeProperty::Channel, &last, tree);
     let stream = tree.encode(&channels);
     w.put_bits(stream.bytes(), stream.bit_len());
@@ -225,4 +237,20 @@ fn write_hf_global(w: &mut BitWriter, groups: usize, histograms: &[Histogram]) -
     w.put(0, groups.next_power_of_two().ilog2());
     w.put(2, 2);
     EntropyCode::write(w, histograms)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The 30 bits, from the lowest: 8 zeros, the scales 3 and 2, 5 zeros, the last-frame flag and
+    /// 10 zeros.
+    #[test]
+    fn the_header_is_30_bits() {
+        let mut w = BitWriter::default();
+        write_header(&mut w);
+        w.put(1, 1);
+        let expected = 3u32 << 8 | 2 << 11 | 1 << 19 | 1 << 30;
+        assert_eq!(w.finish(), expected.to_le_bytes());
+    }
 }
