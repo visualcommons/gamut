@@ -201,6 +201,8 @@ mod error;
 mod ffi;
 #[cfg(feature = "decode")]
 mod jxlrs;
+#[cfg(feature = "encode-pure")]
+mod pure;
 
 pub use abi::{AbiJxlDecoder, AbiJxlEncoder, JXL_CODEC_ID};
 pub use backend::{
@@ -232,3 +234,14 @@ pub use gamut_jxl_sys::LIBJXL_VERSION;
 // `JxlEncoder::with_metadata` and read a `RawMetadata` as a `Metadata` without a direct dependency.
 #[cfg(feature = "metadata")]
 pub use gamut_metadata::{EncodedMetadata, Metadata, MetadataSink, TypedMetadata};
+#[cfg(feature = "encode-pure")]
+pub use pure::PureJxlEncoder;
+/// The executable law of [`PureJxlEncoder`], shared by its property test and the out-of-tree fuzz
+/// tier (`test-support`). Not part of the stable API; see `docs/testing.md`.
+#[cfg(all(
+    feature = "encode-pure",
+    feature = "decode",
+    any(test, feature = "test-support")
+))]
+#[doc(hidden)]
+pub use pure::invariants;
