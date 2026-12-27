@@ -98,6 +98,17 @@ fn a_store_signed_around_the_reported_chunk_span_validates_once_filled() {
 }
 
 #[test]
+fn excluding_the_whole_chunk_leaves_nothing_the_fill_rewrites_digested() {
+    // The control for the test below: the same question, asked of the exclusion that is wide enough.
+    let png = sign_excluding(|span| &span.chunk);
+
+    assert!(
+        !data_hash_digest_differs(PNG_MIME, &png).expect("the filled PNG carries a store"),
+        "the fill rewrites only bytes inside `C2paSpan::chunk`, so the signed digest must still match"
+    );
+}
+
+#[test]
 fn excluding_the_payload_alone_leaves_the_rewritten_crc_digested() {
     // The reason `C2paSpan::chunk` and not `C2paSpan::payload` is the exclusion: `fill_c2pa`
     // rewrites the chunk CRC, which lies outside the payload. Signing around the payload alone

@@ -736,9 +736,10 @@ pub fn data_hash_digest_differs(format: &str, asset: &[u8]) -> Result<bool> {
         .and_then(|results| results.active_manifest())
         .is_some_and(|codes| {
             codes.failure().iter().any(|status| {
-                status
-                    .explanation()
-                    .is_some_and(|text| text.starts_with("asset hash error"))
+                status.code() == "assertion.dataHash.mismatch"
+                    && status
+                        .explanation()
+                        .is_some_and(|text| text.starts_with("asset hash error"))
             })
         }))
 }
