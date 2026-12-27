@@ -148,12 +148,13 @@ const BUDGETS: &[Budget] = &[
         side: 128,
         depth: 8,
         cleanup: true,
-        max_ratio: 0.70,
-        measured: 0.665,
+        max_ratio: 0.62,
+        measured: 0.587,
         why: "the same pixels with `with_transparent_cleanup`, which collapses every invisible \
-              pixel to one colour and so makes the palette reachable. This is the row that gates \
-              the `+clean` column STATUS.md publishes; without it the headline cleanup result was \
-              measured by a bench and asserted by nothing.",
+              pixel to one colour and so makes a palette *and* a colour key reachable. The palette \
+              wins the raw estimate and loses the finished file, 1104 bytes against the key's \
+              1018, so this row is also the gate on `write_reduced_or_native` racing the \
+              chunk-carrying runner-up: at 1104 it would measure 0.637, over budget.",
     },
     Budget {
         name: "palette64_rgba8",
