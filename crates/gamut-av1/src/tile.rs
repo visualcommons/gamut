@@ -68,7 +68,7 @@ use crate::encoder::Effort;
 use crate::filter::{CdefBlocks, CdefStrengths, FrameFilters, LrUnits};
 use crate::geom::PlaneGeom;
 use crate::headers::TileLayout;
-use crate::policy::{EncodePolicy, Sharpness};
+use crate::policy::EncodePolicy;
 use crate::quant::matrix::FrameMatrices;
 use crate::quant::{ac_q, dc_q};
 use crate::variance::VarianceCurve;
@@ -1037,9 +1037,6 @@ impl<'a> FrameEncoder<'a> {
 
     /// Deblocks `planes` in place at frame `level`, over this frame's transform and block maps.
     fn deblock(&self, planes: &mut [Vec<u16>; 3], level: u8) {
-        // `filter::deblock` derives its thresholds at `loop_filter_sharpness = 0` only, so this
-        // pattern is irrefutable until a sharpness variant lands with the §7.14.4 derivation.
-        let Sharpness::Zero = self.policy.sharpness;
         crate::filter::deblock(
             planes,
             &self.geom,
@@ -1051,6 +1048,7 @@ impl<'a> FrameEncoder<'a> {
             &self.mi_bsl_h,
             &self.mi_dlf,
             level,
+            self.policy.sharpness as u8,
             self.bit_depth,
         );
     }

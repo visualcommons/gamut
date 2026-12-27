@@ -11,8 +11,8 @@
 //! `Min(16 luma / 8 chroma, baseSize)` where `baseSize` is the
 //! minimum transform width across the edge: 4 (narrow, §7.14.6.3) for any edge touching a 4×4
 //! transform, 8 (wide, §7.14.6.4 `log2Size = 3`) for an 8↔8 edge, and 16 (wide, §7.14.6.4
-//! `log2Size = 4`) for a 16↔16 luma edge. The frame is a single intra key-frame with one segment,
-//! `loop_filter_sharpness = 0`, and `loop_filter_delta_enabled = 0`. The level is the frame
+//! `log2Size = 4`) for a 16↔16 luma edge. The frame is a single intra key-frame with one segment
+//! and `loop_filter_delta_enabled = 0`. The level is the frame
 //! `loop_filter_level` plus a per-superblock `DeltaLF` (each edge takes the level of its q0-side
 //! block, §7.14.4 — the same `loop_filter_level` for both luma passes and chroma); `DeltaLF` is 0
 //! everywhere except under the crate's test-only block-variation exercise (`delta_lf_present = 1`).
@@ -84,8 +84,7 @@ pub(crate) fn choose_deblock_level(mut sse: impl FnMut(u8) -> u64) -> u8 {
 
 /// The per-edge loop-filter strength thresholds (§7.14.4), all derived from the edge's level and
 /// `loop_filter_sharpness`: `limit`/`blimit` gate whether filtering happens, `thresh` the
-/// high-edge-variance test. The encoder always codes `loop_filter_sharpness = 0`; the decoder
-/// takes whatever the frame header carries.
+/// high-edge-variance test.
 #[derive(Clone, Copy)]
 pub(crate) struct Strength {
     limit: i32,
@@ -324,6 +323,7 @@ pub(crate) fn deblock(
     mi_bsl_h: &[u8],
     mi_dlf: &[i8],
     level: u8,
+    sharpness: u8,
     bit_depth: u32,
 ) {
     let base_lvl = i32::from(level);
@@ -332,11 +332,11 @@ pub(crate) fn deblock(
         // invoked at all, whatever `DeltaLF` a superblock carries.
         return;
     }
-    // The per-superblock loop-filter level is `Clip3(0, 63, loop_filter_level + DeltaLF)`; the
-    // encoder codes `loop_filter_sharpness = 0` (§7.14.4/.5).
+    // The per-superblock loop-filter level is `Clip3(0, 63, loop_filter_level + DeltaLF)`
+    // (§7.14.4/.5).
     let strength_for = |cell: usize| -> Strength {
         let lvl = (base_lvl + i32::from(mi_dlf[cell])).clamp(0, 63);
-        Strength::new(lvl, 0, bit_depth)
+        Strength::new(lvl, sharpness, bit_depth)
     };
 
     for (plane_idx, plane) in planes.iter_mut().enumerate() {
@@ -1653,6 +1653,7 @@ mod tests {
             &mi_bsl,
             &mi_dlf,
             16,
+            0,
             8,
         );
         assert!(flat[0].iter().all(|&v| v == 128));
@@ -1680,6 +1681,7 @@ mod tests {
             &mi_bsl,
             &mi_dlf,
             16,
+            0,
             8,
         );
         assert_ne!(
@@ -1702,6 +1704,7 @@ mod tests {
             &mi_bsl,
             &mi_bsl,
             &[1i8; 4 * 4],
+            0,
             0,
             8,
         );
