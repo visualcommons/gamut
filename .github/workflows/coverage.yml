@@ -122,9 +122,6 @@ jobs:
         run: mise run coverage-lcov
       - name: Generate coverage summary
         run: cargo llvm-cov report --summary-only
-      - name: sccache stats
-        if: always()
-        run: sccache --show-stats
       - name: Upload coverage artifact
         uses: actions/upload-artifact@v6
         with:

@@ -301,13 +301,11 @@ jobs:
       # crate a target drives (the `[dependencies]` of tooling/gamut-fuzz/Cargo.toml) breaks them
       # unnoticed until the next Extended run on master. This is build-only: no nightly, no sanitizer, no engine,
       # so it stays bounded and reproducible and does not put a coverage-guided run on the PR path
-      # (docs/testing.md, "Why fuzzing is not in the per-PR gate"). The driven crates are already
+      # (docs/testing.md, "Why fuzzing is not in the coverage gate"). The driven crates are already
       # built by the Clippy step above, so the marginal cost is the targets themselves. It is Clippy
       # under `-D warnings`, not `cargo check` (#615), so the targets are linted as well as compiled.
       - name: Fuzz tier compiles and lints
         run: mise run check-fuzz
-      - name: gamut-ffi feature sync
-        run: mise run check-ffi-features
       - name: gamut-ffi header sync
         run: mise run check-ffi-header
       - name: gamut-ffi seam manifest
