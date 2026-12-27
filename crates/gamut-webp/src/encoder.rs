@@ -197,6 +197,8 @@ impl WebpEncoder {
     /// The profile is stored verbatim and placed before the image data, as the spec requires, so
     /// [`WebpDecoder::metadata`](crate::WebpDecoder::metadata) reads back exactly these bytes. With no profile embedded, readers assume
     /// sRGB. Calling this twice keeps the last payload.
+    ///
+    /// If this crate has another major version, this method will be renamed `with_icc`.
     #[must_use]
     pub fn with_icc_profile(mut self, profile: &[u8]) -> Self {
         self.icc = Some(profile.to_vec());

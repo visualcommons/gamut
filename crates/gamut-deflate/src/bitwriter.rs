@@ -6,8 +6,9 @@
 //! canonical-code builder handles that by pre-reversing each code's bits, so codes too are emitted
 //! through [`BitWriter::write_bits`] with no special case here.
 //!
-//! Ported from the VP8L LSB-first writer in `gamut-webp` (both formats share this bit order); a
-//! future refactor may graduate a shared writer into `gamut-bitstream`.
+//! Ported from the VP8L LSB-first writer in `gamut-webp` (both formats share this bit order), and
+//! kept separate from it: a writer shared through `gamut-bitstream` would give this crate's default
+//! build a dependency, and it has none by design (#1104).
 
 /// The widest single field DEFLATE writes at once is a 15-bit Huffman code or a 13-bit extra-bits
 /// field; the cap is set to 32 to leave headroom. A wider request is a caller bug and writes nothing.

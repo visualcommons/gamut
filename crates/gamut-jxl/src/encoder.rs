@@ -302,6 +302,8 @@ impl JxlEncoder {
     /// Its data colour space must match the image (`RGB ` for a 3-channel, `GRAY` for a 1-channel
     /// layout), which encoding validates with a typed error. Like [`with_color`](Self::with_color)
     /// the choice is explicit, and a later [`with_color`](Self::with_color) replaces it.
+    ///
+    /// If this crate has another major version, this method will be renamed `with_icc`.
     #[must_use]
     pub fn with_icc_profile(mut self, icc: &[u8]) -> Self {
         self.icc_profile = Some(icc.to_vec());

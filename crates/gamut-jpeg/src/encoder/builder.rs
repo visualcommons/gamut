@@ -315,6 +315,8 @@ impl JpegEncoder {
     /// Embeds an ICC profile across one or more APP2 `ICC_PROFILE` segments (ICC.1:2001-04
     /// Annex B.4): 65519-byte chunks carrying a 1-based index and the total count, so up to
     /// 16 707 345 profile bytes (255 chunks), checked at encode time.
+    ///
+    /// If this crate has another major version, this method will be renamed `with_icc`.
     #[must_use]
     pub fn with_icc_profile(mut self, profile: &[u8]) -> Self {
         self.icc = Some(profile.to_vec());
