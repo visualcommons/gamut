@@ -124,21 +124,23 @@ fn cluster(histograms: &[Histogram]) -> (Vec<usize>, Vec<Histogram>) {
     let mut map = vec![0; histograms.len()];
     for context in order {
         let histogram = &histograms[context];
-        let mut best = clusters.len();
-        let mut best_added = histogram.cost();
-        for (index, (counts, cost)) in clusters.iter().enumerate() {
-            let added = counts.merged(histogram).cost() - cost;
-            if added < best_added {
-                (best, best_added) = (index, added);
-            }
-        }
+        // What each choice adds, a cluster of the context's own last.
+        let joined = clusters
+            .iter()
+            .map(|(counts, cost)| counts.merged(histogram).cost() - cost);
+        let (best, _) = joined
+            .chain([histogram.cost()])
+            .enumerate()
+            .min_by(|(_, a), (_, b)| a.total_cmp(b))
+            .unwrap_or_default();
         map[context] = best;
+        let merged = clusters
+            .get(best)
+            .map_or_else(|| histogram.clone(), |(counts, _)| counts.merged(histogram));
+        let cost = merged.cost();
         match clusters.get_mut(best) {
-            Some((counts, cost)) => {
-                *counts = counts.merged(histogram);
-                *cost = counts.cost();
-            }
-            None => clusters.push((histogram.clone(), best_added)),
+            Some(cluster) => *cluster = (merged, cost),
+            None => clusters.push((merged, cost)),
         }
     }
     (

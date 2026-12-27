@@ -171,7 +171,7 @@ fn code_frame(image: &JxlImageRef<'_>, bit_depth: u32) -> Vec<Vec<u8>> {
 
     let tree = Tree::new(
         image.channels() as usize,
-        &thresholds(width * height, bit_depth),
+        &thresholds(dimensions.num_pixels().unwrap_or(usize::MAX), bit_depth),
     );
     let mut histograms = vec![Histogram::new(); tree.contexts()];
     for group in groups() {

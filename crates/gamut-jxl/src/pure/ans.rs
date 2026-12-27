@@ -37,7 +37,7 @@ const MAGNITUDE_CODES: [(u32, u32); 13] = [
     (0b000_0001, 7),
 ];
 
-/// The coarsest-to-finest precisions a coded distribution can ask for; at 12 every frequency is
+/// The precisions, coarsest to finest, a coded distribution can ask for; at 12 every frequency is
 /// exact.
 const PRECISIONS: core::ops::RangeInclusive<u32> = 0..=12;
 
@@ -79,16 +79,13 @@ impl Distribution {
         if used.next().is_none() {
             return Self::Single(first);
         }
-        let mut best = Self::at_precision(counts, *PRECISIONS.end());
-        let mut best_cost = best.cost(counts);
-        for precision in PRECISIONS.rev().skip(1) {
-            let candidate = Self::at_precision(counts, precision);
-            let cost = candidate.cost(counts);
-            if cost < best_cost {
-                (best, best_cost) = (candidate, cost);
-            }
-        }
-        best
+        // Of equal costs, `min_by` keeps the first: the finer precision.
+        PRECISIONS
+            .rev()
+            .map(|precision| Self::at_precision(counts, precision))
+            .map(|candidate| (candidate.cost(counts), candidate))
+            .min_by(|(a, _), (b, _)| a.total_cmp(b))
+            .map_or(Self::Single(first), |(_, best)| best)
     }
 
     /// Scales `counts`, at least two of them positive, to [`TOTAL`] at `precision`.

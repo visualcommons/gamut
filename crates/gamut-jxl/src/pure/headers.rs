@@ -167,6 +167,32 @@ mod tests {
     use super::{BitWriter, ImageHeader};
     use crate::config::ColorSpec;
 
+    /// Whether 16-bit buffers are enough: true up to 12 bits, as libjxl writes it. Decoders are free
+    /// to ignore it, so it is read from its place in the header.
+    #[test]
+    fn sixteen_bit_buffers_are_promised_up_to_12_bits() {
+        for (bit_depth, promised) in [(8, 1), (12, 1), (13, 0), (16, 0)] {
+            let mut w = BitWriter::default();
+            ImageHeader {
+                dimensions: Dimensions::new(5, 3).unwrap(),
+                bit_depth,
+                gray: true,
+                alpha: false,
+                color: ColorSpec::Srgb,
+                orientation: Orientation::Identity,
+            }
+            .write(&mut w);
+            // After the signature (16 bits), the size (1 + 11 + 3 + 11), the metadata's flags and
+            // orientation (8), and the bit depth (1 + 2 + 6).
+            let bit = 16 + 26 + 8 + 9;
+            assert_eq!(
+                w.finish()[bit / 8] >> (bit % 8) & 1,
+                promised,
+                "{bit_depth}"
+            );
+        }
+    }
+
     /// The peak luminance jxl-rs reads from a header that signals `color`.
     fn peak(color: ColorSpec, gray: bool) -> f32 {
         let mut w = BitWriter::default();
