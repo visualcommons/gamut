@@ -155,12 +155,12 @@ impl ContextTree {
 enum Node {
     /// A context, by its number.
     Leaf(usize),
-    /// A decision: `children` is the node a property above the threshold leads to, and the one
-    /// after it is for the rest.
+    /// A decision. After it and `skipped` other nodes come the node that a property above the
+    /// threshold leads to, and then the one for the rest.
     Split {
         property: TreeProperty,
         threshold: i32,
-        children: usize,
+        skipped: usize,
     },
 }
 
@@ -195,12 +195,12 @@ impl FlatTree {
                     above,
                     below,
                 } => {
-                    let children = found.len();
+                    let skipped = found.len() - flat.nodes.len() - 1;
                     found.extend([&**above, &**below]);
                     Node::Split {
                         property: *property,
                         threshold: *threshold,
-                        children,
+                        skipped,
                     }
                 }
             });
@@ -215,24 +215,26 @@ impl FlatTree {
 
     /// The context of a sample of `channel` with the two neighbour differences given.
     fn context(&self, channel: usize, first: i32, second: i32) -> usize {
-        let mut at = 0;
-        loop {
-            match self.nodes[at] {
+        // What is left of the nodes shrinks with every one visited, and the last is a leaf.
+        let mut nodes = self.nodes.as_slice();
+        while let [node, later @ ..] = nodes {
+            match *node {
                 Node::Leaf(context) => return context,
                 Node::Split {
                     property,
                     threshold,
-                    children,
+                    skipped,
                 } => {
                     let value = match property {
                         TreeProperty::Channel => channel as i32,
                         TreeProperty::WestLessNorthWest => first,
                         TreeProperty::NorthWestLessNorth => second,
                     };
-                    at = children + usize::from(value <= threshold);
+                    nodes = &later[skipped + usize::from(value <= threshold)..];
                 }
             }
         }
+        0
     }
 
     /// The ascending thresholds of `wanted`, each once.
@@ -448,6 +450,9 @@ mod tests {
             ),
         );
         let tree = FlatTree::new(&tree);
+        assert_eq!(tree.thresholds(TreeProperty::Channel), [0, 1]);
+        assert_eq!(tree.thresholds(TreeProperty::WestLessNorthWest), [-1, 0]);
+        assert_eq!(tree.thresholds(TreeProperty::NorthWestLessNorth), [-9, 8]);
         let symbols = tree.symbols();
         let differences = [-200, -9, -8, -1, 0, 1, 8, 9, 200];
         let mut seen = vec![false; tree.contexts()];

@@ -356,8 +356,10 @@ mod tests {
         for (symbols, one_in_1024) in [(90, 4096 / 1024), (91, (4096 - 91) / 1024)] {
             let mut counts = vec![1; symbols];
             counts[0] = 1024 - (symbols as u64 - 1);
+            // Those of the alphabet that do not occur are not counted.
+            counts.resize(128, 0);
             let [_, finest] = frequencies(&counts);
-            assert_eq!(finest[1..], vec![one_in_1024; symbols - 1]);
+            assert_eq!(finest[1..symbols], vec![one_in_1024; symbols - 1]);
         }
     }
 }
