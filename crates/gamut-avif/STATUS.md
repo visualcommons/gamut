@@ -300,7 +300,7 @@ copy, which is what a decoder does for an independently decodable tile.
 | --- | --- | --- | --- |
 | deblocking loop filter | §5.9.11,§7.14 | ✅ (lossy 4×4/8×8/16×16, narrow + wide + widest; one frame level, chosen against the source, 0 = off; `loop_filter_sharpness = 6`, #1036, see [below](#in-loop-filters-screen-detection-and-block-shapes-issue-1036)) | M1 |
 | CDEF (constrained directional enhancement filter) | §5.9.19,§7.15 | ✅ (lossy; `Cdef_Uv_Dir` incl. the non-identity 4:2:2 row; one strength set per frame, `cdef_bits = 0`, luma and chroma pairs chosen against the source; per-superblock `cdef_idx` tried and [rejected](#in-loop-filters-screen-detection-and-block-shapes-issue-1036), #1036) | M1 |
-| loop restoration: Wiener (luma) + stripe boundaries + per-SB unit signaling | §5.9.20,§7.17 | ✅ (Wiener luma with the default taps, on or off per 256×256 unit by distortion, `RESTORE_NONE` when no unit gains; fitted taps tried and [rejected](#in-loop-filters-screen-detection-and-block-shapes-issue-1036), #1036; self-guided and chroma deferred) | M1 |
+| loop restoration: Wiener (luma) + stripe boundaries + per-SB unit signaling | §5.9.20,§7.17 | ✅ (Wiener luma with the default taps, on or off per 256×256 unit by distortion, `RESTORE_NONE` when no unit gains; fitted taps and self-guided restoration tried and [rejected](#in-loop-filters-screen-detection-and-block-shapes-issue-1036), #1036; chroma deferred) | M1 |
 | superres horizontal upscaling (8-tap polyphase, LR after upscale) | §5.9.8,§7.16 | ✅ (opt-in via `Av1EncodeConfig::with_superres`) | M1 |
 | film grain synthesis | §5.9.30,§7.18.3 | ☐ | M4 |
 
@@ -602,12 +602,14 @@ Negative means fewer bits at equal score. 8-bit SDR only, at most 576 pixels a s
 | Deblocking sharpness 6 | `Balanced` | −1.05% | −0.03% | −1.02% | +0.52% | +1% | yes, every preset |
 | Per-superblock `cdef_idx` | `Balanced` | −0.06% | −0.06% | −0.03% | −0.15% | | no: rejected |
 | Fitted luma Wiener taps | `Balanced` | −0.46% | −1.24% | −0.55% | −1.32% | | no: rejected |
+| Self-guided luma restoration | `Balanced` | +0.22% | −0.48% | +0.25% | −0.60% | | no: rejected |
 
 - **Sharpness:** one fixed level. The level that minimises squared error is still chosen per image. The
   other presets gain 0.95% to 1.92% by SSIMULACRA 2; PSNR loses 0.64% at worst.
 - **`cdef_idx`, rejected:** two strength sets chosen per superblock miss the bar of −1%. No number of
   sets gained more than 0.08% on the tuning photographs. Every frame codes `cdef_bits = 0`.
 - **Fitted Wiener taps, rejected:** the best of the filters, but short of −1%. The default taps stay.
+- **Self-guided restoration, rejected:** it lowers squared error and loses by SSIMULACRA 2.
 
 The method, the settings tried and the limits are in
 [`experiments/1036/RESULTS.md`](../../experiments/1036/RESULTS.md); `mise run experiment 1036` regenerates it.
