@@ -226,9 +226,11 @@ fn lossy_reconstruction_matches_dav1d_all_qctx() {
 #[test]
 fn tx_type_selection_matches_dav1d() {
     // Content engineered so the encoder's per-block transform-type search picks non-DCT_DCT types
-    // from TX_SET_INTRA_2 (IDTX on sharp screen-content edges, ADST on directional ramps). dav1d
-    // must decode whatever type was signaled to the encoder's reconstruction byte-for-byte, so this
-    // exercises the ADST/IDTX inverse transforms end-to-end through the real decoder.
+    // from TX_SET_INTRA_2 (ADST on directional ramps). dav1d must decode whatever type was signaled
+    // to the encoder's reconstruction byte-for-byte, so this exercises the ADST inverse transforms
+    // end-to-end through the real decoder. IDTX cannot be chosen here: a default lossy frame has
+    // quantizer matrices, under which it is not tried. The block-variation exercise tests in
+    // `src/encoder/pipeline.rs`, which code without matrices, keep it under libaom and dav1d.
     let screen = |x: u32, y: u32| {
         // 1-pixel-wide vertical bars + a diagonal ramp: high-frequency, impulse-like residuals.
         let bar = if x.is_multiple_of(2) { 235 } else { 20 } as u8;
@@ -848,7 +850,7 @@ fn restoration_units_decided_one_by_one_match_both_decoders() {
     // That unit test codes the full search, so this one names `Thorough` to code the same frame.
     let encoded = encode_still_with_recon(
         &planes(640, 64, smooth_field),
-        &Av1EncodeConfig::new(110).with_effort(Effort::Thorough),
+        &Av1EncodeConfig::new(138).with_effort(Effort::Thorough),
     )
     .unwrap();
     let header = gamut_av1::Av1Decoder::new()
@@ -858,7 +860,7 @@ fn restoration_units_decided_one_by_one_match_both_decoders() {
         header.frame.lr.frame_restoration_type[0],
         gamut_av1::RestorationType::Wiener
     );
-    check_with(encoded, 110);
+    check_with(encoded, 138);
     // With superres the units are counted on the upscaled frame — three here, where the coded
     // width alone would count two — and a superblock's columns are scaled up onto that grid
     // (§5.11.57): 640 upscaled from 427 (SuperresDenom 12) and from 320 (SuperresDenom 16). Both
@@ -866,7 +868,7 @@ fn restoration_units_decided_one_by_one_match_both_decoders() {
     for denom in [3u8, 7] {
         let encoded = encode_still_with_recon(
             &planes(640, 64, smooth_field),
-            &Av1EncodeConfig::new(200).with_superres(denom),
+            &Av1EncodeConfig::new(220).with_superres(denom),
         )
         .unwrap();
         let header = gamut_av1::Av1Decoder::new()
@@ -877,7 +879,7 @@ fn restoration_units_decided_one_by_one_match_both_decoders() {
             gamut_av1::RestorationType::Wiener,
             "denom {denom}"
         );
-        check_with(encoded, 200);
+        check_with(encoded, 220);
     }
 }
 
@@ -890,7 +892,7 @@ fn restoration_unit_rows_are_each_signalled_once_in_both_decoders() {
     // a row counted any other way codes it twice or never, and both decoders lose sync.
     let encoded = encode_still_with_recon(
         &planes(64, 640, |x, y| smooth_field(y, x)),
-        &Av1EncodeConfig::new(110).with_effort(Effort::Thorough),
+        &Av1EncodeConfig::new(160).with_effort(Effort::Thorough),
     )
     .unwrap();
     let header = gamut_av1::Av1Decoder::new()
@@ -900,7 +902,7 @@ fn restoration_unit_rows_are_each_signalled_once_in_both_decoders() {
         header.frame.lr.frame_restoration_type[0],
         gamut_av1::RestorationType::Wiener
     );
-    check_with(encoded, 110);
+    check_with(encoded, 160);
 }
 
 #[test]

@@ -1,0 +1,131 @@
+diff --git a/crates/gamut-av1/src/encoder.rs b/crates/gamut-av1/src/encoder.rs
+index 6e6f7e19..37a509f6 100644
+--- a/crates/gamut-av1/src/encoder.rs
++++ b/crates/gamut-av1/src/encoder.rs
+@@ -339,7 +339,7 @@ pub fn encode_still_with_recon(
+     planes: &Planar8,
+     config: &Av1EncodeConfig,
+ ) -> Result<StillWithRecon> {
+-    encode_with(planes, config, EncodePolicy::default())
++    encode_with(planes, config, EncodePolicy::swept())
+ }
+
+ /// Encodes **10- or 12-bit** planes as an AV1 intra keyframe, as `config` says.
+@@ -368,7 +368,7 @@ pub fn encode_still16_with_recon(
+     planes: &Planar16,
+     config: &Av1EncodeConfig,
+ ) -> Result<StillWithRecon> {
+-    encode16_with(planes, config, EncodePolicy::default())
++    encode16_with(planes, config, EncodePolicy::swept())
+ }
+
+ #[cfg(test)]
+diff --git a/crates/gamut-av1/src/policy.rs b/crates/gamut-av1/src/policy.rs
+index 875308aa..c5b9d71e 100644
+--- a/crates/gamut-av1/src/policy.rs
++++ b/crates/gamut-av1/src/policy.rs
+@@ -24,6 +24,8 @@
+ //! Lossless (`base_q_idx = 0`) reads none of this beyond the screen-content gate, which is off
+ //! there whatever the policy says.
+
++use std::sync::LazyLock;
++
+ use gamut_color::ChromaSubsampling;
+
+ use crate::tile::BlockVariation;
+@@ -47,7 +49,30 @@ pub(crate) struct EncodePolicy {
+     pub(crate) screen_content: ScreenContent,
+ }
+
++/// The comma-separated numbers of environment variable `name`, none of them for `off`.
++pub(crate) fn knob(name: &str) -> Option<Vec<u32>> {
++    let value = std::env::var(name).ok()?;
++    Some(value.split(',').filter_map(|x| x.parse().ok()).collect())
++}
++
+ impl EncodePolicy {
++    pub(crate) fn swept() -> Self {
++        let block_variation = match knob("VAQ").as_deref() {
++            Some(&[strength, octile, res]) => {
++                BlockVariation::Variance(crate::variance::VarianceCurve {
++                    strength,
++                    octile: octile as usize,
++                    res,
++                })
++            }
++            _ => BlockVariation::Frame,
++        };
++        Self {
++            block_variation,
++            ..Self::default()
++        }
++    }
++
+     /// The default policy with the position-only block variation the crate's oracle tests use to
+     /// keep the segmentation, `delta_q` and `delta_lf` syntax under test.
+     #[cfg(test)]
+@@ -145,6 +170,9 @@ impl QuantMatrix {
+     /// `qm_y`, `qm_u` and `qm_v` (§5.9.12) of a lossy frame at `qindex`, or `None` for
+     /// `using_qmatrix = 0`, which a lossless frame always codes.
+     pub(crate) fn levels(self, qindex: u8, subsampling: ChromaSubsampling) -> Option<[u8; 3]> {
++        if let (Self::Banded, 1.., Some(k)) = (self, qindex, knob("QM")) {
++            return (!k.is_empty()).then(|| [k[0] as u8, k[1] as u8, k[1] as u8]);
++        }
+         let luma = match (self, qindex) {
+             (Self::Off, _) | (_, 0) => return None,
+             (Self::Banded, 1..=150) => 8,
+@@ -185,6 +213,17 @@ impl LevelSelection {
+         match self {
+             Self::Nearest => None,
+             Self::ByDensity => {
++                static K: LazyLock<Option<Vec<u32>>> = LazyLock::new(|| knob("RDOQ"));
++                if let Some(k) = K.as_ref() {
++                    let &[scale, density] = k.as_slice() else {
++                        return None;
++                    };
++                    let (mode, area) = (mode * u64::from(scale) / 64, coefficients as u64);
++                    return Some(match u64::from(density) {
++                        0 => mode,
++                        density => mode * area.min(density * nonzero as u64) / area,
++                    });
++                }
+                 let area = coefficients as u64;
+                 Some(mode * area.min(4 * nonzero as u64) / area)
+             }
+diff --git a/crates/gamut-av1/src/tile/recon.rs b/crates/gamut-av1/src/tile/recon.rs
+index 883483ea..156c88c9 100644
+--- a/crates/gamut-av1/src/tile/recon.rs
++++ b/crates/gamut-av1/src/tile/recon.rs
+@@ -547,6 +547,21 @@ impl FrameEncoder<'_> {
+
+     /// `λ · LAMBDA_DIV`: the squared step the policy scales `λ` from.
+     fn lambda_q2(&self) -> u64 {
++        static K: std::sync::LazyLock<Option<Vec<u32>>> =
++            std::sync::LazyLock::new(|| crate::policy::knob("LAMBDA"));
++        if let Some([block, scales @ ..]) = K.as_deref() {
++            let frame = ac_q(self.bit_depth, i32::from(self.qindex));
++            let q = match &self.sb_qindex {
++                Some(map) if *block > 0 => {
++                    let sb = self.sb_index(self.sb_r, self.sb_c);
++                    ac_q(self.bit_depth, i32::from(map[sb]))
++                }
++                _ => frame,
++            };
++            let band = [30, 76, 114, 140, 165].partition_point(|&end| end < self.qindex);
++            let scale = scales[band.min(scales.len() - 1)];
++            return u64::from(q.unsigned_abs()).pow(2) * u64::from(scale) / 64;
++        }
+         let frame_ac = ac_q(self.bit_depth, i32::from(self.qindex)).unsigned_abs();
+         self.policy.lambda.step(u64::from(frame_ac)).pow(2)
+     }
+@@ -688,7 +703,10 @@ impl FrameEncoder<'_> {
+     /// most of their gain on photographs (`experiments/1217/RESULTS.md`).
+     fn tx_type_trials(&self) -> usize {
+         let weighed = TX_TYPE_TRIALS.partition_point(|&(tx, _)| tx.takes_matrix());
++        static IDTX: std::sync::LazyLock<bool> =
++            std::sync::LazyLock::new(|| std::env::var_os("IDTX").is_some());
+         match &self.matrices {
++            Some(_) if *IDTX => self.search.tx_type_trials,
+             Some(_) => self.search.tx_type_trials.min(weighed),
+             None => self.search.tx_type_trials,
+         }

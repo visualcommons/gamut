@@ -23,12 +23,13 @@
 //! `seq_profile = 1` (8-bit 4:4:4), identity matrix coefficients, full range, single tile, 64×64
 //! superblocks, `DC_PRED`, and the forced `TX_4X4` Walsh–Hadamard transform. The **lossy**
 //! all-intra keyframe has a wide intra mode set (the eight directional modes with `angle_delta`, `SMOOTH`/`SMOOTH_V`/`SMOOTH_H`/`PAETH`, recursive
-//! filter-intra, chroma-from-luma, and palette), DCT/ADST/identity transforms with variable
+//! filter-intra, chroma-from-luma, and palette), DCT/ADST transforms with variable
 //! `tx_depth` and `TX_SET_INTRA_2` type selection, recursive partitioning, uniform multi-tile, and
-//! the in-loop filters (deblocking, CDEF, loop restoration, superres). Every block is coded at the
+//! the in-loop filters (deblocking, CDEF, loop restoration, superres). Quantizer matrices (§9.5)
+//! coarsen the high frequencies, by a level the quantizer picks. Every block is coded at the
 //! frame-level quantizer and loop-filter level: the encoder emits segmentation and per-superblock
-//! delta-Q/delta-LF only as a crate-internal syntax exercise for its oracle tests, never on a
-//! public encode. Symbols are coded against **adapting CDFs** (`disable_cdf_update = 0`): each tile
+//! delta-Q/delta-LF only under crate-internal policies (a syntax exercise for its oracle tests, and
+//! delta-Q by luma variance), never on a public encode. Symbols are coded against **adapting CDFs** (`disable_cdf_update = 0`): each tile
 //! starts from the §9.4 defaults and nudges every context toward what it codes, which costs no
 //! fidelity and shrinks a still by roughly 20–35%. It produces the AV1 temporal unit that
 //! `gamut-avif` wraps in an AVIF still image.
@@ -66,17 +67,17 @@
 //! Tiles are independent in intra coding, so the stream depends on the layout only, never on the
 //! thread count. The default is the two-column layout the encoder has always used, on one thread.
 //!
-//! The remaining surface (quantizer matrices on the encode side, and the AVIF-level
-//! alpha/metadata/container features) is tracked in `gamut-avif/STATUS.md`.
+//! The remaining surface (the AVIF-level alpha/metadata/container features) is tracked in `gamut-avif/STATUS.md`.
 //!
 //! Modules mirror the spec: `headers` = OBU framing + sequence/frame headers (AV1 §5.3/§5.5/§5.9),
 //! `tile` = partition/prediction/coefficient coding (§5.11), `intra_pred` = the intra predictors
 //! both directions run (§7.11.2, §7.11.5), `transform` = forward/inverse 2-D
 //! transforms (§7.13), `cdf` = default CDF + scan + context tables and the adapting per-tile CDF
 //! context (§9.2/§9.4/§8.2.6/§8.3.2),
-//! `quant` = quantizer tables + dequant (§7.12), `filter` = in-loop filters (§7.14-§7.17).
+//! `quant` = quantizer tables, matrices and dequant (§7.12, §9.5), `filter` = in-loop filters (§7.14-§7.17).
 //! `policy` gathers the decisions a lossy encode leaves to the encoder (distortion measure, `λ`,
-//! sharpness, quantizer matrices, screen-content tools) into one crate-internal value.
+//! sharpness, quantizer matrices, coefficient levels, screen-content tools) into one crate-internal
+//! value, and `variance` = the quantizers one of its non-default choices gives the superblocks.
 #![forbid(unsafe_code)]
 
 // Compiles README.md's code blocks as doctests; exists only while rustdoc collects them.
@@ -96,6 +97,7 @@ mod policy;
 mod quant;
 mod tile;
 mod transform;
+mod variance;
 
 #[cfg(feature = "decode")]
 pub use decode::{

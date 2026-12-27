@@ -481,7 +481,13 @@ mod tests {
             ..Default::default()
         };
         let frame_payload = crate::headers::frame_header_payload(
-            &layout, base_q_idx, superres, false, filters, luma_lr, policy,
+            &layout,
+            base_q_idx,
+            superres,
+            gamut_color::ChromaSubsampling::Cs444,
+            filters,
+            luma_lr,
+            policy,
         );
         let unit = crate::headers::assemble_temporal_unit(&seq_payload, &frame_payload);
         let obus: Vec<_> = ObuIter::new(&unit).collect::<Result<Vec<_>>>().unwrap();
@@ -877,7 +883,7 @@ mod tests {
             &layout,
             100,
             None,
-            false,
+            gamut_color::ChromaSubsampling::Cs444,
             crate::filter::FrameFilters::default(),
             true,
             // The longest lossy header: segmentation and the delta params are coded too.

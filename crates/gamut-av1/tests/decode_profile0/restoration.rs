@@ -562,7 +562,7 @@ fn decoded_planes_equal_libaom_and_dav1d_on_gamut_encoded_superres_wiener_stills
     let dims = gamut_core::Dimensions::new(w, h).expect("dims");
     let planes = gamut_color::Planar8::from_rgb8_identity(&rgb, dims).expect("planes");
     for denom in [3u8, 7] {
-        let config = Av1EncodeConfig::new(200).with_superres(denom);
+        let config = Av1EncodeConfig::new(220).with_superres(denom);
         let obus = gamut_av1::encode_still(&planes, &config)
             .expect("encode")
             .obus;

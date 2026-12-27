@@ -175,7 +175,7 @@ exclude_re = [
     # gamut-av1 quant::dequant — `sign = if dq < 0 { -1 } else { 1 }`. The sign multiplies
     # `(|dq| & 0xFF_FFFF) / dq_denom`, which is 0 exactly when `dq == 0`, the only value where
     # `<` and `<=` disagree. `±0 == 0`, so the reconstruction is identical: equivalent.
-    '^crates/gamut-av1/src/quant\.rs:58:22: replace < with <= in dequant$',
+    '^crates/gamut-av1/src/quant\.rs:60:22: replace < with <= in dequant$',
     # gamut-av1 cdf::scan::diagonal_count — `w + h - 1` is the anti-diagonal count; diagonals at index
     # `≥ w+h-1` are empty (`i_lo > i_hi`), so any bound that is larger or equal walks the same
     # non-empty diagonals and yields an identical scan. All three operator mutations only enlarge
