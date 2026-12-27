@@ -8,7 +8,7 @@
 //!   `PARTITION_NONE` except at the right/bottom frame edges.
 //! - **Lossy** (`qindex > 0`): recursive `PARTITION_NONE`/`HORZ`/`VERT`/`SPLIT` down to 4×4, every
 //!   block at the frame quantizer and loop-filter level — per-superblock `delta_q`/`delta_lf` and
-//!   segmentation (`SEG_LVL_ALT_Q`) are coded only under the test-only [`BlockVariation`], one of
+//!   segmentation (`SEG_LVL_ALT_Q`) are coded only under a non-default [`BlockVariation`], one of
 //!   the lossy decisions the frame reads from its [`EncodePolicy`]. Each luma
 //!   block codes a transform under `TX_MODE_SELECT` (square `tx_depth` 0..2; sizes `TX_4X4`..
 //!   `TX_64X64`, with `TX_32X32`/`TX_64X64` DCT-only). The luma prediction mode is chosen per block
@@ -71,6 +71,7 @@ use crate::headers::TileLayout;
 use crate::policy::{EncodePolicy, Sharpness};
 use crate::quant::matrix::FrameMatrices;
 use crate::quant::{ac_q, dc_q};
+use crate::variance::VarianceCurve;
 
 mod coder;
 mod coeff;
@@ -82,6 +83,7 @@ mod recon;
 
 // The decoder reuses the coefficient contexts, the partition fold-down CDFs and the transform-size
 // tables exactly as the encoder codes them: one transcription of each §8.3.2 rule, not two.
+pub(crate) use coder::log2_rate;
 #[cfg(feature = "decode")]
 pub(crate) use coeff::{
     CoeffCdf, SCANS, coeff_base_ctx, coeff_base_eob_ctx, coeff_br_ctx, eob_pt_class,
@@ -253,11 +255,13 @@ impl PlaneSource<'_> {
 
 /// Whether a lossy frame varies its quantizer and loop-filter level from block to block.
 ///
-/// The encoder has no content-driven reason to vary either yet, so a default encode codes every
-/// block at the frame's `base_q_idx` and loop-filter level: `segmentation_enabled = 0` and
-/// `delta_q_present = 0` (which also leaves `delta_lf_present` uncoded, §5.9.18). The variation the
-/// lossy path used to apply unconditionally is kept behind [`Self::SyntaxExercise`] so the
-/// segmentation, `delta_q` and `delta_lf` syntax stays under oracle test: there a block's segment
+/// A default encode codes every block at the frame's `base_q_idx` and loop-filter level:
+/// `segmentation_enabled = 0` and `delta_q_present = 0` (which also leaves `delta_lf_present`
+/// uncoded, §5.9.18). [`Self::Variance`] is the content-driven variation, measured but not the
+/// default (`experiments/1217/RESULTS.md`).
+///
+/// The variation the lossy path used to apply unconditionally is kept as [`Self::SyntaxExercise`] so
+/// the segmentation, `delta_q` and `delta_lf` syntax stays under oracle test: there a block's segment
 /// comes from its position (`(r + c) % 3`, alt-Q `+20`/`+50`, [`SEG_ALT_Q`]), each superblock signals
 /// a `delta_q` cycling `+1/−1/+2` and a `delta_lf` of `0/1`, all by position alone. That is a
 /// content-blind quality penalty on two thirds of the blocks (#1011), so nothing outside this
@@ -269,6 +273,13 @@ pub(crate) enum BlockVariation {
     Frame,
     /// Position-only segment, `delta_q` and `delta_lf` assignment, to exercise their syntax.
     SyntaxExercise,
+    /// Each superblock's quantizer follows its luma variance ([`crate::variance`]), through
+    /// `delta_q` alone: no segmentation, and every block at the frame loop-filter level.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "not the default; experiments and tests set it")
+    )]
+    Variance(VarianceCurve),
 }
 
 impl BlockVariation {
@@ -278,6 +289,19 @@ impl BlockVariation {
     /// frame lossy.
     pub(crate) fn exercised(self, qindex: u8) -> bool {
         self == Self::SyntaxExercise && qindex > 0
+    }
+
+    /// Whether a frame at `qindex` codes `delta_q_present`: every variation does, on a lossy frame.
+    pub(crate) fn varies_quantizer(self, qindex: u8) -> bool {
+        self != Self::Frame && qindex > 0
+    }
+
+    /// `delta_q_res` (§5.9.17): a `delta_q` is in units of `1 << delta_q_res` quantizer indices.
+    pub(crate) fn delta_q_res(self) -> u32 {
+        match self {
+            Self::Frame | Self::SyntaxExercise => 0,
+            Self::Variance(curve) => curve.res,
+        }
     }
 }
 
@@ -377,6 +401,12 @@ pub(crate) struct FrameEncoder<'a> {
     /// `delta_lf`, gated by `read_deltas`. Off by default, when every block keeps the frame's
     /// quantizer and loop-filter level.
     block_variation: bool,
+    /// `CurrentQIndex` each superblock is to be coded at, raster order, under
+    /// [`BlockVariation::Variance`].
+    sb_qindex: Option<Arc<Vec<u8>>>,
+    /// The AC step of the current superblock's intended quantizer: the frame's, unless
+    /// [`Self::sb_qindex`] gives it another.
+    sb_ac_quant: i32,
     read_deltas: bool,
     /// Bits per sample (8, 10, or 12); sets the reconstruction clamp range and dequant/transform
     /// bit depth.
@@ -553,6 +583,8 @@ impl<'a> FrameEncoder<'a> {
             policy: EncodePolicy::default(),
             matrices: None,
             block_variation: false,
+            sb_qindex: None,
+            sb_ac_quant: ac_q(bit_depth, i32::from(qindex)),
             read_deltas: false,
             bit_depth,
             recon,
@@ -607,11 +639,46 @@ impl<'a> FrameEncoder<'a> {
     pub(crate) fn with_policy(mut self, policy: EncodePolicy) -> Self {
         self.policy = policy;
         self.block_variation = policy.block_variation.exercised(self.qindex);
+        self.sb_qindex = match policy.block_variation {
+            BlockVariation::Variance(curve) if self.qindex > 0 => {
+                Some(Arc::new(self.variance_qindex(curve)))
+            }
+            _ => None,
+        };
         self.matrices = policy
             .qmatrix
             .levels(self.qindex, self.subsampling)
             .map(|levels| Arc::new(FrameMatrices::new(levels)));
         self
+    }
+
+    /// The quantizer index `curve` gives each superblock, raster order: a function of the source
+    /// alone, so every pass and every tile thread reads the same map.
+    fn variance_qindex(&self, curve: VarianceCurve) -> Vec<u8> {
+        let (w, h) = (self.geom[0].w, self.geom[0].h);
+        let depth_shift = 2 * (self.bit_depth - 8);
+        // The variance of the 8×8 luma block at `(x, y)`, in 8-bit sample units.
+        let variance = |x: usize, y: usize| {
+            let (mut sum, mut squares) = (0u64, 0u64);
+            for (yy, xx) in (y..y + 8).flat_map(|yy| (x..x + 8).map(move |xx| (yy, xx))) {
+                let v = u64::from(self.sample(0, xx, yy).unsigned_abs());
+                sum += v;
+                squares += v * v;
+            }
+            (((64 * squares - sum * sum) / 4096) >> depth_shift) as u32
+        };
+        (0..h)
+            .step_by(64)
+            .flat_map(|y| (0..w).step_by(64).map(move |x| (x, y)))
+            .map(|(x, y)| {
+                let mut variances: Vec<u32> = (y..h.min(y + 64))
+                    .step_by(8)
+                    .flat_map(|yy| (x..w.min(x + 64)).step_by(8).map(move |xx| (xx, yy)))
+                    .map(|(xx, yy)| variance(xx, yy))
+                    .collect();
+                curve.qindex(self.qindex, self.bit_depth, &mut variances)
+            })
+            .collect()
     }
 
     /// `allow_screen_content_tools` (§5.9.2) as the frame header codes it, which gates every
@@ -764,9 +831,12 @@ impl<'a> FrameEncoder<'a> {
                 self.sb_c = c;
                 // ReadDeltas is armed per superblock (§7.18) under the block-variation exercise;
                 // the first block then signals delta_q and delta_lf.
-                self.read_deltas = self.block_variation;
+                self.read_deltas = self.block_variation || self.sb_qindex.is_some();
                 self.clear_block_decoded(r, c);
                 let sb = self.sb_index(r, c);
+                if let Some(map) = &self.sb_qindex {
+                    self.sb_ac_quant = ac_q(self.bit_depth, i32::from(map[sb]));
+                }
                 // A second pass starts each superblock from what the first one coded there, so
                 // every decision is found as already reached rather than searched.
                 let replayed = self.replay.as_ref().map(|replay| replay[sb].clone());

@@ -548,7 +548,7 @@ impl FrameEncoder<'_> {
     fn lambda_q2(&self) -> u64 {
         let q = self.policy.lambda.step(
             u64::from(ac_q(self.bit_depth, i32::from(self.qindex)).unsigned_abs()),
-            u64::from(self.ac_quant.unsigned_abs()),
+            u64::from(self.sb_ac_quant.unsigned_abs()),
         );
         q * q
     }

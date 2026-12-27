@@ -1,9 +1,13 @@
-//! The quantizer matrices of a default encode, held to both reference decoders on every layout
-//! that changes which matrix a block reads or how the header codes its level.
+//! The quantizer matrices of a default encode, and superblock quantizers that follow the variance,
+//! held to both reference decoders on every layout that changes which matrix or step a block reads or
+//! how the header codes them.
 
 use super::*;
+use crate::encoder::Effort;
 #[cfg(feature = "decode")]
 use crate::quant::matrix::NO_MATRIX;
+use crate::tile::BlockVariation;
+use crate::variance::VarianceCurve;
 
 /// A quantizer index in each band of [`QuantMatrix::Banded`](crate::policy::QuantMatrix), so that
 /// between them the encodes read every level it codes.
@@ -123,6 +127,132 @@ fn the_header_codes_the_policys_levels_and_none_for_a_lossless_frame() {
         );
         assert!(levels.unwrap().iter().all(|&level| level < NO_MATRIX));
     }
+}
+
+/// Every superblock's quantizer following its variance, at each `delta_q_res`.
+fn varied(res: u32) -> EncodePolicy {
+    EncodePolicy {
+        block_variation: BlockVariation::Variance(VarianceCurve {
+            strength: 300,
+            octile: 5,
+            res,
+        }),
+        ..EncodePolicy::default()
+    }
+}
+
+/// Superblocks of rising contrast, in raster order, starting from flat ones: under a variance
+/// curve neighbours differ by more than `DELTA_Q_SMALL` steps, up and down.
+fn contrasts(x: u32, y: u32) -> [u8; 3] {
+    let superblock = (x / 64) * 2 + (y / 64) * 3;
+    let swing = [0, 40, 3, 90, 1, 12, 60, 0][superblock as usize % 8];
+    let v = 90 + (x * 7 + y * 13) % 17 * swing / 16;
+    [v as u8, (v + x / 16) as u8, 255 - v as u8]
+}
+
+#[test]
+fn variance_delta_q_decodes_alike_in_both_decoders() {
+    // Large steps go through the `delta_q_abs` escape, of every bit count the curve reaches; the
+    // tiles each restart `CurrentQIndex` prediction from the frame's; and the flat superblocks are
+    // skipped whole, which codes no `delta_q` and leaves the quantizer where it was.
+    // Which quantizer a superblock takes does not depend on the search, so the cheapest one codes
+    // them.
+    let p = planes(320, 200, contrasts);
+    for res in 0..=3 {
+        for q in [12u8, 90, 255] {
+            let config = Av1EncodeConfig::new(q).with_effort(Effort::Fastest);
+            let coded = encode_with(&p, &config, varied(res)).unwrap();
+            assert_both_oracles_reconstruct(&coded, &format!("res {res} q{q}"));
+        }
+    }
+    let config = Av1EncodeConfig::new(120)
+        .with_effort(Effort::Fastest)
+        .with_tiling(Tiling::new(1, 1))
+        .with_threads(NonZeroUsize::new(3).unwrap());
+    let coded = encode_with(&p, &config, varied(2)).unwrap();
+    assert_both_oracles_reconstruct(&coded, "2x2 tiles");
+    let one = config.with_threads(NonZeroUsize::MIN);
+    let one = encode_with(&p, &one, varied(2)).unwrap();
+    assert!(
+        coded.still.obus == one.still.obus,
+        "the threads moved a byte"
+    );
+}
+
+#[test]
+fn variance_delta_q_decodes_alike_at_other_depths_and_layouts() {
+    let config = Av1EncodeConfig::new(150).with_effort(Effort::Fastest);
+    let bt709 = Av1Color {
+        matrix: MatrixCoefficients::Bt709,
+        ..Av1Color::default()
+    };
+    let (w, h) = (160u32, 136u32);
+    let plane = |p: usize, w: u32, h: u32, shift: u32| -> Vec<u16> {
+        (0..w * h)
+            .map(|i| u16::from(contrasts(i % w, i / w)[p]) << shift)
+            .collect()
+    };
+    let deep = Planar16::from_planes_subsampled(
+        dims(w, h),
+        ChromaSubsampling::Cs420,
+        BitDepth::Ten,
+        [
+            plane(1, w, h, 2),
+            plane(2, w / 2, h / 2, 2),
+            plane(0, w / 2, h / 2, 2),
+        ],
+    )
+    .unwrap();
+    let coded = encode16_with(&deep, &config.with_color(bt709), varied(2)).unwrap();
+    assert_both_oracles_reconstruct(&coded, "10-bit 4:2:0");
+
+    let luma = plane(1, w, h, 0).into_iter().map(|s| s as u8).collect();
+    let mono = Planar8::from_planes_subsampled(
+        dims(w, h),
+        ChromaSubsampling::Cs400,
+        [luma, Vec::new(), Vec::new()],
+    )
+    .unwrap();
+    let mono_config = config.with_color(Av1Color::monochrome());
+    let coded = encode_with(&mono, &mono_config, varied(2)).unwrap();
+    assert_both_oracles_reconstruct(&coded, "monochrome");
+
+    let p = planes(320, 200, contrasts);
+    let coded = encode_with(&p, &config.with_superres(4), varied(2)).unwrap();
+    assert_both_oracles_reconstruct(&coded, "superres");
+}
+
+#[cfg(feature = "decode")]
+#[test]
+fn variance_delta_q_survives_the_restoration_pass_and_codes_no_loop_filter_delta() {
+    // A frame that restores a unit codes its tiles twice; both passes must read one map.
+    let p = planes(640, 64, smooth_field);
+    let mut restored = 0;
+    for q in [165u8, 250] {
+        let config = Av1EncodeConfig::new(q).with_effort(Effort::Fastest);
+        let coded = encode_with(&p, &config, varied(2)).unwrap();
+        assert_both_oracles_reconstruct(&coded, &format!("640x64 q{q}"));
+        assert_eq!(
+            block_variation_flags(&coded.still.obus),
+            (false, true, false)
+        );
+        let frame = crate::Av1Decoder::new()
+            .inspect(&coded.still.obus)
+            .unwrap()
+            .frame;
+        assert_eq!(frame.delta_q_res, 2);
+        restored +=
+            usize::from(frame.lr.frame_restoration_type[0] == crate::RestorationType::Wiener);
+    }
+    assert!(restored > 0, "no case codes its tiles twice");
+}
+
+#[test]
+fn a_lossless_frame_is_the_same_whatever_the_policy() {
+    let p = planes(96, 72, contrasts);
+    let plain = encode_with(&p, &Av1EncodeConfig::lossless(), EncodePolicy::default());
+    let coded = encode_with(&p, &Av1EncodeConfig::lossless(), varied(2));
+    assert!(plain.unwrap().still.obus == coded.unwrap().still.obus);
 }
 
 /// #1011: no default lossy encode varies its quantizer or loop-filter level by block position.

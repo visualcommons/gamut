@@ -35,7 +35,7 @@ const LOG2_FRAC: [u16; 256] = {
 
 /// `log2(x)` in [`RATE_ONE`] units, for `x >= 1`: the integer part from the bit length, the
 /// fractional part from [`LOG2_FRAC`] on the next eight bits (truncated below them).
-fn log2_rate(x: u32) -> u32 {
+pub(crate) fn log2_rate(x: u32) -> u32 {
     let int = x.ilog2();
     // The mantissa `x / 2^int` to eight fractional bits, in `[256, 512)`.
     let mantissa = (u64::from(x) << 8) >> int;

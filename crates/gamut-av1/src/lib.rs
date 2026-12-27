@@ -96,6 +96,7 @@ mod policy;
 mod quant;
 mod tile;
 mod transform;
+mod variance;
 
 #[cfg(feature = "decode")]
 pub use decode::{
