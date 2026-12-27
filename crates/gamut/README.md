@@ -44,6 +44,7 @@ signatures reach — `gamut::tiff` the tag-value codes (`Compression`, `Predicto
 | `av1`        | Standalone AV1 still-image encoder + decoder (`gamut-av1`)               |
 | `webp`       | WebP VP8/VP8L encoder + decoder (`gamut-webp`)                           |
 | `jxl`        | JPEG XL encoder (libjxl wrap) + decoder (`gamut-jxl`); with `dng`, also DNG's JPEG XL encode path (`gamut-dng/jxl-encode`) |
+| `jxl-encode-pure` | JPEG XL decoder + pure-Rust lossless encoder, `gamut::jxl::PureJxlEncoder` (`gamut-jxl/encode-pure`). Needs no C++ toolchain on its own; with `jxl`, both encoders are there and the caller picks one |
 | `heic`       | HEIC decoder over pluggable HEVC backends (`gamut-heic`)                 |
 | `vvc`        | VVC / H.266 (`gamut-vvc`) — placeholder                                  |
 | `av2`        | AV2 (`gamut-av2`) — placeholder                                          |
