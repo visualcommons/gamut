@@ -16,7 +16,7 @@ use gamut_heic::{
 
 mod common;
 
-use common::{Decode, frame};
+use common::{Decode, frame, hvcc};
 use gamut_isobmff::{
     CleanAperture, ColourInformation, ImageGrid, ImageOverlay, IsoBmffImage, Item, ItemReference,
     OverlayOffset, Property, PropertyKind,
@@ -153,16 +153,6 @@ fn coded_payload(base: u8, w: u32, h: u32) -> Vec<u8> {
     p
 }
 
-fn prop_hvcc(data: Vec<u8>) -> Property {
-    Property::new(
-        true,
-        PropertyKind::CodecConfiguration {
-            kind: *b"hvcC",
-            data,
-        },
-    )
-}
-
 fn colr(matrix: u16, full: bool) -> Property {
     Property::new(
         false,
@@ -231,7 +221,7 @@ fn coded_item(
     h: u32,
     extra: Vec<Property>,
 ) -> Item {
-    let mut properties = vec![prop_hvcc(hvcc_record(chroma_idc, bd))];
+    let mut properties = vec![hvcc(hvcc_record(chroma_idc, bd))];
     properties.extend(extra);
     base_item(id, *b"hvc1")
         .with_properties(properties)
@@ -288,7 +278,7 @@ fn non_irap_payload_never_reaches_the_decoder() {
     let mut payload = (nal.len() as u32).to_be_bytes().to_vec();
     payload.extend_from_slice(&nal);
     let item = base_item(1, *b"hvc1")
-        .with_properties(vec![prop_hvcc(hvcc_record(1, 8))])
+        .with_properties(vec![hvcc(hvcc_record(1, 8))])
         .with_payload(payload);
     let bytes = file(1, vec![item]);
     let container = HeifContainer::parse(&bytes).unwrap();
