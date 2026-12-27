@@ -7,6 +7,7 @@
 # and arms/:
 #   raw/tuning-*.csv     -- the sweeps each choice was made on: every fourth tuning photograph
 #   raw/screen-blocks.csv -- what the detector counts, for the tuning photographs and screen images
+#   raw/screen-blocks-held-out.csv -- the same for the held-out ones
 #   raw/held-out.csv     -- the arms scored on the whole held-out set
 #   raw/screen-bytes.csv -- the held-out screen images coded with the tools on and as detected: the
 #                           SHA-256 of each pair of files, and whether they are the same bytes
@@ -104,8 +105,10 @@ tuned sharpness "$work/subset" Balanced
 tuned filters "$work/subset" Balanced
 tuned screen "$work/subset" Balanced,Fastest
 tuned blocks "$work/crops" Thorough
-"$arm" stats "$photos/tuning" "$screen/tuning" | sed "s,^$photos/tuning,photo,; s,^$screen/tuning,screen," \
-  >"$exp/raw/screen-blocks.csv"
+counted() { # SET OUT
+  "$arm" stats "$photos/$1" "$screen/$1" | sed "s,^$photos/$1,photo,; s,^$screen/$1,screen," >"$exp/raw/$2"
+}
+counted tuning screen-blocks.csv
 
 # Held-out: each technique's one chosen setting, once.
 held_out() { # NAME ARMS EFFORTS
@@ -121,6 +124,7 @@ held_out blocks blocks Thorough
   head -1 "$work/held-out-Balanced.csv"
   tail -q -n +2 "$work"/held-out-*.csv | LC_ALL=C sort
 } >"$exp/raw/held-out.csv"
+counted held-out screen-blocks-held-out.csv
 
 # The held-out screen images, byte for byte: every quality at the fastest preset, one at the others.
 bytes=$work/screen-bytes
@@ -156,7 +160,7 @@ fi
         awk -F, -v key="$name,$against,$effort,$chroma" \
           'NR > 1 { v[$5, $2] = $6; m[$5] } END { for (i in m) print key "," i "," v[i, "mean"] "," v[i, "min"] "," v[i, "max"] }'
     done
-  done <<<$'sharp base\ncdef sharp\nwiener sharp\nself-guided sharp\nchroma-wiener sharp\nscreen sharp\nblocks sharp'
+  done <<<$'sharp base\ncdef sharp\nwiener sharp\nself-guided sharp\nchroma-wiener sharp\nscreen sharp\nblocks sharp\nblocks base'
 } >"$exp/raw/bd-rate.csv"
 
 # Time: serially, the arms in alternating order, round after round. Needs an idle machine. Many rounds

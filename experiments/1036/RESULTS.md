@@ -145,7 +145,8 @@ every quality at `Fastest` and at quality 45 at the other presets, 4:2:0 and 4:4
 | `render-caption`, a photograph with a caption | 7 | 11 |
 | `render-outlined`, a photograph with outlined text | 10 | 11 |
 
-The other 22 have 38 or more, and a held-out photograph at most 6 of 5184. A lower threshold would catch two of
+The other 22 have 38 or more, and a held-out photograph at most 6 of 5184
+(`raw/screen-blocks-held-out.csv`). A lower threshold would catch two of
 the three, but that would be a choice made on the held-out set, and photographs would still gain nothing.
 
 ## Block shapes
@@ -229,11 +230,15 @@ deterministic, and 24 encodes over the arms had the same sizes and scores in the
 with the patch applied. A whole run from nothing has not been made. The CPU times outside the two `time` files were taken
 with several encodes at once and mean nothing.
 
+`raw/screen-blocks-held-out.csv` and the `blocks,base` rows of `raw/bd-rate.csv` were added after the commit in
+`run.json`, by those steps of `run.sh` alone, over the committed `raw/held-out.csv` and a corpus drawn again. The same pass
+made the rest of `raw/bd-rate.csv` and all of `raw/screen-blocks.csv` again, to the same bytes.
+
 ## Limits
 
 - 8-bit SDR of at most 576 pixels a side. Nothing was scored at 10 or 12 bits, in HDR, at 4:2:2 or in
-  monochrome. The block shapes do decode bit-exactly in libaom and dav1d at 4:2:2 and in monochrome, and at 10
-  and 12 bits (`crates/gamut-av1/src/encoder/pipeline/tests/block_shapes.rs`).
+  monochrome. Every partition a layout allows does decode bit-exactly in libaom and dav1d, at 16×16 and
+  32×32, in all four layouts and at 8, 10 and 12 bits (`crates/gamut-av1/src/encoder/pipeline/tests/block_shapes.rs`).
 - The choices were made on 12 photographs and three qualities of six, and all but the detector's at one preset.
 - Each filter was tried as this encoder chooses filters, by squared error. A choice by a perceptual measure was
   not tried.
