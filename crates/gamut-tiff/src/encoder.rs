@@ -440,6 +440,8 @@ impl TiffEncoder {
 
     /// Returns a copy of this encoder that embeds `profile` as the file's ICC profile, in the
     /// `ICCProfile` tag (34675) of IFD 0, verbatim.
+    ///
+    /// If this crate has another major version, this method will be renamed `with_icc`.
     #[must_use]
     pub fn with_icc_profile(mut self, profile: &[u8]) -> Self {
         self.metadata.icc = Some(profile.to_vec());
@@ -448,6 +450,8 @@ impl TiffEncoder {
 
     /// Returns a copy of this encoder that embeds `datasets` as the file's legacy IPTC-IIM
     /// stream, in the `IPTC/NAA` tag (33723) of IFD 0, verbatim.
+    ///
+    /// If this crate has another major version, this method will be renamed `with_iptc`.
     #[must_use]
     pub fn with_iptc_iim(mut self, datasets: &[u8]) -> Self {
         self.metadata.iptc = Some(datasets.to_vec());

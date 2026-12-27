@@ -653,6 +653,8 @@ impl PngEncoder {
     /// The profile is written under the name
     /// [`with_icc_profile_name`](Self::with_icc_profile_name) sets, or `"ICC profile"` when none
     /// is set. Setting a profile again replaces it.
+    ///
+    /// If this crate has another major version, this method will be renamed `with_icc`.
     #[must_use]
     pub fn with_icc_profile(mut self, profile: &[u8]) -> Self {
         self.ancillary.set_icc_profile(profile);
