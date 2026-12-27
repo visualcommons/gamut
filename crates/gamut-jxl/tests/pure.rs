@@ -152,6 +152,63 @@ fn many_distributions_are_exact() {
     exact_16::<Rgba16>((256, 256), &samples);
 }
 
+/// Four 512 × 512 planes, each residual drawn from values that depend on the channel and on the
+/// neighbour differences the context tree splits at, so that nearly all of its 324 contexts want a
+/// distribution of their own: more than the 256 a stream may have.
+fn a_distribution_per_context() -> Vec<u16> {
+    const SIDE: usize = 512;
+    // Any two of 72 values far enough apart to be different tokens.
+    let value = |token: usize| match token {
+        0..16 => token as i32,
+        _ => (4 + token as i32 % 4) << (token / 4 - 2),
+    };
+    let bucket = |difference: i32| {
+        [-25, -9, -3, -1, 0, 2, 8, 24]
+            .iter()
+            .filter(|&&threshold| difference > threshold << 8)
+            .count()
+    };
+    let mut noise = noise();
+    let mut planes = vec![vec![0i32; SIDE * SIDE]; 4];
+    for (channel, plane) in planes.iter_mut().enumerate() {
+        for at in 0..SIDE * SIDE {
+            let bits = noise.next().unwrap() as usize;
+            let anywhere = (bits >> 8) as i32 % 9000;
+            plane[at] = if at < SIDE || at % SIDE == 0 || bits.is_multiple_of(4) {
+                anywhere
+            } else {
+                let (west, north, north_west) =
+                    (plane[at - 1], plane[at - SIDE], plane[at - SIDE - 1]);
+                let context =
+                    (channel * 9 + bucket(west - north_west)) * 9 + bucket(north_west - north);
+                let token = if bits & 4 == 0 {
+                    context % 18
+                } else {
+                    18 + context / 18
+                };
+                let packed = value(token);
+                let residual = (packed >> 1) ^ -(packed & 1);
+                let gradient = (west + north - north_west).clamp(west.min(north), west.max(north));
+                gradient + residual
+            };
+        }
+    }
+    // Undo the colour transform the encoder applies.
+    (0..SIDE * SIDE)
+        .flat_map(|at| {
+            let [y, co, cg, alpha] = [0, 1, 2, 3].map(|channel| planes[channel][at]);
+            let low = 20_000 + y - (cg >> 1);
+            let blue = low - (co >> 1);
+            [blue + co, cg + low, blue, 20_000 + alpha].map(|sample| sample as u16)
+        })
+        .collect()
+}
+
+#[test]
+fn more_distributions_than_a_stream_may_have_are_exact() {
+    exact_16::<Rgba16>((512, 512), &a_distribution_per_context());
+}
+
 /// Two flat fields: one distribution per channel has a single symbol, or nearly.
 #[test]
 fn a_flat_image_costs_next_to_nothing() {

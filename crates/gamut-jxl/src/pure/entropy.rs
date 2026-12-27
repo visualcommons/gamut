@@ -112,11 +112,14 @@ const TABLE_BITS: f64 = 20.0;
 /// bits below it.
 const TOKEN_BITS: f64 = 6.0;
 
+/// The most clusters a context map may name (C.2.2).
+const MAX_CLUSTERS: usize = 256;
+
 /// Groups `histograms` into clusters that share a distribution. Returns each context's cluster and
 /// each cluster's counts.
 ///
 /// Greedy, from the fullest context down: a context joins the cluster it adds the fewest bits to,
-/// unless a distribution of its own costs fewer still.
+/// unless a distribution of its own costs fewer still and there are not yet [`MAX_CLUSTERS`].
 fn cluster(histograms: &[Histogram]) -> (Vec<usize>, Vec<Histogram>) {
     let mut order: Vec<usize> = (0..histograms.len()).collect();
     order.sort_by_key(|&context| core::cmp::Reverse(histograms[context].total()));
@@ -124,12 +127,12 @@ fn cluster(histograms: &[Histogram]) -> (Vec<usize>, Vec<Histogram>) {
     let mut map = vec![0; histograms.len()];
     for context in order {
         let histogram = &histograms[context];
-        // What each choice adds, a cluster of the context's own last.
+        // What each choice adds, a cluster of the context's own last where one more may be named.
         let joined = clusters
             .iter()
             .map(|(counts, cost)| counts.merged(histogram).cost() - cost);
         let (best, _) = joined
-            .chain([histogram.cost()])
+            .chain((clusters.len() < MAX_CLUSTERS).then(|| histogram.cost()))
             .enumerate()
             .min_by(|(_, a), (_, b)| a.total_cmp(b))
             .unwrap_or_default();
@@ -304,5 +307,29 @@ mod tests {
         let (map, clusters) = cluster(&[empty, also_low.clone(), high.clone(), low.clone()]);
         assert_eq!(map, [0, 0, 1, 0]);
         assert_eq!(clusters, [low.merged(&also_low), high]);
+    }
+
+    /// Contexts that would each take a distribution of their own share once the format's limit is
+    /// reached, and none is left out.
+    #[test]
+    fn the_clusters_stop_at_the_formats_limit() {
+        // Every pair of tokens is its own context: two clusters merged cost more than two tables.
+        let pairs: Vec<Histogram> = (0..18)
+            .flat_map(|low| (18..36).map(move |high| [low, high]))
+            .map(|pair| {
+                let mut histogram = Histogram::new();
+                for token in pair {
+                    histogram.0[token] = 500;
+                }
+                histogram
+            })
+            .collect();
+        for (contexts, expected) in [(255, 255), (256, 256), (257, 256), (324, 256)] {
+            let (map, clusters) = cluster(&pairs[..contexts]);
+            assert_eq!(clusters.len(), expected, "{contexts} contexts");
+            assert_eq!(map.iter().max(), Some(&(expected - 1)));
+            let counted: u64 = clusters.iter().map(Histogram::total).sum();
+            assert_eq!(counted, 1000 * contexts as u64);
+        }
     }
 }
