@@ -131,63 +131,6 @@ int oracle_mozjpeg_quant_tables(int quality, int tuning, unsigned short *tables)
   return 0;
 }
 
-/* Rewrites `data` as a progressive stream with the same quantized coefficients, coded in exactly
- * the scans given (nine ints each: component count, four component indices, Ss, Se, Ah, Al) with a
- * Huffman table fitted to each. Returns 0, or 1 on a libjpeg error. */
-int oracle_mozjpeg_transcode(const unsigned char *data, size_t len, const int *scans, int num_scans,
-                             unsigned char **out, size_t *out_len) {
-  struct jpeg_decompress_struct src;
-  struct jpeg_compress_struct dst;
-  struct oracle_error_mgr jerr;
-  jpeg_scan_info *volatile script = NULL;
-  unsigned char *mem = NULL;
-  unsigned long mem_size = 0;
-
-  memset(&src, 0, sizeof(src));
-  memset(&dst, 0, sizeof(dst));
-  src.err = dst.err = oracle_errors(&jerr);
-  if (setjmp(jerr.env)) {
-    jpeg_destroy_compress(&dst);
-    jpeg_destroy_decompress(&src);
-    free(script);
-    return 1;
-  }
-  script = (jpeg_scan_info *)calloc(num_scans ? num_scans : 1, sizeof(*script));
-  if (script == NULL) return 1;
-  for (int s = 0; s < num_scans; s++) {
-    const int *in = scans + s * 9;
-    script[s].comps_in_scan = in[0];
-    for (int c = 0; c < 4; c++) script[s].component_index[c] = in[1 + c];
-    script[s].Ss = in[5];
-    script[s].Se = in[6];
-    script[s].Ah = in[7];
-    script[s].Al = in[8];
-  }
-
-  jpeg_create_decompress(&src);
-  jpeg_mem_src(&src, data, (unsigned long)len);
-  jpeg_read_header(&src, TRUE);
-  jvirt_barray_ptr *coefficients = jpeg_read_coefficients(&src);
-
-  jpeg_create_compress(&dst);
-  jpeg_mem_dest(&dst, &mem, &mem_size);
-  jpeg_copy_critical_parameters(&src, &dst);
-  /* On by default, and it would replace the script. */
-  jpeg_c_set_bool_param(&dst, JBOOLEAN_OPTIMIZE_SCANS, FALSE);
-  dst.scan_info = script;
-  dst.num_scans = num_scans;
-  dst.optimize_coding = TRUE;
-  jpeg_write_coefficients(&dst, coefficients);
-  jpeg_finish_compress(&dst);
-  jpeg_destroy_compress(&dst);
-  jpeg_finish_decompress(&src);
-  jpeg_destroy_decompress(&src);
-  free(script);
-  *out = mem;
-  *out_len = mem_size;
-  return 0;
-}
-
 /* Decodes `data` to interleaved RGB with libjpeg's defaults: the accurate integer IDCT and fancy
  * upsampling. Returns 0, 1 on a libjpeg error, or 2 on allocation failure. */
 int oracle_mozjpeg_decode(const unsigned char *data, size_t len, unsigned int *width,

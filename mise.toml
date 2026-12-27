@@ -227,7 +227,7 @@ run = "git submodule update --init --checkout third_party/gamut-dng-samples"
 # mozjpeg (issue #1414), which only `tooling/mozjpeg-oracle` builds. `update = none` in `.gitmodules`, so no clone, git
 # consumer or CI checkout fetches its ~17 MB.
 [tasks.fetch-mozjpeg]
-description = "Fetch the mozjpeg submodule (~17 MB; needed by tooling/mozjpeg-oracle)"
+description = "Fetch the mozjpeg submodule (~17 MB; needed by `mise run experiment 1414` and check-jpeg-gap)"
 run = "git submodule update --init --checkout third_party/mozjpeg"
 
 # The photographs the AVIF quality experiments tune on and report on (issue #1216): 45 from the CID22
@@ -353,6 +353,20 @@ description = "Lint the shared RD toolkit with Clippy and run its tests, includi
 run = """
 cargo clippy --manifest-path tooling/rd-harness/Cargo.toml --all-targets -- -D warnings
 cargo test --manifest-path tooling/rd-harness/Cargo.toml
+"""
+
+# The JPEG quality-gap measurement and its mozjpeg oracle (issue #1414). Workspace-excluded, and
+# nothing depends on them, so this is their only gate. No CI job runs it: it needs a submodule that
+# `update = none` keeps out of every checkout, and builds three C/C++ codecs and a metric for a crate
+# that ships nothing.
+[tasks.check-jpeg-gap]
+description = "Lint and test the JPEG quality-gap measurement and its mozjpeg oracle (needs `mise run fetch-mozjpeg`)"
+run = """
+set -eu
+for crate in mozjpeg-oracle jpeg-gap; do
+  cargo clippy --manifest-path "tooling/$crate/Cargo.toml" --all-targets -- -D warnings
+  cargo test --manifest-path "tooling/$crate/Cargo.toml"
+done
 """
 
 # The build helper every oracle's build script calls (issue #1353). Workspace-excluded and reached
