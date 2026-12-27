@@ -156,6 +156,9 @@ mod tests {
         assert_eq!(at(3, &mut mixed.clone()), flat(CURVE, 150, 16));
         assert_eq!(at(6, &mut mixed.clone()), 150);
         assert_eq!(at(4, &mut mixed), flat(CURVE, 150, (3 * 16 + 2000 + 2) / 4));
+        let mut lower = [[16; 32], [400; 32]].concat();
+        assert_eq!(at(5, &mut lower), flat(CURVE, 150, (16 + 3 * 400 + 2) / 4));
+        assert_ne!(at(5, &mut lower), flat(CURVE, 150, 400));
         // The first and the last octile are their own neighbours on the side that has none, and a
         // superblock cut by the frame edge has fewer blocks.
         assert_eq!(at(1, &mut [16, 2000]), flat(CURVE, 150, 16));
