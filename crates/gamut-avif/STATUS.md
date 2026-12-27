@@ -580,7 +580,7 @@ The encode times are medians on a noisy shared host, good to within several perc
 
 - **Quantizer matrices:** luma level 8, 6 below about 0.4 bpp (`base_q_idx` above 150) and 2 below about
   0.3 bpp (above 180); chroma level 5 at 4:4:4 and 8 otherwise. `IDTX` takes no matrix and undoes them, so
-  it is not tried. Drawings lose: 0.9% by SSIMULACRA 2 and 11% by PSNR on two of them (#1221).
+  it is not tried. Drawings lose: 0.9% by SSIMULACRA 2 and 11% by PSNR on two of them.
 - **Coefficient selection:** luma only, at `Effort::Balanced` and up, with `λ` scaled down in sparse blocks.
   At one `λ` for every block it lost 0.4% by SSIMULACRA 2.
 - **Variance delta-q:** each superblock finer the flatter its luma, along SVT-AV1's still-picture curve at
@@ -604,6 +604,7 @@ Negative means fewer bits at equal score. 8-bit SDR only, at most 576 pixels a s
 | Fitted luma Wiener taps | `Balanced` | −0.46% | −1.24% | −0.55% | −1.32% | | no: rejected |
 | Self-guided luma restoration | `Balanced` | +0.22% | −0.48% | +0.25% | −0.60% | | no: rejected |
 | Chroma restoration, fitted Wiener taps | `Balanced` | +0.30% | +0.91% | +0.06% | −0.89% | | no: rejected |
+| Screen-content detection | `Balanced` | −0.12% | −0.09% | +0.06% | −0.04% | | no: rejected |
 
 - **Sharpness:** one fixed level. The level that minimises squared error is still chosen per image. The
   other presets gain 0.95% to 1.92% by SSIMULACRA 2; PSNR loses 0.64% at worst.
@@ -612,6 +613,10 @@ Negative means fewer bits at equal score. 8-bit SDR only, at most 576 pixels a s
 - **Fitted Wiener taps, rejected:** the best of the filters, but short of −1%. The default taps stay.
 - **Self-guided restoration, rejected:** it lowers squared error and loses by SSIMULACRA 2.
 - **Chroma restoration, rejected:** the bits it spends on chroma buy nothing by SSIMULACRA 2.
+- **Screen-content detection, rejected:** it turns palette off where few 8×8 luma blocks hold 2 to 8 values that
+  span a quarter of the range. Photographs gain nothing: +0.02% on average over the three faster presets, and two
+  of them lose. It also misses 3 of the 25 held-out screen images, so 54 of 450 files changed where none may. Every
+  lossy frame still codes `allow_screen_content_tools = 1`.
 
 The method, the settings tried and the limits are in
 [`experiments/1036/RESULTS.md`](../../experiments/1036/RESULTS.md); `mise run experiment 1036` regenerates it.
