@@ -28,6 +28,10 @@ tooling/*/Cargo.lock
 # the clause indexes it regenerates reproducible machine to machine.
 !tooling/spec-clauses/Cargo.lock
 
+# A third: nothing depends on `tooling/jpeg-gap` (issue #1414), so no root-lockfile entry pins the
+# metrics whose scores experiment #1414 records.
+!tooling/jpeg-gap/Cargo.lock
+
 # The fuzz tier's search state (issues #264, #311). The corpus is a search aid, not the regression
 # record: a saved input is only reproducible while the target's byte-to-input mapping is unchanged,
 # so a crash is minimised and promoted into a NAMED DETERMINISTIC TEST in the crate's own suite

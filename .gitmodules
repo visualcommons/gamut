@@ -59,3 +59,10 @@
 	url = https://github.com/visualcommons/gamut-dng-samples.git
 	update = none
 	shallow = true
+# mozjpeg, a reference encoder only experiment #1414 measures against (`tooling/mozjpeg-oracle`).
+# `update = none` because no test, lint or coverage job builds it. Fetch it explicitly:
+#     mise run fetch-mozjpeg
+[submodule "third_party/mozjpeg"]
+	path = third_party/mozjpeg
+	url = https://github.com/mozilla/mozjpeg.git
+	update = none
