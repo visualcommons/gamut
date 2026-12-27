@@ -5,11 +5,14 @@
 # Nothing here is committed to the repository, and no build or test needs it. Every file is from
 # https://raw.pixls.us, whose listing gave its licence as CC0 1.0 when it was chosen (RESULTS.md,
 # "Corpus"). A run with every file in place downloads nothing.
+#
+# EXPERIMENT (default 1440) is the experiment whose corpus.tsv is fetched, into its own directory.
 set -euo pipefail
 
 cd "$(git rev-parse --show-toplevel)"
-tsv=experiments/1440/corpus.tsv
-raw=target/experiments/1440/corpus/raw
+EXPERIMENT=${EXPERIMENT:-1440}
+tsv=experiments/$EXPERIMENT/corpus.tsv
+raw=target/experiments/$EXPERIMENT/corpus/raw
 mkdir -p "$raw/tuning" "$raw/held-out"
 
 fetch() {

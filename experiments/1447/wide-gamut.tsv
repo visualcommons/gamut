@@ -1,0 +1,20 @@
+# set	experiment	image
+tuning	1440	1596-fruit
+tuning	1447	1694-temple
+tuning	1440	1731-facade
+tuning	1440	2037-sunset-tree
+tuning	1440	2052-tulips
+tuning	1440	2247-tea-hill
+tuning	1447	2698-sunflowers
+tuning	1447	3221-poppies
+tuning	1447	3331-aconite
+held-out	1440	1192-stained-glass
+held-out	1447	1411-sunset
+held-out	1440	1561-capri
+held-out	1440	1754-red-car
+held-out	1447	2076-green-net
+held-out	1447	2094-daisy
+held-out	1440	2188-lava
+held-out	1447	2956-beads
+held-out	1447	3840-towel
+held-out	1447	6457-night-street

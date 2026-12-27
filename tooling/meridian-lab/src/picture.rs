@@ -132,17 +132,39 @@ fn coverage(from: usize, to: usize) -> Vec<(usize, Vec<f32>)> {
         .collect()
 }
 
+/// The matrix from linear `gamut` to XYZ.
+pub fn to_xyz(gamut: RgbGamut) -> [[f64; 3]; 3] {
+    let c = gamut.chromaticities();
+    rgb_to_xyz_matrix(&c.primaries, c.white).expect("primaries that span a plane")
+}
+
+/// From linear `gamut` to CIELAB against its white.
+pub fn lab(gamut: RgbGamut) -> impl Fn([f64; 3]) -> [f64; 3] {
+    let (matrix, [x, y]) = (to_xyz(gamut), gamut.chromaticities().white);
+    move |rgb| xyz_to_lab(matvec3(&matrix, rgb), xy_to_xyz(x, y))
+}
+
 /// The matrix from linear Rec. 2020 to linear `gamut`.
-fn from_rec2020(gamut: RgbGamut) -> [[f64; 3]; 3] {
-    let to_xyz = |gamut: RgbGamut| {
-        let c = gamut.chromaticities();
-        rgb_to_xyz_matrix(&c.primaries, c.white).expect("primaries that span a plane")
-    };
+pub fn from_rec2020(gamut: RgbGamut) -> [[f64; 3]; 3] {
     let from_xyz = mat_inv_3x3(&to_xyz(gamut)).expect("an invertible matrix");
     mat_mul3(&from_xyz, &to_xyz(RgbGamut::Bt2020))
 }
 
 impl Light {
+    /// `samples` row by row, in linear Rec. 2020.
+    #[cfg(test)]
+    pub fn new(width: usize, height: usize, samples: Vec<[f32; 3]>) -> Self {
+        Self {
+            width,
+            height,
+            samples,
+        }
+    }
+
+    pub fn samples(&self) -> &[[f32; 3]] {
+        &self.samples
+    }
+
     /// Averages the image down until its long edge is `edge`; one that is no longer than that stays
     /// as it is. Every output pixel is the mean of the area it covers, so nothing rings and no value
     /// leaves the range of its inputs.
@@ -201,10 +223,7 @@ impl Light {
     pub fn outside(&self, space: Space) -> Outside {
         let gamut = space.gamut();
         let matrix = from_rec2020(gamut);
-        let c = gamut.chromaticities();
-        let to_xyz = rgb_to_xyz_matrix(&c.primaries, c.white).expect("primaries that span a plane");
-        let white = xy_to_xyz(c.white[0], c.white[1]);
-        let lab = |rgb: [f64; 3]| xyz_to_lab(matvec3(&to_xyz, rgb), white);
+        let lab = lab(gamut);
         let (mut any, mut visible) = (0u32, 0u32);
         for pixel in &self.samples {
             let rgb = matvec3(&matrix, pixel.map(f64::from));

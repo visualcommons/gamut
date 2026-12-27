@@ -682,7 +682,7 @@ shellcheck tooling/ci-apt/run.sh tooling/ci-quiet/run.sh
 [tasks.check-experiments]
 description = "Evaluate every experiment record against experiments/schema/ and run the schema's tests"
 run = """
-shellcheck tooling/check-experiments/*.sh experiments/1440/*.sh
+shellcheck tooling/check-experiments/*.sh experiments/1440/*.sh experiments/1447/*.sh
 ./tooling/check-experiments/run.sh
 """
 

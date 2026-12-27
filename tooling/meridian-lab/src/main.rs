@@ -9,12 +9,16 @@
 //! - `digest FILE...` prints the SHA-256 of each master's samples, as `sha256sum` prints a file's.
 //! - `describe --dir DIR [--jobs N]` prints, per image and size, its dimensions, the share of pixels
 //!   each colour space does not hold, and the SHA-256 of the samples of every variant.
+//! - `reach --dir DIR [--jobs N]` prints how far each image, at a long edge of 2048 pixels so that
+//!   noise is averaged out, gets from the edge of sRGB to that of each wider gamut (`src/reach.rs`).
 //! - `measure --dir DIR [--jobs N] [--images LIST] [--size S] [--variant V] [--arm A]` codes every
 //!   image in every size, variant and arm at every distance, and scores it. `LIST` is a file that
 //!   names the images to take, one per line; those of another directory are passed over. The other
 //!   filters take a comma-separated list of names. `bytes` is the bare codestream and `cpu_ms` what Linux charged the encoding thread.
 //!   Take times from a run with `--jobs 1` on an idle machine.
 //! - `compare --anchor ARM RD.csv` prints the BD-rate of every other arm against `ARM`.
+//! - `shift --anchor ARM --from VARIANT RD.csv` prints how many percentage points those BD-rates move
+//!   when the same images are coded in another variant than `VARIANT`.
 //! - `preview --dir DIR --out OUT [--jobs N]` writes each image as an 8-bit sRGB PNG with a long
 //!   edge of 1600 pixels, to look at.
 //!
@@ -25,6 +29,7 @@ mod analysis;
 mod arms;
 mod libjxl;
 mod picture;
+mod reach;
 mod space;
 
 use std::io::{Read, Write};
@@ -37,6 +42,7 @@ use arms::{ARMS, Arm, DISTANCES, SIZES, VARIANTS, Variant};
 use gamut_core::{DecodeImage, Dimensions, EncodeImage, ImageBuf, ImageRef, Rgb8};
 use gamut_png::{Effort, PngDecoder, PngEncoder};
 use picture::{Light, Master, Samples, little_endian};
+use reach::{HUES, Reach};
 use space::Space;
 
 /// A running `score`.
@@ -191,6 +197,33 @@ fn describe_header() -> String {
     header + "\n"
 }
 
+/// The wider gamuts `reach` looks at.
+const WIDER: [Space; 2] = [Space::DisplayP3, Space::AdobeRgb];
+
+fn reach(path: &Path) -> Result<String, String> {
+    let light = Master::load(path)?.light().shrink(SIZES[1].1);
+    let mut row = name(path);
+    for space in WIDER {
+        let reach = Reach::of(&light, space);
+        row += &format!(",{:.3}", reach.halfway);
+        for hue in reach.hues {
+            row += &format!(",{hue:.3}");
+        }
+    }
+    Ok(row + "\n")
+}
+
+fn reach_header() -> String {
+    let mut header = "image".to_owned();
+    for space in WIDER {
+        header += &format!(",{}_halfway_pct", space.name());
+        for hue in HUES {
+            header += &format!(",{}_{hue}", space.name());
+        }
+    }
+    header + "\n"
+}
+
 /// What `measure` was asked for.
 struct Selection {
     sizes: Vec<(&'static str, usize)>,
@@ -320,6 +353,7 @@ fn run(args: &[String]) -> Result<String, String> {
             })
             .collect(),
         "describe" => Ok(describe_header() + &each(&paths(&["tif"])?, jobs, || describe)?),
+        "reach" => Ok(reach_header() + &each(&paths(&["tif"])?, jobs, || reach)?),
         "measure" => {
             let selection = Selection {
                 sizes: select(args, "--size", &SIZES, |s| s.0)?,
@@ -349,6 +383,13 @@ fn run(args: &[String]) -> Result<String, String> {
             let path = args.last().ok_or("no file")?;
             let csv = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
             analysis::compare(&csv, anchor)
+        }
+        "shift" => {
+            let anchor = option(args, "--anchor").ok_or("--anchor is missing")?;
+            let from = option(args, "--from").ok_or("--from is missing")?;
+            let path = args.last().ok_or("no file")?;
+            let csv = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
+            analysis::shift(&csv, anchor, from)
         }
         "preview" => {
             let out = Path::new(option(args, "--out").ok_or("--out is missing")?);

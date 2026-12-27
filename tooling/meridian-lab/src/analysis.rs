@@ -11,6 +11,9 @@ pub const RD_HEADER: &str =
 const COMPARE_HEADER: &str = "size,variant,arm,metric,images,mean_pct,ci95_lo,ci95_hi,median_pct,\
      min_pct,max_pct,worst_image,cpu_ratio";
 
+const SHIFT_HEADER: &str =
+    "size,from,to,arm,metric,images,mean_points,ci95_lo,ci95_hi,largest_points";
+
 /// The metrics, by column. In all of [`Curve`]'s scores higher is better, so Butteraugli's distance
 /// is negated.
 const METRICS: [(&str, usize, f64); 3] = [
@@ -98,6 +101,62 @@ fn curves(csv: &str) -> Result<BTreeMap<Key<'_>, BTreeMap<&str, Curve>>, String>
     Ok(curves)
 }
 
+/// The BD-rate of `test` against `base` on each image, with the image's name.
+fn rates<'a>(
+    base: &BTreeMap<&'a str, Curve>,
+    test: &BTreeMap<&'a str, Curve>,
+    metric: usize,
+) -> Result<Vec<(f64, &'a str)>, String> {
+    if !base.keys().eq(test.keys()) {
+        return Err("not the images of the anchor".to_owned());
+    }
+    let curve = |c: &Curve| RdCurve::new(c.points[metric].iter().copied());
+    base.iter()
+        .zip(test.values())
+        .map(|((image, a), t)| match bd_rate(&curve(a), &curve(t)) {
+            Ok(rate) => Ok((rate.percent, *image)),
+            Err(e) => Err(format!("{image}, {}: {e}", METRICS[metric].0)),
+        })
+        .collect()
+}
+
+/// How far each arm's BD-rate against `anchor` moves from the variant `from` to every other one, in
+/// percentage points: taken on each image, then averaged. Near zero, the source's colour space does
+/// not change how the encoders compare.
+pub fn shift(csv: &str, anchor: &str, from: &str) -> Result<String, String> {
+    let curves = curves(csv)?;
+    let mut out = format!("{SHIFT_HEADER}\n");
+    for (&(size, variant, arm), test) in &curves {
+        if arm == anchor || variant == from {
+            continue;
+        }
+        let place = format!("{arm} at {size} {variant} from {from}");
+        let at = |variant, arm| {
+            curves
+                .get(&(size, variant, arm))
+                .ok_or_else(|| format!("{place}: {arm} was not measured at {variant}"))
+        };
+        let (base, from_base, from_test) =
+            (at(variant, anchor)?, at(from, anchor)?, at(from, arm)?);
+        for (metric, (name, ..)) in METRICS.iter().enumerate() {
+            let there = rates(base, test, metric).map_err(|e| format!("{place}, {e}"))?;
+            let here = rates(from_base, from_test, metric).map_err(|e| format!("{place}, {e}"))?;
+            if !there.iter().map(|r| r.1).eq(here.iter().map(|r| r.1)) {
+                return Err(format!("{place}: not the same images"));
+            }
+            let moved: Vec<f64> = there.iter().zip(&here).map(|(t, h)| t.0 - h.0).collect();
+            let (lo, hi) = interval(&moved);
+            let largest = moved.iter().fold(0f64, |max, v| max.max(v.abs()));
+            out += &format!(
+                "{size},{from},{variant},{arm},{name},{},{:.3},{lo:.3},{hi:.3},{largest:.3}\n",
+                moved.len(),
+                mean(moved.iter().copied()),
+            );
+        }
+    }
+    Ok(out)
+}
+
 /// The BD-rate of every arm against `anchor`, per size, variant and metric: taken on each image,
 /// then averaged. Fails if the two did not measure the same images, or an image has no BD-rate.
 pub fn compare(csv: &str, anchor: &str) -> Result<String, String> {
@@ -111,19 +170,10 @@ pub fn compare(csv: &str, anchor: &str) -> Result<String, String> {
         let base = curves
             .get(&(size, variant, anchor))
             .ok_or_else(|| format!("{place}: {anchor} was not measured"))?;
-        if !base.keys().eq(test.keys()) {
-            return Err(format!("{place}: not the images of {anchor}"));
-        }
         let cpu = |curves: &BTreeMap<&str, Curve>| curves.values().map(|c| c.cpu_ms).sum::<f64>();
         let cpu_ratio = cpu(test) / cpu(base);
         for (metric, (name, ..)) in METRICS.iter().enumerate() {
-            let mut rates = Vec::new();
-            for ((image, a), t) in base.iter().zip(test.values()) {
-                let curve = |c: &Curve| RdCurve::new(c.points[metric].iter().copied());
-                let rate = bd_rate(&curve(a), &curve(t))
-                    .map_err(|e| format!("{place}, {image}, {name}: {e}"))?;
-                rates.push((rate.percent, *image));
-            }
+            let mut rates = rates(base, test, metric).map_err(|e| format!("{place}, {e}"))?;
             rates.sort_by(|a, b| a.0.total_cmp(&b.0));
             let values: Vec<f64> = rates.iter().map(|r| r.0).collect();
             let n = values.len();
@@ -189,6 +239,26 @@ mod tests {
         .concat();
         assert!(compare(&csv, "old").unwrap_err().contains("not the images"));
         assert!(compare(&csv, "older").unwrap_err().contains("not measured"));
+    }
+
+    #[test]
+    fn a_gain_that_grows_in_another_colour_space_is_a_shift() {
+        let csv = [
+            format!("{RD_HEADER}\n"),
+            rows("a", "old", 1.0),
+            rows("a", "new", 1.1),
+            rows("a", "old", 2.0).replace("srgb-8", "p3-8"),
+            rows("a", "new", 2.6).replace("srgb-8", "p3-8"),
+        ]
+        .concat();
+        let expected = ["ssimulacra2", "butteraugli", "cvvdp"]
+            .map(|metric| format!("full,srgb-8,p3-8,new,{metric},1,20.000,20.000,20.000,20.000\n"))
+            .concat();
+        let shifted = shift(&csv, "old", "srgb-8").unwrap();
+        assert_eq!(shifted, format!("{SHIFT_HEADER}\n{expected}"));
+        let csv = csv.replace("a,full,p3-8", "b,full,p3-8");
+        let error = shift(&csv, "old", "srgb-8").unwrap_err();
+        assert!(error.contains("not the same images"));
     }
 
     #[test]
