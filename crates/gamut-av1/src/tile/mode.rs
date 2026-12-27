@@ -5,7 +5,7 @@
 
 use super::coder::{Coding, symbol_rate};
 use super::intra::{Pred, is_directional};
-use super::recon::{max_tx_size_rect, square_tx};
+use super::recon::max_tx_size_rect;
 use super::{
     D45_PRED, D67_PRED, D113_PRED, D135_PRED, D157_PRED, D203_PRED, DC_PRED, FrameEncoder, H_PRED,
     LUMA_MODES, PAETH_PRED, SMOOTH_H_PRED, SMOOTH_PRED, SMOOTH_V_PRED, UV_CFL_PRED, V_PRED,
@@ -109,6 +109,12 @@ pub(super) struct Decided {
     cfl: Option<(i32, i32)>,
 }
 
+/// The luma modes the full search tries on a rectangular block besides the `SMOOTH` family and
+/// `PAETH`: `DC_PRED` and each directional mode, at `AngleDeltaY = 0`.
+pub(super) const RECT_MODES: [u8; 9] = [
+    DC_PRED, V_PRED, H_PRED, D45_PRED, D135_PRED, D113_PRED, D157_PRED, D203_PRED, D67_PRED,
+];
+
 /// Plain `DC_PRED` luma: what palette and lossless blocks code.
 const DC_LUMA: LumaMode = LumaMode {
     mode: DC_PRED,
@@ -121,8 +127,8 @@ const DC_LUMA: LumaMode = LumaMode {
 const MODE_REFINE: usize = 8;
 
 /// The `tx_depth` CDF of a square lossy `bw × bw` block (`Max_Tx_Depth` keys it by size) under
-/// context `ctx` — also the CDF a rectangular block whose longer side is `bw` codes its
-/// `tx_depth = 0` under.
+/// context `ctx` — also the CDF a rectangular block whose longer side is `bw` codes its `tx_depth`
+/// under.
 fn tx_depth_slot(cdfs: &mut cdf::CdfContext, bw: usize, ctx: usize) -> cdf::CdfSlot<'_> {
     match bw {
         8 => cdfs.tx_size_8x8[ctx].slot(),
@@ -130,6 +136,20 @@ fn tx_depth_slot(cdfs: &mut cdf::CdfContext, bw: usize, ctx: usize) -> cdf::CdfS
         32 => cdfs.tx_size_32x32[ctx].slot(),
         _ => cdfs.tx_size_64x64[ctx].slot(),
     }
+}
+
+/// The luma transform of a `w × h` block at `tx_depth` `depth` (§5.11.15): the block's own shape,
+/// split `depth` times by `Split_Tx_Size` (§9.3), which halves the longer side, or both of a square.
+fn tx_at_depth(mut w: usize, mut h: usize, depth: usize) -> TxSize {
+    for _ in 0..depth {
+        let short = w.min(h);
+        (w, h) = if w == h {
+            (w / 2, h / 2)
+        } else {
+            (short.max(w / 2), short.max(h / 2))
+        };
+    }
+    max_tx_size_rect(w, h)
 }
 
 /// `DELTA_Q_SMALL` (§3): the first `delta_q_abs` coded through the escape.
@@ -324,13 +344,13 @@ impl FrameEncoder<'_> {
         let n4h = bh / 4;
         let bsl = n4.trailing_zeros() as u8;
         let bsl_h = n4h.trailing_zeros() as u8;
-        // A rectangular block (from PARTITION_HORZ/VERT) is coded as one matching rectangular transform
-        // (OPTION A); it uses a SMOOTH-family non-directional mode (so no palette/filter-intra/CfL) and
-        // never `skip = 1` (its residual, possibly all-zero, is always coded).
+        // A rectangular block tries no palette, filter-intra or CfL, and is never `skip = 1` (its
+        // residual, possibly all-zero, is always coded).
         let is_rect = bw != bh;
-        // TX_MODE_LARGEST ⇒ the transform spans the whole block. The lossy path codes an 8×8 or 16×16
-        // block as a single TX_8X8 / TX_16X16; lossy 4×4 and lossless use 4×4 transforms.
-        let lossy_large = self.qindex > 0 && bw.min(bh) >= 8;
+        // Every lossy block of `MiSize >= BLOCK_8X8` signals a `tx_depth`; lossy 4×4 and lossless
+        // blocks use 4×4 transforms. The rectangles coded here are 8×16 and up, or 4×16 and 16×4,
+        // all of which are (§6.10.4 numbers the 4:1 shapes after the squares).
+        let lossy_large = self.qindex > 0 && bw * bh >= 64;
 
         // intra_frame_mode_info: skip=0 (ctx 0), then y_mode and uv_mode. The lossless path always
         // predicts DC_PRED; the lossy path searches the non-directional luma modes (plus directional
@@ -379,19 +399,18 @@ impl FrameEncoder<'_> {
         self.apply_seg_quant(segid);
         // The luma transforms the block may be coded with, each with the rate of signalling it:
         // a square lossy ≥8×8 block chooses its `tx_depth` (0..=`Max_Tx_Depth`, one prediction
-        // over `bw >> tx_depth` square transforms), jointly with its mode; a rectangular block
-        // codes one transform that fills it (tx_depth = 0), a 4×4 or lossless block 4×4s.
+        // over the transforms of that depth), jointly with its mode; a rectangular block does so as
+        // deep as the search looks, and a 4×4 or lossless block codes 4×4s.
         let tx_ctx = self.tx_depth_ctx(r, c, bw, bh);
-        let tx_options: Vec<(TxSize, u32)> = if is_rect {
-            vec![(max_tx_size_rect(bw, bh), 0)]
-        } else if lossy_large {
-            let max_depth = if bw == 8 { 1 } else { 2 };
+        let tx_options: Vec<(TxSize, u32)> = if lossy_large {
+            let max_depth = match (is_rect, bw) {
+                (true, _) => self.search.rect_tx_depth,
+                (false, 8) => 1,
+                (false, _) => 2,
+            };
+            let slot = tx_depth_slot(&mut self.cdfs, bw.max(bh), tx_ctx);
             (0..=max_depth)
-                .map(|depth| {
-                    let rate =
-                        symbol_rate(tx_depth_slot(&mut self.cdfs, bw, tx_ctx).probs(), depth);
-                    (square_tx(bw >> depth), rate)
-                })
+                .map(|depth| (tx_at_depth(bw, bh, depth), symbol_rate(slot.probs(), depth)))
                 .collect()
         } else {
             vec![(TxSize::Tx4x4, 0)]
@@ -478,7 +497,7 @@ impl FrameEncoder<'_> {
         // intra_angle_info_y (§5.11.42): for MiSize ≥ BLOCK_8X8 with a directional YMode, the fine
         // angle `AngleDeltaY ∈ [-3, 3]` is signaled (biased by MAX_ANGLE_DELTA = 3) under the
         // per-mode `Angle_Delta_Cdf`. 4×4 blocks never reach this (MiSize < BLOCK_8X8 ⇒ delta = 0).
-        if bw >= 8 && is_directional(y_mode) {
+        if bw * bh >= 64 && is_directional(y_mode) {
             let sym = (i32::from(angle_delta) + 3) as usize;
             self.sym.encode(
                 sym,
@@ -519,11 +538,12 @@ impl FrameEncoder<'_> {
                 .encode(0, self.cdfs.uv_mode_cfl_not_allowed[ym].slot());
         }
 
-        // palette_mode_info (§5.11.46): with allow_screen_content_tools an 8×8..64×64 block signals
-        // `has_palette_y` (when YMode == DC_PRED) and `has_palette_uv` (when UVMode == DC_PRED). When
+        // palette_mode_info (§5.11.46): with allow_screen_content_tools a block of MiSize ≥ BLOCK_8X8
+        // and sides up to 64 signals `has_palette_y` (when YMode == DC_PRED) and `has_palette_uv`
+        // (when it has chroma of its own and UVMode == DC_PRED). When
         // luma palette is selected, the palette size, the cache-usage flags, and the colors follow.
         // (Palette is only *chosen* for ≤32 — `palette` is `None` at 64 — but the flag is still coded.)
-        if self.screen_content_tools() && (8..=64).contains(&bw) {
+        if self.screen_content_tools() && bw * bh >= 64 {
             if y_mode == DC_PRED {
                 let (bctx, pctx) = self.palette_y_ctx(r, c, bw, bh);
                 self.sym.encode(
@@ -541,7 +561,7 @@ impl FrameEncoder<'_> {
             }
             // UVMode == DC_PRED; the context is `(PaletteSizeY > 0)`. No chroma palette is used.
             // §5.11.46 also requires `HasChroma`, so a monochrome frame codes no `has_palette_uv`.
-            if self.has_chroma() && cfl.is_none() {
+            if block_has_chroma && cfl.is_none() {
                 let uctx = usize::from(palette.is_some());
                 self.sym.encode(0, self.cdfs.palette_uv_mode[uctx].slot());
             }
@@ -551,7 +571,7 @@ impl FrameEncoder<'_> {
         // (`PaletteSizeY == 0`) signals use_filter_intra, under the block-size CDF row. A 64×64 block
         // (`Max(w, h) > 32`) does not signal it.
         if self.qindex > 0 && y_mode == DC_PRED && palette.is_none() && bw <= 32 && bh <= 32 {
-            let fi_cdf = &mut self.cdfs.filter_intra[cdf::square_block_size(bw)];
+            let fi_cdf = &mut self.cdfs.filter_intra[cdf::block_size(bw, bh)];
             self.sym
                 .encode(usize::from(filter_intra.is_some()), fi_cdf.slot());
             if let Some(fi) = filter_intra {
@@ -568,12 +588,9 @@ impl FrameEncoder<'_> {
         }
 
         // read_block_tx_size (§5.11.16): under TX_MODE_SELECT a lossy ≥8×8 luma block signals
-        // `tx_depth`, choosing a luma transform `bw >> tx_depth` (square, ≥ 4×4). Chroma never signals
-        // — for 4:4:4 it always uses the block-size transform (`Max_Tx_Size_Rect`). The CDF is keyed by
-        // block size (`Max_Tx_Depth`); the context is `(aboveTxW ≥ bw) + (leftTxH ≥ bw)`.
-        // A rectangular block's one transform (tx_depth = 0) is coded under the CDF of its
-        // bounding square (`txSzSqrUp = Max(bw, bh)`); the context is `(aboveTxW ≥ bw) +
-        // (leftTxH ≥ bh)`, exactly as for a square block of that size.
+        // `tx_depth`, choosing the luma transform ([`tx_at_depth`]). Chroma never signals — for 4:4:4
+        // it always uses the block-size transform (`Max_Tx_Size_Rect`). The CDF is keyed by the
+        // block's longer side (`Max_Tx_Depth`); the context is `(aboveTxW ≥ bw) + (leftTxH ≥ bh)`.
         if lossy_large {
             self.sym
                 .encode(tx_depth, tx_depth_slot(&mut self.cdfs, bw.max(bh), tx_ctx));
@@ -668,9 +685,8 @@ impl FrameEncoder<'_> {
     /// The luma prediction candidates the search tries for a lossy `bw × bh` block, cheapest
     /// signalling first (so it wins ties).
     ///
-    /// - A rectangular block: the `SMOOTH` family and `PAETH` only — staying off `DC_PRED` means
-    ///   no `palette`/`use_filter_intra` flags follow, and off the directional modes keeps its
-    ///   prediction on the rectangular non-directional path.
+    /// - A rectangular block: the `SMOOTH` family and `PAETH`, whose signalling no palette or
+    ///   filter-intra flag follows, then the search's `rect_modes` ([`RECT_MODES`] or none).
     /// - A 4×4 block: all 13 modes (`AngleDeltaY` is not coded below 8×8), then filter-intra.
     /// - A square ≥8×8 block: the non-directional modes, the search's directional modes at each of
     ///   its angle deltas, then filter-intra.
@@ -682,8 +698,10 @@ impl FrameEncoder<'_> {
         };
         if bw != bh {
             return [SMOOTH_PRED, SMOOTH_V_PRED, SMOOTH_H_PRED, PAETH_PRED]
-                .map(plain)
-                .to_vec();
+                .iter()
+                .chain(self.search.rect_modes)
+                .map(|&mode| plain(mode))
+                .collect();
         }
         let mut out: Vec<LumaMode> = if bw == 4 {
             LUMA_MODES.iter().map(|&m| plain(m)).collect()
@@ -745,7 +763,7 @@ impl FrameEncoder<'_> {
             self.cdfs.intra_frame_y_mode[amode][lmode].probs(),
             usize::from(cand.mode),
         );
-        if bw >= 8 && is_directional(cand.mode) {
+        if bw * bh >= 64 && is_directional(cand.mode) {
             rate += symbol_rate(
                 self.cdfs.angle_delta[usize::from(cand.mode - V_PRED)].probs(),
                 (i32::from(cand.angle_delta) + 3) as usize,
@@ -754,12 +772,12 @@ impl FrameEncoder<'_> {
         if cand.mode != DC_PRED {
             return rate;
         }
-        if (8..=64).contains(&bw) {
+        if bw * bh >= 64 {
             let (bctx, pctx) = self.palette_y_ctx(r, c, bw, bh);
             rate += symbol_rate(self.cdfs.palette_y_mode[bctx][pctx].probs(), 0);
         }
         if bw <= 32 && bh <= 32 {
-            let flag = &self.cdfs.filter_intra[cdf::square_block_size(bw)];
+            let flag = &self.cdfs.filter_intra[cdf::block_size(bw, bh)];
             rate += symbol_rate(flag.probs(), usize::from(cand.filter_intra.is_some()));
             if let Some(fi) = cand.filter_intra {
                 rate += symbol_rate(self.cdfs.filter_intra_mode.probs(), usize::from(fi));
@@ -1249,11 +1267,25 @@ mod tests {
     }
 
     #[test]
+    fn a_deeper_transform_halves_the_longer_side() {
+        // §9.3 `Split_Tx_Size`, two steps from each block shape the search codes.
+        let sizes = |w, h| [0, 1, 2].map(|d| tx_at_depth(w, h, d));
+        use TxSize::*;
+        assert_eq!(sizes(64, 64), [Tx64x64, Tx32x32, Tx16x16]);
+        assert_eq!(sizes(32, 16), [Tx32x16, Tx16x16, Tx8x8]);
+        assert_eq!(sizes(8, 16), [Tx8x16, Tx8x8, Tx4x4]);
+        assert_eq!(sizes(16, 4), [Tx16x4, Tx8x4, Tx4x4]);
+        assert_eq!(sizes(8, 32), [Tx8x32, Tx8x16, Tx8x8]);
+    }
+
+    #[test]
     fn luma_candidates_follow_the_search_and_the_block_shape() {
         let p = grey4x4();
         let count = |effort, bw, bh| at_effort(&p, 40, effort).luma_candidates(bw, bh).len();
-        // A rectangular block: the SMOOTH family and PAETH, whatever the search.
-        assert_eq!(count(Effort::Thorough, 16, 8), 4);
+        // A rectangular block: the SMOOTH family and PAETH, and under the full search DC and the
+        // eight directional modes too.
+        assert_eq!(count(Effort::Thorough, 16, 8), 4 + 9);
+        assert_eq!(count(Effort::Balanced, 16, 8), 4);
         assert_eq!(count(Effort::Fastest, 8, 16), 4);
         // 4x4: all 13 modes, then five filter-intra modes under the full search.
         assert_eq!(count(Effort::Thorough, 4, 4), 13 + 5);

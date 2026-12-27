@@ -1,0 +1,8 @@
+base SHARP=0
+sharp1 SHARP=1
+sharp2 SHARP=2
+sharp3 SHARP=3
+sharp4 SHARP=4
+sharp5 SHARP=5
+sharp6 SHARP=6
+sharp7 SHARP=7

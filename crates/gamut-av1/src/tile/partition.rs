@@ -1,6 +1,6 @@
 //! The partition layer (§5.11.4): iterating a superblock's partition tree, coding each
 //! `partition` symbol with its above/left context, and the bottom-up rate–distortion search that
-//! trials a region whole, in rectangular halves and in quadrants — with the block snapshot
+//! trials a region whole, in quadrants and in the rectangular partitions — with the block snapshot
 //! ([`BlockState`]) that lets every trial be undone.
 
 use super::FrameEncoder;
@@ -23,39 +23,52 @@ const fn block_exceeds_frame(
     r + num4x4 > mi_rows || c + num4x4 > mi_cols
 }
 
-/// `Partition_Context` lookup (`dav1d_al_part_ctx[2][N_BL_LEVELS][PARTITION]`, §5.11.4), restricted to
-/// the partition types this encoder emits: `[above|left][block level 0=128…4=8][NONE|HORZ|VERT|SPLIT]`.
-/// After a terminal partition, the block's MI cells take these context bytes; a later block reads bit
-/// `bsl - 1` of the neighbour byte to form its partition context. The SPLIT column is only ever read at
-/// 8×8 (`bl == 4`) — at coarser levels a split recurses and the column (0) is unused.
-const AL_PART_CTX: [[[u8; 4]; 5]; 2] = [
-    [
-        [0x00, 0x00, 0x10, 0x00],
-        [0x10, 0x10, 0x18, 0x00],
-        [0x18, 0x18, 0x1c, 0x00],
-        [0x1c, 0x1c, 0x1e, 0x00],
-        [0x1e, 0x1e, 0x1f, 0x1f],
-    ],
-    [
-        [0x00, 0x10, 0x00, 0x00],
-        [0x10, 0x18, 0x10, 0x00],
-        [0x18, 0x1c, 0x18, 0x00],
-        [0x1c, 0x1e, 0x1c, 0x00],
-        [0x1e, 0x1f, 0x1e, 0x1f],
-    ],
-];
+/// `PARTITION_SPLIT` (§6.10.4), the one partition whose parts are decided in turn rather than coded
+/// as blocks.
+const PARTITION_SPLIT: usize = 3;
+
+/// The blocks partition `bp` (§6.10.4, any but [`PARTITION_SPLIT`]) codes a `bw × bw` region as, in
+/// coding order (§5.11.4): each block's MI row and column within the region, its width and its height.
+fn partition_blocks(bp: usize, bw: usize) -> Vec<(usize, usize, usize, usize)> {
+    let (half, quarter) = (bw / 2, bw / 4);
+    // Half the side in MI cells.
+    let mid = bw / 8;
+    match bp {
+        // PARTITION_HORZ, PARTITION_VERT.
+        1 => vec![(0, 0, bw, half), (mid, 0, bw, half)],
+        2 => vec![(0, 0, half, bw), (0, mid, half, bw)],
+        // PARTITION_HORZ_A, HORZ_B, VERT_A, VERT_B: one half in two squares.
+        4 => vec![(0, 0, half, half), (0, mid, half, half), (mid, 0, bw, half)],
+        5 => vec![
+            (0, 0, bw, half),
+            (mid, 0, half, half),
+            (mid, mid, half, half),
+        ],
+        6 => vec![(0, 0, half, half), (mid, 0, half, half), (0, mid, half, bw)],
+        7 => vec![
+            (0, 0, half, bw),
+            (0, mid, half, half),
+            (mid, mid, half, half),
+        ],
+        // PARTITION_HORZ_4, PARTITION_VERT_4.
+        8 => (0..4).map(|i| (i * quarter / 4, 0, bw, quarter)).collect(),
+        9 => (0..4).map(|i| (0, i * quarter / 4, quarter, bw)).collect(),
+        // PARTITION_NONE, and a 4×4 block, which decodes no partition.
+        _ => vec![(0, 0, bw, bw)],
+    }
+}
 
 /// A region's partition, reached while it was trialled: see [`FrameEncoder::decided_partitions`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct DecidedPartition {
     /// The region: MI `(r, c)` and its side in samples.
     pub(super) at: (usize, usize, usize),
-    /// 0 `PARTITION_NONE`, 1 `PARTITION_HORZ`, 2 `PARTITION_VERT` or 3 `PARTITION_SPLIT`.
+    /// The `PARTITION_*` symbol (§6.10.4).
     pub(super) bp: usize,
 }
 
 /// What coding one block can change, captured by [`FrameEncoder::save_block`] so a trial can be
-/// undone: the per-MI state over the block, the partition contexts, every plane's
+/// undone: the per-MI state over the block (which the partition contexts are read from), every plane's
 /// [`PlaneState`], and the quantizer and loop-filter delta state a superblock's first block sets.
 struct BlockState {
     /// The block's top-left MI cell and its width in MI cells within the frame.
@@ -66,8 +79,6 @@ struct BlockState {
     maps: [Vec<u8>; 8],
     pcolors: Vec<[u16; 8]>,
     dlf: Vec<i8>,
-    above_partition: Vec<u8>,
-    left_partition: Vec<u8>,
     planes: Vec<PlaneState>,
     /// `(CurrentQIndex, CurrentDeltaLF, dc_quant, ac_quant, ReadDeltas)`.
     quant: (i32, i32, i32, i32, bool),
@@ -110,10 +121,9 @@ impl FrameEncoder<'_> {
         let has_cols = c + half < self.mi_cols;
         let bsl = num4x4.trailing_zeros() as usize; // Mi_Width_Log2
 
-        // `bp`: the chosen partition (0 NONE, 1 HORZ, 2 VERT, 3 SPLIT; `usize::MAX` = no partition
-        // decoded, for the forced-NONE sub-8×8 blocks).
+        // `bp`: the chosen partition. A 4×4 block decodes none and is always whole.
         let bp = if bw < 8 {
-            usize::MAX
+            0
         } else if has_rows && has_cols {
             let ctx = self.partition_ctx(r, c, bsl);
             let bp = if self.qindex == 0 {
@@ -125,10 +135,9 @@ impl FrameEncoder<'_> {
                 // block-size transform would write out of bounds. Force PARTITION_SPLIT — always a
                 // legal choice in this branch — so the recursion descends until every coded transform
                 // fits (a 4×4 leaf always fits); the out-of-frame leaves are skipped in `residual`.
-                3 // PARTITION_SPLIT
+                PARTITION_SPLIT
             } else {
-                // Lossy and on-screen: PARTITION_NONE, HORZ, VERT or SPLIT, by rate–distortion
-                // trial among those the search offers.
+                // Lossy and on-screen: by rate–distortion trial among those the search offers.
                 self.choose_partition(r, c, bw, ctx)
             };
             self.sym.encode(bp, self.cdfs.partition(bsl, ctx));
@@ -137,98 +146,51 @@ impl FrameEncoder<'_> {
             let ctx = self.partition_ctx(r, c, bsl);
             let cdf2 = split_or_horz_cdf(self.cdfs.partition_probs(bsl, ctx));
             self.sym.encode_symbol(1, &cdf2); // split
-            3
+            PARTITION_SPLIT
         } else if has_rows {
             let ctx = self.partition_ctx(r, c, bsl);
             let cdf2 = split_or_vert_cdf(self.cdfs.partition_probs(bsl, ctx));
             self.sym.encode_symbol(1, &cdf2); // split
-            3
+            PARTITION_SPLIT
         } else {
-            3 // forced PARTITION_SPLIT, no symbol
+            PARTITION_SPLIT // forced, no symbol
         };
         self.code_partition(r, c, bw, bp);
     }
 
-    /// Codes the `bw × bw` region at MI `(r, c)` as partition `bp` (0 NONE, 1 HORZ, 2 VERT,
-    /// 3 SPLIT, `usize::MAX` for a sub-8×8 block, which decodes no partition), once its partition
-    /// symbol, if any, is coded: the partition context update, then the blocks, or the four
-    /// quadrants recursively.
+    /// Codes the `bw × bw` region at MI `(r, c)` as partition `bp`, once its partition symbol, if
+    /// any, is coded: the four quadrants recursively for [`PARTITION_SPLIT`], and otherwise
+    /// [`partition_blocks`].
+    ///
+    /// §5.11.4 decodes a `PARTITION_HORZ` or `_VERT`'s second half only `if (hasRows)` (`hasCols`), and
+    /// a 4-way partition's fourth block only inside the frame, but this encoder offers a rectangle
+    /// only to a region inside the frame (`encode_partition` forces a split where
+    /// `block_exceeds_frame`), where all of them are.
     fn code_partition(&mut self, r: usize, c: usize, bw: usize, bp: usize) {
-        let half = bw / 8;
-        let bsl = (bw / 4).trailing_zeros() as usize; // Mi_Width_Log2
-
-        // AbovePartitionContext/LeftPartitionContext update (§5.11.4): a terminal partition (NONE/
-        // HORZ/VERT) writes its level's context; PARTITION_SPLIT writes only at 8×8 (its 4×4 children
-        // decode no partition), otherwise its children update as they recurse. The forced-NONE sub-8×8
-        // case (`bp = MAX`) decodes no partition, so it writes nothing.
-        if bw >= 8 && bp != usize::MAX && (bp != 3 || bsl == 1) {
-            self.update_partition_ctx(r, c, bsl, bp);
-        }
-
-        // §5.11.4 decodes a HORZ (VERT) partition's second half only `if (hasRows)` (`hasCols`),
-        // but this encoder offers HORZ and VERT only to a region inside the frame
-        // (`encode_partition` forces SPLIT where `block_exceeds_frame`), where both hold; the
-        // guards were deleted with their `<` → `<=` twins, which no region could tell apart.
-        match bp {
-            usize::MAX | 0 => self.encode_block(r, c, bw, bw),
-            1 => {
-                // PARTITION_HORZ: top then bottom half, each `bw × bw/2`.
-                self.encode_block(r, c, bw, bw / 2);
-                self.encode_block(r + half, c, bw, bw / 2);
-            }
-            2 => {
-                // PARTITION_VERT: left then right half, each `bw/2 × bw`.
-                self.encode_block(r, c, bw / 2, bw);
-                self.encode_block(r, c + half, bw / 2, bw);
-            }
-            _ => {
-                let h = bw / 2;
-                self.encode_partition(r, c, h);
-                self.encode_partition(r, c + half, h);
-                self.encode_partition(r + half, c, h);
-                self.encode_partition(r + half, c + half, h);
+        if bp == PARTITION_SPLIT {
+            let (h, mid) = (bw / 2, bw / 8);
+            self.encode_partition(r, c, h);
+            self.encode_partition(r, c + mid, h);
+            self.encode_partition(r + mid, c, h);
+            self.encode_partition(r + mid, c + mid, h);
+        } else {
+            for (dr, dc, w, h) in partition_blocks(bp, bw) {
+                self.encode_block(r + dr, c + dc, w, h);
             }
         }
     }
 
+    /// The partition context (§8.3.2) of a region of `Mi_Width_Log2` `bsl` at MI `(r, c)`: whether the
+    /// block above its first column is narrower than the region, and whether the block left of its
+    /// first row is shorter. A tile's top and left edges have no such neighbour.
     fn partition_ctx(&self, r: usize, c: usize, bsl: usize) -> usize {
-        // §8.3.2: `above`/`left` are bit `4 - bl == bsl - 1` of the neighbour partition context.
-        let bit = bsl - 1;
-        // A tile's top edge has no above neighbour (above_partition holds the tile row above's value).
-        let above = if r > self.tile_r0 {
-            (self.above_partition[c] >> bit) & 1
-        } else {
-            0
-        };
-        // A tile's left edge has no left neighbour (left_partition holds the adjacent tile's value).
-        let left = if c > self.tile_c0 {
-            (self.left_partition[r] >> bit) & 1
-        } else {
-            0
-        };
+        let above = r > self.tile_r0 && usize::from(self.mi_bsl[(r - 1) * self.mi_cols + c]) < bsl;
+        let left = c > self.tile_c0 && usize::from(self.mi_bsl_h[r * self.mi_cols + (c - 1)]) < bsl;
         usize::from(left) * 2 + usize::from(above)
     }
 
-    /// Updates `AbovePartitionContext`/`LeftPartitionContext` over the `n4 × n4` MI cells of a block
-    /// coded with terminal partition `bp` (0 = NONE, 1 = HORZ, 2 = VERT) at level `bsl`
-    /// (`Mi_Width_Log2`). `PARTITION_SPLIT` does not update — its children write their own context.
-    fn update_partition_ctx(&mut self, r: usize, c: usize, bsl: usize, bp: usize) {
-        let bl = 5 - bsl; // block level: BL_128X128=0 … BL_8X8=4
-        let n4 = 1usize << bsl;
-        let (a, l) = (AL_PART_CTX[0][bl][bp], AL_PART_CTX[1][bl][bp]);
-        for k in 0..n4 {
-            if c + k < self.mi_cols {
-                self.above_partition[c + k] = a;
-            }
-            if r + k < self.mi_rows {
-                self.left_partition[r + k] = l;
-            }
-        }
-    }
-
     /// Decides the partition of the fully on-screen lossy `bw × bw` region at MI `(r, c)`
-    /// (8×8..64×64), whose partition symbol is coded under context `ctx`: 0 `PARTITION_NONE`,
-    /// 1 `PARTITION_HORZ`, 2 `PARTITION_VERT` or 3 `PARTITION_SPLIT`.
+    /// (8×8..64×64), whose partition symbol is coded under context `ctx`, and returns that symbol.
     ///
     /// The search is bottom-up by rate–distortion cost: each partition [`Self::partitions_offered`]
     /// names is trialled whole — partition symbol, mode info, every plane's residual — and the
@@ -261,24 +223,25 @@ impl FrameEncoder<'_> {
 
     /// The partitions the search offers the fully on-screen lossy `bw × bw` region at MI `(r, c)`,
     /// in the order they win ties: `PARTITION_NONE`, then `PARTITION_HORZ` and `PARTITION_VERT`
-    /// where the search codes rectangular halves at this size and the halves are codable
-    /// (§6.10.4: under 4:2:2 no taller-than-wide block is), then `PARTITION_SPLIT` from the
-    /// search's `split_from` up.
+    /// where the search codes rectangular halves at this size, then `PARTITION_SPLIT` from the
+    /// search's `split_from` up, then the A, B and 4-way partitions where the search codes those. A
+    /// partition with a block that is not codable (§6.10.4: under 4:2:2 no taller-than-wide block
+    /// is) is left out.
     fn partitions_offered(&self, bw: usize) -> Vec<usize> {
-        let mut offered = vec![0];
-        if self.search.rect_sizes.contains(&bw) {
-            let hp = bw / 2;
-            if self.rect_partition_is_codable(bw, hp) {
-                offered.push(1);
-            }
-            if self.rect_partition_is_codable(hp, bw) {
-                offered.push(2);
-            }
-        }
-        if bw >= self.search.split_from {
-            offered.push(3);
-        }
-        offered
+        let search = &self.search;
+        let halves = search.rect_sizes.contains(&bw).then_some([1, 2]);
+        let split = (bw >= search.split_from).then_some(PARTITION_SPLIT);
+        let extended = search.extended_sizes.contains(&bw).then_some(4..=9);
+        std::iter::once(0)
+            .chain(halves.into_iter().flatten())
+            .chain(split)
+            .chain(extended.into_iter().flatten())
+            .filter(|&bp| {
+                partition_blocks(bp, bw)
+                    .iter()
+                    .all(|&(_, _, w, h)| self.rect_partition_is_codable(w, h))
+            })
+            .collect()
     }
 
     /// Trials every partition [`Self::partitions_offered`] names for the region at MI `(r, c)`
@@ -355,8 +318,6 @@ impl FrameEncoder<'_> {
                         .copied()
                 })
                 .collect(),
-            above_partition: self.above_partition[cols.clone()].to_vec(),
-            left_partition: self.left_partition[rows.clone()].to_vec(),
             planes: (0..self.num_planes)
                 .map(|p| self.save_plane(p, r, c, bw, bw))
                 .collect(),
@@ -388,9 +349,6 @@ impl FrameEncoder<'_> {
             let at = (s.r + i) * cols + s.c;
             self.mi_dlf[at..at + row.len()].copy_from_slice(row);
         }
-        self.above_partition[s.c..s.c + s.above_partition.len()]
-            .copy_from_slice(&s.above_partition);
-        self.left_partition[s.r..s.r + s.left_partition.len()].copy_from_slice(&s.left_partition);
         // Every plane's state was captured before any was coded, so the `BlockDecoded` map and
         // CfL bounds each one also carries are the same pre-trial values.
         for plane in s.planes {
@@ -451,10 +409,10 @@ mod tests {
     use crate::tile::tests::{Snapshot, at_effort, busy64, dims, flat_chroma_luma, luma16, primed};
     #[test]
     fn partitions_offered_follow_the_search_and_the_layout() {
-        // The full search offers the rectangular halves at 16 and 32 only, and SPLIT down to 8;
-        // `Fastest` offers no rectangle and stops choosing SPLIT below 16. §6.10.4: at 4:2:2 the
-        // taller-than-wide half of PARTITION_VERT has no codable chroma residual, so it is never
-        // offered there, while 4:4:4 and 4:2:0 code it.
+        // The full search offers every rectangle at 16 and 32 only, and SPLIT down to 8; the presets
+        // below it offer the halves alone, and `Fastest` none, nor a SPLIT below 16. §6.10.4: at
+        // 4:2:2 a taller-than-wide block has no codable chroma residual, so no partition with one
+        // is offered there, while 4:4:4 and 4:2:0 code it.
         let offered = |ss, effort, bw| {
             let p = flat_chroma_luma(16, ss, |_, _| 128);
             at_effort(&p, 40, effort).partitions_offered(bw)
@@ -463,10 +421,12 @@ mod tests {
             assert_eq!(offered(ss, Effort::Thorough, 8), [0, 3], "{ss:?} 8x8");
             assert_eq!(
                 offered(ss, Effort::Thorough, 16),
-                [0, 1, 2, 3],
+                [0, 1, 2, 3, 4, 5, 6, 7, 8, 9],
                 "{ss:?} 16x16"
             );
-            assert_eq!(offered(ss, Effort::Fast, 32), [0, 1, 2, 3], "{ss:?} 32x32");
+            for effort in [Effort::Balanced, Effort::Fast] {
+                assert_eq!(offered(ss, effort, 32), [0, 1, 2, 3], "{ss:?} {effort:?}");
+            }
             assert_eq!(offered(ss, Effort::Thorough, 64), [0, 3], "{ss:?} 64x64");
             assert_eq!(offered(ss, Effort::Fastest, 8), [0], "{ss:?} Fastest 8x8");
             assert_eq!(
@@ -476,8 +436,49 @@ mod tests {
             );
         }
         let cs422 = ChromaSubsampling::Cs422;
-        assert_eq!(offered(cs422, Effort::Thorough, 16), [0, 1, 3]);
-        assert_eq!(offered(cs422, Effort::Thorough, 32), [0, 1, 3]);
+        assert_eq!(offered(cs422, Effort::Thorough, 16), [0, 1, 3, 4, 5, 8]);
+        assert_eq!(offered(cs422, Effort::Thorough, 32), [0, 1, 3, 4, 5, 8]);
+    }
+
+    #[test]
+    fn a_partitions_blocks_tile_the_region_in_the_decoders_order() {
+        // §5.11.4 `partition()`, a 32×32 region (8 MI cells a side): each block's MI offset and size.
+        let blocks = |bp| partition_blocks(bp, 32);
+        assert_eq!(blocks(0), [(0, 0, 32, 32)]);
+        assert_eq!(blocks(1), [(0, 0, 32, 16), (4, 0, 32, 16)]);
+        assert_eq!(blocks(2), [(0, 0, 16, 32), (0, 4, 16, 32)]);
+        let (tl, tr, bl, br) = (
+            (0, 0, 16, 16),
+            (0, 4, 16, 16),
+            (4, 0, 16, 16),
+            (4, 4, 16, 16),
+        );
+        assert_eq!(blocks(4), [tl, tr, (4, 0, 32, 16)]);
+        assert_eq!(blocks(5), [(0, 0, 32, 16), bl, br]);
+        assert_eq!(blocks(6), [tl, bl, (0, 4, 16, 32)]);
+        assert_eq!(blocks(7), [(0, 0, 16, 32), tr, br]);
+        assert_eq!(blocks(8), [0, 2, 4, 6].map(|r| (r, 0, 32, 8)));
+        assert_eq!(blocks(9), [0, 2, 4, 6].map(|c| (0, c, 8, 32)));
+    }
+
+    #[test]
+    fn the_partition_context_compares_the_neighbours_sides_with_the_regions() {
+        // §8.3.2, for a 16×16 region (`Mi_Width_Log2` 2): `above` from the width of the block above,
+        // `left` from the height of the block to the left, neither past the tile's edge.
+        let p = busy64();
+        let mut e = FrameEncoder::new(&p, 40);
+        let cols = e.mi_cols;
+        for (above, left, ctx) in [(2, 2, 0), (1, 2, 1), (2, 1, 2), (0, 0, 3), (3, 4, 0)] {
+            e.mi_bsl[3 * cols + 4] = above;
+            e.mi_bsl_h[4 * cols + 3] = left;
+            assert_eq!(e.partition_ctx(4, 4, 2), ctx, "above {above}, left {left}");
+        }
+        e.mi_bsl.fill(0);
+        e.mi_bsl_h.fill(0);
+        assert_eq!(e.partition_ctx(0, 4, 2), 2, "nothing above the tile");
+        assert_eq!(e.partition_ctx(4, 0, 2), 1, "nothing left of the tile");
+        (e.tile_r0, e.tile_c0) = (4, 4);
+        assert_eq!(e.partition_ctx(4, 4, 2), 0, "nor of a later one");
     }
 
     #[test]
@@ -515,7 +516,7 @@ mod tests {
             if x % 16 < 8 { 30 } else { 210 }
         });
         let busy = busy64();
-        let mut seen = [false; 4];
+        let mut seen = std::collections::BTreeSet::new();
         let cases = [
             (&ramp, 0, 0, 8),
             (&ramp, 0, 0, 16),
@@ -553,15 +554,11 @@ mod tests {
                 Snapshot::of(&e) == before,
                 "choose_partition changed the encoder"
             );
-            seen[chosen] = true;
+            seen.insert(chosen);
         }
-        // A rectangular half codes only the SMOOTH family and PAETH, never palette or a split
-        // transform, so on content this small a square alternative always beats it: none of
-        // these cases picks one, though each prices both.
-        assert_eq!(
-            seen,
-            [true, false, false, true],
-            "the cases reach NONE and SPLIT"
+        assert!(
+            seen.contains(&0) && seen.contains(&PARTITION_SPLIT),
+            "the cases reach NONE and SPLIT: {seen:?}"
         );
         // A region offered only PARTITION_NONE is coded that way untrialled.
         let mut fastest = at_effort(&busy, 40, Effort::Fastest);
@@ -622,25 +619,10 @@ mod tests {
         // `save_block` owes, and it is asserted on what it returns. 64×64 luma: a 16×16 MI grid.
         let p = busy64();
         let e = FrameEncoder::new(&p, 40);
-        let extent = |s: &BlockState| {
-            (
-                s.w4,
-                s.above_partition.len(),
-                s.left_partition.len(),
-                s.maps[0].len(),
-            )
-        };
-        assert_eq!(extent(&e.save_block(0, 0, 8)), (2, 2, 2, 4), "interior 8×8");
-        assert_eq!(
-            extent(&e.save_block(4, 8, 16)),
-            (4, 4, 4, 16),
-            "interior 16×16"
-        );
-        assert_eq!(
-            extent(&e.save_block(12, 14, 16)),
-            (2, 2, 4, 8),
-            "clipped 16×16"
-        );
+        let extent = |s: &BlockState| (s.w4, s.maps[0].len());
+        assert_eq!(extent(&e.save_block(0, 0, 8)), (2, 4), "interior 8×8");
+        assert_eq!(extent(&e.save_block(4, 8, 16)), (4, 16), "interior 16×16");
+        assert_eq!(extent(&e.save_block(12, 14, 16)), (2, 8), "clipped 16×16");
     }
 
     #[test]

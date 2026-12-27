@@ -1,0 +1,16 @@
+{
+  "issue": 1036,
+  "git_sha": "a4f3ac4fc96b17aa685129e34fb59f7350d76431",
+  "rustc": "rustc 1.101.0 (4fe83d837 2026-12-22);binary: rustc;commit-hash: 4fe83d837d4fb63f0c49e9bf5c74ea07cb8ced25;commit-date: 2026-12-22;host: x86_64-unknown-linux-gnu;release: 1.101.0;LLVM version: 23.1.8;",
+  "cargo_lock_sha256": "a16fa1471bd2e4c04119d9e03946dc5e46279f87851f6a2b26b757326be6dbd8",
+  "corpus_tsv_sha256": "c2e917d896fa189273e7d06ba4b20d3732a9d48148d9eafb762e32a1b9f83a5c",
+  "screen_tsv_sha256": "e915ebc78e8bf731bacf879f82954bc8423dc2333e813aa50a9df004d98a0b2d",
+  "knobs_patch_sha256": "a1839c18582a45c6347398e036b8c0923440ad71c8b75e3ac7fbf77793730962",
+  "decoder": "libavif c5240fc79fe5c2407e10afd35f5505ef6333ea49, dav1d b546257f770768b2c88258c533da38b91a06f737",
+  "seeds": "render.py's are in its source; encodes are deterministic",
+  "jobs": 7,
+  "cpu_model": "AMD Ryzen 7 7800X3D 8-Core Processor",
+  "cpu_cores": 8,
+  "load_average_start": "3.90 10.51 9.04",
+  "load_average_end": "1.00 2.11 5.02"
+}

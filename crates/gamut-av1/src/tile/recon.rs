@@ -26,18 +26,6 @@ pub(super) const TX_TYPE_TRIALS: [(TxType, usize); 4] = [
     (TxType::Idtx, 0),
 ];
 
-/// The square transform size of the given side length (4/8/16/32). Used to map a `bw >> tx_depth`
-/// width back to a [`TxSize`] under `TX_MODE_SELECT`.
-pub(super) const fn square_tx(width: usize) -> TxSize {
-    match width {
-        4 => TxSize::Tx4x4,
-        8 => TxSize::Tx8x8,
-        16 => TxSize::Tx16x16,
-        32 => TxSize::Tx32x32,
-        _ => TxSize::Tx64x64,
-    }
-}
-
 /// The transform size that exactly covers a `w × h` block (the rectangular block's `Max_Tx_Size`
 /// under `TX_MODE_LARGEST`): a square block maps to its square transform, a rectangular one to the
 /// matching rectangular transform.
@@ -188,10 +176,10 @@ struct TxChoice {
 
 impl FrameEncoder<'_> {
     /// The transform a `bw × bh` block's chroma residual is coded with: the block-size transform
-    /// on the lossy path (capped at 32, §5.11.37), 4×4 below 8×8 and on the lossless path.
+    /// on the lossy path (capped at 32, §5.11.37), 4×4 on the lossless path.
     pub(super) fn chroma_tx(&self, bw: usize, bh: usize) -> TxSize {
         match plane_residual_size(bw, bh, 1, self.subsampling) {
-            Some((rw, rh)) if self.qindex > 0 && bw.min(bh) >= 8 => chroma_tx_size(rw, rh),
+            Some((rw, rh)) if self.qindex > 0 => chroma_tx_size(rw, rh),
             _ => TxSize::Tx4x4,
         }
     }
@@ -647,10 +635,11 @@ impl FrameEncoder<'_> {
     /// CDFs (the `intra_tx_type` symbol included), reconstructed over `pred` exactly as a decoder
     /// will, and weighed by [`Self::rd_cost`]. `DCT_DCT` is tried first and wins ties.
     ///
-    /// Only a square luma transform up to 16×16 has a choice: the search's prefix of the rest of
-    /// `TX_SET_INTRA_2`, unless `all_types` is false (a [`Coding::Screen`] trial). A 32×32 or larger
-    /// luma block is `TX_SET_DCTONLY` (§5.11.48), and chroma and the rectangular transforms are
-    /// coded `DCT_DCT` here, so they price that one candidate. The choice is a quality decision
+    /// Only a luma transform with sides up to 16 has a choice, a rectangular one where the search's
+    /// `rect_tx_types` says so: the search's prefix of the rest of `TX_SET_INTRA_2`, unless
+    /// `all_types` is false (a [`Coding::Screen`] trial). A luma transform with a longer side is
+    /// `TX_SET_DCTONLY` (§5.11.48), and chroma is coded `DCT_DCT` here, so they price that one
+    /// candidate. The choice is a quality decision
     /// (any valid type round-trips bit-exactly); only the *signaling* must be correct.
     fn select_tx_type(
         &self,
@@ -660,7 +649,8 @@ impl FrameEncoder<'_> {
         all_types: bool,
     ) -> TxChoice {
         let (tw, th) = (site.tx_size.width(), site.tx_size.height());
-        let trials = if all_types && site.plane == 0 && tw == th && tw < 32 {
+        let searched = tw == th || self.search.rect_tx_types;
+        let trials = if all_types && site.plane == 0 && searched && tw.max(th) < 32 {
             &TX_TYPE_TRIALS[..self.tx_type_trials()]
         } else {
             &[]
@@ -831,7 +821,7 @@ mod tests {
     #[test]
     fn max_tx_size_rect_matches_the_block_shape() {
         // §9.3 `Max_Tx_Size_Rect`: the transform has the block's own dimensions. Every shape is
-        // pinned, because the previous partial table silently fell back to `square_tx(w)` — which
+        // pinned, because the previous partial table silently fell back to the `w × w` transform — which
         // is the wrong transform for any pair it did not list, and would have become reachable the
         // moment subsampling produced one.
         let cases = [

@@ -41,8 +41,8 @@
 //!
 //! Chroma sampling comes from the [`Planar8`](gamut_color::Planar8) itself: 4:4:4, 4:2:2 and 4:2:0
 //! are all coded. The identity matrix requires 4:4:4 (§6.4.2) and a subsampled identity encode is
-//! refused. Under 4:2:2 the partition search drops `PARTITION_VERT`, since §6.10.4 forbids a block
-//! whose chroma residual would be `BLOCK_INVALID`.
+//! refused. Under 4:2:2 the partition search drops every partition with a taller-than-wide block,
+//! since §6.10.4 forbids a block whose chroma residual would be `BLOCK_INVALID`.
 //!
 //! **Bit depth** is the buffer's too: [`encode_still16`] takes a [`gamut_color::Planar16`] and
 //! codes at the depth it carries. Every depth-derived quantity follows it: the quantizer tables,
@@ -54,7 +54,8 @@
 //! profile that codes `twelve_bit`.
 //!
 //! **Encode effort** is an [`Effort`] preset ([`Av1EncodeConfig::effort`]; higher is slower): each
-//! step down prunes the lossy mode-decision search — the angle refinement, filter-intra, the CfL
+//! step down prunes the lossy mode-decision search — the angle refinement, the A, B and 4-way
+//! partitions and the rectangular blocks' split transforms, filter-intra, the CfL
 //! alpha ladder, the transform-type set, rectangular and sub-8×8 partitions, palette — to save
 //! encode time. The default, [`Effort::Balanced`], is the middle preset; the full search,
 //! [`Effort::Thorough`], is chosen explicitly. No preset shortens the loop-filter search, which

@@ -155,15 +155,6 @@ fn the_full_search_is_not_below_any_pruned_preset_at_the_coarsest_rung() {
     );
 }
 
-/// The `(image, preset)` pairs the full search is known to lose to, each with the largest BD-rate
-/// loss tolerated, in percent: none. Each entry is a drift guard, not an allowance: a loss that grows
-/// past its bound fails, and so does one that is gone, so the list cannot outlive the defect it
-/// records. It held the screen image against `Fast` until the default layout became one tile
-/// (#1227), and against `Balanced` until the encoder took up quantizer matrices, which leave `IDTX`
-/// out of the search (#1217): −0.90% since. The greedy, pre-filter choices behind both losses are
-/// still there (#1036).
-const KNOWN_LOSSES: [(&str, Effort, f64); 0] = [];
-
 #[test]
 fn the_full_search_needs_no_more_bits_than_any_pruned_preset() {
     // Every curve is measured and reported before anything is asserted, so one run shows the
@@ -193,21 +184,8 @@ fn the_full_search_needs_no_more_bits_than_any_pruned_preset() {
                 "{name:6} BD-rate Thorough vs {speed:?}: {:+.2}% over {:.2}..{:.2} dB",
                 bd.percent, bd.overlap_lo, bd.overlap_hi
             );
-            let bd = bd.percent;
-            let known = KNOWN_LOSSES
-                .iter()
-                .find(|&&(image, preset, _)| image == name && preset == *speed);
-            match known {
-                Some(_) if bd <= 0.0 => losses.push(format!(
-                    "{name} vs {speed:?}: {bd:+.2}% no longer loses; remove it from KNOWN_LOSSES \
-                     (#1036)"
-                )),
-                Some(&(_, _, bound)) if bd > bound => losses.push(format!(
-                    "{name} vs {speed:?}: {bd:+.2}% > the known {bound}%"
-                )),
-                Some(_) => {}
-                None if bd > 0.0 => losses.push(format!("{name} vs {speed:?}: {bd:+.2}%")),
-                None => {}
+            if bd.percent > 0.0 {
+                losses.push(format!("{name} vs {speed:?}: {:+.2}%", bd.percent));
             }
         }
     }

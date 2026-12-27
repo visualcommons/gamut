@@ -29,15 +29,15 @@ use crate::policy::EncodePolicy;
 ///
 /// | Preset | Pruned relative to the one above | Search time saved |
 /// |---|---|---|
-/// | [`Thorough`](Self::Thorough) (level 3) | nothing: every directional mode at `AngleDeltaY ∈ [-3, 3]`, five filter-intra modes, CfL `\|alpha\|` 1..=16, four `TX_SET_INTRA_2` types (`IDTX` is left out: it takes no quantizer matrix), rate–distortion selection of the luma coefficient levels, rectangular partitions, 4×4 leaves, palette | — |
-/// | [`Balanced`](Self::Balanced) (level 2) | directional modes are tried at `AngleDeltaY = 0` only | 48 of the 56 directional trials per ≥8×8 block |
+/// | [`Thorough`](Self::Thorough) (level 3) | nothing: every directional mode at `AngleDeltaY ∈ [-3, 3]` (at 0 in a rectangular block), five filter-intra modes, CfL `\|alpha\|` 1..=16, four `TX_SET_INTRA_2` types (`IDTX` is left out: it takes no quantizer matrix), rate–distortion selection of the luma coefficient levels, every partition, 4×4 leaves, palette | — |
+/// | [`Balanced`](Self::Balanced) (level 2) | directional modes are tried at `AngleDeltaY = 0` only; the A, B and 4-way partitions are not tried; a rectangular block codes one `DCT_DCT` transform, under a `SMOOTH*` or `PAETH` mode | 48 of the 56 directional trials per ≥8×8 block, 6 of 10 partition trials of every 16×16 and 32×32 region, and 9 of 13 modes and 2 of 3 transform depths per rectangular block |
 /// | [`Fast`](Self::Fast) (level 1) | filter-intra is not tried; CfL tries `\|alpha\|` ∈ {1, 2, 4, 8, 16} only; the transform type is `DCT_DCT` or `ADST_ADST`; every coefficient is coded at its nearest level | 5 filter-intra trials per block up to 32×32, 22 of 32 CfL trials per chroma plane, 2 of 3 extra transform-type trials per luma transform, a pass over the coefficients of the rest |
 /// | [`Fastest`](Self::Fastest) (level 0) | only the non-directional luma modes (`DC`, `SMOOTH*`, `PAETH`); no CfL (chroma is `DC_PRED`); `DCT_DCT` only; no rectangular partitions; blocks are not split below 8×8 by choice; no palette | every directional trial, the CfL trials and palette scan, the last extra transform-type trial, the `PARTITION_HORZ`/`PARTITION_VERT` rate–distortion trials of every 16×16 and 32×32 region, and the 8×8 split trials with the 4×4 mode searches they bring |
 ///
 /// **How candidates are weighed.** Every decision the presets prune — the partition of each 8×8 to
-/// 64×64 region (whole, two rectangular halves, or four quadrants), the luma mode, filter-intra,
-/// the transform type and the CfL alphas — and the transform depth, which every preset searches
-/// in full, ranks its candidates by rate–distortion cost: each candidate is trialled, its squared
+/// 64×64 region (whole, four quadrants, or a rectangular partition), the luma mode, filter-intra,
+/// the transform type and the CfL alphas — and a square block's transform depth, which every preset
+/// searches in full, ranks its candidates by rate–distortion cost: each candidate is trialled, its squared
 /// error measured on the reconstruction a decoder would produce, and weighed against its rate
 /// priced from the adapting CDFs. The partition search is bottom-up: a region's four-quadrant alternative codes each
 /// quadrant as the same search chooses for it, and every decision a trial reaches is kept and
@@ -745,15 +745,15 @@ mod tests {
         };
         let cases: &[(u8, u32, u32, u8, u64)] = &[
             (0, 40, 24, 0, 0x5728_aabc_5720_858a),
-            (1, 64, 64, 1, 0xa5d0_f531_2d1e_386f),
-            (2, 32, 32, 40, 0x2023_4467_74b7_e375),
-            (3, 48, 48, 16, 0x5c57_ba3f_f674_64e3),
-            (4, 64, 48, 90, 0x25cc_12bf_012b_e0e1),
-            (0, 100, 80, 8, 0xf7e2_fb69_45e1_410c),
-            (0, 130, 70, 120, 0x8a48_ad62_3af4_4e28),
-            (2, 64, 64, 200, 0x25f0_63c3_0556_5ec3),
-            (3, 96, 96, 60, 0x3273_70c1_72ce_3d04),
-            (4, 128, 64, 30, 0x5d38_7189_6a36_4682),
+            (1, 64, 64, 1, 0x6421_9584_b863_9e2f),
+            (2, 32, 32, 40, 0x1a38_abe1_4ae1_21b5),
+            (3, 48, 48, 16, 0x7222_7e10_f058_1523),
+            (4, 64, 48, 90, 0xbf9b_8859_87d3_24a1),
+            (0, 100, 80, 8, 0x9785_3b19_36b6_817c),
+            (0, 130, 70, 120, 0xed01_7dfa_5c93_8e01),
+            (2, 64, 64, 200, 0x18e6_7a63_d2d2_9683),
+            (3, 96, 96, 60, 0xadd0_c90b_b223_1634),
+            (4, 128, 64, 30, 0xbbea_40cd_2a1e_aee2),
         ];
         // Every case is encoded before any is compared, so one run reports every pin that moved.
         let got: Vec<(u8, u32, u32, u8, u64)> = cases
@@ -1045,13 +1045,13 @@ mod tests {
             }
         });
         let cases: &[(Effort, u8, u64)] = &[
-            (Effort::Thorough, 40, 0x3c1a_3953_5e97_d85d),
-            (Effort::Balanced, 40, 0x99ea_01e3_e90b_7ddf),
-            (Effort::Fast, 40, 0xc874_da27_d352_85c0),
-            (Effort::Fastest, 40, 0x8f0c_11a3_87e7_f90f),
-            (Effort::Balanced, 120, 0xeb15_9ab1_e001_cea5),
-            (Effort::Fast, 120, 0x7327_05ce_663b_d82a),
-            (Effort::Fastest, 120, 0xdae2_c104_0c89_1dfe),
+            (Effort::Thorough, 40, 0x9705_8913_3efd_6bb9),
+            (Effort::Balanced, 40, 0x6c91_d654_bc51_367f),
+            (Effort::Fast, 40, 0x330f_81f9_e691_181e),
+            (Effort::Fastest, 40, 0xab62_38d1_ee58_0fc8),
+            (Effort::Balanced, 120, 0x8bd2_52e6_fe47_abe0),
+            (Effort::Fast, 120, 0x890c_5b4b_13aa_eb01),
+            (Effort::Fastest, 120, 0xcc88_3ef1_12f7_93d2),
         ];
         // Every case is encoded before any is compared, so one run reports every pin that moved.
         let got: Vec<(Effort, u8, u64)> = cases

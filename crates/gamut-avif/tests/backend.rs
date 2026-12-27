@@ -108,9 +108,10 @@ fn fixture_planes(colour: Av1Color, chroma: ChromaSubsampling) -> Planar8 {
 /// coding every block at the frame's, taking it to 704 at a decoded PSNR up from 12.38 to
 /// 12.45 dB; and again when lossy frames took up quantizer matrices (#1217), taking it to 653, and
 /// when `Balanced` began to choose its luma coefficient levels by rate–distortion cost (#1217),
-/// taking it to 648. The lossless golden is unaffected by both colour changes, by the
-/// rate–distortion search, by the speed preset, by #1011, by the matrices, which a lossless frame
-/// never codes, and by the choice of levels, which it never makes:
+/// taking it to 648; and again when the deblocking sharpness became 6 (#1036), at the same size. The
+/// lossless golden is unaffected by both colour changes, by the rate–distortion search, by the speed
+/// preset, by #1011, by the matrices and the sharpness, which a lossless frame never codes, and by
+/// the choice of levels, which it never makes:
 /// lossless stays on the identity matrix at 4:4:4, which AV1 §6.4.2 requires of it, and has a
 /// single fixed coding path.
 #[test]

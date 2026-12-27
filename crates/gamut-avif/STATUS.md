@@ -226,14 +226,14 @@ adding it needs no container change.
 | --- | --- | --- | --- |
 | single-tile `decode_tile`, above/left context clear | §5.11.2/.3 | ✅ | M0 |
 | `decode_partition`: PARTITION_NONE + edge-forced SPLIT/HORZ/VERT | §5.11.4 | ✅ | M0 |
-| full partition set: HORZ/VERT/SPLIT/HORZ_A/B/VERT_A/B/HORZ_4/VERT_4 | §5.11.4 | ✅ (HORZ/VERT + NONE/SPLIT; A/B/4 deferred) | M1 |
-| rectangular transforms TX_16X8/8X16/32X16/16X32 (+scan, aspect coeff ctx) | §7.13.3/§8.3.2 | ✅ | M1 |
+| full partition set: HORZ/VERT/SPLIT/HORZ_A/B/VERT_A/B/HORZ_4/VERT_4 | §5.11.4 | ✅ (HORZ/VERT + NONE/SPLIT; A/B/4 at 16×16 and 32×32, at `Effort::Thorough` only, #1036) | M1 |
+| rectangular transforms TX_16X8/8X16/32X16/16X32, and TX_16X4/4X16/32X8/8X32 (+scan, aspect coeff ctx) | §7.13.3/§8.3.2 | ✅ (4:1 luma at `Effort::Thorough` only, #1036) | M1 |
 | `intra_frame_mode_info` (KEY-frame block) | §5.11.7 | ✅ | M0 |
 | `skip` flag = 0 (residual always coded) | §5.11.11 | ✅ | M0 |
 | `skip` = 1 (no-residual / all-zero blocks) | §5.11.11 | ✅ (lossy; all-skip 8×8 unfiltered by CDEF) | M1 |
 | intra_segment_id / read_segment_id (spatial pred, neg_interleave) | §5.11.8/.9 | ✅ (multi-segment, under the test-only syntax exercise, #1011) | M0/M1 |
 | per-block read_cdef / read_delta_qindex / read_delta_lf | §5.11.56/.12/.13 | ✅ (delta_q + delta_lf under the test-only syntax exercise, #1011, delta_q under the variance policy, #1217; read_cdef 0-bit) | M1 |
-| read_tx_size / read_var_tx_size (per-block tx_depth) | §5.11.15-.17 | ✅ (TX_MODE_SELECT, square tx_depth 0..2) | M0/M1 |
+| read_tx_size / read_var_tx_size (per-block tx_depth) | §5.11.15-.17 | ✅ (TX_MODE_SELECT, tx_depth 0..2) | M0/M1 |
 
 ## D. AV1 — intra prediction (§7.11.2)
 
@@ -257,7 +257,7 @@ adding it needs no container change.
 | inverse ADST4/8/16 (+FLIPADST) + forward | §7.13.2.4-.9 | ✅ (ADST 4/8/16 fwd+inv, emitted via TX_SET_INTRA_2; FLIPADST reconstruct path present, unused under `reduced_tx_set=1`) | M1 |
 | identity transform 4/8/16/32 (IDTX / V_ / H_) | §7.13.2.11-.15 | ✅ (IDTX coded via TX_SET_INTRA_2 only under the internal no-matrix policy, which the oracle tests use: a frame with quantizer matrices, so every public lossy encode, does not try it; V_/H_ axis variants present in dispatch, unused under `reduced_tx_set=1`) | M1 |
 | 2D inverse transform + tx_type sets, `get_tx_set` | §7.13.3,§5.11.47/.48 | ✅ (normative `inverse_transform_2d`; intra `TX_SET_INTRA_2`/`TX_SET_DCTONLY`; inter sets OOS) | M1 |
-| variable tx size / `txfm_split` | §5.11.15-.17 | ✅ (TX_MODE_SELECT, square `tx_depth` 0..2; rectangular `txfm_split` deferred) | M1 |
+| variable tx size / `txfm_split` | §5.11.15-.17 | ✅ (TX_MODE_SELECT, `tx_depth` 0..2; a rectangular block splits its transform at `Effort::Thorough` only, #1036) | M1 |
 | encoder forward transform + tx-type/size RD search | (encoder) | ✅ (`forward_transform_2d` + tx-type, and tx-size `tx_depth` jointly with the luma mode, chosen by rate–distortion cost) | M1 |
 
 ## F. AV1 — quantization (§7.12)
@@ -298,9 +298,9 @@ copy, which is what a decoder does for an independently decodable tile.
 
 | Component | Spec | Status | M |
 | --- | --- | --- | --- |
-| deblocking loop filter | §5.9.11,§7.14 | ✅ (lossy 4×4/8×8/16×16, narrow + wide + widest; one frame level, chosen against the source, 0 = off) | M1 |
-| CDEF (constrained directional enhancement filter) | §5.9.19,§7.15 | ✅ (lossy; `Cdef_Uv_Dir` incl. the non-identity 4:2:2 row; one strength set per frame, `cdef_bits = 0`, luma and chroma pairs chosen against the source; per-superblock `cdef_idx` deferred) | M1 |
-| loop restoration: Wiener (luma) + stripe boundaries + per-SB unit signaling | §5.9.20,§7.17 | ✅ (Wiener luma with the default taps, on or off per 256×256 unit by distortion, `RESTORE_NONE` when no unit gains; fitted taps, self-guided and chroma deferred) | M1 |
+| deblocking loop filter | §5.9.11,§7.14 | ✅ (lossy 4×4/8×8/16×16, narrow + wide + widest; one frame level, chosen against the source, 0 = off; `loop_filter_sharpness = 6`, #1036, see [below](#in-loop-filters-screen-detection-and-block-shapes-issue-1036)) | M1 |
+| CDEF (constrained directional enhancement filter) | §5.9.19,§7.15 | ✅ (lossy; `Cdef_Uv_Dir` incl. the non-identity 4:2:2 row; one strength set per frame, `cdef_bits = 0`, luma and chroma pairs chosen against the source; per-superblock `cdef_idx` tried and [rejected](#in-loop-filters-screen-detection-and-block-shapes-issue-1036), #1036) | M1 |
+| loop restoration: Wiener (luma) + stripe boundaries + per-SB unit signaling | §5.9.20,§7.17 | ✅ (Wiener luma with the default taps, on or off per 256×256 unit by distortion, `RESTORE_NONE` when no unit gains; fitted taps, self-guided and chroma restoration tried and [rejected](#in-loop-filters-screen-detection-and-block-shapes-issue-1036), #1036) | M1 |
 | superres horizontal upscaling (8-tap polyphase, LR after upscale) | §5.9.8,§7.16 | ✅ (opt-in via `Av1EncodeConfig::with_superres`) | M1 |
 | film grain synthesis | §5.9.30,§7.18.3 | ☐ | M4 |
 
@@ -580,7 +580,7 @@ The encode times are medians on a noisy shared host, good to within several perc
 
 - **Quantizer matrices:** luma level 8, 6 below about 0.4 bpp (`base_q_idx` above 150) and 2 below about
   0.3 bpp (above 180); chroma level 5 at 4:4:4 and 8 otherwise. `IDTX` takes no matrix and undoes them, so
-  it is not tried. Drawings lose: 0.9% by SSIMULACRA 2 and 11% by PSNR on two of them (#1221).
+  it is not tried. Drawings lose: 0.9% by SSIMULACRA 2 and 11% by PSNR on two of them.
 - **Coefficient selection:** luma only, at `Effort::Balanced` and up, with `λ` scaled down in sparse blocks.
   At one `λ` for every block it lost 0.4% by SSIMULACRA 2.
 - **Variance delta-q:** each superblock finer the flatter its luma, along SVT-AV1's still-picture curve at
@@ -591,6 +591,39 @@ The encode times are medians on a noisy shared host, good to within several perc
 
 `mise run experiment 1217` regenerates it. The method, the settings tried and the other efforts are in
 [`experiments/1217/RESULTS.md`](../../experiments/1217/RESULTS.md).
+
+## In-loop filters, screen detection and block shapes (issue #1036)
+
+Each technique was measured on 21 held-out photographs against the defaults the one before it left, once.
+Negative means fewer bits at equal score. 8-bit SDR only, at most 576 pixels a side.
+
+| technique | effort | 4:2:0, SSIMULACRA 2 | 4:2:0, PSNR | 4:4:4, SSIMULACRA 2 | 4:4:4, PSNR | encode time | default |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | --- |
+| Deblocking sharpness 6 | `Balanced` | −1.05% | −0.03% | −1.02% | +0.52% | 0% | yes, every preset |
+| Per-superblock `cdef_idx` | `Balanced` | −0.06% | −0.06% | −0.03% | −0.15% | | no: rejected |
+| Fitted luma Wiener taps | `Balanced` | −0.46% | −1.24% | −0.55% | −1.32% | | no: rejected |
+| Self-guided luma restoration | `Balanced` | +0.22% | −0.48% | +0.25% | −0.60% | | no: rejected |
+| Chroma restoration, fitted Wiener taps | `Balanced` | +0.30% | +0.91% | +0.06% | −0.89% | | no: rejected |
+| Screen-content detection | `Balanced` | −0.12% | −0.09% | +0.06% | −0.04% | | no: rejected |
+| A, B and 4-way partitions, rectangular `txfm_split` | `Thorough` | −1.33% | −0.96% | −1.09% | −0.92% | 1.4× | yes, `Thorough` only |
+
+- **Sharpness:** one fixed level. The level that minimises squared error is still chosen per image. The
+  other presets gain 0.95% to 1.92% by SSIMULACRA 2; PSNR loses 0.64% at worst.
+- **`cdef_idx`, rejected:** two strength sets chosen per superblock miss the bar of −1%. No number of
+  sets gained more than 0.08% on the tuning photographs. Every frame codes `cdef_bits = 0`.
+- **Fitted Wiener taps, rejected:** the best of the filters, but short of −1%. The default taps stay.
+- **Self-guided restoration, rejected:** it lowers squared error and loses by SSIMULACRA 2.
+- **Chroma restoration, rejected:** the bits it spends on chroma buy nothing by SSIMULACRA 2.
+- **Screen-content detection, rejected:** it turns palette off where few 8×8 luma blocks hold 2 to 8 values that
+  span a quarter of the range. Photographs gain nothing: +0.02% on average over the three faster presets, and
+  `Fastest` loses. It also misses 3 of the 25 held-out screen images, so 54 of 450 files changed where none may. Every
+  lossy frame still codes `allow_screen_content_tools = 1`.
+- **Block shapes:** at 16×16 and 32×32. A rectangular block also tries `DC_PRED` and the directional
+  modes at `AngleDeltaY = 0`, a split transform and the four transform types. Offering the shapes at 64×64 too
+  gained little more and passed the limit on time.
+
+The method, the settings tried and the limits are in
+[`experiments/1036/RESULTS.md`](../../experiments/1036/RESULTS.md); `mise run experiment 1036` regenerates it.
 
 ## What the current major guarantees
 

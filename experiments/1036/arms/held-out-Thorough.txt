@@ -1,0 +1,2 @@
+base SHARP=0 TILE=0,0,0,0
+sharp SHARP=6 TILE=0,0,0,0

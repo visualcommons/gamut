@@ -15,11 +15,7 @@
 //! go public later without a redesign.
 //!
 //! **A decision the format makes conformant only with machinery this crate lacks offers no value
-//! beyond its default.** `loop_filter_sharpness > 0` needs the §7.14.4 sharpness derivation
-//! (`shift`, `limit = Clip3(1, 9 − sharpness, lvl >> shift)`), which `filter::deblock` does not
-//! implement. [`Sharpness`] therefore has one variant, and the site that would need the machinery
-//! destructures it irrefutably: a variant added before its machinery fails to compile exactly there,
-//! instead of signalling a header the reconstruction does not follow.
+//! beyond its default**, so that no policy signals a header the reconstruction does not follow.
 //!
 //! Lossless (`base_q_idx = 0`) reads none of this beyond the screen-content gate, which is off
 //! there whatever the policy says.
@@ -106,19 +102,39 @@ impl Lambda {
     }
 }
 
-/// `loop_filter_sharpness` (§5.9.11). Only 0 is offered: `filter::deblock` derives its thresholds
-/// without the §7.14.4 sharpness terms, so any other value would signal a filter the
-/// reconstruction does not apply. Adding a variant is a compile error in `FrameEncoder::deblock`
-/// until that derivation lands with it.
+/// `loop_filter_sharpness` (§5.9.11): how far deblocking spares texture. Each step up lowers the
+/// step across an edge that §7.14.4 still filters.
 ///
-/// The discriminant is the coded value, which the frame header writes as is: a method returning
-/// it would be a body of one literal, whose replacement by that literal is an equivalent mutant.
+/// The discriminant is the coded value, which the frame header writes and the deblocking filter
+/// reads as is: a method returning it would be a body of one literal, whose replacement by that
+/// literal is an equivalent mutant.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 #[repr(u8)]
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "one level is the default; experiments sweep the others"
+    )
+)]
 pub(crate) enum Sharpness {
-    /// `loop_filter_sharpness = 0`.
-    #[default]
+    /// `loop_filter_sharpness = 0`: an edge's level alone sets its thresholds.
     Zero = 0,
+    /// `loop_filter_sharpness = 1`.
+    One = 1,
+    /// `loop_filter_sharpness = 2`.
+    Two = 2,
+    /// `loop_filter_sharpness = 3`.
+    Three = 3,
+    /// `loop_filter_sharpness = 4`.
+    Four = 4,
+    /// `loop_filter_sharpness = 5`.
+    Five = 5,
+    /// `loop_filter_sharpness = 6`. Chosen on photographs (`experiments/1036/RESULTS.md`).
+    #[default]
+    Six = 6,
+    /// `loop_filter_sharpness = 7`.
+    Seven = 7,
 }
 
 /// Which quantizer matrices (§9.5) a lossy frame weighs its coefficients' steps by (§5.9.12).

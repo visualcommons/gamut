@@ -1,0 +1,2 @@
+base SHARP=0
+sharp SHARP=6

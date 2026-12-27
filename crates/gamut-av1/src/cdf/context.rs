@@ -96,11 +96,17 @@ pub fn tx_sqr_class(tx_size_sqr: usize) -> usize {
     }
 }
 
-/// The `BLOCK_*` index (§6.10.4: `BLOCK_4X4 = 0`, `BLOCK_8X8 = 3`, `BLOCK_16X16 = 6`, …) of a
-/// `side × side` square block, `side` a power of two from 4 to 128: the squares sit every third
-/// index, each preceded by its two half-width / half-height rectangles.
-pub fn square_block_size(side: usize) -> usize {
-    3 * (side.ilog2() as usize - 2)
+/// The `BLOCK_*` index (§6.10.4) of a `w × h` block: the squares sit every third index from
+/// `BLOCK_4X4 = 0`, each followed by the 1:2 and then the 2:1 rectangle it is half of; the 1:4 and 4:1
+/// rectangles follow all of them in pairs, from `BLOCK_4X16 = 16`.
+pub fn block_size(w: usize, h: usize) -> usize {
+    let short = w.min(h).ilog2() as usize - 2;
+    let wide = usize::from(w > h);
+    match w.max(h) / w.min(h) {
+        1 => 3 * short,
+        2 => 3 * short + 1 + wide,
+        _ => 16 + 2 * short + wide,
+    }
 }
 
 /// Wraps each row of a default table in a [`Cdf`].
@@ -215,8 +221,7 @@ pub struct CdfContext {
     /// `TilePaletteSize8UVColorCdf`.
     #[cfg(feature = "decode")]
     pub palette_size_8_uv_color: [Cdf<8>; 5],
-    /// `TileFilterIntraCdf[MiSize]`, indexed by the `BLOCK_*` size (a square's is
-    /// [`square_block_size`]).
+    /// `TileFilterIntraCdf[MiSize]`, indexed by the `BLOCK_*` size ([`block_size`]).
     pub filter_intra: [Cdf<2>; 22],
     /// `TileFilterIntraModeCdf`.
     pub filter_intra_mode: Cdf<5>,
@@ -575,20 +580,20 @@ mod tests {
     }
 
     #[test]
-    fn square_block_sizes_are_the_spec_indices() {
+    fn block_sizes_are_the_spec_indices() {
         // BLOCK_4X4, BLOCK_8X8, BLOCK_16X16, BLOCK_32X32, BLOCK_64X64, BLOCK_128X128.
-        let got: Vec<usize> = [4, 8, 16, 32, 64, 128]
-            .into_iter()
-            .map(square_block_size)
-            .collect();
-        assert_eq!(got, [0, 3, 6, 9, 12, 15]);
+        let squares = [4, 8, 16, 32, 64, 128].map(|side| block_size(side, side));
+        assert_eq!(squares, [0, 3, 6, 9, 12, 15]);
+        // BLOCK_4X8, 8X4, 16X32, 32X16; BLOCK_4X16, 16X4, 8X32, 32X8, 16X64, 64X16.
+        let halves = [(4, 8), (8, 4), (16, 32), (32, 16)].map(|(w, h)| block_size(w, h));
+        assert_eq!(halves, [1, 2, 7, 8]);
+        let quarters =
+            [(4, 16), (16, 4), (8, 32), (32, 8), (16, 64), (64, 16)].map(|(w, h)| block_size(w, h));
+        assert_eq!(quarters, [16, 17, 18, 19, 20, 21]);
         // The filter-intra row each square reads is its own §9.4 default.
         let c = CdfContext::new(0);
-        assert_eq!(c.filter_intra[square_block_size(8)].probs(), [7866, 32768]);
-        assert_eq!(
-            c.filter_intra[square_block_size(32)].probs(),
-            [22343, 32768]
-        );
+        assert_eq!(c.filter_intra[block_size(8, 8)].probs(), [7866, 32768]);
+        assert_eq!(c.filter_intra[block_size(32, 32)].probs(), [22343, 32768]);
     }
 
     #[test]

@@ -266,18 +266,11 @@ pub(super) struct CoeffSyntax<'j> {
 impl<'j> CoeffSyntax<'j> {
     pub(super) fn new(job: &'j CoeffJob) -> Self {
         let (w, h) = (job.tx_size.width(), job.tx_size.height());
-        // The rectangular transforms share their bounding square's coefficient CDFs (`txSzCtx` = that
-        // square's ctx). Only the scan order and the eob class (by coefficient count) differ.
-        // `txSzCtx` (§8.3.2): the bounding square's class, which keys the skip/eob/base CDFs.
-        let up_sq = w.max(h);
-        let sz = match up_sq {
-            4 => 0,
-            8 => 1,
-            16 => 2,
-            32 => 3,
-            _ => 4,
-        };
-        let offset: &[[u8; 5]; 5] = if up_sq == 4 {
+        // `txSzCtx` (§8.3.2), which keys the skip/eob/base CDFs: `(txSzSqr + txSzSqrUp + 1) >> 1`
+        // over the two squares' `TX_*` indices, each a side's log2 less 2. So a 2:1 transform shares
+        // its longer side's square's, and a 4:1 one the square's between its sides.
+        let sz = (job.tx_size.log2_width() + job.tx_size.log2_height() - 3) as usize / 2;
+        let offset: &[[u8; 5]; 5] = if w.max(h) == 4 {
             &cdf::COEFF_BASE_CTX_OFFSET_4X4
         } else {
             &cdf::COEFF_BASE_CTX_OFFSET_8X8
