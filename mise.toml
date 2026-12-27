@@ -267,9 +267,14 @@ run = "./tooling/gamut-fuzz/run.sh"
 # break in a driven crate still fails it -- and adds the workspace's own `-D warnings` oracle, so
 # the tier is no longer the one place CI compiles code without linting it. Same step, stricter
 # oracle; `check-dng-real` below makes the same switch.
+#
+# `--all-features` turns on the crate's `libjxl` feature: without it Cargo silently leaves out
+# `jxl_pure_encode`, whose `required-features` names it. `GAMUT_JXL_SYS_SKIP_NATIVE=1` keeps that
+# from building libjxl with cmake: Clippy links nothing, so the declarations are enough.
 [tasks.check-fuzz]
-description = "Compile and lint the fuzz tier's targets with Clippy (no nightly, no engine)"
-run = "cargo clippy --manifest-path tooling/gamut-fuzz/Cargo.toml --all-targets -- -D warnings"
+description = "Compile and lint the fuzz tier's targets with Clippy (no nightly, no engine, no native libjxl build)"
+env = { GAMUT_JXL_SYS_SKIP_NATIVE = "1" }
+run = "cargo clippy --manifest-path tooling/gamut-fuzz/Cargo.toml --all-targets --all-features -- -D warnings"
 
 # The drift guard for the three hand-maintained lists that describe the same target set: the files
 # under `fuzz_targets/`, the `[[bin]]` entries, and `extended.yml`'s fuzz matrix. Missing from the

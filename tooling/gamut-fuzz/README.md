@@ -124,7 +124,8 @@ buffer; `tiff_decode` can reach it over one that holds earlier strips.
 `jxl_pure_encode` is the one target that links a C++ library: its reference is libjxl, built from
 source, so it needs cmake and a C++ compiler. Its `[[bin]]` asks for the `libjxl` feature, which
 `mise run fuzz` turns on for it alone, and it runs without AddressSanitizer, whose runtime the C++
-compiler and rustc do not share. `mise run check-fuzz` does not compile it.
+compiler and rustc do not share. `mise run check-fuzz` compiles and lints it with the
+rest, but does not build libjxl: Clippy links nothing, so the declarations are enough.
 
 `Drago` is held to monotonicity only where `Drago::is_monotonic` says it claims it (#439); every
 other operator promises it unconditionally, and all of them are driven through the other three
