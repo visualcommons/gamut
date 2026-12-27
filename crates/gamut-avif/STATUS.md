@@ -599,13 +599,13 @@ Negative means fewer bits at equal score. 8-bit SDR only, at most 576 pixels a s
 
 | technique | effort | 4:2:0, SSIMULACRA 2 | 4:2:0, PSNR | 4:4:4, SSIMULACRA 2 | 4:4:4, PSNR | encode time | default |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | --- |
-| Deblocking sharpness 6 | `Balanced` | −1.05% | −0.03% | −1.02% | +0.52% | +1% | yes, every preset |
+| Deblocking sharpness 6 | `Balanced` | −1.05% | −0.03% | −1.02% | +0.52% | 0% | yes, every preset |
 | Per-superblock `cdef_idx` | `Balanced` | −0.06% | −0.06% | −0.03% | −0.15% | | no: rejected |
 | Fitted luma Wiener taps | `Balanced` | −0.46% | −1.24% | −0.55% | −1.32% | | no: rejected |
 | Self-guided luma restoration | `Balanced` | +0.22% | −0.48% | +0.25% | −0.60% | | no: rejected |
 | Chroma restoration, fitted Wiener taps | `Balanced` | +0.30% | +0.91% | +0.06% | −0.89% | | no: rejected |
 | Screen-content detection | `Balanced` | −0.12% | −0.09% | +0.06% | −0.04% | | no: rejected |
-| A, B and 4-way partitions, rectangular `txfm_split` | `Thorough` | −1.33% | −0.96% | −1.09% | −0.92% | 1.4 to 1.5× | yes, `Thorough` only |
+| A, B and 4-way partitions, rectangular `txfm_split` | `Thorough` | −1.33% | −0.96% | −1.09% | −0.92% | 1.4× | yes, `Thorough` only |
 
 - **Sharpness:** one fixed level. The level that minimises squared error is still chosen per image. The
   other presets gain 0.95% to 1.92% by SSIMULACRA 2; PSNR loses 0.64% at worst.
