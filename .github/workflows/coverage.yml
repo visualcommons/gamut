@@ -77,12 +77,11 @@ jobs:
       group: coverage-run-${{ startsWith(github.ref_name, 'release-plz-') && github.ref || 'master' }}
       cancel-in-progress: ${{ startsWith(github.ref_name, 'release-plz-') }}
     runs-on: ubuntu-latest
-    # About 2.5x the job's measured time: 2h11m on PR #961, the run that set this (#960). Not
-    # tighter, because runner speed alone has varied by up to 2.9x: a cold run on the same day
-    # reached the same test 2.9x later. Without it GitHub's 360-minute default was the only bound on
-    # a job that had drifted to 4h31m. Tighten it when the `Level::Best` parse speed-up (#959)
-    # brings the job back down.
-    timeout-minutes: 330
+    # Just under GitHub's own 360-minute limit, which is as much room as a job can have. The job
+    # usually takes about two hours, but runner speed alone has varied by up to 2.9x (#960), and four
+    # runs in December 2026 were stopped at the earlier 330. GitHub reports a job that hits this
+    # limit as `cancelled`, and only its annotation says that it ran out of time.
+    timeout-minutes: 355
     env:
       MISE_TASK_RUN_AUTO_INSTALL: false
       # Same jobs × cores OOM as ci.yml's lint job: this one also builds every C++ oracle
