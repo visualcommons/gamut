@@ -231,6 +231,8 @@ mod tests {
         let coeffs = std::array::from_fn(|i| (i as i32 * 157) % 1700 - 800);
         assert_eq!(select(&coeffs, 0), coeffs.map(|c| quantize(c, STEP)));
         assert_eq!(select(&[0; 16], 0), [0; 16]);
+        // Half a step away from both 0 and 1, zeroing the block ties with coding it.
+        assert_eq!(select(&sparse([(0, STEP / 2)]), 0), sparse([(0, 1)]));
     }
 
     #[test]
