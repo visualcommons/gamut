@@ -41,3 +41,12 @@ plan {
     "Of the arms that pass, the one with the lowest primary mean is adopted"
   }
 }
+
+run = import("run.pkl")
+
+outcome {
+  verdict = "adopted"
+  summary = "Three passes at strength 4 make the files 2.3% smaller at equal SSIMULACRA 2, 2.4% at equal Butteraugli and 1.0% at equal ColorVideoVDP. Every arm passes, and this one has the lowest primary mean."
+  decided = "2026-12-27"
+  cpuHours = 0.4
+}

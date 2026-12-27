@@ -1,0 +1,43 @@
+amends "../schema/Experiment.pkl"
+
+issue = 1452
+title = "Which masking model sets the quantisation of each block"
+
+plan {
+  hypothesis = "Errors are harder to see in busy blocks than in smooth ones, so quantising each block by its contrast lowers the rate at equal quality. libjxl's model, fitted to Butteraugli, does better than a plain power of contrast."
+  sources {
+    new {
+      reference = "libjxl v0.13.0, lib/jxl/enc_adaptive_quantization.cc"
+      url = "https://github.com/libjxl/libjxl/blob/v0.13.0/lib/jxl/enc_adaptive_quantization.cc"
+      claim = "Its model of masking, brightness, texture and blue"
+    }
+    new {
+      reference = "Experiment 1451"
+      claim = "The edge-preserving filter is on, with three passes at strength 4"
+    }
+  }
+  arms {
+    ["meridian:edge=3/4"] = "The same quantisation everywhere"
+    ["meridian:edge=3/4+masking=libjxl"] = "libjxl's model"
+    ["meridian:edge=3/4+masking=0.1"] = "Coarser by the contrast to the power 0.1"
+    ["meridian:edge=3/4+masking=0.2"] = "To the power 0.2"
+    ["meridian:edge=3/4+masking=0.35"] = "To the power 0.35"
+  }
+  baseline = "meridian:edge=3/4"
+  sets {
+    ["tuning"] = new { role = "tuning"; manifest = "experiments/1440/corpus.tsv"; images = 24 }
+  }
+  metrics {
+    ["ssimulacra2"] = new {
+      role = "primary"
+      definition = "BD-rate against the baseline by SSIMULACRA 2 at distances 0.5, 0.75, 1, 1.4 and 2, at 2048 pixels in 8-bit sRGB. Per image, then the mean, with a paired bootstrap 95% interval"
+    }
+    ["butteraugli"] = new { role = "guard"; definition = "The same by Butteraugli's 3-norm" }
+    ["cvvdp"] = new { role = "guard"; definition = "The same by ColorVideoVDP" }
+  }
+  bar {
+    "The 95% interval of the primary metric lies wholly below 0%"
+    "Neither guard's mean is above +1%"
+    "Of the arms that pass, the one with the lowest primary mean is adopted"
+  }
+}
