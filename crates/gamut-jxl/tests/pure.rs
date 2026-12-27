@@ -267,12 +267,14 @@ fn a_declined_request_goes_to_libjxl_or_is_unsupported() {
 /// The law the fuzz tier searches, sampled here from a pinned seed.
 #[cfg(all(feature = "decode", feature = "test-support"))]
 mod law {
+    use gamut_core::Gray8;
     use gamut_jxl::invariants::{Raster, a_lossless_stream_decodes_to_its_image};
+    use gamut_jxl::{JxlCodestreamEncoder, JxlEncodeRequest, JxlEncoder, JxlImageRef};
     use proptest::prelude::{ProptestConfig, Strategy, prop_assert_eq, prop_oneof, proptest};
     use proptest::test_runner::RngSeed;
 
     use super::common::{self, DecodedSamples};
-    use super::pure;
+    use super::{encode, pure};
 
     /// The workspace property-test configuration (`docs/testing.md`): a pinned seed, bounded
     /// shrinking, and no failure persistence.
@@ -336,7 +338,47 @@ mod law {
         }
     }
 
-    /// The law can fail: a decoder that returns another image breaks it, and is named.
+    /// An encoder that answers every request with one stream.
+    struct Fixed(Vec<u8>);
+
+    impl JxlCodestreamEncoder for Fixed {
+        fn supports(&mut self, _: &JxlEncodeRequest<'_>) -> bool {
+            true
+        }
+
+        fn encode(
+            &mut self,
+            _: &JxlEncodeRequest<'_>,
+            _: &JxlImageRef<'_>,
+        ) -> gamut_core::Result<Vec<u8>> {
+            Ok(self.0.clone())
+        }
+    }
+
+    /// The law can fail in jxl-rs: a stream of another image breaks it, in its size or its samples.
+    #[test]
+    fn a_stream_of_another_image_breaks_the_law() {
+        let image = |width, height, samples: &[u16]| Raster {
+            width,
+            height,
+            channels: 1,
+            sixteen_bit: false,
+            samples: samples.to_vec(),
+        };
+        let stream = encode::<Gray8>(&pure(), (2, 1), &[3, 4]).unwrap();
+        let encoder = JxlEncoder::lossless().with_backend(Fixed(stream));
+        for other in [image(2, 1, &[3, 5]), image(1, 2, &[3, 4])] {
+            let violation =
+                a_lossless_stream_decodes_to_its_image(&encoder, &other, |_| other.clone())
+                    .unwrap_err();
+            assert_eq!(
+                violation.to_string(),
+                "a_lossless_stream_decodes_to_its_image: jxl-rs decoded another image"
+            );
+        }
+    }
+
+    /// The law can fail in libjxl: a decoder that returns another image breaks it, and is named.
     #[test]
     fn a_decoder_that_disagrees_breaks_the_law() {
         let image = Raster {

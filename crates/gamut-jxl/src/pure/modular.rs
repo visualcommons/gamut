@@ -208,3 +208,68 @@ impl Tree {
         &self.symbols
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{Symbol, TREE_PROPERTY, TREE_SPLIT_VALUE, Tree};
+
+    /// The leaf a decoder reaches (H.4.2), reading only the tree's coded form: nodes come breadth
+    /// first, and leaves are numbered in that order.
+    fn decoded_leaf(symbols: &[Symbol], channel: i32, first: i32, second: i32) -> usize {
+        let value = |at: usize, context| {
+            assert_eq!(symbols[at].context, context);
+            symbols[at].value
+        };
+        // The node looked for, among those read and those known to follow.
+        let (mut wanted, mut node, mut known, mut leaves, mut at) = (0, 0, 1, 0, 0);
+        loop {
+            let property = value(at, TREE_PROPERTY);
+            if property == 0 {
+                if node == wanted {
+                    return leaves;
+                }
+                leaves += 1;
+                at += 5;
+            } else {
+                if node == wanted {
+                    let packed = value(at + 1, TREE_SPLIT_VALUE) as i32;
+                    let threshold = if packed % 2 == 0 {
+                        packed / 2
+                    } else {
+                        -(packed + 1) / 2
+                    };
+                    let tested = match property - 1 {
+                        0 => channel,
+                        10 => first,
+                        11 => second,
+                        other => panic!("property {other}"),
+                    };
+                    wanted = known + usize::from(tested <= threshold);
+                }
+                known += 2;
+                at += 2;
+            }
+            node += 1;
+        }
+    }
+
+    /// Were the two to disagree by coding everything in one context, the stream would still
+    /// decode, only larger, so no decoder shows it.
+    #[test]
+    fn a_context_is_the_leaf_a_decoder_reaches() {
+        let tree = Tree::new(4, &[-9, -1, 0, 8]);
+        let differences = [-200, -9, -8, -1, 0, 1, 8, 9, 200];
+        let mut seen = vec![false; tree.contexts()];
+        for channel in 0..4 {
+            for first in differences {
+                for second in differences {
+                    let context = tree.context(channel, first, second);
+                    let leaf = decoded_leaf(tree.symbols(), channel as i32, first, second);
+                    assert_eq!(context, leaf, "{channel} {first} {second}");
+                    seen[context] = true;
+                }
+            }
+        }
+        assert_eq!(seen, [true; 4 * 5 * 5]);
+    }
+}

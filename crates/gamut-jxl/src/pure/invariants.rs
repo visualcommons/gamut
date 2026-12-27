@@ -56,8 +56,9 @@ where
     let decoded = Raster {
         width: decoded.dimensions().width(),
         height: decoded.dimensions().height(),
+        channels: P::CHANNELS,
+        sixteen_bit: image.sixteen_bit,
         samples: decoded.as_samples().iter().map(|&s| s.into()).collect(),
-        ..image.clone()
     };
     Ok((stream, decoded))
 }
