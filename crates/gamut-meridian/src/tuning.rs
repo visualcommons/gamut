@@ -32,7 +32,7 @@ pub struct Tuning {
     /// Whether the transforms are then chosen again too.
     pub divide_again: bool,
     /// How much more a bit costs in a block for each unit of each of its traits
-    /// ([`Xyb::traits`](crate::xyb::Xyb::traits)), as a base-2 logarithm.
+    /// (`Xyb::traits`), as a base-2 logarithm.
     pub trait_prices: [f32; 4],
     /// How much coarser such a block is quantised, in the same way.
     pub trait_steps: [f32; 4],

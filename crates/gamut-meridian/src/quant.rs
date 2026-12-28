@@ -183,7 +183,7 @@ const PLACES: [usize; SIZES] = [0, 4, 5, 6, 7, 8, 11, 12];
 /// 0 for what is usual.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Balance {
-    /// How much finer the steps are at each band of [`BANDS`], for X, Y and B of each size.
+    /// How much finer the steps are at each band of `BANDS`, for X, Y and B of each size.
     pub steps: [[[f32; MOST_BANDS]; 3]; SIZES],
     /// How much finer the LF image of X, Y and B is, on top of `lf`.
     pub lf_steps: [f32; 3],
