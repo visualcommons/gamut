@@ -15,7 +15,7 @@
 //! # Ok::<(), gamut_core::Error>(())
 //! ```
 //!
-//! It is at the third of the stages in `DESIGN.md`. An image is divided into transforms of 8 to 32
+//! All stages of `DESIGN.md` are done, and whether it goes on is open. An image is divided into transforms of 8 to 32
 //! pixels a side, chroma is coded as what is left of it after luma, and coefficients in an order made for
 //! the image. A first pass gives the prices of the entropy coder, at which a second chooses the
 //! transforms and coefficients again. `STATUS.md` says what that gains, and what is in and out of scope.

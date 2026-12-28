@@ -1,25 +1,31 @@
 # gamut-meridian — status
 
-Stage M3 of [`DESIGN.md`](DESIGN.md) is done (epic
-[#1437](https://github.com/visualcommons/gamut/issues/1437)): transforms and coefficients are chosen at the
-entropy coder's own prices, the LF image is quantised finer, and it is predicted better.
+All five stages of [`DESIGN.md`](DESIGN.md) are done (epic
+[#1437](https://github.com/visualcommons/gamut/issues/1437)), and Gate 2 is open: the maintainer decides what
+to keep and whether to go on.
 
-Its files against those of libjxl effort 7, in 8-bit sRGB at 2048 pixels, at equal score. Less is better:
+**It misses its own bar by one metric.** Files against those of libjxl effort 7, on held-out photographs at equal
+score (experiment 1477). Less is better:
 
-| Photographs of `experiments/1440` | SSIMULACRA 2 | Butteraugli | ColorVideoVDP |
-| --- | ---: | ---: | ---: |
-| 24 that chose the settings | −10.7% [−12.0, −9.5] | −0.1% [−1.4, 1.2] | −18.1% [−21.5, −15.5] |
-| 16 held out | −10.9% [−13.2, −9.0] | +1.6% [−0.5, 4.0] | −17.4% [−20.5, −14.3] |
+| Space, 8 bits | Size | SSIMULACRA 2 | Butteraugli | ColorVideoVDP |
+| --- | --- | ---: | ---: | ---: |
+| sRGB | 2048 pixels | −10.9% | +1.6% | −17.4% |
+| sRGB | full | −13.6% | −0.1% | −17.3% |
+| Display P3 | 2048 pixels | −15.0% | +1.3% | −22.0% |
+| Adobe RGB | 2048 pixels | −14.2% | +2.8% | −19.3% |
 
-- **Not yet good enough:** the design allows +1% by Butteraugli, which libjxl is tuned with, and the held-out
-  photographs give +1.6%.
-- **Not yet known:** whether it looks better, since no person has compared the pictures; and how it does at
-  full size, in Display P3 or in Adobe RGB.
-- **Tried and off:** Gaborish, masking, context maps made for the image, transforms of 64 × 64 pixels, and
-  those that divide a block of 8 × 8 (experiments 1450, 1452, 1461, 1465 and 1466).
+The bar is less than 0% by SSIMULACRA 2, with certainty, and at most +1% by the others.
 
-Stage M4 asked whether feedback from a metric on each block's quantisation helps. It helps only by the
-metric that gives it, so it is off (experiment 1473). M5, speed and a review of what each part costs, is next.
+- **Time:** coding takes 2.05 times the CPU time of effort 7, and decoding 1.66 times (experiment 1475).
+- **The edge-preserving filter is in doubt.** Without it files are smaller by all three metrics on the
+  held-out photographs, though by Butteraugli larger on those that chose the settings, and decoding takes 0.73
+  times as long as effort 7's. It is on until the maintainer decides.
+- **`jixel` 0.6.0 does better:** 8.8% smaller by SSIMULACRA 2 and 9.9% by Butteraugli than Meridian, and level
+  by ColorVideoVDP, for 1.8 times its time (experiment 1475).
+- **Not known:** whether it looks better, since no person has compared the pictures.
+- **Tried and off:** Gaborish, masking, context maps made for the image, transforms of 64 × 64 pixels, those
+  that divide a block of 8 × 8, and feedback from Butteraugli (experiments 1450, 1452, 1461, 1465, 1466 and
+  1473).
 
 ## Scope
 

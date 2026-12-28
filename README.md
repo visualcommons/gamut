@@ -164,7 +164,7 @@ it supports and what it defers.
 | `gamut-avif`      | AVIF encoder and decoder                                               | released, but its API is not frozen (#1355) |
 | `gamut-jxl`       | JPEG XL encoder and decoder, wrapping libjxl and jxl-rs; `encode-pure` adds a pure-Rust lossless encoder | stable                                 |
 | `gamut-jxl-sys`   | Static libjxl build and FFI declarations for `gamut-jxl`               | 0.x                                    |
-| `gamut-meridian`  | Experimental lossy JPEG XL encoder for camera photographs              | third stage; not published            |
+| `gamut-meridian`  | Experimental lossy JPEG XL encoder for camera photographs              | experimental; not published           |
 | `gamut-jpeg`      | JPEG-1 (ISO/IEC 10918-1) encoder and decoder                           | stable                                 |
 | `gamut-webp`      | WebP encoder and decoder                                               | stable                                 |
 | `gamut-heic`      | HEIC decoder; HEVC decoding comes from a pluggable backend             | 0.x; no encoder, by charter            |

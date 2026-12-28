@@ -83,6 +83,8 @@ run. Each is a hypothesis; a rejected one is archived like the others. Sizes are
 | 12 | M3 | Is another balance of the LF image, X and B better? | libjxl's | An LF image 1.4 times finer: 2.7% smaller (1468) |
 | 13 | M3 | Does the weighted predictor suit the LF image better? | The clamped gradient | Yes: 0.7% smaller (1470) |
 | 11 | M4 | Does feedback from one metric improve the metrics that did not drive it? | M3 | No: 1.4% smaller by Butteraugli, which drives it, and nothing by the others (1473) |
+| 14 | M5 | Does each technique still earn its place? | Without each | All but the edge-preserving filter (1475) |
+| 15 | M5 | Does the finished encoder pass on held-out photographs? | libjxl effort 7 | Not by Butteraugli, by the other two everywhere (1477) |
 
 ## How it is measured
 
