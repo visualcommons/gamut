@@ -1,0 +1,46 @@
+amends "../schema/Experiment.pkl"
+
+issue = 1461
+title = "The finished stage M2 against libjxl, with the filters tried again"
+
+plan {
+  hypothesis = "With all of the stage's tools in, the encoder is within 10% of libjxl effort 7. Larger transforms leave ringing over larger areas, so a stronger edge-preserving filter may now pay. Gaborish still does not, since what it lost was detail."
+  sources {
+    new {
+      reference = "libjxl v0.13.0, lib/jxl/enc_frame.cc"
+      url = "https://github.com/libjxl/libjxl/blob/v0.13.0/lib/jxl/enc_frame.cc"
+      claim = "The reference encoder turns Gaborish on at these distances, and filters edges"
+    }
+    new {
+      reference = "Experiments 1450 and 1451"
+      claim = "With 8 x 8 transforms alone, Gaborish cost 8.0% by SSIMULACRA 2, and 3 passes of the filter at strength 4 saved 2.3%"
+    }
+    new {
+      reference = "Experiments 1453 to 1455"
+      claim = "The search for chroma from luma, transforms of up to 32 x 32 and coded orders are on"
+    }
+  }
+  arms {
+    ["meridian:edge=3/4+chroma=search+longest=4+orders"] = "The finished stage: every choice adopted so far"
+    ["meridian:smoothing+edge=3/4+chroma=search+longest=4+orders"] = "With Gaborish"
+    ["meridian:edge=3/5+chroma=search+longest=4+orders"] = "The edge-preserving filter at strength 5"
+    ["meridian:edge=3/7+chroma=search+longest=4+orders"] = "The same at strength 7, the most there is"
+    ["libjxl-e7"] = "libjxl at effort 7, for the stage's own bar"
+  }
+  baseline = "meridian:edge=3/4+chroma=search+longest=4+orders"
+  sets {
+    ["tuning"] = new { role = "tuning"; manifest = "experiments/1440/corpus.tsv"; images = 24 }
+  }
+  metrics {
+    ["ssimulacra2"] = new {
+      role = "primary"
+      definition = "BD-rate against the baseline by SSIMULACRA 2 at distances 0.5, 0.75, 1, 1.4 and 2, at 2048 pixels in 8-bit sRGB. Per image, then the mean, with a paired bootstrap 95% interval"
+    }
+    ["butteraugli"] = new { role = "guard"; definition = "The same by Butteraugli's 3-norm" }
+    ["cvvdp"] = new { role = "guard"; definition = "The same by ColorVideoVDP" }
+  }
+  bar {
+    "A filter setting is adopted if the 95% interval of the primary metric lies wholly below 0% and neither guard's mean is above +1%; of those that pass, the one with the lowest primary mean"
+    "The stage passes if its mean BD-rate against libjxl effort 7, from the same encodes, is at most +10% by the primary metric"
+  }
+}
