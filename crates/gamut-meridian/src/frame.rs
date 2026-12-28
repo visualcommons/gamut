@@ -2,7 +2,7 @@
 
 use gamut_bitstream::jxl::{BitWriter, EntropyCode, Histogram, Prices};
 use gamut_core::Result;
-use gamut_jxl::codestream::{Channel, ContextTree, TreeProperty, table_of_contents};
+use gamut_jxl::codestream::{Channel, ContextTree, Predictor, TreeProperty, table_of_contents};
 
 use crate::chroma::TILE;
 use crate::coded::{Area, Coded, Divided};
@@ -23,6 +23,14 @@ const LF_GROUP: usize = 256;
 /// The differences the LF image's contexts are split at. They are those of the lossless encoder of
 /// `gamut-jxl`; nothing here has been tuned.
 const LF_THRESHOLDS: [i32; 7] = [-25, -9, -2, 0, 2, 8, 24];
+/// The errors of the weighted predictor that they are split at instead, in eighths. They are libjxl's
+/// (`lib/jxl/modular/encoding/enc_encoding.cc`, the fixed tree for LF images).
+const LF_ERRORS: [i32; 33] = [
+    -500, -392, -255, -191, -127, -95, -63, -47, -31, -23, -15, -11, -7, -4, -3, -1, 0, 1, 3, 5, 7,
+    11, 15, 23, 31, 47, 63, 95, 127, 191, 255, 392, 500,
+];
+/// The kinds of transform that the kind after each is told apart by: all but the last.
+const KINDS: [i32; 8] = [0, 4, 5, 6, 7, 8, 9, 10];
 
 /// Codes `image` for a Butteraugli distance: the frame's header, its table of contents and its
 /// sections.
@@ -85,7 +93,7 @@ pub fn encode(mut image: Xyb, distance: f32, tuning: &Tuning) -> Result<Vec<u8>>
     write_global(&mut sections[0], &quantizer, &model.contexts);
     for area in blocks.areas(LF_GROUP) {
         let at = next(&mut sections);
-        write_lf_group(&mut sections[at], &blocks, &area, tuning.edge_strength)?;
+        write_lf_group(&mut sections[at], &blocks, &area, tuning)?;
     }
     let at = next(&mut sections);
     let code = write_hf_global(&mut sections[at], groups.len(), &model.orders, &histograms);
@@ -157,12 +165,7 @@ fn write_global(w: &mut BitWriter, quantizer: &Quantizer, contexts: &BlockContex
 }
 
 /// The section of one LF group: its LF image, and the transforms and quantisation of its blocks.
-fn write_lf_group(
-    w: &mut BitWriter,
-    blocks: &Coded,
-    area: &Area,
-    edge_strength: i32,
-) -> Result<()> {
+fn write_lf_group(w: &mut BitWriter, blocks: &Coded, area: &Area, tuning: &Tuning) -> Result<()> {
     let (width, height) = (area.xs.len(), area.ys.len());
     // No finer steps than the global ones.
     w.put(0, 2);
@@ -173,11 +176,21 @@ fn write_lf_group(
             .map(|samples| samples[c])
             .collect::<Vec<_>>()
     });
-    write_channels(
-        w,
-        &[(width, &lf[0]), (width, &lf[1]), (width, &lf[2])],
-        &LF_THRESHOLDS,
-    )?;
+    let tree = if tuning.weighted {
+        split_by(
+            TreeProperty::WeightedError,
+            &LF_ERRORS,
+            leaf(Predictor::Weighted),
+        )
+    } else {
+        let tree = split_by(
+            TreeProperty::NorthWestLessNorth,
+            &LF_THRESHOLDS,
+            leaf(Predictor::Gradient),
+        );
+        split_by(TreeProperty::WestLessNorthWest, &LF_THRESHOLDS, tree)
+    };
+    write_channels(w, lf.iter().map(|samples| (width, samples, tree.clone())))?;
 
     // The number of transforms, of at most one to each block, less 1.
     let count = blocks.within(area).count();
@@ -189,45 +202,61 @@ fn write_lf_group(
     let shares = blocks.shares_within(area);
     let [in_x, in_b] = [0, 1].map(|c| shares.iter().map(|s| s[c]).collect::<Vec<_>>());
     let transforms = blocks.kinds_and_quantisers(area);
-    let sharpness = vec![edge_strength; width * height];
+    let sharpness = vec![tuning.edge_strength; width * height];
+    // A kind is a name, and not an amount: it goes by the one before it.
+    let kinds = if tuning.weighted {
+        ContextTree::split(
+            TreeProperty::Row,
+            0,
+            leaf(Predictor::Zero),
+            split_by(TreeProperty::West, &KINDS, leaf(Predictor::Zero)),
+        )
+    } else {
+        leaf(Predictor::Gradient)
+    };
+    let gradient = || leaf(Predictor::Gradient);
     write_channels(
         w,
-        &[
-            (tiles, &in_x),
-            (tiles, &in_b),
-            (count, &transforms),
-            (width, &sharpness),
+        [
+            (tiles, &in_x, gradient()),
+            (tiles, &in_b, gradient()),
+            (count, &transforms, kinds),
+            (width, &sharpness, gradient()),
         ],
-        &[],
     )
 }
 
-/// Writes planes, each given by its width and samples, as a Modular sub-stream, in contexts split by
-/// channel and then by the two neighbour differences at `thresholds`.
-fn write_channels(
+/// One context.
+const fn leaf(predictor: Predictor) -> ContextTree {
+    ContextTree::Leaf(predictor)
+}
+
+/// The tree that divides `property` at each of `thresholds`, from the least up, and goes on to `below`
+/// in every part.
+fn split_by(property: TreeProperty, thresholds: &[i32], below: ContextTree) -> ContextTree {
+    // What is not above one threshold was not above any before it.
+    thresholds.iter().rev().fold(below.clone(), |above, &at| {
+        ContextTree::split(property, at, above, below.clone())
+    })
+}
+
+/// Writes planes, each given by its width, its samples and the tree for its contexts, as a Modular
+/// sub-stream.
+fn write_channels<'a>(
     w: &mut BitWriter,
-    planes: &[(usize, &Vec<i32>)],
-    thresholds: &[i32],
+    planes: impl IntoIterator<Item = (usize, &'a Vec<i32>, ContextTree)>,
 ) -> Result<()> {
-    let channels = planes
-        .iter()
-        .map(|(width, samples)| Channel::new(*width, samples))
-        .collect::<Result<Vec<_>>>()?;
-    let by = |property, thresholds: &[i32], below: ContextTree| {
-        // From the least threshold up: what is not above one was not above any before it.
-        thresholds.iter().rev().fold(below.clone(), |above, &at| {
-            ContextTree::split(property, at, above, below.clone())
-        })
-    };
-    let tree = by(
-        TreeProperty::NorthWestLessNorth,
-        thresholds,
-        ContextTree::Leaf,
-    );
-    let tree = by(TreeProperty::WestLessNorthWest, thresholds, tree);
-    // One threshold fewer than there are channels.
-    let last: Vec<i32> = (0i32..).zip(&channels[1..]).map(|(i, _)| i).collect();
-    let tree = by(TreeProperty::Channel, &last, tree);
+    let mut channels = Vec::new();
+    let mut trees = Vec::new();
+    for (width, samples, tree) in planes {
+        channels.push(Channel::new(width, samples)?);
+        trees.push(tree);
+    }
+    let last = trees.pop().unwrap_or(leaf(Predictor::Zero));
+    let numbered: Vec<_> = (0i32..).zip(trees).collect();
+    let tree = numbered.into_iter().rfold(last, |above, (channel, own)| {
+        ContextTree::split(TreeProperty::Channel, channel, above, own)
+    });
     let stream = tree.encode(&channels);
     w.put_bits(stream.bytes(), stream.bit_len());
     Ok(())

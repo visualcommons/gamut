@@ -5,6 +5,7 @@ use gamut_bitstream::jxl::{BitWriter, Histogram, Symbol, write_stream};
 use gamut_core::{Error, Result};
 
 use super::BitString;
+use super::weighted::Weighted;
 
 /// Contexts of the tree's own stream (H.4.2).
 const TREE_SPLIT_VALUE: usize = 0;
@@ -15,9 +16,6 @@ const TREE_MULTIPLIER_LOG: usize = 4;
 const TREE_MULTIPLIER_BITS: usize = 5;
 /// How many contexts the tree's own stream has.
 const TREE_CONTEXTS: usize = 6;
-
-/// The predictor every leaf uses: west plus north less north-west, clamped between the first two.
-const GRADIENT_PREDICTOR: u32 = 5;
 
 /// The magnitude every sample stays below, so that no prediction or residual leaves 32 bits.
 const SAMPLE_LIMIT: u32 = 1 << 29;
@@ -61,6 +59,19 @@ impl<'a> Channel<'a> {
     }
 }
 
+/// How a sample is predicted from the ones before it. The values are the format's own numbers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+#[repr(u8)]
+pub enum Predictor {
+    /// As zero, for numbers that stand for things rather than amounts.
+    Zero = 0,
+    /// West plus north less north-west, clamped between the first two.
+    Gradient = 5,
+    /// The mean of four predictions, each weighted by how well it did nearby. It suits smooth planes.
+    Weighted = 6,
+}
+
 /// What a [`ContextTree`] compares with a threshold: a property of a sample's place or of its
 /// neighbours. The values are the format's own numbers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -69,20 +80,37 @@ impl<'a> Channel<'a> {
 pub enum TreeProperty {
     /// The index of the sample's channel in its sub-stream.
     Channel = 0,
+    /// The sample's row.
+    Row = 2,
+    /// The west neighbour.
+    West = 7,
     /// The west neighbour less the north-west one.
     WestLessNorthWest = 10,
     /// The north-west neighbour less the north one.
     NorthWestLessNorth = 11,
+    /// The largest error of [`Predictor::Weighted`] among the west, north, north-west and north-east
+    /// neighbours, in eighths, less than zero where the prediction was too low.
+    WeightedError = 15,
 }
+
+/// The properties that change from sample to sample.
+const LOCAL: [TreeProperty; 5] = [
+    TreeProperty::Row,
+    TreeProperty::West,
+    TreeProperty::WestLessNorthWest,
+    TreeProperty::NorthWestLessNorth,
+    TreeProperty::WeightedError,
+];
 
 /// The decision tree that picks the context a residual is coded in. Each leaf is a context of its
 /// own; contexts whose statistics are alike then share a distribution.
 ///
 /// ```
-/// use gamut_jxl::codestream::{Channel, ContextTree, TreeProperty};
+/// use gamut_jxl::codestream::{Channel, ContextTree, Predictor, TreeProperty};
 ///
 /// // One context for the first channel, another for those after it.
-/// let tree = ContextTree::split(TreeProperty::Channel, 0, ContextTree::Leaf, ContextTree::Leaf);
+/// let leaf = ContextTree::Leaf(Predictor::Gradient);
+/// let tree = ContextTree::split(TreeProperty::Channel, 0, leaf.clone(), leaf);
 /// let (luma, chroma) = ([10, 11, 12, 13], [0, 0]);
 /// let stream = tree.encode(&[Channel::new(2, &luma)?, Channel::new(1, &chroma)?]);
 /// assert!(stream.bit_len() <= 8 * stream.bytes().len());
@@ -90,8 +118,8 @@ pub enum TreeProperty {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ContextTree {
-    /// A context.
-    Leaf,
+    /// A context, and how the samples in it are predicted.
+    Leaf(Predictor),
     /// A decision.
     Split {
         /// What is compared.
@@ -121,18 +149,17 @@ impl ContextTree {
     /// Codes `channels` losslessly as a Modular sub-stream that carries this tree and its own
     /// distributions.
     ///
-    /// Every sample is predicted by the clamped gradient of its neighbours, and no transform is
-    /// applied. The sizes of the channels are not in the stream: they are the ones a decoder expects
+    /// No transform is applied. The sizes of the channels are not in the stream: they are the ones a decoder expects
     /// at that place of the frame. A decoder may refuse a tree of more nodes than about a sixteenth
     /// of the samples plus 1024.
     ///
     /// Time grows with the number of distinct thresholds of a property, and memory with the product of
-    /// the two differences' numbers.
+    /// the numbers of all properties but the channel.
     #[must_use]
     pub fn encode(&self, channels: &[Channel<'_>]) -> BitString {
         let mut w = BitWriter::default();
-        // Its own tree rather than the frame's, the default parameters of the predictor that is not
-        // used, and no transforms.
+        // Its own tree rather than the frame's, the default parameters of the weighted predictor,
+        // and no transforms.
         w.put(0b10, 2);
         w.put(0, 2);
         // A sub-stream of no channels ends here.
@@ -153,8 +180,8 @@ impl ContextTree {
 /// One node of a [`FlatTree`].
 #[derive(Debug, Clone, Copy)]
 enum Node {
-    /// A context, by its number.
-    Leaf(usize),
+    /// A context, by its number, and its predictor.
+    Leaf(usize, Predictor),
     /// A decision. After it and `skipped` other nodes come the node that a property above the
     /// threshold leads to, and then the one for the rest.
     Split {
@@ -185,9 +212,9 @@ impl FlatTree {
         // Every node is visited once, in the order it was found.
         while let Some(&node) = found.get(flat.nodes.len()) {
             flat.nodes.push(match node {
-                ContextTree::Leaf => {
+                ContextTree::Leaf(predictor) => {
                     flat.contexts += 1;
-                    Node::Leaf(flat.contexts - 1)
+                    Node::Leaf(flat.contexts - 1, *predictor)
                 }
                 ContextTree::Split {
                     property,
@@ -213,28 +240,27 @@ impl FlatTree {
         self.contexts
     }
 
-    /// The context of a sample of `channel` with the two neighbour differences given.
-    fn context(&self, channel: usize, first: i32, second: i32) -> usize {
+    /// The context of a sample of `channel` with the [`LOCAL`] properties given, and its predictor.
+    fn leaf(&self, channel: usize, local: &[i32]) -> (usize, Predictor) {
         // What is left of the nodes shrinks with every one visited, and the last is a leaf.
         let mut nodes = self.nodes.as_slice();
         while let [node, later @ ..] = nodes {
             match *node {
-                Node::Leaf(context) => return context,
+                Node::Leaf(context, predictor) => return (context, predictor),
                 Node::Split {
                     property,
                     threshold,
                     skipped,
                 } => {
-                    let value = match property {
-                        TreeProperty::Channel => channel as i32,
-                        TreeProperty::WestLessNorthWest => first,
-                        TreeProperty::NorthWestLessNorth => second,
-                    };
+                    let mut values = LOCAL.iter().zip(local);
+                    let value = values
+                        .find_map(|(&of, &value)| (of == property).then_some(value))
+                        .unwrap_or(channel as i32);
                     nodes = &later[skipped + usize::from(value <= threshold)..];
                 }
             }
         }
-        0
+        (0, Predictor::Zero)
     }
 
     /// The ascending thresholds of `wanted`, each once.
@@ -262,10 +288,10 @@ impl FlatTree {
         let mut symbols = Vec::new();
         for node in &self.nodes {
             match *node {
-                Node::Leaf(_) => symbols.extend(
+                Node::Leaf(_, predictor) => symbols.extend(
                     [
                         (TREE_PROPERTY, 0),
-                        (TREE_PREDICTOR, GRADIENT_PREDICTOR),
+                        (TREE_PREDICTOR, predictor as u32),
                         (TREE_OFFSET, 0),
                         (TREE_MULTIPLIER_LOG, 0),
                         (TREE_MULTIPLIER_BITS, 0),
@@ -302,42 +328,57 @@ impl FlatTree {
 /// The contexts of one channel in a table, which a sample reaches without walking the tree.
 #[derive(Debug, Clone)]
 struct ContextTable {
-    /// The thresholds of each neighbour difference. How many of them a difference exceeds is its
+    /// The thresholds of each of the [`LOCAL`] properties. How many of them a value exceeds is its
     /// bucket.
-    first: Vec<i32>,
-    second: Vec<i32>,
-    /// The context of each pair of buckets, the second one's varying fastest.
-    contexts: Vec<usize>,
+    thresholds: [Vec<i32>; 5],
+    /// The context and the predictor of each set of buckets, the last property's varying fastest.
+    leaves: Vec<(usize, Predictor)>,
 }
 
 impl ContextTable {
     /// The table of `tree` for `channel`.
     fn new(tree: &FlatTree, channel: usize) -> Self {
-        let first = tree.thresholds(TreeProperty::WestLessNorthWest);
-        let second = tree.thresholds(TreeProperty::NorthWestLessNorth);
-        // The largest difference in each bucket stands for all of it.
-        let buckets = |thresholds: &[i32]| [thresholds, &[i32::MAX]].concat();
-        let contexts = buckets(&first)
-            .iter()
-            .flat_map(|&first| {
-                buckets(&second)
-                    .into_iter()
-                    .map(move |second| (first, second))
-            })
-            .map(|(first, second)| tree.context(channel, first, second))
-            .collect();
+        let thresholds = LOCAL.map(|property| tree.thresholds(property));
+        // The largest value in each bucket stands for all of it.
+        let mut sets: Vec<Vec<i32>> = vec![Vec::new()];
+        for thresholds in &thresholds {
+            let buckets = [thresholds, &[i32::MAX][..]].concat();
+            sets = sets
+                .iter()
+                .flat_map(|set| {
+                    buckets
+                        .iter()
+                        .map(move |&value| [set, &[value][..]].concat())
+                })
+                .collect();
+        }
         Self {
-            first,
-            second,
-            contexts,
+            thresholds,
+            leaves: sets.iter().map(|set| tree.leaf(channel, set)).collect(),
         }
     }
 
-    /// The context of a sample with the two neighbour differences given.
-    fn context(&self, first: i32, second: i32) -> usize {
-        let bucket = |thresholds: &[i32], value| thresholds.iter().filter(|&&t| value > t).count();
-        let row = bucket(&self.first, first) * (self.second.len() + 1);
-        self.contexts[row + bucket(&self.second, second)]
+    /// The context and the predictor of a sample with the [`LOCAL`] properties given.
+    fn leaf(&self, local: [i32; 5]) -> (usize, Predictor) {
+        let at = self
+            .thresholds
+            .iter()
+            .zip(local)
+            .fold(0, |at, (thresholds, value)| {
+                let bucket = thresholds.iter().filter(|&&t| value > t).count();
+                at * (thresholds.len() + 1) + bucket
+            });
+        self.leaves[at]
+    }
+
+    /// Whether the weighted predictor is needed, as one or for its errors.
+    fn is_weighted(&self) -> bool {
+        let [.., errors] = &self.thresholds;
+        !errors.is_empty()
+            || self
+                .leaves
+                .iter()
+                .any(|(_, predictor)| *predictor == Predictor::Weighted)
     }
 }
 
@@ -345,20 +386,38 @@ impl ContextTable {
 pub(crate) fn residuals(channels: &[Channel<'_>], tree: &FlatTree, mut code: impl FnMut(Symbol)) {
     for (index, channel) in channels.iter().enumerate() {
         let table = ContextTable::new(tree, index);
+        let mut weighted = table.is_weighted().then(|| Weighted::new(channel.width));
         let mut above: Option<&[i32]> = None;
-        for row in channel.samples.chunks_exact(channel.width) {
+        for (y, row) in (0i32..).zip(channel.samples.chunks_exact(channel.width)) {
             // Outside the plane a neighbour takes the value of the nearest one inside it.
             let mut west = above.map_or(0, |above| above[0]);
             let mut north_west = west;
             for (x, &sample) in row.iter().enumerate() {
                 let north = above.map_or(west, |above| above[x]);
-                let gradient = (west + north - north_west).clamp(west.min(north), west.max(north));
+                let (mut error, mut mean) = (0, 0);
+                if let Some(weighted) = &mut weighted {
+                    let north_east = above.and_then(|above| above.get(x + 1)).copied();
+                    (mean, error) = weighted.predict(x, [north, west, north_east.unwrap_or(north)]);
+                    weighted.learn(x, sample);
+                }
+                let (context, predictor) =
+                    table.leaf([y, west, west - north_west, north_west - north, error]);
+                let predicted = match predictor {
+                    Predictor::Zero => 0,
+                    Predictor::Gradient => {
+                        (west + north - north_west).clamp(west.min(north), west.max(north))
+                    }
+                    Predictor::Weighted => mean,
+                };
                 code(Symbol {
-                    context: table.context(west - north_west, north_west - north),
-                    value: zigzag(sample - gradient),
+                    context,
+                    value: zigzag(sample - predicted),
                 });
                 west = sample;
                 north_west = above.map_or(west, |above| above[x]);
+            }
+            if let Some(weighted) = &mut weighted {
+                weighted.end_row();
             }
             above = Some(row);
         }
@@ -370,9 +429,11 @@ mod tests {
     use gamut_core::ErrorKind;
 
     use super::{
-        Channel, ContextTable, ContextTree, FlatTree, Symbol, TREE_PROPERTY, TREE_SPLIT_VALUE,
-        TreeProperty,
+        Channel, ContextTable, ContextTree, FlatTree, Predictor, Symbol, TREE_PROPERTY,
+        TREE_SPLIT_VALUE, TreeProperty,
     };
+
+    const LEAF: ContextTree = ContextTree::Leaf(Predictor::Gradient);
 
     /// The leaf a decoder reaches (H.4.2), reading only the tree's coded form: nodes come breadth
     /// first, and leaves are numbered in that order.
@@ -424,13 +485,8 @@ mod tests {
             split(
                 TreeProperty::NorthWestLessNorth,
                 8,
-                ContextTree::Leaf,
-                split(
-                    TreeProperty::NorthWestLessNorth,
-                    -9,
-                    ContextTree::Leaf,
-                    ContextTree::Leaf,
-                ),
+                LEAF,
+                split(TreeProperty::NorthWestLessNorth, -9, LEAF, LEAF),
             )
         };
         let tree = split(
@@ -439,15 +495,10 @@ mod tests {
             split(
                 TreeProperty::WestLessNorthWest,
                 -1,
-                split(TreeProperty::Channel, 1, by_second(), ContextTree::Leaf),
+                split(TreeProperty::Channel, 1, by_second(), LEAF),
                 by_second(),
             ),
-            split(
-                TreeProperty::WestLessNorthWest,
-                0,
-                ContextTree::Leaf,
-                by_second(),
-            ),
+            split(TreeProperty::WestLessNorthWest, 0, LEAF, by_second()),
         );
         let tree = FlatTree::new(&tree);
         assert_eq!(tree.thresholds(TreeProperty::Channel), [0, 1]);
@@ -460,7 +511,7 @@ mod tests {
             let table = ContextTable::new(&tree, channel);
             for first in differences {
                 for second in differences {
-                    let context = table.context(first, second);
+                    let (context, _) = table.leaf([0, 0, first, second, 0]);
                     let leaf = decoded_leaf(&symbols, channel as i32, first, second);
                     assert_eq!(context, leaf, "{channel} {first} {second}");
                     seen[context] = true;
@@ -492,7 +543,7 @@ mod tests {
     /// Without channels there is no tree and no code: the 4 bits of the header are the sub-stream.
     #[test]
     fn a_sub_stream_of_no_channels_is_its_header() {
-        let stream = ContextTree::Leaf.encode(&[]);
+        let stream = LEAF.encode(&[]);
         assert_eq!((stream.bytes(), stream.bit_len()), (&[0b0010][..], 4));
     }
 }

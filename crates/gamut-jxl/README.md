@@ -433,3 +433,6 @@ analysis mandated by issue #243) — is dispositioned row by row in [STATUS.md](
 ## License
 
 MIT or Apache-2.0, at your option — see the [workspace README](../../README.md#license).
+
+The weighted predictor of Modular sub-streams follows libjxl, under its BSD 3-clause licence,
+[`LICENSE-libjxl`](LICENSE-libjxl).

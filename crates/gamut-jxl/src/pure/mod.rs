@@ -13,7 +13,8 @@ use gamut_core::{Error, Result};
 
 use crate::backend::{JxlCodestreamEncoder, JxlEncodeRequest, JxlImageRef, JxlSamples};
 use crate::codestream::{
-    Channel, ContextTree, FlatTree, ImageHeader, TreeProperty, residuals, table_of_contents,
+    Channel, ContextTree, FlatTree, ImageHeader, Predictor, TreeProperty, residuals,
+    table_of_contents,
 };
 use crate::config::FrameSettings;
 
@@ -146,7 +147,7 @@ fn context_tree(channels: usize, thresholds: &[i32]) -> ContextTree {
 /// the ranges of the first property that has any left.
 fn split(properties: &[(TreeProperty, &[i32])]) -> ContextTree {
     let Some((&(property, thresholds), rest)) = properties.split_first() else {
-        return ContextTree::Leaf;
+        return ContextTree::Leaf(Predictor::Gradient);
     };
     // The lower of the two in the middle.
     let middle = thresholds.len().saturating_sub(1) / 2;
@@ -332,7 +333,7 @@ fn code_frame(image: &JxlImageRef<'_>, bit_depth: u32) -> Vec<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
-    use super::{ContextTree, context_tree, thresholds};
+    use super::{ContextTree, Predictor, context_tree, thresholds};
 
     /// A single-group image whose samples are a sub-stream with a tree of its own, not the frame's.
     /// Sub-streams of the global tree are in every image `tests/pure.rs` decodes.
@@ -354,7 +355,10 @@ mod tests {
         let channels = planes
             .each_ref()
             .map(|plane| Channel::new(40, plane).unwrap());
-        for tree in [ContextTree::Leaf, context_tree(3, &[-9, -1, 0, 8])] {
+        for tree in [
+            ContextTree::Leaf(Predictor::Gradient),
+            context_tree(3, &[-9, -1, 0, 8]),
+        ] {
             let mut section = BitWriter::default();
             // The default LF quantization, and no global tree.
             section.put(0b01, 2);
@@ -392,7 +396,7 @@ mod tests {
     /// How many decisions lead to each leaf.
     fn depths(tree: &ContextTree, depth: usize, leaves: &mut Vec<usize>) {
         match tree {
-            ContextTree::Leaf => leaves.push(depth),
+            ContextTree::Leaf(_) => leaves.push(depth),
             ContextTree::Split { above, below, .. } => {
                 depths(above, depth + 1, leaves);
                 depths(below, depth + 1, leaves);

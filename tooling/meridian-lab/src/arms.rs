@@ -108,6 +108,7 @@ pub fn arm(name: &str) -> Option<Arm> {
                 tuning.edge_strength = strength.parse().ok()?;
             }
             "contexts" => tuning.contexts = value.parse().ok()?,
+            "weighted" => tuning.weighted = true,
             "lf" => tuning.balance.lf = value.parse().ok()?,
             "x" => tuning.balance.x = value.parse().ok()?,
             "b" => tuning.balance.b = value.parse().ok()?,

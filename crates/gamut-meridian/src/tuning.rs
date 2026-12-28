@@ -20,6 +20,9 @@ pub struct Tuning {
     pub bit_price: f32,
     /// Whether coefficient orders are made for the image.
     pub orders: bool,
+    /// Whether the LF image is predicted by the weighted predictor, and the kinds of the transforms by the
+    /// ones before them, rather than both by the gradient.
+    pub weighted: bool,
     /// How finely the parts of the image are quantised against each other.
     pub balance: Balance,
     /// How many ranges of the LF image have block contexts of their own in a map made for the image, 1 to
@@ -47,6 +50,7 @@ impl Tuning {
         longest: 1,
         bit_price: 0.12,
         orders: false,
+        weighted: false,
         balance: Balance::USUAL,
         contexts: 0,
         searches: 0,

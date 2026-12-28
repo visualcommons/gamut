@@ -11,9 +11,10 @@
 
 mod header;
 mod modular;
+mod weighted;
 
 pub use self::header::{ImageHeader, table_of_contents};
-pub use self::modular::{Channel, ContextTree, TreeProperty};
+pub use self::modular::{Channel, ContextTree, Predictor, TreeProperty};
 pub(crate) use self::modular::{FlatTree, residuals};
 
 /// A run of bits, packed from the low bit of each byte upward as the codestream is.
