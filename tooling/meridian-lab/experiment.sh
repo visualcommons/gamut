@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # What the run.sh of an experiment on Meridian does: measures arms on the 24 tuning photographs of
 # experiment 1440, at 2048 pixels in 8-bit sRGB, and compares them with the first. With
-# EXPERIMENT_SET=held-out it is the 15 held-out ones, which a stage may look at once.
+# EXPERIMENT_SET=held-out it is the 16 held-out ones, which a stage may look at once.
 #
 #   tooling/meridian-lab/experiment.sh ISSUE BASELINE ARM...
 #

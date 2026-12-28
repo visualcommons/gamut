@@ -33,3 +33,20 @@ plan {
     "No setting changes on this result, whatever it is"
   }
 }
+
+run = import("run.pkl")
+
+outcome {
+  verdict = "adopted"
+  summary = "On 16 photographs that chose nothing, the files of stage M2 are 5.0% smaller than libjxl effort 7's at equal SSIMULACRA 2 (95% interval −7.4 to −3.0%), the same as on the tuning set. They are 18.4% smaller at equal ColorVideoVDP (−21.6 to −15.3%) and 4.7% larger at equal Butteraugli (2.4 to 7.2%). The stage's bar and the hypothesis both hold."
+  decided = "2026-12-27"
+  cpuHours = 0.4
+}
+
+heldOutUses {
+  new {
+    stage = "M2"
+    date = "2026-12-27"
+    purpose = "The finished stage against libjxl effort 7, in sRGB at 2048 pixels, with its settings fixed"
+  }
+}
