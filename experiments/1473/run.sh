@@ -19,7 +19,7 @@ git archive HEAD | tar -x -C "$tree"
 patch -s -p1 -d "$tree" <"$patches/feedback.patch"
 git clone -q https://github.com/visualcommons/iqa-rs "$tree/target/iqa"
 git -C "$tree/target/iqa" checkout -q d6e23d99ac176e46248e497919f29788c957ee35
-git -C "$tree/target/iqa" submodule --quiet update --init third_party/highway third_party/lcms2
+git -C "$tree/target/iqa" submodule --quiet update --init
 patch -s -p1 -d "$tree/target/iqa" <"$patches/butteraugli-map.patch"
 export EXPERIMENT_LAB=$tree/tooling/meridian-lab
 
