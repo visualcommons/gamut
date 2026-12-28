@@ -21,9 +21,9 @@
 #                (default 10). If the answer is still wrong, re-running the workflow run asks anew.
 #
 #   release-pr   Is $SHA still master's head, and did its push pass CI? CI is judged by its newest
-#                push-triggered run at $SHA. Nothing else holds a release (issue #1354): Coverage,
-#                Extended and Mutants take hours and only report. CI has no full test run, so
-#                whoever merges the release pull request checks its Coverage run first.
+#                push-triggered run at $SHA. Nothing else holds a release (issue #1354): Coverage
+#                and Extended take hours and only report. CI has no full test run, so whoever
+#                merges the release pull request checks its Coverage run first.
 #
 # Environment: SHA (full commit id), GH_TOKEN (any token that can read Actions, contents and pull
 # requests), GITHUB_REPOSITORY (owner/name). Needs gh and jq.
