@@ -33,9 +33,10 @@ pub struct Weighted {
     /// at 32 bits, as in the format.
     misses_above: Vec<[u32; 4]>,
     misses: Vec<[u32; 4]>,
-    /// How much too high the mean was in the row above and in this one, in eighths.
-    errors_above: Vec<i64>,
-    errors: Vec<i64>,
+    /// How much too high the mean was in the row above and in this one, in eighths. These wrap at 32 bits
+    /// too, as in the decoders.
+    errors_above: Vec<i32>,
+    errors: Vec<i32>,
     /// The last four predictions and their mean, in eighths.
     predictions: [i64; 4],
     mean: i64,
@@ -60,10 +61,14 @@ impl Weighted {
     pub fn predict(&mut self, x: usize, neighbours: [i32; 3]) -> (i32, i32) {
         let [north, west, north_east] = neighbours.map(|v| i64::from(v) * 8);
         let (left, right) = (x.saturating_sub(1), (x + 1).min(self.width - 1));
-        let error_west = if x == 0 { 0 } else { self.errors[left] };
-        let error_north = self.errors_above[x];
-        let error_north_west = self.errors_above[left];
-        let error_north_east = self.errors_above[right];
+        let error_west = if x == 0 {
+            0
+        } else {
+            i64::from(self.errors[left])
+        };
+        let error_north = i64::from(self.errors_above[x]);
+        let error_north_west = i64::from(self.errors_above[left]);
+        let error_north_east = i64::from(self.errors_above[right]);
         let mut largest = error_west;
         for error in [error_north, error_north_west, error_north_east] {
             if error.abs() > largest.abs() {
@@ -104,7 +109,7 @@ impl Weighted {
     /// Takes in the sample that was last predicted, in column `x`.
     pub fn learn(&mut self, x: usize, sample: i32) {
         let sample = i64::from(sample) * 8;
-        self.errors[x] = self.mean - sample;
+        self.errors[x] = (self.mean - sample) as i32;
         let misses = self
             .predictions
             .map(|prediction| (((prediction - sample).abs() + HALF) >> 3) as u32);
@@ -151,5 +156,51 @@ mod tests {
             }
             state.end_row();
         }
+    }
+
+    /// Errors too large for 32 bits wrap, as they do in decoders. The expected predictions are from a
+    /// transcription of `State` in libjxl v0.13.0's `context_predict.h`; without wrapping, north_east of them
+    /// differ.
+    #[test]
+    fn errors_wrap_at_32_bits() {
+        const WIDTH: usize = 3;
+        let samples =
+            [1, 1, -1, 1, 1, 1, 1, 1, 1, -1, -1, 1].map(|sign: i32| sign * ((1 << 29) - 1));
+        let mut state = Weighted::new(WIDTH);
+        let mut predictions = Vec::new();
+        for (at, sample) in samples.into_iter().enumerate() {
+            let (x, above) = (at % WIDTH, at.checked_sub(WIDTH));
+            let north = above.map(|above| samples[above]);
+            let west = if x > 0 {
+                samples[at - 1]
+            } else {
+                north.unwrap_or(0)
+            };
+            let north = north.unwrap_or(west);
+            let north_east = match above {
+                Some(above) if x + 1 < WIDTH => samples[above + 1],
+                _ => north,
+            };
+            predictions.push(state.predict(x, [north, west, north_east]).0);
+            state.learn(x, sample);
+            if x + 1 == WIDTH {
+                state.end_row();
+            }
+        }
+        let expected = [
+            0,
+            536_870_911,
+            536_870_911,
+            536_870_911,
+            268_435_456,
+            54_525_953,
+            536_870_911,
+            536_870_911,
+            536_870_911,
+            536_870_911,
+            0,
+            0,
+        ];
+        assert_eq!(predictions, expected);
     }
 }
