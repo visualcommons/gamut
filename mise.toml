@@ -458,6 +458,12 @@ version=$(awk '/^name = "wasm-bindgen"$/ { getline; gsub(/version = |"/, ""); pr
 out=examples/icc-sandbox/target/web
 mise exec "cargo:wasm-bindgen-cli@$version" -- wasm-bindgen --target web --no-typescript --out-dir "$out" examples/icc-sandbox/target/wasm32-unknown-unknown/release/icc-sandbox.wasm
 cp examples/icc-sandbox/index.html "$out/"
+# The Photo tab's samples, named once in src/photo.rs. A submodule that is not checked out only
+# leaves its sample out.
+mkdir -p "$out/samples"
+for f in $(sed -n 's|^ *"\\(third_party/.*\\)",$|\\1|p' examples/icc-sandbox/src/photo.rs); do
+  cp "$f" "$out/samples/" || echo "sample $f is missing: check out its submodule" >&2
+done
 echo "Built $out — serve it over HTTP, e.g. python3 -m http.server --directory $out"
 """
 

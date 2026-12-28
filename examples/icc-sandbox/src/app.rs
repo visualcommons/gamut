@@ -7,6 +7,7 @@
 //! slice's, whose key carries continuous slider values; that one keeps only its latest entry.
 
 use std::collections::HashMap;
+use std::sync::mpsc::{self, Receiver, Sender};
 
 use eframe::egui::{self, Color32, ComboBox, TextureHandle, TextureOptions};
 use egui_plot::{Legend, Line, Plot, Points, Polygon};
@@ -14,12 +15,14 @@ use gamut_cmm::{ClutInterpolation, PipelineOptimization};
 use gamut_icc::RenderingIntent;
 use gamut_icc_sandbox::formats::{self, Container};
 use gamut_icc_sandbox::panels::{self, Display, INTENTS, Settings};
+use gamut_icc_sandbox::photo::{self, Opened, Photo, Printer};
 use gamut_icc_sandbox::profiles::{Battery, ProfileKind};
 use gamut_icc_sandbox::scene;
 
 /// The tabs, in display order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Tab {
+    Photo,
     Formats,
     Camera,
     Print,
@@ -32,7 +35,8 @@ enum Tab {
 }
 
 impl Tab {
-    const ALL: [(Tab, &'static str); 9] = [
+    const ALL: [(Tab, &'static str); 10] = [
+        (Tab::Photo, "Photo"),
         (Tab::Formats, "Formats"),
         (Tab::Camera, "Camera"),
         (Tab::Print, "Print"),
@@ -87,6 +91,14 @@ pub struct SandboxApp {
     camera_errors: Option<[PatchErrors; 2]>,
     textures: HashMap<String, Result<TextureHandle, String>>,
     badge: Badge,
+    /// Files on their way in: samples and drops, each a name and its bytes or an error.
+    inbox: (Sender<Incoming>, Receiver<Incoming>),
+    photos: Vec<Photo>,
+    photo: usize,
+    printers: Vec<Printer>,
+    printer: usize,
+    show_gamut: bool,
+    file_errors: Vec<String>,
 }
 
 impl SandboxApp {
@@ -103,10 +115,18 @@ impl SandboxApp {
         let badge = Badge::Ran(gamut_icc_sandbox::conformance::run(&battery));
         #[cfg(not(feature = "oracle"))]
         let badge = Badge::Unavailable;
+        let printers = battery
+            .profile(ProfileKind::Printer)
+            .map(|p| Printer {
+                name: ProfileKind::Printer.name().to_owned(),
+                profile: p.clone(),
+            })
+            .into_iter()
+            .collect();
         Ok(SandboxApp {
             battery,
             display,
-            tab: Tab::Formats,
+            tab: Tab::Photo,
             settings: Settings::default(),
             proofing_intent: RenderingIntent::MediaRelativeColorimetric,
             print_source: ProfileKind::DisplayP3,
@@ -128,7 +148,141 @@ impl SandboxApp {
             camera_errors: None,
             textures: HashMap::new(),
             badge,
+            inbox: mpsc::channel(),
+            photos: Vec::new(),
+            photo: 0,
+            printers,
+            printer: 0,
+            show_gamut: false,
+            file_errors: Vec::new(),
         })
+    }
+
+    /// Starts loading [`photo::SAMPLES`]: from the checkout natively, from the page's `samples/`
+    /// directory in a browser.
+    pub fn load_samples(&self, ctx: &egui::Context) {
+        let sender = self.inbox.0.clone();
+        let ctx = ctx.clone();
+        let load = async move {
+            for path in photo::SAMPLES {
+                let name = path.rsplit('/').next().unwrap_or(path);
+                let file = read_sample(path, name).await;
+                // The receiver lives as long as the app.
+                let _ = sender.send((name.to_owned(), file, Origin::Sample));
+                ctx.request_repaint();
+            }
+        };
+        run(load);
+    }
+
+    /// Takes in the files dropped this frame and those that finished loading.
+    fn receive_files(&mut self, ui: &egui::Ui) {
+        for file in ui.input(|i| i.raw.dropped_files.clone()) {
+            let sender = self.inbox.0.clone();
+            let ctx = ui.ctx().clone();
+            run(async move {
+                let name = file
+                    .path()
+                    .file_name()
+                    .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+                #[cfg(target_arch = "wasm32")]
+                let bytes = file.bytes_async().await;
+                #[cfg(not(target_arch = "wasm32"))]
+                let bytes = file.bytes();
+                let _ = sender.send((name, bytes, Origin::Dropped));
+                ctx.request_repaint();
+            });
+        }
+        while let Ok((name, bytes, origin)) = self.inbox.1.try_recv() {
+            let opened = bytes
+                .map_err(|e| format!("{name}: {e}"))
+                .and_then(|b| photo::open(&name, &b));
+            match opened {
+                Ok(Opened::Photo(p)) => {
+                    self.photos.push(p);
+                    if origin == Origin::Dropped {
+                        self.photo = self.photos.len() - 1;
+                    }
+                }
+                Ok(Opened::Printer(p)) => {
+                    self.printers.push(p);
+                    // The first real profile takes over from the synthetic one.
+                    if origin == Origin::Dropped || self.printer == 0 {
+                        self.printer = self.printers.len() - 1;
+                    }
+                }
+                Err(e) => self.file_errors.push(e),
+            }
+            if origin == Origin::Dropped {
+                self.tab = Tab::Photo;
+            }
+        }
+    }
+
+    fn photo_tab(&mut self, ui: &mut egui::Ui) {
+        ui.heading("A photo, and how it would print");
+        ui.label("Drop a JPEG, a PNG or an .icc profile anywhere on this page to use your own.");
+        for e in &self.file_errors {
+            ui.colored_label(Color32::from_rgb(200, 50, 50), e);
+        }
+        ui.horizontal_wrapped(|ui| {
+            let names = self.photos.iter().map(|p| p.name.as_str());
+            index_combo(ui, "photo", "Photo", &mut self.photo, names);
+            let names = self.printers.iter().map(|p| p.name.as_str());
+            index_combo(ui, "printer", "Print through", &mut self.printer, names);
+            intent_combo(
+                ui,
+                "photo proofing intent",
+                "Proof → display intent",
+                &mut self.proofing_intent,
+            );
+            ui.checkbox(&mut self.show_gamut, "Mark colours that cannot print");
+        });
+        let (Some(photo), Some(printer)) =
+            (self.photos.get(self.photo), self.printers.get(self.printer))
+        else {
+            ui.label("No photo loaded yet.");
+            return;
+        };
+        ui.label(&photo.note);
+        let (settings, proofing, display) = (self.settings, self.proofing_intent, &self.display);
+        let (src, pixels) = (&photo.profile, &photo.rgb8);
+        let dims = size(photo.width, photo.height);
+        let key = format!("{} {} {settings:?}", self.photo, self.printer);
+        let textures = &mut self.textures;
+        ui.horizontal_wrapped(|ui| {
+            let key_src = format!("photo src {} {settings:?}", self.photo);
+            show_scaled(textures, ui, "On screen", key_src, 1.0, || {
+                panels::to_display(src, display, pixels, settings)
+                    .map(|o| (o, dims))
+                    .map_err(|e| e.to_string())
+            });
+            if self.show_gamut {
+                let caption = "Cannot print (magenta)";
+                show_scaled(
+                    textures,
+                    ui,
+                    caption,
+                    format!("photo gamut {key}"),
+                    1.0,
+                    || {
+                        let mask = panels::gamut_mask(src, &printer.profile, pixels, settings)
+                            .map_err(|e| e.to_string())?;
+                        let shown = panels::to_display(src, display, pixels, settings)
+                            .map_err(|e| e.to_string())?;
+                        Ok((mark(&shown, &mask), dims))
+                    },
+                );
+            } else {
+                let key = format!("photo proof {key} {proofing:?}");
+                show_scaled(textures, ui, "Printed (soft proof)", key, 1.0, || {
+                    let to = &printer.profile;
+                    panels::proof_to_display(src, to, display, pixels, settings, proofing)
+                        .map(|o| (o, dims))
+                        .map_err(|e| e.to_string())
+                });
+            }
+        });
     }
 
     /// The top bar: tabs, the shared rendering knobs, and the conformance badge.
@@ -361,14 +515,7 @@ impl SandboxApp {
                     // The warning overlays the source as the display shows it.
                     let shown = panels::to_display(src, display, &pixels, settings)
                         .map_err(|e| e.to_string())?;
-                    let out = shown
-                        .as_chunks::<3>()
-                        .0
-                        .iter()
-                        .zip(mask)
-                        .flat_map(|(&p, out)| if out { [255, 0, 255] } else { p })
-                        .collect();
-                    Ok((out, chart))
+                    Ok((mark(&shown, &mask), chart))
                 },
             );
         });
@@ -725,13 +872,104 @@ fn size(width: u32, height: u32) -> [usize; 2] {
     [width as usize, height as usize]
 }
 
-/// Draws the cached image for `key`, doubled, under `caption` — rendering it with `make` (RGB8
-/// pixels and their size) only on a cache miss. An error is drawn as text instead.
+/// Where a file came from: a dropped one is shown at once.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Origin {
+    Sample,
+    Dropped,
+}
+
+/// A file read: its name, its bytes or why they could not be read, and its origin.
+type Incoming = (String, Result<Vec<u8>, String>, Origin);
+
+/// Runs `task` in the browser's event loop.
+#[cfg(target_arch = "wasm32")]
+fn run(task: impl Future<Output = ()> + 'static) {
+    wasm_bindgen_futures::spawn_local(task);
+}
+
+/// Runs `task` to completion: natively it only reads files and never waits.
+#[cfg(not(target_arch = "wasm32"))]
+fn run(task: impl Future<Output = ()>) {
+    let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+    let _ = std::pin::pin!(task).poll(&mut context);
+}
+
+/// Fetches a sample from beside the page.
+#[cfg(target_arch = "wasm32")]
+async fn read_sample(_path: &str, name: &str) -> Result<Vec<u8>, String> {
+    use wasm_bindgen::JsCast as _;
+    use wasm_bindgen_futures::JsFuture;
+
+    let failed = |e: wasm_bindgen::JsValue| format!("{e:?}");
+    let window = web_sys::window().ok_or("no window")?;
+    let response = JsFuture::from(window.fetch_with_str(&format!("samples/{name}")))
+        .await
+        .map_err(failed)?;
+    let response: web_sys::Response = response.dyn_into().map_err(failed)?;
+    if !response.ok() {
+        return Err(format!("sample not served (HTTP {})", response.status()));
+    }
+    let buffer = JsFuture::from(response.array_buffer().map_err(failed)?)
+        .await
+        .map_err(failed)?;
+    Ok(web_sys::js_sys::Uint8Array::new(&buffer).to_vec())
+}
+
+/// Reads a sample from the checkout.
+#[cfg(not(target_arch = "wasm32"))]
+async fn read_sample(path: &str, _name: &str) -> Result<Vec<u8>, String> {
+    let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
+    std::fs::read(format!("{root}/{path}")).map_err(|e| format!("{path}: {e}"))
+}
+
+/// `rgb` with every pixel `mask` flags painted magenta.
+fn mark(rgb: &[u8], mask: &[bool]) -> Vec<u8> {
+    rgb.as_chunks::<3>()
+        .0
+        .iter()
+        .zip(mask)
+        .flat_map(|(&p, &out)| if out { [255, 0, 255] } else { p })
+        .collect()
+}
+
+/// A selector over `names`, by index.
+fn index_combo<'a>(
+    ui: &mut egui::Ui,
+    id: &str,
+    label: &str,
+    index: &mut usize,
+    names: impl Iterator<Item = &'a str> + Clone,
+) {
+    ui.label(label);
+    ComboBox::from_id_salt(id)
+        .selected_text(names.clone().nth(*index).unwrap_or("—"))
+        .show_ui(ui, |ui| {
+            for (i, name) in names.enumerate() {
+                ui.selectable_value(index, i, name);
+            }
+        });
+}
+
+/// [`show_scaled`] at double size, for the small charts.
 fn show_image(
     textures: &mut Textures,
     ui: &mut egui::Ui,
     caption: &str,
     key: String,
+    make: impl FnOnce() -> Result<(Vec<u8>, [usize; 2]), String>,
+) {
+    show_scaled(textures, ui, caption, key, 2.0, make);
+}
+
+/// Draws the cached image for `key`, `scale` times its size, under `caption` — rendering it with
+/// `make` (RGB8 pixels and their size) only on a cache miss. An error is drawn as text instead.
+fn show_scaled(
+    textures: &mut Textures,
+    ui: &mut egui::Ui,
+    caption: &str,
+    key: String,
+    scale: f32,
     make: impl FnOnce() -> Result<(Vec<u8>, [usize; 2]), String>,
 ) {
     let ctx = ui.ctx().clone();
@@ -751,7 +989,7 @@ fn show_image(
         ui.label(caption);
         match texture {
             Ok(t) => {
-                let size = t.resolution_vec2() * 2.0;
+                let size = t.resolution_vec2() * scale;
                 ui.add(egui::Image::from_texture(&t).fit_to_exact_size(size));
             }
             Err(e) => {
@@ -811,10 +1049,12 @@ impl SandboxApp {
     /// One frame of the whole window — the [`eframe::App::ui`] body, separate so a test can
     /// drive it without an `eframe::Frame`.
     fn draw(&mut self, ui: &mut egui::Ui) {
+        self.receive_files(ui);
         egui::CentralPanel::default().show(ui, |ui| {
             self.top_bar(ui);
             ui.separator();
             egui::ScrollArea::both().show(ui, |ui| match self.tab {
+                Tab::Photo => self.photo_tab(ui),
                 Tab::Formats => self.formats_tab(ui),
                 Tab::Camera => self.camera_tab(ui),
                 Tab::Print => self.print_tab(ui),
@@ -844,6 +1084,16 @@ mod tests {
     fn every_tab_renders_every_image() {
         let ctx = egui::Context::default();
         let mut app = SandboxApp::new().expect("the app builds");
+        // A synthesized file through the inbox, so the test needs no sample submodule.
+        let icc = &app.battery.get(ProfileKind::DisplayP3).bytes;
+        let chart = scene::chart_rgb8();
+        let file = formats::encode(Container::Jpeg, &chart, scene::WIDTH, scene::HEIGHT, icc);
+        let file = file.map_err(|e| e.to_string());
+        let incoming = ("chart.jpg".to_owned(), file, Origin::Dropped);
+        app.inbox
+            .0
+            .send(incoming)
+            .expect("the app holds the receiver");
         let mut frames = Vec::new();
         for (intent, _) in INTENTS {
             frames.push(Settings {
@@ -855,8 +1105,13 @@ mod tests {
         frames.push(Settings::default());
         for settings in frames {
             app.settings = settings;
-            for (tab, _) in Tab::ALL {
+            for (tab, gamut) in Tab::ALL
+                .map(|(t, _)| (t, false))
+                .into_iter()
+                .chain([(Tab::Photo, true)])
+            {
                 app.tab = tab;
+                app.show_gamut = gamut;
                 let mut output = ctx.run_ui(egui::RawInput::default(), |ui| app.draw(ui));
                 // No renderer consumes the uploads here.
                 output.textures_delta.clear();
@@ -868,9 +1123,10 @@ mod tests {
             .filter_map(|(key, t)| t.as_ref().err().map(|e| format!("{key}: {e}")))
             .collect();
         assert!(failures.is_empty(), "{failures:#?}");
-        // Formats 4, camera 2, print 7 and malformed 1 per settings; the CLUT slice does not
+        assert!(app.file_errors.is_empty(), "{:?}", app.file_errors);
+        // Photo 3, formats 4, camera 2, print 7 and malformed 1 per settings; the CLUT slice does not
         // depend on them, so it renders once.
-        assert_eq!(app.textures.len(), 14 * 5 + 1);
+        assert_eq!(app.textures.len(), 17 * 5 + 1);
     }
 
     /// Dragging a CLUT slider replaces the slice's texture rather than adding one per

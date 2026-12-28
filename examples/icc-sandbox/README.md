@@ -22,6 +22,7 @@ coverage gate never build egui.
 
 | Tab | Scenario or panel | Library entry points |
 | --- | --- | --- |
+| Photo | A real photograph beside its soft proof through a real printer profile, or with the colours that cannot print marked. Drop a JPEG, PNG or `.icc` file on the window to use your own | `IccTransform::proofing`, `GamutCheck` |
 | Formats | One chart tagged sRGB or Display P3, embedded in PNG (`iCCP`) and JPEG (APP2), decoded, extracted and rendered | `gamut_png`/`gamut_jpeg` encoders and `metadata`, `IccProfile::parse`, `IccTransform::between` |
 | Camera | One 16-bit raw capture read through two camera (`scnr`) profiles, with per-patch ΔE₀₀ to the scene | `transform_interleaved`, `device_to_pcs` |
 | Print | A v4 CMYK printer: ink plates, a soft proof, and a gamut warning at all four intents, with BPC on or off | `IccTransform::proofing`, `GamutCheck` |
@@ -34,12 +35,18 @@ coverage gate never build egui.
 
 ## Profiles
 
-Every profile is **synthesized at runtime** with `IccWriter` and parsed back. None is a
+Outside the Photo tab, every profile is **synthesized at runtime** with `IccWriter` and parsed back. None is a
 committed file. The battery holds a v2 sRGB with a sampled TRC, the built-in v4 sRGB (the
 display profile) and Display P3, two camera profiles (matrix/TRC over XYZ, and `lutAToB` over
 Lab), a v4 CMYK printer with `A2Bx`/`B2Ax`/`gamt` tables and a non-D50 paper white, and the
 truncated sRGB. The camera and printer models are synthetic. They are built to drive each code
 path and are not measurements of real hardware. `src/profiles.rs` documents each one.
+
+The Photo tab's samples are files from the `third_party/libavif`, `third_party/exiv2` and
+`third_party/mozjpeg` submodules, listed in `src/photo.rs`. None is committed here, and a missing
+one is reported in the tab. `mise run icc-sandbox-web` copies them into `target/web/samples`, so
+check their licences before publishing that directory. Photos are reduced to 640 pixels on the
+longer side before the transform runs.
 
 ## Display path
 
