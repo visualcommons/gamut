@@ -289,6 +289,8 @@ repo — nothing here sets file modes — so do not work around it by editing bu
 - All `pub` items need doc comments. Mark fallible/owning return types `#[must_use]` where
   dropping the value is likely a bug.
 - No `unwrap()`/`expect()` in library code paths — return typed errors via `thiserror`.
+- A caller's option is honoured, refused with a typed error, or documented as a hint. It is never
+  silently ignored, alone or combined with another option, and a test fails if it stops working.
 - `unsafe` is **denied**, never *forbidden*, in the six hot-path crates (`gamut-png`,
   `gamut-deflate`, `gamut-dsp`, `gamut-color`, `gamut-cmm`, `gamut-jpeg`). `forbid` cannot be
   lifted at a site even with a written justification — it gives
@@ -366,7 +368,8 @@ Only a person audits. Agents never run `countersign init`, sign or waive, and ne
   "lower" from `cargo metadata` (normal and build edges), not from the prose edge list above.
 - This holds whether or not the owning crate is 1.0 or "stable". Every crate is versioned
   independently, so when a change genuinely improves the shared API, take the **breaking** SemVer
-  bump and migrate the dependents. Preserving a worse contract is not a reason.
+  bump and migrate the dependents. Preserving a worse contract is not a reason. For a crate at 1.0
+  or later, *when* that bump ships is [Breaking changes](#breaking-changes)' rule.
 - Record the order on GitHub, not in prose. File the lower-crate issue and link it natively as
   *blocked by* on every dependent issue. Do not start an issue while any of its blockers is open.
   Every issue is a sub-issue of exactly one theme epic: attach it when you file it.
@@ -388,6 +391,21 @@ automated by release-plz from conventional-commit history — write conventional
 (enforced by convco via the `commit-msg` hook and CI) and don't hand-edit versions for
 routine changes. `mise run versions` lists every crate's current version; `mise run bump
 <crate> <level>` is a manual escape hatch.
+
+### Breaking changes
+
+The README's [Versioning](README.md#versioning) section makes the promise to users: a crate at 1.0 or
+later has one major version per six months at most, and a release candidate before it. To keep it:
+
+- Where the better API can sit beside the old one, add it, mark the old one `#[deprecated]`, and file
+  the removal for the next batch.
+- Where it cannot, open the pull request, label it `breaking` and leave it unmerged until the batch.
+  release-plz turns any merged `!` commit into a major version at the next release, so holding the
+  pull request is what holds the release.
+- A security fix, or a fix for wrong output, does not wait. The pull request says which it is.
+- A batch covers the whole dependency graph above the crates that break, because a stable release must
+  not depend on a release candidate. While candidates are out, `master` takes only fixes.
+- A 0.x crate breaks in any minor version, but a stable crate that exposes its types breaks with it.
 
 How third-party dependencies are pinned, and what updating one means for a crate's version, is
 [`docs/dependencies.md`](docs/dependencies.md)'s.
