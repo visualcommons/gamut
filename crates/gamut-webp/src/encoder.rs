@@ -353,7 +353,8 @@ impl WebpEncoder {
     }
 
     /// Sets the loop-filter strength, `0..=100` (libwebp's `filter_strength`, cwebp's `-f`,
-    /// default `60`); `0` turns the loop filter off. See
+    /// default `60`); `0` turns the loop filter off, unless
+    /// [`with_autofilter`](Self::with_autofilter) turns it back on. See
     /// [`WebpConfig::filter_strength`](crate::WebpConfig::filter_strength). Values above `100`
     /// behave as `100`. A lossless encode ignores it. Calling this twice keeps the last value.
     #[must_use]
@@ -533,6 +534,11 @@ impl WebpEncoder {
     /// by returning `false` from [`supports`](WebpCodestreamEncoder::supports); once it accepts,
     /// its error propagates unchanged and no other encoder is tried.
     ///
+    /// A backend is told the quality and the effort. A lossy encode with a noise-shaping, segment or
+    /// loop-filter setting changed from its default, a [`LossyPreset`](crate::LossyPreset) included,
+    /// skips the backends and uses the built-in encoder, because a [`WebpEncodeRequest`] cannot carry
+    /// those settings.
+    ///
     /// Cloning a `WebpEncoder` copies its backend list: the clone shares the backend instances
     /// already added (the same objects, and the same interior state), but a backend added to one
     /// afterwards is not seen by the other.
@@ -709,13 +715,33 @@ impl WebpEncoder {
         }
     }
 
+    /// Whether a VP8 setting is configured that a [`WebpEncodeRequest`] cannot carry. A backend would
+    /// drop it without knowing, so such an encode stays with the built-in encoder.
+    fn tunes_vp8(&self) -> bool {
+        let settings = |config: &WebpConfig| {
+            (
+                config.sns_strength,
+                config.filter_strength,
+                config.filter_sharpness,
+                config.segments,
+                config.autofilter,
+            )
+        };
+        settings(&self.config) != settings(&WebpConfig::default())
+    }
+
     /// Encodes the lossy codestream for `yuv` at `quality`, via a backend when one accepts, else
     /// the built-in VP8 encoder.
     fn encode_vp8_codestream(&self, yuv: &Vp8Planes, quality: u8) -> Result<Vec<u8>> {
         let req = WebpEncodeRequest::new(WebpCodestream::Vp8, yuv.dimensions(), quality)
             .with_effort(self.config.effort);
         let raster = WebpRasterRef::Yuv420(yuv);
-        match encode_with_backends(&self.backends, &req, &raster)? {
+        let offered = if self.tunes_vp8() {
+            None
+        } else {
+            encode_with_backends(&self.backends, &req, &raster)?
+        };
+        match offered {
             Some(payload) => Ok(payload),
             None => {
                 let opts = EncodeOptions {
@@ -1008,6 +1034,7 @@ mod tests {
     use gamut_core::{DecodeImage, ErrorKind, ImageBuf};
 
     use super::*;
+    use crate::LossyPreset;
 
     fn dims(w: u32, h: u32) -> Dimensions {
         Dimensions::new(w, h).unwrap()
@@ -1590,6 +1617,32 @@ mod tests {
 
     fn threads(n: usize) -> NonZeroUsize {
         NonZeroUsize::new(n).unwrap()
+    }
+
+    #[test]
+    fn the_thread_budget_reaches_both_codestreams() {
+        let (pixels, d) = textured_rgba();
+        for encoder in [WebpEncoder::lossy(60), WebpEncoder::lossless()] {
+            let spawned = |n| {
+                parallel::SPAWNS.set(0);
+                encode_rgba(&encoder.clone().with_threads(threads(n)), &pixels, d);
+                parallel::SPAWNS.get()
+            };
+            assert_eq!(spawned(1), 0);
+            assert!(spawned(4) > 0, "{:?}", encoder.config().mode);
+        }
+    }
+
+    #[test]
+    fn a_lossy_preset_reaches_the_loop_filter() {
+        let (pixels, d) = textured_rgba();
+        let filter = |preset| {
+            let config = WebpConfig::default().with_lossy_preset(preset);
+            loop_filter(&encode_rgba(&WebpEncoder::from_config(config), &pixels, d))
+        };
+        assert_eq!(filter(LossyPreset::Drawing).1, 6);
+        assert_eq!(filter(LossyPreset::Icon), (0, 0));
+        assert!(filter(LossyPreset::Default).0 > 0);
     }
 
     #[test]

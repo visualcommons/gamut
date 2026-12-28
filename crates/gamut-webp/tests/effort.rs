@@ -175,6 +175,7 @@ fn lossless_size_is_non_increasing_in_quality_and_across_presets() {
     // candidates, so the shortest can only shrink — asserted exactly, like effort. The `cwebp -z`
     // presets raise neither dial, so their sizes fall too. Every encode stays bit-exact.
     let mut refined = false;
+    let mut preset_refined = false;
     for (label, px, d) in corpus() {
         let mut sizes = Vec::new();
         for quality in [0u8, 25, 50, 75, 90, 100] {
@@ -194,6 +195,7 @@ fn lossless_size_is_non_increasing_in_quality_and_across_presets() {
         refined |= sizes.last().map(|s| s.1) < sizes.first().map(|s| s.1);
 
         let mut previous = usize::MAX;
+        let mut fastest = 0;
         for level in 0..=9u8 {
             let preset = LosslessPreset::from_level(level).expect("0..=9");
             let file =
@@ -210,8 +212,16 @@ fn lossless_size_is_non_increasing_in_quality_and_across_presets() {
                 file.len()
             );
             previous = file.len();
+            if level == 0 {
+                fastest = previous;
+            }
         }
+        preset_refined |= previous < fastest;
     }
+    assert!(
+        preset_refined,
+        "the lossless preset reached no fixture's encode: z9 never beat z0"
+    );
     assert!(
         refined,
         "lossless quality reached no fixture's encode: quality 100 never beat quality 0"

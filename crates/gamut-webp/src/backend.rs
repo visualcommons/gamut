@@ -632,7 +632,8 @@ impl<D: abi::Decoder> WebpCodestreamDecoder for AbiWebpDecoder<D> {
 /// [`AbiWebpDecoder`]: the job's [`codec_id`](WebpCodestream::codec_id) and quality go into the
 /// [`abi::EncodeConfig`], the source picture into an [`abi::ImageDesc`] with the same plane layout
 /// the decode adapter uses, and the streamed output chunks are concatenated into the returned chunk
-/// payload.
+/// payload. The [`effort`](WebpEncodeRequest::effort), a hint, has no place in the ABI and is not
+/// conveyed.
 #[derive(Debug, Clone)]
 pub struct AbiWebpEncoder<E> {
     inner: E,

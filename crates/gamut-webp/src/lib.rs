@@ -170,8 +170,8 @@
 //! [`VP8L_CODEC_ID`].
 //!
 //! The effort hint rides the typed seam ([`WebpEncodeRequest::effort`]) but deliberately does not
-//! cross the codec ABI: it cannot change what a codestream decodes to, so a backend that ignores it
-//! is still correct. Near-lossless is applied host-side for a backend, which simply receives
+//! cross the codec ABI: every level gives a conformant stream, so a backend that ignores it is still
+//! correct. Near-lossless is applied host-side for a backend, which simply receives
 //! already-rounded pixels.
 #![forbid(unsafe_code)]
 
