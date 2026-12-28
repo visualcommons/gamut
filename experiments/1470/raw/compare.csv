@@ -1,0 +1,4 @@
+size,variant,arm,metric,images,mean_pct,ci95_lo,ci95_hi,median_pct,min_pct,max_pct,worst_image,cpu_ratio
+2048,srgb-8,meridian:best+search=0.05+again+weighted,ssimulacra2,24,-0.68,-1.00,-0.39,-0.50,-2.78,0.95,1731-facade,1.00
+2048,srgb-8,meridian:best+search=0.05+again+weighted,butteraugli,24,-0.66,-0.97,-0.38,-0.49,-2.73,0.92,1731-facade,1.00
+2048,srgb-8,meridian:best+search=0.05+again+weighted,cvvdp,24,-0.71,-1.04,-0.41,-0.53,-2.88,0.98,1731-facade,1.00
