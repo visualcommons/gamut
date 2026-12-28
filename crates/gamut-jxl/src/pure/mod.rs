@@ -334,12 +334,13 @@ fn code_frame(image: &JxlImageRef<'_>, bit_depth: u32) -> Vec<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::{ContextTree, Predictor, context_tree, thresholds};
-
-    /// A single-group image whose samples are a sub-stream with a tree of its own, not the frame's.
-    /// Sub-streams of the global tree are in every image `tests/pure.rs` decodes.
     #[cfg(feature = "decode")]
-    #[test]
-    fn a_sub_stream_with_its_own_tree_decodes() {
+    use crate::codestream::TreeProperty;
+
+    /// The 8-bit RGB image, `width` samples wide, that a decoder makes of a frame of one group whose
+    /// planes are a sub-stream with `tree`, not the frame's.
+    #[cfg(feature = "decode")]
+    fn decoded(tree: &ContextTree, width: u32, samples: &[i32]) -> Vec<i32> {
         use gamut_bitstream::jxl::BitWriter;
         use gamut_core::{DecodeImage, Dimensions, ImageBuf, Orientation, Rgb8};
 
@@ -348,48 +349,102 @@ mod tests {
         use crate::codestream::{Channel, ImageHeader, table_of_contents};
         use crate::config::ColorSpec;
 
-        let samples: Vec<i32> = (0..40 * 30 * 3).map(|at| at * at % 251).collect();
         let planes = [0, 1, 2].map(|channel| -> Vec<i32> {
             samples.iter().skip(channel).step_by(3).copied().collect()
         });
         let channels = planes
             .each_ref()
-            .map(|plane| Channel::new(40, plane).unwrap());
+            .map(|plane| Channel::new(width as usize, plane).unwrap());
+        let mut section = BitWriter::default();
+        // The default LF quantization, and no global tree.
+        section.put(0b01, 2);
+        let stream = tree.encode(&channels);
+        section.put_bits(stream.bytes(), stream.bit_len());
+        let section = section.finish();
+
+        let header = ImageHeader {
+            dimensions: Dimensions::new(width, planes[0].len() as u32 / width).unwrap(),
+            bit_depth: 8,
+            gray: false,
+            alpha: false,
+            color: ColorSpec::Srgb,
+            orientation: Orientation::Identity,
+            xyb: false,
+        };
+        let mut w = BitWriter::default();
+        w.put_bytes(&header.to_bytes());
+        write_frame_header(&mut w, false);
+        w.put(0, 1);
+        w.align();
+        w.put_bytes(&table_of_contents([section.len()]).unwrap());
+        w.put_bytes(&section);
+        let decoded: ImageBuf<Rgb8> = JxlDecoder::new().decode_image(&w.finish()).unwrap();
+        decoded.as_samples().iter().map(|&s| i32::from(s)).collect()
+    }
+
+    /// Sub-streams of the global tree are in every image `tests/pure.rs` decodes.
+    #[cfg(feature = "decode")]
+    #[test]
+    fn a_sub_stream_with_its_own_tree_decodes() {
+        let samples: Vec<i32> = (0..40 * 30 * 3).map(|at| at * at % 251).collect();
         for tree in [
             ContextTree::Leaf(Predictor::Gradient),
             context_tree(3, &[-9, -1, 0, 8]),
         ] {
-            let mut section = BitWriter::default();
-            // The default LF quantization, and no global tree.
-            section.put(0b01, 2);
-            let stream = tree.encode(&channels);
-            section.put_bits(stream.bytes(), stream.bit_len());
-            let section = section.finish();
+            assert_eq!(decoded(&tree, 40, &samples), samples);
+        }
+    }
 
-            let header = ImageHeader {
-                dimensions: Dimensions::new(40, 30).unwrap(),
-                bit_depth: 8,
-                gray: false,
-                alpha: false,
-                color: ColorSpec::Srgb,
-                orientation: Orientation::Identity,
-                xyb: false,
-            };
-            let mut w = BitWriter::default();
-            w.put_bytes(&header.to_bytes());
-            write_frame_header(&mut w, false);
-            w.put(0, 1);
-            w.align();
-            w.put_bytes(&table_of_contents([section.len()]).unwrap());
-            w.put_bytes(&section);
-            let decoded: ImageBuf<Rgb8> = JxlDecoder::new().decode_image(&w.finish()).unwrap();
-            assert!(
-                decoded
-                    .as_samples()
-                    .iter()
-                    .map(|&s| i32::from(s))
-                    .eq(samples.iter().copied())
-            );
+    /// Neighbouring leaves predict in different ways, so that a sample whose property is taken for
+    /// another value comes back wrong.
+    #[cfg(feature = "decode")]
+    #[test]
+    fn predictors_and_properties_are_the_decoders() {
+        let leaf = ContextTree::Leaf;
+        let by = |property, threshold| {
+            let below = leaf(Predictor::Zero);
+            ContextTree::split(property, threshold, leaf(Predictor::Weighted), below)
+        };
+        let trees = [
+            leaf(Predictor::Zero),
+            leaf(Predictor::Weighted),
+            by(TreeProperty::Row, 3),
+            by(TreeProperty::West, 100),
+            by(TreeProperty::WeightedError, 0),
+            by(TreeProperty::WeightedError, -40),
+            // All at once, with no weighted leaf for one side of the errors.
+            ContextTree::split(
+                TreeProperty::WeightedError,
+                9,
+                ContextTree::split(
+                    TreeProperty::Row,
+                    7,
+                    leaf(Predictor::Gradient),
+                    leaf(Predictor::Zero),
+                ),
+                by(TreeProperty::West, 60),
+            ),
+        ];
+        let smooth = |x: i32, y: i32, c: i32| 40 + 3 * x + x * y / 16 + 9 * c;
+        let noise = |x: i32, y: i32, c: i32| (x * 7919 + y * 104_729 + c * 31 + x * y * y) % 256;
+        let edges = |x: i32, y: i32, c: i32| {
+            if (x / 5 + y / 3) % 2 == 0 {
+                20 + c + x % 3
+            } else {
+                230 - y % 4
+            }
+        };
+        for picture in [&smooth as &dyn Fn(i32, i32, i32) -> i32, &noise, &edges] {
+            // One and two columns are all edge.
+            for (width, height) in [(41, 29), (2, 40), (1, 40)] {
+                let samples: Vec<i32> = (0..width * height * 3)
+                    .map(|i| picture(i / 3 % width, i / 3 / width, i % 3))
+                    .collect();
+                for tree in &trees {
+                    let back = decoded(tree, width as u32, &samples);
+                    assert!(back == samples, "{tree:?}, {width} by {height}");
+                }
+            }
         }
     }
 

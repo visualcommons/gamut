@@ -20,7 +20,7 @@ const fn divided(by: u32) -> u32 {
 
 /// How much weight `share` has after errors that add up to `errors`.
 const fn weight(errors: u32, share: u32) -> u32 {
-    let shift = (errors + 1).ilog2().saturating_sub(5);
+    let shift = errors.saturating_add(1).ilog2().saturating_sub(5);
     4 + ((share * divided((errors >> shift) + 1)) >> shift)
 }
 
@@ -29,7 +29,8 @@ const fn weight(errors: u32, share: u32) -> u32 {
 pub struct Weighted {
     width: usize,
     /// How far each of the four was off in the row above and in this one. The error of a sample also
-    /// counts for the one north-east of the next, so there is one more than the width.
+    /// counts for the one north-east of the next, so there is one more than the width. Sums of these wrap
+    /// at 32 bits, as in the format.
     misses_above: Vec<[u32; 4]>,
     misses: Vec<[u32; 4]>,
     /// How much too high the mean was in the row above and in this one, in eighths.
@@ -55,7 +56,7 @@ impl Weighted {
     }
 
     /// The prediction for column `x` from the neighbours north, west and north-east, and the largest
-    ///  error among the neighbours, in eighths.
+    /// error among the neighbours, in eighths.
     pub fn predict(&mut self, x: usize, neighbours: [i32; 3]) -> (i32, i32) {
         let [north, west, north_east] = neighbours.map(|v| i64::from(v) * 8);
         let (left, right) = (x.saturating_sub(1), (x + 1).min(self.width - 1));
@@ -81,7 +82,7 @@ impl Weighted {
 
         let weights: [u32; 4] = core::array::from_fn(|i| {
             let misses = [x, right, left].map(|at| self.misses_above[at][i]);
-            weight(misses.iter().sum(), SHARES[i])
+            weight(misses.into_iter().fold(0, u32::wrapping_add), SHARES[i])
         });
         // Four bits are enough of the largest weights.
         let shift = weights.iter().sum::<u32>().ilog2() - 4;
@@ -110,7 +111,7 @@ impl Weighted {
         self.misses[x] = misses;
         // For the samples after this one, which see it as part of their north-east.
         for (sum, miss) in self.misses_above[x + 1].iter_mut().zip(misses) {
-            *sum += miss;
+            *sum = sum.wrapping_add(miss);
         }
     }
 
@@ -118,5 +119,37 @@ impl Weighted {
     pub fn end_row(&mut self) {
         core::mem::swap(&mut self.misses, &mut self.misses_above);
         core::mem::swap(&mut self.errors, &mut self.errors_above);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn weights_fall_with_the_errors_in_whole_shifts() {
+        // 4 more than the share of 2^24, over 1, 64 and, halved, 32 and 33.
+        assert_eq!(weight(0, 12), 4 + (12 << 24));
+        assert_eq!(weight(62, 12), 4 + 12 * ((1 << 24) / 63));
+        assert_eq!(weight(63, 12), 4 + ((12 * ((1 << 24) / 32)) >> 1));
+        assert_eq!(weight(65, 12), 4 + ((12 * ((1 << 24) / 33)) >> 1));
+        // The most there can be does not overflow.
+        assert_eq!(weight(u32::MAX, 13), 4 + ((13 * ((1 << 24) / 64)) >> 26));
+    }
+
+    /// The largest samples a channel may hold, with a sign each way in turn.
+    #[test]
+    fn the_largest_samples_do_not_overflow() {
+        let most = (1 << 29) - 1;
+        let mut state = Weighted::new(3);
+        for y in 0..8 {
+            for x in 0..3 {
+                let sign = |odd: bool| if odd { -most } else { most };
+                let around = [sign(y % 2 == 0), sign(x % 2 == 0), sign(x % 2 == 1)];
+                state.predict(x, around);
+                state.learn(x, sign((x + y) % 2 == 1));
+            }
+            state.end_row();
+        }
     }
 }

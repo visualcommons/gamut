@@ -411,7 +411,8 @@ pub(crate) fn residuals(channels: &[Channel<'_>], tree: &FlatTree, mut code: imp
                 };
                 code(Symbol {
                     context,
-                    value: zigzag(sample - predicted),
+                    // A weighted mean may be so far out that this wraps, and a decoder's sum wraps back.
+                    value: zigzag(sample.wrapping_sub(predicted)),
                 });
                 west = sample;
                 north_west = above.map_or(west, |above| above[x]);
