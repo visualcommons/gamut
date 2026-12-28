@@ -22,7 +22,7 @@ use crate::{
 
 /// The workspace property-test configuration (`docs/testing.md`).
 ///
-/// The seed is **pinned**: the `--in-diff` mutation gate is blocking, so a test whose
+/// The seed is **pinned**: every mutation survey must give the same verdict, but a test whose
 /// pass/fail depends on OS entropy would make cargo-mutants report CAUGHT or MISSED for the
 /// same mutant on different runs. Shrink bounds are finite because proptest's defaults are
 /// `u32::MAX` iterations and no wall-clock cap, and failure persistence is off because

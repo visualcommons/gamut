@@ -113,7 +113,7 @@ mod tests {
     };
 
     /// The workspace property-test configuration (`docs/testing.md`): pinned seed, finite shrink
-    /// bounds, no failure persistence, so the blocking mutation gate is reproducible run to run.
+    /// bounds, no failure persistence, so a mutation survey gives the same verdict on every run.
     fn config() -> Config {
         Config {
             cases: 512,

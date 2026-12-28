@@ -38,7 +38,7 @@ exclude_globs = [
     # cargo-mutants' own `#[cfg(test)]` skip: the modules are gated
     # `#[cfg(any(test, feature = "test-support"))]`, and the tool's `attr_is_cfg_test` does not
     # recognise a nested `any(...)`, so without this glob it generates 32 mutants for
-    # gamut-ifd's module alone and the blocking `--in-diff` gate fails on the oracle.
+    # gamut-ifd's module alone and an `--in-diff` survey fails on the oracle.
     "crates/*/src/invariants.rs",
 ]
 

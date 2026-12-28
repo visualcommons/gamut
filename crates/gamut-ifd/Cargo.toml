@@ -34,8 +34,8 @@ gamut-core.workspace = true
 [dev-dependencies]
 divan.workspace = true
 # Property testing (issue #240). Drives the `invariants` laws with a PINNED seed — see
-# `docs/testing.md`: the `--in-diff` mutation gate is blocking, so a test whose pass/fail depends
-# on OS entropy would make CAUGHT/MISSED vary run to run.
+# `docs/testing.md`: a mutation survey must give the same verdict on every run, and a test whose
+# pass/fail depends on OS entropy would make CAUGHT/MISSED vary.
 proptest.workspace = true
 
 [[bench]]
