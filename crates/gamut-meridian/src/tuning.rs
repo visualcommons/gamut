@@ -31,10 +31,11 @@ pub struct Tuning {
     pub coefficient_price: f32,
     /// Whether the transforms are then chosen again too.
     pub divide_again: bool,
-    /// How much more a bit costs in a busy block than in a plain one, as the power of how busy it is.
-    pub busy_price: f32,
-    /// How much coarser a busy block is quantised, in the same way.
-    pub busy_steps: f32,
+    /// How much more a bit costs in a block for each unit of each of its traits
+    /// ([`Xyb::traits`](crate::xyb::Xyb::traits)), as a base-2 logarithm.
+    pub trait_prices: [f32; 4],
+    /// How much coarser such a block is quantised, in the same way.
+    pub trait_steps: [f32; 4],
     /// How many finer and coarser steps are tried for each transform, on each side of the usual.
     pub trials: u32,
     /// Whether the share of Y in X and B of the LF image is fitted too.
@@ -68,8 +69,8 @@ impl Tuning {
         searches: 0,
         coefficient_price: 0.05,
         divide_again: false,
-        busy_price: 0.0,
-        busy_steps: 0.0,
+        trait_prices: [0.0; 4],
+        trait_steps: [0.0; 4],
         trials: 0,
         fit_lf: false,
         learned: false,

@@ -95,6 +95,8 @@ fn gain<'a>(tuning: &'a mut Tuning, key: &str) -> Option<&'a mut f32> {
         ('s', &[size, c, band]) => balance.steps.get_mut(size)?.get_mut(c)?.get_mut(band),
         ('w', &[c, band]) => balance.weights.get_mut(c)?.get_mut(band),
         ('z', &[size]) => balance.sizes.get_mut(size),
+        ('p', &[t]) => tuning.trait_prices.get_mut(t),
+        ('q', &[t]) => tuning.trait_steps.get_mut(t),
         ('l', &[c]) => balance.lf_steps.get_mut(c),
         _ => None,
     }
@@ -148,8 +150,6 @@ pub fn arm(name: &str) -> Option<Arm> {
             "learned" => tuning.learned = true,
             "fit-lf" => tuning.fit_lf = true,
             "searches" => tuning.searches = value.parse().ok()?,
-            "busy-price" => tuning.busy_price = value.parse().ok()?,
-            "busy-steps" => tuning.busy_steps = value.parse().ok()?,
             "trials" => tuning.trials = value.parse().ok()?,
             "price" => tuning.bit_price = value.parse().ok()?,
             "chroma" if value == "search" => tuning.chroma = true,

@@ -12,7 +12,7 @@ use crate::search::Search;
 use crate::sharpen::sharpen;
 use crate::tokens::{self, CONTEXTS, Orders};
 use crate::tuning::Tuning;
-use crate::xyb::{BLOCK, Xyb};
+use crate::xyb::{BLOCK, TRAITS, Xyb};
 
 /// The side of a group, in blocks.
 const GROUP: usize = 32;
@@ -37,14 +37,19 @@ pub fn encode(mut image: Xyb, distance: f32, tuning: &Tuning) -> Result<Vec<u8>>
         &[1.0]
     };
     let blocks = image.columns * image.rows;
-    let busy = image.busy();
-    let field = finer.iter().copied().cycle().take(blocks).zip(&busy);
+    let traits = image.traits();
+    // 2 to the sum of a block's traits, each times its factor.
+    let power = |traits: &[f32; TRAITS], factors: [f32; TRAITS]| {
+        let terms = traits.iter().zip(factors).map(|(t, factor)| t * factor);
+        terms.sum::<f32>().exp2()
+    };
+    let field = finer.iter().copied().cycle().take(blocks).zip(&traits);
     let field: Vec<f32> = field
-        .map(|(finer, busy)| finer * (-tuning.busy_steps * busy).exp2())
+        .map(|(finer, traits)| finer / power(traits, tuning.trait_steps))
         .collect();
-    let block_prices: Vec<f32> = busy
+    let block_prices: Vec<f32> = traits
         .iter()
-        .map(|busy| (tuning.busy_price * busy).exp2())
+        .map(|traits| power(traits, tuning.trait_prices))
         .collect();
     let (quantizer, multiples) = Quantizer::new(distance, &field, tuning.balance);
     if tuning.smoothing {

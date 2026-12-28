@@ -130,28 +130,52 @@ impl Xyb {
 
 /// The contrast, in units of Y, below which a block counts as plain.
 const PLAIN: f32 = 1.0 / 400.0;
+/// What a block is described by: see [`Xyb::traits`].
+pub const TRAITS: usize = 4;
 
 impl Xyb {
-    /// How busy each block is: the base-2 logarithm of the contrast of Y in it, less the mean over the
-    /// image.
-    pub fn busy(&self) -> Vec<f32> {
+    /// Numbers that say how visible errors are in each block, each less its mean over the image: the
+    /// base-2 logarithm of the contrast of Y, that of the least contrast among the block and its
+    /// neighbours, the mean of Y, and the logarithm of the contrast of B less Y.
+    pub fn traits(&self) -> Vec<[f32; TRAITS]> {
         let stride = self.columns * BLOCK;
-        let contrast = |x: usize, y: usize| {
-            let rows = (0..BLOCK)
-                .map(|line| &self.planes[1][(y * BLOCK + line) * stride + x * BLOCK..][..BLOCK]);
-            let mean = rows.clone().flatten().sum::<f32>() / (BLOCK * BLOCK) as f32;
-            let squares = rows.flatten().map(|v| (v - mean) * (v - mean)).sum::<f32>();
-            ((squares / (BLOCK * BLOCK) as f32).sqrt() + PLAIN).log2()
+        // The mean and the contrast of the samples that `value` gives.
+        let measure = |x: usize, y: usize, value: &dyn Fn(usize) -> f32| {
+            let at = |i: usize| value((y * BLOCK + i / BLOCK) * stride + x * BLOCK + i % BLOCK);
+            let area = (BLOCK * BLOCK) as f32;
+            let mean = (0..BLOCK * BLOCK).map(at).sum::<f32>() / area;
+            let squares = (0..BLOCK * BLOCK).map(|i| (at(i) - mean) * (at(i) - mean));
+            (mean, ((squares.sum::<f32>() / area).sqrt() + PLAIN).log2())
         };
-        let mut busy: Vec<f32> = (0..self.rows)
-            .flat_map(|y| (0..self.columns).map(move |x| (x, y)))
-            .map(|(x, y)| contrast(x, y))
+        let [_, luma, blue] = &self.planes;
+        let places = (0..self.rows).flat_map(|y| (0..self.columns).map(move |x| (x, y)));
+        let mut traits: Vec<[f32; TRAITS]> = places
+            .clone()
+            .map(|(x, y)| {
+                let (mean, contrast) = measure(x, y, &|i| luma[i]);
+                let (_, chroma) = measure(x, y, &|i| blue[i] - luma[i]);
+                [contrast, contrast, mean, chroma]
+            })
             .collect();
-        let mean = busy.iter().sum::<f32>() / busy.len() as f32;
-        for busy in &mut busy {
-            *busy -= mean;
+        let least: Vec<f32> = places
+            .map(|(x, y)| {
+                let rows = y.saturating_sub(1)..(y + 2).min(self.rows);
+                let columns = x.saturating_sub(1)..(x + 2).min(self.columns);
+                rows.flat_map(|y| columns.clone().map(move |x| y * self.columns + x))
+                    .map(|i| traits[i][0])
+                    .fold(f32::INFINITY, f32::min)
+            })
+            .collect();
+        for (traits, least) in traits.iter_mut().zip(least) {
+            traits[1] = least;
         }
-        busy
+        for t in 0..TRAITS {
+            let mean = traits.iter().map(|traits| traits[t]).sum::<f32>() / traits.len() as f32;
+            for traits in &mut traits {
+                traits[t] -= mean;
+            }
+        }
+        traits
     }
 }
 
