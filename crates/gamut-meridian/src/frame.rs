@@ -6,12 +6,11 @@ use gamut_jxl::codestream::{Channel, ContextTree, Predictor, TreeProperty, table
 
 use crate::chroma::TILE;
 use crate::coded::{Area, Coded, Divided};
-use crate::contexts::BlockContexts;
 use crate::orders;
 use crate::quant::Quantizer;
 use crate::search::Search;
 use crate::sharpen::sharpen;
-use crate::tokens::{Model, Orders};
+use crate::tokens::{self, CONTEXTS, Orders};
 use crate::tuning::Tuning;
 use crate::xyb::{BLOCK, Xyb};
 
@@ -47,35 +46,32 @@ pub fn encode(mut image: Xyb, distance: f32, tuning: &Tuning) -> Result<Vec<u8>>
     let mut divided = Divided::new(&image, &quantizer, &multiples, tuning, None);
     let mut blocks = divided.quantized(&quantizer, None);
     let groups: Vec<Area> = blocks.areas(GROUP).collect();
-    let model_of = |blocks: &Coded| {
-        let mut model = Model::default_model();
-        if tuning.orders {
-            model.orders = orders::choose(&blocks.transforms, &model.contexts);
-        }
-        if tuning.contexts > 0 {
-            model.contexts =
-                BlockContexts::choose(&blocks.transforms, &model.orders, tuning.contexts);
-        }
-        let mut histograms = vec![Histogram::new(); model.contexts.contexts()];
+    let statistics = |blocks: &Coded| {
+        let orders = if tuning.orders {
+            orders::choose(&blocks.transforms)
+        } else {
+            tokens::default_orders()
+        };
+        let mut histograms = vec![Histogram::new(); CONTEXTS];
         for group in &groups {
-            blocks.symbols(group, &model, |s| histograms[s.context].add(s.value));
+            blocks.symbols(group, &orders, |s| histograms[s.context].add(s.value));
         }
-        (model, histograms)
+        (orders, histograms)
     };
-    let (mut model, mut histograms) = model_of(&blocks);
+    let (mut orders, mut histograms) = statistics(&blocks);
     for _ in 0..tuning.searches {
         let prices = Prices::new(&histograms);
         let search = |bit_price| Search {
             prices: &prices,
-            model: &model,
+            orders: &orders,
             bit_price,
         };
         if tuning.divide_again {
-            let first = (&search(tuning.bit_price), &blocks.lf[..]);
-            divided = Divided::new(&image, &quantizer, &multiples, tuning, Some(first));
+            let first = search(tuning.bit_price);
+            divided = Divided::new(&image, &quantizer, &multiples, tuning, Some(&first));
         }
         blocks = divided.quantized(&quantizer, Some(&search(tuning.coefficient_price)));
-        (model, histograms) = model_of(&blocks);
+        (orders, histograms) = statistics(&blocks);
     }
 
     let mut sections = vec![BitWriter::default()];
@@ -87,16 +83,16 @@ pub fn encode(mut image: Xyb, distance: f32, tuning: &Tuning) -> Result<Vec<u8>>
         }
         sections.len() - 1
     };
-    write_global(&mut sections[0], &quantizer, &model.contexts);
+    write_global(&mut sections[0], &quantizer);
     for area in blocks.areas(LF_GROUP) {
         let at = next(&mut sections);
         write_lf_group(&mut sections[at], &blocks, &area, tuning)?;
     }
     let at = next(&mut sections);
-    let code = write_hf_global(&mut sections[at], groups.len(), &model.orders, &histograms);
+    let code = write_hf_global(&mut sections[at], groups.len(), &orders, &histograms);
     for group in &groups {
         let mut symbols = Vec::new();
-        blocks.symbols(group, &model, |symbol| symbols.push(symbol));
+        blocks.symbols(group, &orders, |symbol| symbols.push(symbol));
         let at = next(&mut sections);
         // The one set of histograms takes no bits to choose.
         code.write_symbols(&mut sections[at], &symbols);
@@ -152,13 +148,12 @@ fn write_header(w: &mut BitWriter, tuning: &Tuning) {
 }
 
 /// The section of what the whole frame shares.
-fn write_global(w: &mut BitWriter, quantizer: &Quantizer, contexts: &BlockContexts) {
+fn write_global(w: &mut BitWriter, quantizer: &Quantizer) {
     // The default LF steps.
     w.put(1, 1);
     quantizer.write(w);
-    contexts.write(w);
-    // The default chroma from luma, and no tree for the Modular sub-streams.
-    w.put(0b01, 2);
+    // The default map of block contexts and chroma from luma, and no tree for the Modular sub-streams.
+    w.put(0b011, 3);
 }
 
 /// The section of one LF group: its LF image, and the transforms and quantisation of its blocks.

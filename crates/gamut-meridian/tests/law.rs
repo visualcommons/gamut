@@ -81,7 +81,6 @@ fn tuning() -> impl Strategy<Value = Tuning> {
         proptest::bool::ANY,
         0usize..=1,
         proptest::bool::ANY,
-        0usize..=16,
         (0.5f32..2.0, 0u32..=7, 0u32..=7).prop_map(|(lf, x, b)| Balance { lf, x, b }),
         proptest::bool::ANY,
     )
@@ -96,7 +95,6 @@ fn tuning() -> impl Strategy<Value = Tuning> {
                 orders,
                 searches,
                 divide_again,
-                contexts,
                 balance,
                 weighted,
             )| {
@@ -111,7 +109,6 @@ fn tuning() -> impl Strategy<Value = Tuning> {
                     orders,
                     searches,
                     divide_again,
-                    contexts,
                     balance,
                     weighted,
                     ..Tuning::PLAIN

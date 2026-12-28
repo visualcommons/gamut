@@ -100,7 +100,6 @@ impl<'a> Judge<'a> {
         let Spectrum {
             shape,
             hf,
-            lf,
             coefficients: [x, y, b],
         } = spectrum;
         let (luma, taken) = self.quantizer.luma(*shape, *hf, y);
@@ -114,15 +113,7 @@ impl<'a> Judge<'a> {
             let nearest = || exact.iter().map(|v| v.round() as i32).collect();
             let steps = steps.map_or_else(nearest, <[i32]>::to_vec);
             let visible = &self.visible[shape.table()][c];
-            search.cost(
-                *shape,
-                c,
-                *lf,
-                &exact,
-                visible,
-                &steps,
-                expected(*shape, &steps),
-            )
+            search.cost(*shape, c, &exact, visible, &steps, expected(*shape, &steps))
         };
         self.bit_price * BITS_FOR_KIND
             + cost(0, &rest(x, in_x), None)
@@ -214,7 +205,6 @@ mod tests {
             Spectrum {
                 shape,
                 hf: 10,
-                lf: 0,
                 // With the default shares, no X or B is left.
                 coefficients: [vec![0.0; shape.area()], luma.clone(), luma],
             }
@@ -250,7 +240,6 @@ mod tests {
         let mut spectrum = Spectrum {
             shape,
             hf: 10,
-            lf: 0,
             coefficients: [0; 3].map(|_| vec![0.0; 128]),
         };
         let [x, y, b] = &mut spectrum.coefficients;

@@ -28,7 +28,6 @@ mod readme {}
 mod choose;
 mod chroma;
 mod coded;
-mod contexts;
 mod dct;
 mod frame;
 #[cfg(feature = "test-support")]

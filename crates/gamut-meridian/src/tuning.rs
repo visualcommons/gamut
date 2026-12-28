@@ -27,9 +27,6 @@ pub struct Tuning {
     pub weighted: bool,
     /// How finely the parts of the image are quantised against each other.
     pub balance: Balance,
-    /// How many ranges of the LF image have block contexts of their own in a map made for the image, 1 to
-    /// 16, or 0 for the default map.
-    pub contexts: usize,
     /// How often the coefficients are searched for at the prices of the last result, 0 for rounding.
     pub searches: usize,
     /// What a bit costs in that search, in squared steps of error.
@@ -55,7 +52,6 @@ impl Tuning {
         orders: false,
         weighted: false,
         balance: Balance::USUAL,
-        contexts: 0,
         searches: 0,
         coefficient_price: 0.05,
         divide_again: false,

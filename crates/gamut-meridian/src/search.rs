@@ -7,7 +7,7 @@ use gamut_bitstream::jxl::{Prices, Symbol};
 
 use crate::quant::decoded;
 use crate::shape::Shape;
-use crate::tokens::{self, Block, Model, expected};
+use crate::tokens::{self, Orders, block_context, expected};
 
 /// How often the counts that the contexts depend on are taken from the last result.
 const PASSES: usize = 2;
@@ -15,7 +15,8 @@ const PASSES: usize = 2;
 /// What a choice is judged by.
 pub struct Search<'a> {
     pub prices: &'a Prices,
-    pub model: &'a Model,
+    /// What the transforms are coded in.
+    pub orders: &'a Orders,
     /// What a bit costs, in squared steps of error.
     pub bit_price: f32,
 }
@@ -29,44 +30,31 @@ struct Way {
 }
 
 impl Search<'_> {
-    /// The number of steps for each of `exact`, the coefficients of channel `c` in steps, where Y's LF
-    /// image has `lf`. `visible` is
-    /// how many steps of visibility a step is.
-    pub fn round(
-        &self,
-        shape: Shape,
-        c: usize,
-        lf: i32,
-        exact: &[f32],
-        visible: &[f32],
-    ) -> Vec<i32> {
-        let order = &self.model.orders[shape.size()][c];
+    /// The number of steps for each of `exact`, the coefficients of channel `c` in steps.
+    /// `visible` is how many steps of visibility a step is.
+    pub fn round(&self, shape: Shape, c: usize, exact: &[f32], visible: &[f32]) -> Vec<i32> {
+        let order = &self.orders[shape.size()][c];
         let mut best: Vec<i32> = exact.iter().map(|v| v.round() as i32).collect();
         let expected = expected(shape, &best);
-        let mut least = self.cost(shape, c, lf, exact, visible, &best, expected);
+        let mut least = self.cost(shape, c, exact, visible, &best, expected);
         let mut last = best.clone();
         for _ in 0..PASSES {
             last = self.pass(
                 shape,
-                self.block(shape, c, lf),
+                block_context(shape, c),
                 order,
                 exact,
                 visible,
                 &last,
                 expected,
             );
-            let cost = self.cost(shape, c, lf, exact, visible, &last, expected);
+            let cost = self.cost(shape, c, exact, visible, &last, expected);
             if cost < least {
                 least = cost;
                 best.clone_from(&last);
             }
         }
         best
-    }
-
-    fn block(&self, shape: Shape, c: usize, lf: i32) -> Block {
-        let contexts = &self.model.contexts;
-        (contexts.of(shape, c, lf), contexts.count())
     }
 
     fn price(&self, context: usize, value: u32) -> f32 {
@@ -79,7 +67,6 @@ impl Search<'_> {
         &self,
         shape: Shape,
         c: usize,
-        lf: i32,
         exact: &[f32],
         visible: &[f32],
         steps: &[i32],
@@ -89,10 +76,10 @@ impl Search<'_> {
             .coded()
             .map(|i| missed(shape, exact[i], steps[i], visible[i]))
             .sum();
-        let order = &self.model.orders[shape.size()][c];
+        let order = &self.orders[shape.size()][c];
         tokens::channel(
             shape,
-            self.block(shape, c, lf),
+            block_context(shape, c),
             order,
             steps,
             expected,
@@ -108,7 +95,7 @@ impl Search<'_> {
     fn pass(
         &self,
         shape: Shape,
-        block: Block,
+        block: usize,
         order: &[usize],
         exact: &[f32],
         visible: &[f32],
