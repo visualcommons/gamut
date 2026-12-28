@@ -385,6 +385,9 @@ mod tests {
         };
         // Few contexts: 3 bits of header, and as many for each as tell 5 clusters apart.
         assert_eq!(bits(&[0, 1, 2, 3, 4], 5), (3 + 5 * 3, 0b111 | 0b1000 << 3));
+        // A bit each for 100 contexts of two clusters is less than the coded form, with its table and state.
+        let map: Vec<usize> = (0..100).map(|i| i * i / 7 % 2).collect();
+        assert_eq!(bits(&map, 2).0, 3 + 100);
         // No field at all for one cluster, however many contexts.
         assert_eq!(bits(&[0; 1000], 1), (3, 1));
         // Many contexts that mostly share one: the coded form, whose first two bits are 0.
