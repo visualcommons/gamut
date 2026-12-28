@@ -1616,3 +1616,82 @@ fn progressive_script_pins_the_encode_to_the_built_in_path() {
     let img = ImageRef::<Gray8>::new(&pixels, dims()).unwrap();
     assert_eq!(with_registry, configured().encode_to_vec(img).unwrap());
 }
+
+#[test]
+fn a_configured_density_replaces_the_backends() {
+    use gamut_jpeg::DensityUnit;
+    let pixels = gray_pixels();
+    let image = ImageRef::<Gray8>::new(&pixels, dims()).unwrap();
+    let produced = backend_stream();
+    // The same stream without its JFIF segment (SOI, then 18 bytes of APP0).
+    let bare = [&produced[..2], &produced[20..]].concat();
+    let want = JpegEncoder::new()
+        .with_quality(40)
+        .with_density(DensityUnit::Dpi, 300, 150)
+        .encode_to_vec(image)
+        .unwrap();
+    for out in [produced.clone(), bare] {
+        let encoder = JpegEncoder::new().with_backend(ScriptedEncoder {
+            name: "eager",
+            act: Act::Accept,
+            log: Arc::default(),
+            out: out.clone(),
+        });
+        // Left alone by default, and rewritten when set.
+        assert_eq!(encoder.encode_to_vec(image).unwrap(), out);
+        let encoder = encoder.with_density(DensityUnit::Dpi, 300, 150);
+        assert_eq!(encoder.encode_to_vec(image).unwrap(), want);
+    }
+}
+
+#[test]
+fn abi_encode_adapter_declines_what_the_abi_cannot_say() {
+    use gamut_jpeg::Process;
+    let rgb = vec![90u8; (W * H * 3) as usize];
+    let rgb = ImageRef::<Rgb8>::new(&rgb, dims()).unwrap();
+    let gray = gray_pixels();
+    let gray = ImageRef::<Gray8>::new(&gray, dims()).unwrap();
+    let asked = |encoder: JpegEncoder, color: bool| {
+        let seen = Arc::new(Mutex::new(None));
+        let encoder = encoder.with_backend(AbiJpegEncoder::new(AbiEnc {
+            supports: true,
+            status: Status::OK,
+            out: backend_stream(),
+            seen: seen.clone(),
+        }));
+        if color {
+            encoder.encode_to_vec(rgb).unwrap();
+        } else {
+            encoder.encode_to_vec(gray).unwrap();
+        }
+        seen.lock().unwrap().is_some()
+    };
+    let full_chroma = JpegEncoder::new().with_subsampling(ChromaSubsampling::Cs444);
+    assert!(asked(JpegEncoder::new(), true));
+    assert!(asked(full_chroma.clone(), false));
+    assert!(!asked(full_chroma, true));
+    assert!(!asked(JpegEncoder::new().with_restart_interval(5), true));
+    assert!(!asked(
+        JpegEncoder::new().with_process(Process::Optimized),
+        true
+    ));
+}
+
+#[test]
+fn the_xyb_colour_mode_pins_the_encode_to_the_built_in_path() {
+    use gamut_jpeg::JpegColorMode;
+    let log: Log = Arc::default();
+    let encoder = JpegEncoder::new()
+        .with_color_mode(JpegColorMode::Xyb)
+        .with_backend(ScriptedEncoder {
+            name: "eager",
+            act: Act::Accept,
+            log: Arc::clone(&log),
+            out: backend_stream(),
+        });
+    let pixels = vec![90u8; (W * H * 3) as usize];
+    encoder
+        .encode_to_vec(ImageRef::<Rgb8>::new(&pixels, dims()).unwrap())
+        .unwrap();
+    assert!(log.lock().unwrap().is_empty());
+}

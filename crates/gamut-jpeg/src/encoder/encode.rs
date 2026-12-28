@@ -21,7 +21,7 @@ use super::{
 use crate::backend::{self, JpegEncodeRequest, RasterRef};
 #[cfg(doc)]
 use crate::quant::QuantTables;
-use crate::{appmeta, marker, progressive, quant};
+use crate::{DensityUnit, appmeta, marker, progressive, quant};
 
 impl JpegEncoder {
     /// Offers the raster to the encode registry; on acceptance the returned stream has this
@@ -76,6 +76,12 @@ impl JpegEncoder {
                 icc: self.icc.as_deref(),
             },
         )?;
+        // Unless the caller chose a density, the backend's own stands: the encoder's default says only
+        // that the pixels are square.
+        let patched = match (self.density_unit, self.x_density, self.y_density) {
+            (DensityUnit::AspectRatio, 1, 1) => patched,
+            (unit, x, y) => appmeta::replace_jfif(&patched, unit, x, y)?,
+        };
         // Validation ownership: the produced stream must declare a frame of exactly the image the
         // caller asked to encode, so a backend cannot quietly resize or drop it.
         let info = crate::JpegStreamInfo::parse(&patched)?;

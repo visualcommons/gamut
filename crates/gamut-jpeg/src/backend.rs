@@ -669,6 +669,10 @@ impl<D: AbiDecode> JpegCodestreamDecoder for AbiJpegDecoder<D> {
 /// The adapter describes the caller's raster as a single-plane [`ImageDesc`] and concatenates the
 /// chunks the backend streams through the sink into the interchange stream. Any non-OK status is a
 /// terminal error, as for [`AbiJpegDecoder`].
+///
+/// The ABI carries only the quality, so the adapter declines a job that asks for a [`Process`], a
+/// chroma subsampling or a restart interval other than the [`JpegEncoder`](crate::JpegEncoder)'s
+/// defaults: the backend could not know it was asked. A gray image has no chroma to subsample.
 #[derive(Debug, Clone)]
 pub struct AbiJpegEncoder<E> {
     inner: E,
@@ -702,7 +706,12 @@ impl<E> AbiJpegEncoder<E> {
 
 impl<E: AbiEncode> JpegCodestreamEncoder for AbiJpegEncoder<E> {
     fn supports(&mut self, req: &JpegEncodeRequest) -> bool {
-        self.inner.supports(&encode_config(req))
+        let default_chroma =
+            req.format() == PixelFormat::Gray8 || req.subsampling() == ChromaSubsampling::Cs420;
+        default_chroma
+            && req.process() == Process::Baseline
+            && req.restart_interval() == 0
+            && self.inner.supports(&encode_config(req))
     }
 
     fn encode(&mut self, req: &JpegEncodeRequest, image: &RasterRef<'_>) -> Result<Vec<u8>> {

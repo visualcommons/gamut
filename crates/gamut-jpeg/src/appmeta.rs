@@ -17,7 +17,7 @@
 use gamut_core::{Error, Result};
 
 use crate::decoder::{expect_soi, read_marker, read_segment};
-use crate::marker::{code, write_segment_header};
+use crate::marker::{DensityUnit, code, write_app0_jfif, write_segment_header};
 
 /// APP1 EXIF signature (Exif 3.0 §4.7.2.3): `"Exif"` plus two NUL padding bytes.
 pub(crate) const EXIF_SIG: &[u8] = b"Exif\0\0";
@@ -170,6 +170,30 @@ pub(crate) fn patch_stream(stream: &[u8], meta: AppMetadata<'_>) -> Result<Vec<u
     // From the first SOS (or a scanless EOI) on, the stream is copied byte for byte: entropy-coded
     // data and its stuffing must not be reinterpreted.
     out.extend_from_slice(&stream[pos..]);
+    Ok(out)
+}
+
+/// Returns `stream`, an interchange stream [`patch_stream`] has accepted, with its JFIF APP0
+/// replaced by one of the given density, or with that one added when it has none. T.871 §10.1 puts
+/// the segment right after SOI. A JFIF thumbnail goes with the segment that held it.
+///
+/// # Errors
+///
+/// Returns an [`ErrorKind::InvalidInput`](gamut_core::ErrorKind::InvalidInput) error if the first
+/// segment cannot be read.
+pub(crate) fn replace_jfif(stream: &[u8], unit: DensityUnit, x: u16, y: u16) -> Result<Vec<u8>> {
+    let (marker, after) = read_marker(stream, 2)?;
+    let mut rest = 2;
+    if marker == code::APP0 {
+        let (payload, next) = read_segment(stream, after)?;
+        if payload.starts_with(b"JFIF\0") {
+            rest = next;
+        }
+    }
+    let mut out = Vec::with_capacity(stream.len() + 18);
+    out.extend_from_slice(&stream[..2]);
+    write_app0_jfif(&mut out, unit, x, y);
+    out.extend_from_slice(&stream[rest..]);
     Ok(out)
 }
 
