@@ -220,7 +220,7 @@ jobs:
       - name: Install cmake for the libjxl build
         # `mise run fuzz` turns the `libjxl` feature on for these targets only; the C++ compiler is
         # the runner's own.
-        if: matrix.target == 'jxl_pure_encode' || matrix.target == 'jxl_meridian_encode'
+        if: contains(fromJSON('["jxl_pure_encode", "jxl_container_decode", "jxl_meridian_encode"]'), matrix.target)
         run: mise install cmake
       - name: Restore the ${{ matrix.target }} search corpus
         # The engine's search state persists between runs (#603), so a run resumes where the last

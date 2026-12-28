@@ -117,6 +117,7 @@ const LOCAL: [TreeProperty; 5] = [
 /// # Ok::<(), gamut_core::Error>(())
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ContextTree {
     /// A context, and how the samples in it are predicted.
     Leaf(Predictor),
