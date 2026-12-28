@@ -132,23 +132,23 @@ fn every_transform_gives_the_picture_back() {
     let image = ImageRef::<Rgb8>::new(&samples, Dimensions::new(136, 104).unwrap()).unwrap();
     let source: Vec<u16> = samples.iter().map(|&v| u16::from(v)).collect();
     let mut losses = Vec::new();
-    for width in [1, 2, 4] {
-        for height in [1, 2, 4] {
-            let meridian = MeridianEncoder::with_tuning(Tuning {
-                longest: 4,
-                only: Some((width, height)),
-                ..Tuning::PLAIN
-            });
-            let stream = JxlEncoder::lossy(Distance::new(0.5).unwrap())
-                .with_backend(meridian)
-                .encode_to_vec(image)
-                .unwrap();
-            let DecodedSamples::U8(decoded) = common::decode(&stream).samples else {
-                panic!("8 bits were coded")
-            };
-            let decoded: Vec<u16> = decoded.into_iter().map(u16::from).collect();
-            losses.push((error(&source, &decoded, 255.0), width, height, stream.len()));
-        }
+    // All up to 64 pixels a side but those that this encoder does not have.
+    for kind in (0..=20).filter(|kind| !matches!(kind, 1 | 14..=17)) {
+        let meridian = MeridianEncoder::with_tuning(Tuning {
+            longest: 8,
+            small: true,
+            only: Some(kind),
+            ..Tuning::PLAIN
+        });
+        let stream = JxlEncoder::lossy(Distance::new(0.5).unwrap())
+            .with_backend(meridian)
+            .encode_to_vec(image)
+            .unwrap();
+        let DecodedSamples::U8(decoded) = common::decode(&stream).samples else {
+            panic!("8 bits were coded")
+        };
+        let decoded: Vec<u16> = decoded.into_iter().map(u16::from).collect();
+        losses.push((error(&source, &decoded, 255.0), kind, stream.len()));
     }
     assert!(losses.iter().all(|(loss, ..)| *loss < 3.0), "{losses:?}");
 }

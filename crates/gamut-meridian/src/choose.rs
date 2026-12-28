@@ -1,18 +1,18 @@
 //! Which transforms cover the image.
 //!
-//! Each square of 32 × 32 pixels is divided the cheapest way, by an estimate of the bits and of the
-//! error of every transform that fits. Every division into rectangles of one shape is tried, at 32
+//! Each square of 64 × 64 pixels is divided the cheapest way, by an estimate of the bits and of the
+//! error of every transform that fits. Every division into rectangles of one shape is tried, at 64
 //! pixels and again in each quarter.
 
 use crate::chroma::{Shares, Spectrum, factors};
 use crate::quant::{Quantizer, decoded};
 use crate::search::Search;
-use crate::shape::{SIZES, Shape};
+use crate::shape::{Shape, Split, TABLES};
 use crate::tokens::expected;
 use crate::tuning::Tuning;
 
 /// The side of the largest transform, in blocks.
-pub const SQUARE: usize = 4;
+pub const SQUARE: usize = 8;
 
 /// The estimated bits of a coefficient of one step, its sign and the zeros before it included, and of
 /// each doubling.
@@ -35,11 +35,13 @@ pub struct Placed {
 pub struct Judge<'a> {
     quantizer: &'a Quantizer,
     /// How many steps of visibility a step is.
-    visible: [[Vec<f32>; 3]; SIZES],
+    visible: [[Vec<f32>; 3]; TABLES],
     /// The longest side allowed, in blocks.
     longest: usize,
     bit_price: f32,
-    only: Option<(usize, usize)>,
+    /// Whether a block may be divided.
+    small: bool,
+    only: Option<i32>,
     /// What to price the coefficients with, or `None` for an estimate.
     search: Option<&'a Search<'a>>,
 }
@@ -51,6 +53,7 @@ impl<'a> Judge<'a> {
             visible: quantizer.visibilities(),
             longest: tuning.longest,
             bit_price: tuning.bit_price,
+            small: tuning.small,
             only: tuning.only,
             search,
         }
@@ -73,7 +76,7 @@ impl<'a> Judge<'a> {
         for (c, values) in coefficients.iter().enumerate() {
             let share = [shares[0], 0.0, shares[1]][c];
             let steps = self.quantizer.steps(*shape, c);
-            let visible = &self.visible[shape.size()][c];
+            let visible = &self.visible[shape.table()][c];
             for i in shape.coded() {
                 let steps = steps[i] * *hf as f32;
                 let rest = values[i] - share * luma_decoded[i];
@@ -110,7 +113,7 @@ impl<'a> Judge<'a> {
             let exact = self.quantizer.in_steps(*shape, c, *hf, coefficients);
             let nearest = || exact.iter().map(|v| v.round() as i32).collect();
             let steps = steps.map_or_else(nearest, <[i32]>::to_vec);
-            let visible = &self.visible[shape.size()][c];
+            let visible = &self.visible[shape.table()][c];
             search.cost(
                 *shape,
                 c,
@@ -152,7 +155,7 @@ impl<'a> Judge<'a> {
             (cost, placed)
         };
         let mut best = if side == 1 {
-            return tiled(Shape::ONE);
+            tiled(Shape::ONE)
         } else {
             let half = side / 2;
             let mut all = (0.0, Vec::new());
@@ -168,9 +171,12 @@ impl<'a> Judge<'a> {
         };
         // A part cut by the image's edge can only be divided further.
         if side <= self.longest && x + side <= width && y + side <= height {
-            for shape in Shape::ALL.into_iter().filter(|shape| shape.long() == side) {
+            let shapes = Shape::ALL.into_iter().filter(|shape| {
+                shape.long() == side && (shape.division() == Split::Whole || self.small)
+            });
+            for shape in shapes.filter(|shape| *shape != Shape::ONE) {
                 let tiled = tiled(shape);
-                let forced = self.only == Some((shape.columns(), shape.rows()));
+                let forced = self.only == Some(shape.code());
                 if forced || self.only.is_none() && tiled.0 < best.0 {
                     best = tiled;
                 }
@@ -187,6 +193,8 @@ mod tests {
     use crate::quant::Balance;
     use crate::xyb::BLOCK;
 
+    /// The squares here are of 4 blocks.
+    const SQUARE: usize = 4;
     const SIDE: usize = SQUARE * BLOCK;
 
     /// The shapes, with their places, that `tuning` divides a grey picture of Y into, `width` by

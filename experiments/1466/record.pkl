@@ -1,0 +1,46 @@
+amends "../schema/Experiment.pkl"
+
+issue = 1466
+title = "64 × 64 and the small transforms"
+
+plan {
+  hypothesis = "64 × 64 saves bits in skies and other smooth areas, and transforms that divide a block keep the error of an edge near it. Both cost search time, so each has to earn it."
+  sources {
+    new {
+      reference = "ISO/IEC 18181-1, I.2"
+      claim = "The transforms and their layouts"
+    }
+    new {
+      reference = "libjxl v0.13.0, lib/jxl/enc_transforms-inl.h and lib/jxl/quant_weights.cc"
+      url = "https://github.com/libjxl/libjxl/blob/v0.13.0/lib/jxl/quant_weights.cc"
+      claim = "The layouts and the default tables in use here"
+    }
+    new {
+      reference = "A pilot on three of the tuning images (crowd, matterhorn, butterfly), before this plan"
+      claim = "SSIMULACRA 2 -0.3% for 64, +0.1% for the small ones and -0.3% for both, with CVVDP +1.8, +0.3 and +2.1%"
+    }
+  }
+  arms {
+    ["meridian:best+search=0.05+again+weighted"] = "Up to 32 × 32, and no block divided"
+    ["meridian:best+search=0.05+again+weighted+longest=8"] = "With 64 × 64, 64 × 32 and 32 × 64"
+    ["meridian:best+search=0.05+again+weighted+small"] = "With 2 × 2, 4 × 4, 4 × 8 and 8 × 4. The transform that codes pixels and the four with a cut corner are not tried"
+    ["meridian:best+search=0.05+again+weighted+small+longest=8"] = "With both"
+  }
+  baseline = "meridian:best+search=0.05+again+weighted"
+  sets {
+    ["tuning"] = new { role = "tuning"; manifest = "experiments/1440/corpus.tsv"; images = 24 }
+  }
+  metrics {
+    ["ssimulacra2"] = new {
+      role = "primary"
+      definition = "BD-rate against the baseline by SSIMULACRA 2 at distances 0.5, 0.75, 1, 1.4 and 2, at 2048 pixels in 8-bit sRGB. Per image, then the mean, with a paired bootstrap 95% interval"
+    }
+    ["butteraugli"] = new { role = "guard"; definition = "The same by Butteraugli's 3-norm" }
+    ["cvvdp"] = new { role = "guard"; definition = "The same by ColorVideoVDP" }
+  }
+  bar {
+    "The 95% interval of the primary metric lies wholly below 0%"
+    "Neither guard's mean is above +1%"
+    "Of the arms that pass, the one with the best primary mean"
+  }
+}

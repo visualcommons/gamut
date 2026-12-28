@@ -40,11 +40,11 @@ const fn row(c: usize) -> usize {
 impl BlockContexts {
     /// The format's default map.
     pub fn default_map() -> Self {
-        let chroma = [7, 9, 9, 10, 11, 12].map(|context| vec![context]);
+        let chroma = [7, 9, 9, 10, 11, 12, 13, 14, 8].map(|context| vec![context]);
         Self {
             thresholds: Vec::new(),
             map: [
-                [0, 2, 2, 3, 3, 4].map(|context| vec![context]),
+                [0, 2, 2, 3, 3, 4, 5, 6, 1].map(|context| vec![context]),
                 chroma.clone(),
                 chroma,
             ],

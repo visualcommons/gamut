@@ -7,13 +7,13 @@ use core::f64::consts::SQRT_2;
 
 use gamut_bitstream::jxl::BitWriter;
 
-use crate::shape::{SIZES, Shape};
+use crate::shape::{Shape, Split, TABLES};
 use crate::xyb::BLOCK;
 
-/// The first band and the fall from each band to the next, for X, Y and B, of the table of each size. A
+/// The first band and the fall from each band to the next, for X, Y and B, of each table but the last. A
 /// band is the one before it divided by one more than the fall; the format writes a fall as a negative
 /// number.
-const BANDS: [[&[f64]; 3]; SIZES] = [
+const BANDS: [[&[f64]; 3]; TABLES - 1] = [
     // 8 × 8.
     [
         &[3150.0, 0.0, 0.4, 0.4, 0.4, 2.0],
@@ -118,6 +118,73 @@ const BANDS: [[&[f64]; 3]; SIZES] = [
         ],
         &[1807.237, 1.2, 1.2, 0.7, 0.7, 0.7, 0.4, 0.5],
     ],
+    // 64 × 64.
+    [
+        &[
+            23_966.167,
+            1.025,
+            0.78,
+            0.650_12,
+            0.190_415_7,
+            0.208_194,
+            0.421_064,
+            0.327_338_5,
+        ],
+        &[
+            8_380.191_5,
+            0.304_195_8,
+            0.363_303_6,
+            0.356_603_8,
+            0.344_307_4,
+            0.336_995_9,
+            0.301_808_7,
+            0.273_216_8,
+        ],
+        &[4_493.023_8, 1.2, 1.2, 0.8, 0.7, 0.7, 0.4, 0.5],
+    ],
+    // 64 × 32.
+    [
+        &[
+            15_358.898,
+            1.025,
+            0.78,
+            0.650_12,
+            0.190_415_7,
+            0.208_194,
+            0.421_064,
+            0.327_338_5,
+        ],
+        &[
+            5_597.360_5,
+            0.304_195_8,
+            0.363_303_6,
+            0.356_603_8,
+            0.344_307_4,
+            0.336_995_9,
+            0.301_808_7,
+            0.273_216_8,
+        ],
+        &[2_919.961_6, 1.2, 1.2, 0.8, 0.7, 0.7, 0.4, 0.5],
+    ],
+    // 4 × 4.
+    [
+        &[2200.0, 0.0, 0.0, 0.0],
+        &[392.0, 0.0, 0.0, 0.0],
+        &[112.0, 0.25, 0.25, 0.5],
+    ],
+    // 8 × 4.
+    [
+        &[2_198.050_6, 0.962_696_2, 0.761_942_5, 0.655_114_1],
+        &[764.365_52, 0.926_302, 0.967_523, 0.278_452_9],
+        &[527.107_57, 1.459_438_6, 1.450_082_1, 1.584_372_3],
+    ],
+];
+/// The table of the transform by averages and differences, for X, Y and B: for the differences of 4
+/// pixels a side along one side and along both, and the same for 2 and for 1.
+const PAIRS: [[f64; 6]; 3] = [
+    [3840.0, 2560.0, 1280.0, 640.0, 480.0, 300.0],
+    [960.0, 640.0, 320.0, 180.0, 140.0, 120.0],
+    [640.0, 320.0, 128.0, 64.0, 32.0, 16.0],
 ];
 /// Steps per unit of the LF image, for X, Y and B.
 const LF_WEIGHTS: [f32; 3] = [4096.0, 512.0, 256.0];
@@ -169,9 +236,9 @@ pub struct Quantizer {
     global_scale: u32,
     /// The LF image's multiple of it.
     lf: u32,
-    /// Steps per unit of each coefficient, for X, Y and B of each size, at this scale and a multiple
+    /// Steps per unit of each coefficient, for X, Y and B of each table, at this scale and a multiple
     /// of 1.
-    weights: [[Vec<f32>; 3]; SIZES],
+    weights: [[Vec<f32>; 3]; TABLES],
 }
 
 /// A table at a distance of `position` from the lowest frequency, where 1 is that of the highest along
@@ -194,16 +261,72 @@ fn weight(bands: &[f64], position: f64) -> f64 {
 /// a band above.
 const LAST_BAND: f64 = 1.414_214_562_373_095;
 
-/// The table of a size, in the format's layout.
-fn weights(shape: Shape, bands: &[f64]) -> Vec<f64> {
+/// The table of channel `c`, in the format's layout.
+fn weights(shape: Shape, c: usize) -> Vec<f64> {
+    if shape.division() == Split::Pairs {
+        return (0..BLOCK * BLOCK)
+            .map(|i| {
+                let (half, line, at) = pair(i);
+                // The mean of all is in the LF image, and its place is not used.
+                let both = usize::from(line == at);
+                PAIRS[c][2 * half.ilog2() as usize + both]
+            })
+            .collect();
+    }
+    let bands = BANDS[shape.table()][c];
+    // How many of a part's coefficients share a step, for the interleaved ones.
+    let (lines, ats) = match shape.division() {
+        Split::Quarters => (2, 2),
+        Split::Above | Split::Beside => (2, 1),
+        _ => (1, 1),
+    };
     let (long, short) = (shape.long() * BLOCK, shape.short() * BLOCK);
     (0..shape.area())
         .map(|i| {
-            let line = (i / long) as f64 / (short - 1) as f64;
-            let at = (i % long) as f64 / (long - 1) as f64;
+            let line = (i / long / lines) as f64 / (short / lines - 1) as f64;
+            let at = (i % long / ats) as f64 / (long / ats - 1) as f64;
             weight(bands, line.hypot(at) / LAST_BAND)
         })
         .collect()
+}
+
+/// Of the coefficient at `i` of the transform by averages and differences: how many there are of its
+/// kind a side, and whether it is a difference along each side, 0 or 1.
+fn pair(i: usize) -> (usize, usize, usize) {
+    let (line, at) = (i / BLOCK, i % BLOCK);
+    let half = match line.max(at) {
+        0 | 1 => 1,
+        2 | 3 => 2,
+        _ => 4,
+    };
+    (half, line / half, at / half)
+}
+
+/// The frequency of the coefficient at `i` of `shape`, in half waves to a block, and the part of the
+/// transform's area that it covers.
+fn reach(shape: Shape, i: usize) -> ([f64; 2], f64) {
+    let (line, at) = (i / (shape.long() * BLOCK), i % (shape.long() * BLOCK));
+    // Of the interleaved ones, that of a part. The first few are the differences between the parts.
+    let even = |v: usize| (v / 2 * 2) as f64;
+    match shape.division() {
+        Split::Whole => (
+            [
+                line as f64 / shape.short() as f64,
+                at as f64 / shape.long() as f64,
+            ],
+            1.0,
+        ),
+        Split::Pairs => {
+            let (half, line, at) = pair(i);
+            (
+                [line * half, at * half].map(|v| v as f64),
+                1.0 / (half * half) as f64,
+            )
+        }
+        Split::Quarters if line > 1 || at > 1 => ([even(line), even(at)], 0.25),
+        Split::Above | Split::Beside if line > 1 || at > 0 => ([even(line), at as f64], 0.5),
+        _ => ([line as f64, at as f64], 1.0),
+    }
 }
 
 impl Quantizer {
@@ -229,11 +352,10 @@ impl Quantizer {
             1.0,
             1.25f32.powi(balance.b as i32 - 2),
         ];
-        let mut tables: [[Vec<f32>; 3]; SIZES] = Default::default();
+        let mut tables: [[Vec<f32>; 3]; TABLES] = Default::default();
         for shape in Shape::ALL {
-            let size = shape.size();
             for (c, factor) in factors.into_iter().enumerate() {
-                tables[size][c] = weights(shape, BANDS[size][c])
+                tables[shape.table()][c] = weights(shape, c)
                     .into_iter()
                     .map(|w| w as f32 * scale * factor)
                     .collect();
@@ -273,29 +395,29 @@ impl Quantizer {
 
     /// Steps per unit of each coefficient of channel `c`, in a transform of multiple 1.
     pub fn steps(&self, shape: Shape, c: usize) -> &[f32] {
-        &self.weights[shape.size()][c]
+        &self.weights[shape.table()][c]
     }
 
     /// The steps the 8 × 8 transform has at the frequency of each coefficient of `shape`, at a multiple
-    /// of 1: a measure of how visible an error is that does not depend on the shape.
+    /// of 1: a measure of how visible an error is that does not depend on the shape. An error that covers
+    /// only a part of the area counts for as much less.
     pub fn like_the_smallest(&self, shape: Shape, c: usize) -> Vec<f32> {
         let scale = self.weights[0][c][0] / BANDS[0][c][0] as f32;
-        let (long, short) = (shape.long(), shape.short());
         (0..shape.area())
             .map(|i| {
-                let line = (i / (long * BLOCK)) as f64 / (short * (BLOCK - 1)) as f64;
-                let at = (i % (long * BLOCK)) as f64 / (long * (BLOCK - 1)) as f64;
-                weight(BANDS[0][c], line.hypot(at) / SQRT_2) as f32 * scale
+                let ([line, at], part) = reach(shape, i);
+                let position = line.hypot(at) / (BLOCK - 1) as f64 / SQRT_2;
+                (weight(BANDS[0][c], position) * part.sqrt()) as f32 * scale
             })
             .collect()
     }
 
-    /// How many steps of visibility a step is, for each coefficient of X, Y and B of each size: the
+    /// How many steps of visibility a step is, for each coefficient of X, Y and B of each table: the
     /// steps of [`Self::like_the_smallest`] over the transform's own.
-    pub fn visibilities(&self) -> [[Vec<f32>; 3]; SIZES] {
-        let mut all: [[Vec<f32>; 3]; SIZES] = Default::default();
+    pub fn visibilities(&self) -> [[Vec<f32>; 3]; TABLES] {
+        let mut all: [[Vec<f32>; 3]; TABLES] = Default::default();
         for shape in Shape::ALL {
-            all[shape.size()] = [0, 1, 2].map(|c| {
+            all[shape.table()] = [0, 1, 2].map(|c| {
                 let like = self.like_the_smallest(shape, c);
                 like.iter()
                     .zip(self.steps(shape, c))
@@ -350,8 +472,11 @@ mod tests {
     #[test]
     fn each_table_runs_from_its_first_band_to_its_last() {
         for shape in Shape::ALL {
-            for bands in BANDS[shape.size()] {
-                let table = weights(shape, bands);
+            if shape.division() == Split::Pairs {
+                continue;
+            }
+            for (c, bands) in BANDS[shape.table()].into_iter().enumerate() {
+                let table = weights(shape, c);
                 assert_eq!(table[0], bands[0]);
                 let last = bands[0] / bands[1..].iter().map(|fall| 1.0 + fall).product::<f64>();
                 let corner = table[shape.area() - 1];
@@ -365,7 +490,7 @@ mod tests {
 
     #[test]
     fn a_table_is_geometric_between_bands() {
-        let y = weights(Shape::ONE, BANDS[0][1]);
+        let y = weights(Shape::ONE, 1);
         // Symmetric, and flat up to the second band at 7 √2 / 5, which is 1.98.
         assert_eq!(y[1], y[8]);
         assert_eq!(y[1], 560.0);
@@ -374,7 +499,7 @@ mod tests {
         let expected = 560.0 * (1.0f64 / 1.3).powf(position - 1.0);
         assert!((y[2] - expected).abs() < 0.01, "{} {expected}", y[2]);
         // The highest frequency along the longer side alone, 1 / √2 of the way: 4.24 of 6 falls.
-        let long = weights(Shape::new(1, 0), BANDS[3][1]);
+        let long = weights(Shape::new(1, 0), 1);
         let expected = 1448.155 / 1.5f64.powi(3) / 1.2f64.powf(6.0 / SQRT_2 - 3.0);
         assert!(
             (long[15] - expected).abs() < 0.01,

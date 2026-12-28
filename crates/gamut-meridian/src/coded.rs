@@ -111,7 +111,7 @@ impl Divided {
                 })
                 .collect();
             let mut placed = smallest;
-            if tuning.longest > 1 {
+            if tuning.longest > 1 || tuning.small {
                 let spectra: Vec<Spectrum> = placed.into_iter().map(|p| p.spectrum).collect();
                 let shares = fit(&spectra);
                 placed = Vec::new();
@@ -173,7 +173,7 @@ impl Divided {
             }
             let level = lf[y * self.columns + x][1];
             let round = |c: usize, exact: Vec<f32>| match search {
-                Some(search) => search.round(shape, c, level, &exact, &visible[shape.size()][c]),
+                Some(search) => search.round(shape, c, level, &exact, &visible[shape.table()][c]),
                 None => exact.into_iter().map(|v| v.round() as i32).collect(),
             };
             let luma = round(1, quantizer.in_steps(shape, 1, hf, &coefficients[1]));

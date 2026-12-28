@@ -3,7 +3,7 @@
 use gamut_bitstream::jxl::{BitWriter, EntropyCode, Histogram, Symbol};
 
 use crate::contexts::BlockContexts;
-use crate::shape::{SIZES, Shape};
+use crate::shape::{SIZES, Shape, Split};
 use crate::tokens::{self, Model, Orders, Transform};
 
 /// The contexts of the numbers that state an order.
@@ -45,11 +45,14 @@ pub fn choose(transforms: &[Transform], contexts: &BlockContexts) -> Orders {
 fn one_of_each_size() -> [Shape; SIZES] {
     [
         Shape::ONE,
+        Shape::split(Split::Quarters),
         Shape::new(1, 1),
         Shape::new(2, 2),
         Shape::new(0, 1),
         Shape::new(0, 2),
         Shape::new(1, 2),
+        Shape::new(3, 3),
+        Shape::new(2, 3),
     ]
 }
 

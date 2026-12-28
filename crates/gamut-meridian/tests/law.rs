@@ -47,7 +47,9 @@ fn libjxl(stream: &[u8]) -> Raster {
 
 /// Noise of any strength between any two levels, with white mixed in: nothing like a photograph.
 fn image() -> impl Strategy<Value = Raster> {
-    (1u32..40, 1u32..40, proptest::bool::ANY, 0u16..=255).prop_flat_map(
+    // Few are large enough for the largest transform, which take the longest.
+    let side = || prop_oneof![7 => 1u32..40, 1 => 64u32..80];
+    (side(), side(), proptest::bool::ANY, 0u16..=255).prop_flat_map(
         |(width, height, sixteen_bit, top)| {
             let scale = if sixteen_bit { 257 } else { 1 };
             let sample = prop_oneof![8 => 0..=top, 1 => Just(255)];
@@ -72,7 +74,10 @@ fn tuning() -> impl Strategy<Value = Tuning> {
         0i32..=7,
         proptest::bool::ANY,
         proptest::bool::ANY,
-        prop_oneof![Just(1usize), Just(2), Just(4)],
+        (
+            prop_oneof![Just(1usize), Just(2), Just(4), Just(8)],
+            proptest::bool::ANY,
+        ),
         proptest::bool::ANY,
         0usize..=1,
         proptest::bool::ANY,
@@ -87,7 +92,7 @@ fn tuning() -> impl Strategy<Value = Tuning> {
                 edge_strength,
                 uneven,
                 chroma,
-                longest,
+                (longest, small),
                 orders,
                 searches,
                 divide_again,
@@ -102,6 +107,7 @@ fn tuning() -> impl Strategy<Value = Tuning> {
                     uneven,
                     chroma,
                     longest,
+                    small,
                     orders,
                     searches,
                     divide_again,

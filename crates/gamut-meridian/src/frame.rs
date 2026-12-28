@@ -29,9 +29,6 @@ const LF_ERRORS: [i32; 33] = [
     -500, -392, -255, -191, -127, -95, -63, -47, -31, -23, -15, -11, -7, -4, -3, -1, 0, 1, 3, 5, 7,
     11, 15, 23, 31, 47, 63, 95, 127, 191, 255, 392, 500,
 ];
-/// The kinds of transform that the kind after each is told apart by: all but the last.
-const KINDS: [i32; 8] = [0, 4, 5, 6, 7, 8, 9, 10];
-
 /// Codes `image` for a Butteraugli distance: the frame's header, its table of contents and its
 /// sections.
 pub fn encode(mut image: Xyb, distance: f32, tuning: &Tuning) -> Result<Vec<u8>> {
@@ -204,12 +201,17 @@ fn write_lf_group(w: &mut BitWriter, blocks: &Coded, area: &Area, tuning: &Tunin
     let transforms = blocks.kinds_and_quantisers(area);
     let sharpness = vec![tuning.edge_strength; width * height];
     // A kind is a name, and not an amount: it goes by the one before it.
+    let mut seen = transforms[..count].to_vec();
+    seen.sort_unstable();
+    seen.dedup();
+    // One threshold fewer than there are kinds.
+    seen.pop();
     let kinds = if tuning.weighted {
         ContextTree::split(
             TreeProperty::Row,
             0,
             leaf(Predictor::Zero),
-            split_by(TreeProperty::West, &KINDS, leaf(Predictor::Zero)),
+            split_by(TreeProperty::West, &seen, leaf(Predictor::Zero)),
         )
     } else {
         leaf(Predictor::Gradient)
