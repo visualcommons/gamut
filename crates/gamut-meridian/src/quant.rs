@@ -460,6 +460,33 @@ mod tests {
         assert_eq!(multiples, [10, 20, 5, 1, 256]);
     }
 
+    #[test]
+    fn halfway_is_rounded_away_from_zero() {
+        let values = [0.0, 0.49, 0.5, -0.49, -0.5, 2.5, -2.5, 1000.4];
+        assert_eq!(values.map(nearest), [0, 0, 1, 0, -1, 3, -3, 1000]);
+    }
+
+    /// The lowest frequencies, in the LF image, do not count.
+    #[test]
+    fn an_error_is_summed_over_the_coded_places() {
+        for shape in Shape::ALL {
+            let exact: Vec<f32> = (0..shape.area())
+                .map(|i| (i % 23) as f32 * 0.3 - 3.0)
+                .collect();
+            let steps: Vec<i32> = exact.iter().map(|v| *v as i32).collect();
+            let visible: Vec<f32> = (0..shape.area()).map(|i| 1.0 + (i % 5) as f32).collect();
+            let expected: f32 = shape
+                .coded()
+                .map(|i| ((exact[i] - decoded(steps[i] as f32)) * visible[i]).powi(2))
+                .sum();
+            let sum = error(shape, &exact, &steps, &visible);
+            assert!(
+                (sum / expected - 1.0).abs() < 1e-5,
+                "{shape:?}: {sum} {expected}"
+            );
+        }
+    }
+
     /// Chroma is what is left after its share of the decoder's Y, bias included.
     #[test]
     fn chroma_is_coded_against_the_decoded_y() {
