@@ -458,10 +458,11 @@ impl PngEncoder {
     ///
     /// §11.3.2.6 fixes the matrix coefficients: "RGB is currently the only supported color model
     /// in PNG, and as such Matrix Coefficients shall be set to 0." [`Cicp::new`] builds code
-    /// points with that 0. Code points with any other matrix — as a non-conforming file may carry
-    /// them — are **not written**: the chunk is omitted and [`MetadataNotice::NonRgbCicp`] is
-    /// reported through [`metadata_notices`](Self::metadata_notices). Calling this again replaces
-    /// both the code points and their notice.
+    /// points with that 0, and a [`gamut_core::Cicp`] converts with `try_into`. Code points with any
+    /// other matrix — as a non-conforming file may carry them — are **not written**: the chunk is
+    /// omitted and [`MetadataNotice::NonRgbCicp`] is reported through
+    /// [`metadata_notices`](Self::metadata_notices). Calling this again replaces both the code
+    /// points and their notice.
     ///
     /// cICP is the **highest-precedence** colour chunk (§4.3 Table 1, priority 1), so a reader
     /// that understands it ignores any `iCCP`, `sRGB`, `gAMA` and `cHRM` in the same file. Those
