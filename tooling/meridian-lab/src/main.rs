@@ -17,7 +17,7 @@
 //!   filters take a comma-separated list of names. `bytes` is the bare codestream and `cpu_ms` what Linux charged the encoding thread.
 //!   Take times from a run with `--jobs 1` on an idle machine.
 //! - `time --dir DIR [--rounds N] [--images LIST] [--size S] [--variant V] [--arm A]` prints the least
-//!   CPU time of N encodes (default 3) of each at distance 1, one after another and without scoring.
+//!   CPU time of N encodes (default 3) of each at distance 1 and of N decodes with libjxl, one after another and without scoring.
 //!   Take it on an idle machine.
 //! - `compare --anchor ARM RD.csv` prints the BD-rate of every other arm against `ARM`.
 //! - `shift --anchor ARM --from VARIANT RD.csv` prints how many percentage points those BD-rates move
@@ -294,23 +294,27 @@ fn measure(path: &Path, selection: &Selection, scorer: &mut Scorer) -> Result<St
 }
 
 /// Times every arm on one image, in each size and variant, at distance 1: the least CPU time of
-/// `rounds` encodes. A round goes through all arms, so that a slow moment does not fall on one alone.
+/// `rounds` encodes, and of as many decodes with libjxl. A round goes through all arms, so that a slow moment does not fall on one alone.
 fn time(path: &Path, selection: &Selection, rounds: usize) -> Result<String, String> {
     let mut rows = String::new();
     sources(path, selection, |size, variant, dims, source| {
         let mut arms = selection.arms.clone();
         arms.retain(|arm| arm.codes(variant.space));
-        let mut least = vec![(f64::INFINITY, 0); arms.len()];
+        let mut least = vec![([f64::INFINITY; 2], 0); arms.len()];
         for _ in 0..rounds {
             for (arm, least) in arms.iter().zip(&mut least) {
                 let start = thread_cpu_ms();
-                let bytes = arm.encode(&source, dims, variant.space, 1.0).len();
-                *least = (least.0.min(thread_cpu_ms() - start), bytes);
+                let stream = arm.encode(&source, dims, variant.space, 1.0);
+                let coded = thread_cpu_ms();
+                std::hint::black_box(libjxl::decode(&stream, dims, variant.space));
+                let took = [coded - start, thread_cpu_ms() - coded];
+                *least = ([0, 1].map(|i| took[i].min(least.0[i])), stream.len());
             }
         }
-        for (arm, (cpu_ms, bytes)) in arms.iter().zip(least) {
+        for (arm, ([cpu_ms, decode_ms], bytes)) in arms.iter().zip(least) {
             let (image, variant, arm) = (name(path), variant.name, arm.name);
-            rows += &format!("{image},{size},{variant},{arm},1,{bytes},{cpu_ms:.1}\n");
+            rows +=
+                &format!("{image},{size},{variant},{arm},1,{bytes},{cpu_ms:.1},{decode_ms:.1}\n");
         }
     })?;
     Ok(rows)
@@ -406,7 +410,7 @@ fn run(args: &[String]) -> Result<String, String> {
                 let rounds = rounds.parse().map_err(|_| "--rounds takes a count")?;
                 let rows = each(&images, 1, || |path: &Path| time(path, &selection, rounds))?;
                 return Ok(format!(
-                    "image,size,variant,arm,distance,bytes,cpu_ms\n{rows}"
+                    "image,size,variant,arm,distance,bytes,cpu_ms,decode_ms\n{rows}"
                 ));
             }
             let rows = each(&images, jobs, || {
