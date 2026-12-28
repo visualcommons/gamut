@@ -1275,6 +1275,26 @@ mod tests {
     }
 
     #[test]
+    fn the_primaries_and_transfer_setters_reach_the_sequence_header() {
+        use gamut_color::cicp::{ColorPrimaries, TransferCharacteristics};
+
+        let p = planes(16, 16, |x, y| [(x * 3) as u8, (y * 5) as u8, (x + y) as u8]);
+        let colour = Av1Color::DEFAULT
+            .with_primaries(ColorPrimaries::DisplayP3)
+            .with_transfer(TransferCharacteristics::Pq);
+        let still = encode_still(&p, &Av1EncodeConfig::new(40).with_color(colour)).unwrap();
+        let sequence = crate::Av1Decoder::new()
+            .inspect(&still.obus)
+            .unwrap()
+            .sequence;
+        let cicp = sequence.color.cicp;
+        assert_eq!(
+            (cicp.color_primaries, cicp.transfer_characteristics),
+            (12, 16)
+        );
+    }
+
+    #[test]
     fn colour_is_mirrored_into_the_config_and_the_sequence_header() {
         use gamut_color::cicp::{ColorPrimaries, MatrixCoefficients, TransferCharacteristics};
 
