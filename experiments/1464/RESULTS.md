@@ -26,5 +26,5 @@ The estimate of stage M2 was already good.
 ## Method
 
 The 24 tuning photographs of #1440 at 2048 pixels in 8-bit sRGB, coded by one thread at distances 0.5, 0.75,
-1, 1.4 and 2 and decoded by libjxl. The interval is a paired bootstrap over images. `EXPERIMENT_JOBS=7 mise
-run experiment 1464`, 2.0 CPU-hours. `cpu_ms` and `cpu_ratio` are no timing: other work shared the machine.
+1, 1.4 and 2 and decoded by libjxl. The interval is a paired bootstrap over images. `EXPERIMENT_JOBS=6 mise
+run experiment 1464`, 1.0 CPU-hours. `cpu_ms` and `cpu_ratio` are no timing: other work shared the machine.

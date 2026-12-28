@@ -47,3 +47,12 @@ plan {
     "Of the arms that pass, the one with the lowest primary mean is adopted"
   }
 }
+
+run = import("run.pkl")
+
+outcome {
+  verdict = "adopted"
+  summary = "An LF image quantised 1.4 times finer makes the files 2.7% smaller at equal SSIMULACRA 2. The guards hold: Butteraugli +0.8% and ColorVideoVDP +0.5%. That is adopted, with the usual balance of X and B."
+  decided = "2026-12-27"
+  cpuHours = 1.4
+}

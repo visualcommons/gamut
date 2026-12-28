@@ -56,5 +56,5 @@ outcome {
   verdict = "adopted"
   summary = "Choosing the transforms again at the entropy coder's prices makes the files 0.4% smaller at equal SSIMULACRA 2 and 0.8% at equal Butteraugli, with a bit priced at 0.12 squared steps as before. ColorVideoVDP does not change (+0.05%). That is adopted."
   decided = "2026-12-27"
-  cpuHours = 2.0
+  cpuHours = 1.0
 }

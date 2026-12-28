@@ -43,3 +43,12 @@ plan {
     "Neither guard's mean is above +1%"
   }
 }
+
+run = import("run.pkl")
+
+outcome {
+  verdict = "rejected"
+  summary = "A context map made for each image makes the files larger, by 0.2% with two ranges of the LF image and 0.4% with four. With one range nothing changes (+0.04%). The format's default map stays, and the code that made the others is removed."
+  decided = "2026-12-27"
+  cpuHours = 0.8
+}
