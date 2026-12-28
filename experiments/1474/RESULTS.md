@@ -24,4 +24,4 @@ This is the one look that stage M3 gets at these photographs, and nothing was ch
 
 The 16 held-out photographs of #1440 at 2048 pixels in 8-bit sRGB, coded by one thread at distances 0.5, 0.75,
 1, 1.4 and 2 and decoded by libjxl. The interval is a paired bootstrap over images. `EXPERIMENT_JOBS=6 mise
-run experiment 1474`, 0.3 CPU-hours. `cpu_ms` and `cpu_ratio` are no timing: other work shared the machine.
+run experiment 1474`, 0.2 CPU-hours. `cpu_ms` and `cpu_ratio` are no timing: other work shared the machine.
