@@ -174,6 +174,10 @@ fn weight(bands: &[f64], position: f64) -> f64 {
     weight
 }
 
+/// Where the last band is: √2, the highest frequency along both sides, and 1e-6, so that there is always
+/// a band above.
+const LAST_BAND: f64 = 1.414_214_562_373_095;
+
 /// The table of a size, in the format's layout.
 fn weights(shape: Shape, bands: &[f64]) -> Vec<f64> {
     let (long, short) = (shape.long() * BLOCK, shape.short() * BLOCK);
@@ -181,8 +185,7 @@ fn weights(shape: Shape, bands: &[f64]) -> Vec<f64> {
         .map(|i| {
             let line = (i / long) as f64 / (short - 1) as f64;
             let at = (i % long) as f64 / (long - 1) as f64;
-            // The last band is at the highest frequency, a hair beyond so that there is one above.
-            weight(bands, line.hypot(at) / (SQRT_2 + 1e-6))
+            weight(bands, line.hypot(at) / LAST_BAND)
         })
         .collect()
 }

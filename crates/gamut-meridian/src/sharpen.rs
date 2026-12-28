@@ -72,7 +72,21 @@ pub fn sharpen(plane: &[f32], stride: usize) -> Vec<f32> {
 
 #[cfg(test)]
 mod tests {
+    use core::cmp::Ordering::{Equal, Greater, Less};
+
     use super::*;
+
+    /// One bright sample takes from its neighbours, and gives back a little two away, but for the corner.
+    #[test]
+    fn a_dot_shows_the_kernel() {
+        let mut plane = vec![0.0; 16 * 16];
+        plane[5 * 16 + 5] = 1.0;
+        let out = sharpen(&plane, 16);
+        let near = [(0, 0), (0, 1), (1, 1), (0, 2), (1, 2), (2, 2), (0, 3)];
+        let signs = near.map(|(x, y)| out[(5 + y) * 16 + 5 + x].partial_cmp(&0.0));
+        let [less, equal, more] = [Less, Equal, Greater].map(Some);
+        assert_eq!(signs, [more, less, less, more, more, less, equal]);
+    }
 
     #[test]
     fn a_flat_plane_stays_flat() {
