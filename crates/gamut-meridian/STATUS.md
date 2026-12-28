@@ -1,23 +1,24 @@
 # gamut-meridian — status
 
-Stage M2 of [`DESIGN.md`](DESIGN.md) is done (epic
-[#1437](https://github.com/visualcommons/gamut/issues/1437)): transforms from 8 × 8 to 32 × 32 pixels, chroma
-fitted from luma, the edge-preserving filter, and coefficient orders made for the image.
+Stage M3 of [`DESIGN.md`](DESIGN.md) is done (epic
+[#1437](https://github.com/visualcommons/gamut/issues/1437)): transforms and coefficients are chosen at the
+entropy coder's own prices, the LF image is quantised finer, and it is predicted better.
 
 Its files against those of libjxl effort 7, in 8-bit sRGB at 2048 pixels, at equal score. Less is better:
 
 | Photographs of `experiments/1440` | SSIMULACRA 2 | Butteraugli | ColorVideoVDP |
 | --- | ---: | ---: | ---: |
-| 24 that chose the settings | −5.0% [−5.9, −4.0] | +3.3% [1.9, 4.8] | −18.6% [−21.8, −16.0] |
-| 16 held out | −5.0% [−7.4, −3.0] | +4.7% [2.4, 7.2] | −18.4% [−21.6, −15.3] |
+| 24 that chose the settings | −10.7% [−12.0, −9.5] | −0.1% [−1.4, 1.2] | −18.1% [−21.5, −15.5] |
+| 16 held out | −10.9% [−13.2, −9.0] | +1.6% [−0.5, 4.0] | −17.4% [−20.5, −14.3] |
 
-- **Not yet good enough:** the design allows +1% by Butteraugli, which libjxl is tuned with.
+- **Not yet good enough:** the design allows +1% by Butteraugli, which libjxl is tuned with, and the held-out
+  photographs give +1.6%.
 - **Not yet known:** whether it looks better, since no person has compared the pictures; and how it does at
   full size, in Display P3 or in Adobe RGB.
-- **Tried and off:** Gaborish and masking. Each made the files larger by SSIMULACRA 2 (experiments 1450, 1452
-  and 1461).
+- **Tried and off:** Gaborish, masking, context maps made for the image, transforms of 64 × 64 pixels, and
+  those that divide a block of 8 × 8 (experiments 1450, 1452, 1461, 1465 and 1466).
 
-The next stage, M3, is to choose transforms and coefficients at the entropy coder's own prices.
+The next stage, M4, is to ask whether feedback from a metric on each block's quantisation helps.
 
 ## Scope
 

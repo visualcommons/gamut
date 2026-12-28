@@ -58,7 +58,8 @@ The decoder's edge-preserving filter (7.2.2) is steered by the weights of step 3
 
 libjxl's effort 7 already has all of M2 as well as error diffusion and patches; effort 8 adds iterations on
 Butteraugli ([effort levels][effort]). M2 was expected only to catch up. It passed effort 7 by SSIMULACRA 2 and
-ColorVideoVDP, and is behind by Butteraugli (experiments 1461 and 1462).
+ColorVideoVDP, and is behind by Butteraugli (experiments 1461 and 1462). M3 is 10.7 to 10.9% smaller
+by SSIMULACRA 2 and about level by Butteraugli (experiments 1472 and 1474).
 
 [effort]: https://github.com/libjxl/libjxl/blob/v0.13.0/doc/encode_effort.md
 
@@ -75,10 +76,12 @@ run. Each is a hypothesis; a rejected one is archived like the others. Sizes are
 | 4 | M2 | Is a chroma-from-luma multiplier fitted by least squares good enough? | Off, and exhaustive search | No: search, 2.2% smaller, against 1.7% (1453) |
 | 5 | M2 | What do 16x16 and 32x32 transforms save on photographs at high quality? | 8x8 only | 7.2% to 16x16, 7.9% to 32x32 (1454) |
 | 6 | M2 | Do signalled coefficient orders pay for themselves? | The default order | Yes: 1.0% smaller (1455) |
-| 7 | M3 | Is it better to choose coefficients at the real entropy coder's prices? | Plain rounding | |
-| 8 | M3 | Is a merge search over blocks, at the same prices, better than a heuristic? | M2's choice | |
-| 9 | M3 | What does choosing the block context map and the clusters together save? | The default map | |
-| 10 | M3 | Do 64x64 and the small 8 × 8 transforms (DCT4x4, DCT4x8, AFV) earn their search time? | Without each | |
+| 7 | M3 | Is it better to choose coefficients at the real entropy coder's prices? | Plain rounding | Yes: 2.1% smaller (1463) |
+| 8 | M3 | Is a merge search over blocks, at the same prices, better than a heuristic? | M2's choice | Yes, a little: 0.4% smaller, for 1.7 times the time (1464) |
+| 9 | M3 | What does choosing the block context map and the clusters together save? | The default map | Nothing: 0.0 to 0.4% larger (1465) |
+| 10 | M3 | Do 64x64 and the small 8 × 8 transforms (DCT4x4, DCT4x8, AFV) earn their search time? | Without each | No: 0.1% smaller, within the noise, for 1.25 to 1.6 times the time (1466) |
+| 12 | M3 | Is another balance of the LF image, X and B better? | libjxl's | An LF image 1.4 times finer: 2.7% smaller (1468) |
+| 13 | M3 | Does the weighted predictor suit the LF image better? | The clamped gradient | Yes: 0.7% smaller (1470) |
 | 11 | M4 | Does feedback from one metric improve the metrics that did not drive it? | M3 | |
 
 ## How it is measured

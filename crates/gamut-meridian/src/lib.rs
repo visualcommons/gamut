@@ -15,9 +15,10 @@
 //! # Ok::<(), gamut_core::Error>(())
 //! ```
 //!
-//! It is at the second of the stages in `DESIGN.md`. An image is divided into transforms of 8 to 32
+//! It is at the third of the stages in `DESIGN.md`. An image is divided into transforms of 8 to 32
 //! pixels a side, chroma is coded as what is left of it after luma, and coefficients in an order made for
-//! the image. `STATUS.md` says what that gains, and what is in and out of scope.
+//! the image. A first pass gives the prices of the entropy coder, at which a second chooses the
+//! transforms and coefficients again. `STATUS.md` says what that gains, and what is in and out of scope.
 #![forbid(unsafe_code)]
 
 // Compiles the README's examples as doctests, so they cannot drift.
@@ -64,7 +65,7 @@ const DISTANCES: core::ops::RangeInclusive<f32> = 0.5..=2.0;
 /// backend or libjxl takes it. The [`Effort`](gamut_jxl::Effort) makes no difference.
 ///
 /// Time grows linearly with the image, on the calling thread. Memory holds the whole image, at about
-/// 24 bytes for each pixel.
+/// 60 bytes for each pixel.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct MeridianEncoder {
     tuning: Tuning,
