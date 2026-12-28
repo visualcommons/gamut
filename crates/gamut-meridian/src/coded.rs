@@ -7,7 +7,7 @@ use gamut_bitstream::jxl::Symbol;
 use crate::choose::{Judge, Placed, SQUARE};
 use crate::chroma::{self, Shares, Spectrum, TILE};
 use crate::dct::Dct;
-use crate::quant::Quantizer;
+use crate::quant::{Quantizer, nearest};
 use crate::search::Search;
 use crate::shape::Shape;
 use crate::tokens::{self, Orders, Transform};
@@ -171,7 +171,7 @@ impl Divided {
             }
             let round = |c: usize, exact: Vec<f32>| match search {
                 Some(search) => search.round(shape, c, &exact, &visible[shape.size()][c]),
-                None => exact.into_iter().map(|v| v.round() as i32).collect(),
+                None => exact.into_iter().map(nearest).collect(),
             };
             let luma = round(1, quantizer.in_steps(shape, 1, hf, &coefficients[1]));
             let taken = quantizer.taken(shape, hf, &luma);

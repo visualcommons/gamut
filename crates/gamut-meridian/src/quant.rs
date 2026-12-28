@@ -326,10 +326,41 @@ impl Quantizer {
     /// Y's coefficients in numbers of steps, rounded to the nearest, and what a decoder takes them for.
     pub fn luma(&self, shape: Shape, hf: u32, y: &[f32]) -> (Vec<i32>, Vec<f32>) {
         let exact = self.in_steps(shape, 1, hf, y);
-        let luma: Vec<i32> = exact.into_iter().map(|v| v.round() as i32).collect();
+        let luma: Vec<i32> = exact.into_iter().map(nearest).collect();
         let taken = self.taken(shape, hf, &luma);
         (luma, taken)
     }
+}
+
+/// The nearest whole number, away from zero from halfway. Unlike `f32::round` this compiles to vector
+/// code.
+pub fn nearest(steps: f32) -> i32 {
+    (steps + 0.5f32.copysign(steps)) as i32
+}
+
+/// The sum of the squared errors of taking `exact` as `steps`, each times how `visible` it is, at the
+/// coded places of `shape`. Eight are summed side by side, always in the same order.
+pub fn error(shape: Shape, exact: &[f32], steps: &[i32], visible: &[f32]) -> f32 {
+    let missed = |exact: f32, steps: i32, visible: f32| {
+        let missed = (exact - decoded(steps as f32)) * visible;
+        missed * missed
+    };
+    let mut sums = [0.0f32; 8];
+    for line in shape.coded_lines() {
+        let (exact, exact_rest) = exact[line.clone()].as_chunks::<8>();
+        let (steps, steps_rest) = steps[line.clone()].as_chunks::<8>();
+        let (visible, visible_rest) = visible[line].as_chunks::<8>();
+        for ((exact, steps), visible) in exact.iter().zip(steps).zip(visible) {
+            for lane in 0..8 {
+                sums[lane] += missed(exact[lane], steps[lane], visible[lane]);
+            }
+        }
+        let rest = exact_rest.iter().zip(steps_rest).zip(visible_rest);
+        for (sum, ((exact, steps), visible)) in sums.iter_mut().zip(rest) {
+            *sum += missed(*exact, *steps, *visible);
+        }
+    }
+    sums.iter().sum()
 }
 
 /// What a decoder takes a number of steps for.

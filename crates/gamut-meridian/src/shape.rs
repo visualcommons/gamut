@@ -1,5 +1,7 @@
 //! The kinds of transform, and how the coefficients of each are laid out (ISO/IEC 18181-1, I.2.5).
 
+use core::ops::Range;
+
 use crate::xyb::BLOCK;
 
 /// A transform by its size in blocks.
@@ -99,8 +101,16 @@ impl Shape {
     /// The places of the coefficients that are coded: all but the lowest frequencies, one to a block, which
     /// are in the LF image.
     pub fn coded(self) -> impl Iterator<Item = usize> {
+        self.coded_lines().flatten()
+    }
+
+    /// The same, as the part of each line.
+    pub fn coded_lines(self) -> impl Iterator<Item = Range<usize>> {
         let side = self.long() * BLOCK;
-        (0..self.area()).filter(move |i| i / side >= self.short() || i % side >= self.long())
+        (0..self.short() * BLOCK).map(move |line| {
+            let first = if line < self.short() { self.long() } else { 0 };
+            line * side + first..(line + 1) * side
+        })
     }
 
     /// The number the format gives the size's coefficient order.

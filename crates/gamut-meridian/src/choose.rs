@@ -5,7 +5,7 @@
 //! pixels and again in each quarter.
 
 use crate::chroma::{Shares, Spectrum, factors};
-use crate::quant::{Quantizer, decoded};
+use crate::quant::{Quantizer, error, nearest};
 use crate::search::Search;
 use crate::shape::{SIZES, Shape};
 use crate::tokens::expected;
@@ -39,6 +39,8 @@ pub struct Judge<'a> {
     /// The longest side allowed, in blocks.
     longest: usize,
     bit_price: f32,
+    /// The estimated bits of a coefficient of each number of steps; the last is for all from there on.
+    bits: Vec<f32>,
     only: Option<i32>,
     /// What to price the coefficients with, or `None` for an estimate.
     search: Option<&'a Search<'a>>,
@@ -51,6 +53,9 @@ impl<'a> Judge<'a> {
             visible: quantizer.visibilities(),
             longest: tuning.longest,
             bit_price: tuning.bit_price,
+            bits: core::iter::once(0.0)
+                .chain((1..1024).map(|size| BITS_FOR_ONE + BITS_FOR_DOUBLE * (size as f32).log2()))
+                .collect(),
             only: tuning.only,
             search,
         }
@@ -67,29 +72,31 @@ impl<'a> Judge<'a> {
             coefficients,
             ..
         } = spectrum;
-        let (luma, luma_decoded) = self.quantizer.luma(*shape, *hf, &coefficients[1]);
+        let (_, luma_decoded) = self.quantizer.luma(*shape, *hf, &coefficients[1]);
         let shares = factors(shares);
-        let (mut error, mut bits) = (0.0f32, 0.0f32);
+        let (mut missed, mut bits) = (0.0f32, 0.0f32);
         for (c, values) in coefficients.iter().enumerate() {
             let share = [shares[0], 0.0, shares[1]][c];
-            let steps = self.quantizer.steps(*shape, c);
-            let visible = &self.visible[shape.size()][c];
-            for i in shape.coded() {
-                let steps = steps[i] * *hf as f32;
-                let rest = values[i] - share * luma_decoded[i];
-                let quantized = if c == 1 {
-                    luma[i] as f32
-                } else {
-                    (rest * steps).round()
-                };
-                let missed = (rest * steps - decoded(quantized)) * visible[i];
-                error += missed * missed;
-                if quantized != 0.0 {
-                    bits += BITS_FOR_ONE + BITS_FOR_DOUBLE * quantized.abs().log2();
+            let mut exact = self.quantizer.in_steps(*shape, c, *hf, values);
+            if c != 1 {
+                let luma = self.quantizer.in_steps(*shape, c, *hf, &luma_decoded);
+                for (exact, luma) in exact.iter_mut().zip(luma) {
+                    *exact -= share * luma;
                 }
             }
+            let steps: Vec<i32> = exact.iter().map(|&v| nearest(v)).collect();
+            missed += error(*shape, &exact, &steps, &self.visible[shape.size()][c]);
+            for line in shape.coded_lines() {
+                let sizes = steps[line]
+                    .iter()
+                    .map(|steps| steps.unsigned_abs() as usize);
+                bits += sizes
+                    .filter(|&size| size > 0)
+                    .map(|size| self.bits[size.min(self.bits.len() - 1)])
+                    .sum::<f32>();
+            }
         }
-        shape.blocks() as f32 * error + self.bit_price * (bits + BITS_FOR_TRANSFORM)
+        shape.blocks() as f32 * missed + self.bit_price * (bits + BITS_FOR_TRANSFORM)
     }
 
     /// The same, at the prices of the entropy coder.
@@ -107,7 +114,7 @@ impl<'a> Judge<'a> {
         };
         let cost = |c: usize, coefficients: &[f32], steps: Option<&[i32]>| {
             let exact = self.quantizer.in_steps(*shape, c, *hf, coefficients);
-            let nearest = || exact.iter().map(|v| v.round() as i32).collect();
+            let nearest = || exact.iter().map(|&v| nearest(v)).collect();
             let steps = steps.map_or_else(nearest, <[i32]>::to_vec);
             let visible = &self.visible[shape.size()][c];
             search.cost(*shape, c, &exact, visible, &steps, expected(*shape, &steps))

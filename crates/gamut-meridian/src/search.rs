@@ -5,7 +5,7 @@
 
 use gamut_bitstream::jxl::{Prices, Symbol};
 
-use crate::quant::decoded;
+use crate::quant::{decoded, error, nearest};
 use crate::shape::Shape;
 use crate::tokens::{self, Orders, block_context, expected};
 
@@ -34,7 +34,7 @@ impl Search<'_> {
     /// `visible` is how many steps of visibility a step is.
     pub fn round(&self, shape: Shape, c: usize, exact: &[f32], visible: &[f32]) -> Vec<i32> {
         let order = &self.orders[shape.size()][c];
-        let mut best: Vec<i32> = exact.iter().map(|v| v.round() as i32).collect();
+        let mut best: Vec<i32> = exact.iter().map(|&v| nearest(v)).collect();
         let expected = expected(shape, &best);
         let mut least = self.cost(shape, c, exact, visible, &best, expected);
         let mut last = best.clone();
@@ -72,10 +72,7 @@ impl Search<'_> {
         steps: &[i32],
         expected: usize,
     ) -> f32 {
-        let mut cost: f32 = shape
-            .coded()
-            .map(|i| missed(shape, exact[i], steps[i], visible[i]))
-            .sum();
+        let mut cost = shape.blocks() as f32 * error(shape, exact, steps, visible);
         let order = &self.orders[shape.size()][c];
         tokens::channel(
             shape,
@@ -131,7 +128,7 @@ impl Search<'_> {
             if left == 0 {
                 break;
             }
-            let nearest = exact[i].round() as i32;
+            let nearest = nearest(exact[i]);
             let mut next = [None::<Way>; 2];
             let mut from = [(0, false); 2];
             for (kind, way) in ways.into_iter().enumerate() {

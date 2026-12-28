@@ -69,10 +69,22 @@ fn least_squares(pairs: &[(f32, f32)]) -> i32 {
 /// from the better of none and [`least_squares`].
 fn search(pairs: &[(f32, f32)]) -> i32 {
     let cost = |share: i32| -> f32 {
-        pairs
-            .iter()
-            .map(|(y, chroma)| (chroma - y * share as f32).abs().ln_1p())
-            .sum()
+        // The logarithm of a product, rather than the sum of many logarithms. One product has too few
+        // factors, 16, to overflow: each is far below 2^64.
+        let left = |(y, chroma): &(f32, f32)| f64::from((chroma - y * share as f32).abs()) + 1.0;
+        let sum: f64 = pairs
+            .chunks(64)
+            .map(|pairs| {
+                let mut products = [1.0f64; 4];
+                for four in pairs.chunks(4) {
+                    for (product, pair) in products.iter_mut().zip(four) {
+                        *product *= left(pair);
+                    }
+                }
+                products.iter().map(|product| product.ln()).sum::<f64>()
+            })
+            .sum();
+        sum as f32
     };
     let mut best = (cost(0), 0);
     let mut consider = |share: i32| {
