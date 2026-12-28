@@ -443,6 +443,73 @@ mod tests {
         assert!((cost - expected).abs() < 1e-3, "{cost} {expected}");
     }
 
+    /// What a search finds for each channel, at twice the price of a bit, with chroma after its share of the
+    /// Y that was found. It is only searched for where rounding comes near the limit.
+    #[test]
+    fn a_thorough_cost_is_that_of_what_a_search_finds() {
+        let quantizer = Quantizer::new(1.0, &[1.0], Balance::USUAL).0;
+        let shape = Shape::new(1, 0);
+        let mut histogram = Histogram::new();
+        for value in [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 3, 4] {
+            histogram.add(value);
+        }
+        let prices = Prices::new(&vec![histogram; CONTEXTS]);
+        let orders = default_orders();
+        let none = Loss {
+            shrunk: 0.0,
+            zeroed: 0.0,
+        };
+        let search = Search {
+            prices: &prices,
+            orders: &orders,
+            bit_price: 0.1,
+            loss: none.into(),
+        };
+        let tuning = Tuning {
+            bit_price: 0.3,
+            thorough: true,
+            ..Tuning::PLAIN
+        };
+        let judge = Judge::new(&quantizer, &tuning, Some(&search));
+        let search = search.at_price(2.0);
+        // Steps of Y, of which the last is not worth its bits, and of what is left of X and B.
+        let exact = [[1.8f32, 0.0, 0.6], [1.9, -1.2, 0.6], [0.0, -1.9, 0.6]].map(|steps| {
+            let mut exact = vec![0.0; 128];
+            for (i, steps) in [17, 40, 120].into_iter().zip(steps) {
+                exact[i] = steps;
+            }
+            exact
+        });
+        let found = [0, 1, 2].map(|c| {
+            let visible = &quantizer.visibilities()[shape.size()][c];
+            search.round(shape, c, &exact[c], visible)
+        });
+        assert_eq!((found[1].1[17], found[1].1[120]), (2, 0));
+        let taken = quantizer.taken(shape, 10, &found[1].1);
+        let coefficients = [0, 1, 2].map(|c| {
+            // A share of 42 / 84 of Y in X, and the default 1 in B.
+            let share = [0.5, 0.0, 1.0][c];
+            let steps = quantizer.steps(shape, c);
+            let all = exact[c].iter().zip(steps).zip(&taken);
+            all.map(|((exact, steps), y)| exact / (steps * 10.0) + share * y)
+                .collect()
+        });
+        let spectrum = Spectrum {
+            shape,
+            hf: 10,
+            price: 2.0,
+            coefficients,
+        };
+        let expected = 0.3 * 2.0 * 2.0 + found.iter().map(|(cost, _)| cost).sum::<f32>();
+        let cost = judge.cost(&spectrum, [42, 0], f32::INFINITY);
+        assert!((cost - expected).abs() < 1e-3, "{cost} {expected}");
+        let rounded = judge.cost(&spectrum, [42, 0], 0.0);
+        assert!(rounded > cost + 0.1, "{rounded} {cost}");
+        // A limit a little below the rounded cost might be met, and one far below not.
+        assert_eq!(judge.cost(&spectrum, [42, 0], 0.9 * rounded), cost);
+        assert_eq!(judge.cost(&spectrum, [42, 0], 0.8 * rounded), rounded);
+    }
+
     /// All transforms cost nothing here, and the first is as good as any.
     #[test]
     fn a_larger_transform_has_to_be_better() {

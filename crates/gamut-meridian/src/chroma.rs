@@ -177,6 +177,28 @@ mod tests {
         }
     }
 
+    /// Levels do not count, only what changes from one sample to the next, either way.
+    #[test]
+    fn the_lf_image_takes_the_share_its_differences_have() {
+        let quantizer = Quantizer::new(1.0, &[1.0], Balance::USUAL).0;
+        for (x, b) in [(0, 0), (6, -42), (-3, 50)] {
+            let of = |y: f32| {
+                [
+                    0.02 + y * x as f32 / 84.0,
+                    y,
+                    0.3 + y * (1.0 + b as f32 / 84.0),
+                ]
+            };
+            let ys = |f: &dyn Fn(usize) -> f32| (0..32).map(f).map(of).collect::<Vec<_>>();
+            // One changes along the rows only, and one down the columns only.
+            let along = ys(&|i| (i % 8 * 5 % 8) as f32 * 0.1);
+            let down = ys(&|i| (i / 8 * 3 % 4) as f32 * 0.2);
+            for means in [along, down] {
+                assert_eq!(fit_lf(&quantizer, &means, 8), [x, b]);
+            }
+        }
+    }
+
     #[test]
     fn a_share_stays_within_what_the_format_has() {
         assert_eq!(search(&[(1.0, 500.0)]), 127);
