@@ -644,7 +644,7 @@ mod tests {
         // the Wiener filter brings the middle unit closer to the source and the other two further
         // from it, so only the middle one is restored — and the frame, having one, is coded twice.
         // `recon.rs` decodes the same frame with both oracles.
-        let frame = coded_frame(&planes(640, 64, smooth_field), 138);
+        let frame = coded_frame(&planes(640, 64, smooth_field), 136);
         assert_eq!(
             frame.lr,
             LrUnits {

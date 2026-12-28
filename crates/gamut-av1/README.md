@@ -61,8 +61,9 @@ encoder's reconstruction — takes an `Av1EncodeConfig` carrying every knob belo
   recursive partitioning; uniform multi-tile; and the in-loop filters (deblocking, CDEF, loop
   restoration, superres). Quantizer matrices (§9.5) coarsen the high frequencies, by a level the
   quantizer picks, and `IDTX`, which takes no matrix, is not tried. From `Effort::Balanced` up, luma
-  coefficient levels are weighed against the bits they cost. Every block is coded at the frame-level
-  quantizer and loop-filter level.
+  coefficient levels are weighed against the bits they cost. Each 64×64 superblock takes a finer
+  quantizer the smoother its luma, coded as `delta_q`; 8×8 blocks of variance below 1 in 8-bit units
+  are not counted, and a superblock of nothing else keeps the frame's quantizer.
 - **Adapting CDFs** (`disable_cdf_update = 0`, AV1 §8.2.6): each tile starts from the §9.4
   defaults and nudges every context toward what it codes.
 - **Colour signalling**: `Av1EncodeConfig::with_color` takes an `Av1Color` (the CICP

@@ -1,0 +1,123 @@
+diff --git a/crates/gamut-av1/src/encoder.rs b/crates/gamut-av1/src/encoder.rs
+index 6965e7b3..eab8eeda 100644
+--- a/crates/gamut-av1/src/encoder.rs
++++ b/crates/gamut-av1/src/encoder.rs
+@@ -339,7 +339,7 @@ pub fn encode_still_with_recon(
+     planes: &Planar8,
+     config: &Av1EncodeConfig,
+ ) -> Result<StillWithRecon> {
+-    encode_with(planes, config, EncodePolicy::default())
++    encode_with(planes, config, EncodePolicy::swept())
+ }
+ 
+ /// Encodes **10- or 12-bit** planes as an AV1 intra keyframe, as `config` says.
+@@ -368,7 +368,7 @@ pub fn encode_still16_with_recon(
+     planes: &Planar16,
+     config: &Av1EncodeConfig,
+ ) -> Result<StillWithRecon> {
+-    encode16_with(planes, config, EncodePolicy::default())
++    encode16_with(planes, config, EncodePolicy::swept())
+ }
+ 
+ #[cfg(test)]
+diff --git a/crates/gamut-av1/src/policy.rs b/crates/gamut-av1/src/policy.rs
+index 78ce9fa6..81d8f615 100644
+--- a/crates/gamut-av1/src/policy.rs
++++ b/crates/gamut-av1/src/policy.rs
+@@ -44,6 +44,28 @@ pub(crate) struct EncodePolicy {
+ }
+ 
+ impl EncodePolicy {
++    /// The default policy with the variance curve `VAQ` names: `strength,octile,res`, `off` for
++    /// none, and unset for the default.
++    pub(crate) fn swept() -> Self {
++        let default = Self::default();
++        let block_variation = match std::env::var("VAQ").as_deref() {
++            Err(_) => default.block_variation,
++            Ok("off") => BlockVariation::Frame,
++            Ok(curve) => {
++                let curve: Vec<u32> = curve.split(',').map(|x| x.parse().expect("VAQ")).collect();
++                BlockVariation::Variance(crate::variance::VarianceCurve {
++                    strength: curve[0],
++                    octile: curve[1] as usize,
++                    res: curve[2],
++                })
++            }
++        };
++        Self {
++            block_variation,
++            ..default
++        }
++    }
++
+     /// The default policy with the position-only block variation the crate's oracle tests use to
+     /// keep the segmentation, `delta_q` and `delta_lf` syntax under test.
+     #[cfg(test)]
+diff --git a/crates/gamut-av1/src/variance.rs b/crates/gamut-av1/src/variance.rs
+index c4a8d1bf..62d8f350 100644
+--- a/crates/gamut-av1/src/variance.rs
++++ b/crates/gamut-av1/src/variance.rs
+@@ -36,7 +36,9 @@ impl VarianceCurve {
+     /// no block varies.
+     pub(crate) fn qindex(self, base: u8, bit_depth: u32, variances: &mut [u32]) -> u8 {
+         variances.sort_unstable();
+-        let variances = &variances[variances.partition_point(|&v| v == 0)..];
++        let counted = std::env::var_os("CONSTANT").is_some();
++        let first = variances.partition_point(|&v| v == 0 && !counted);
++        let variances = &variances[first..];
+         if variances.is_empty() {
+             return base;
+         }
+@@ -45,7 +47,7 @@ impl VarianceCurve {
+         let at = |octile: usize| u64::from(variances[(octile.clamp(1, 8) * n).div_ceil(8) - 1]);
+         let v = (at(self.octile - 1) + 2 * at(self.octile) + at(self.octile + 1) + 2) / 4;
+         let base = i32::from(base);
+-        let target = finer_qindex(base, bit_depth, self.ratio(v as u32));
++        let target = finer_qindex(base, bit_depth, self.ratio(v.max(1) as u32));
+         // The boost is scaled down at fine quantizers, as libaom scales it: to at most five eighths of
+         // the way from `base` to 1, so the index never gets there.
+         let boost = ((base + 544) * (base - target) + 639) / 1279;
+diff --git a/crates/gamut-avif/examples/experiment_1216.rs b/crates/gamut-avif/examples/experiment_1216.rs
+index 114b30d9..42470f01 100644
+--- a/crates/gamut-avif/examples/experiment_1216.rs
++++ b/crates/gamut-avif/examples/experiment_1216.rs
+@@ -415,11 +415,39 @@ fn plan(args: &[&str]) -> Plan {
+     }
+ }
+ 
++/// `input` over white as an 8-bit RGB PNG of at most 512x512: of a `photo`, its largest centred square
++/// scaled to that; of a `capture`, its centre as it is; a `drawing` whole, scaled down to fit.
++fn prepare(kind: &str, input: &str, output: &str) {
++    let image = image::open(input).expect("read the image").to_rgba8();
++    let flat = image::RgbImage::from_fn(image.width(), image.height(), |x, y| {
++        let [r, g, b, a] = image.get_pixel(x, y).0.map(u32::from);
++        image::Rgb([r, g, b].map(|c| ((c * a + 255 * (255 - a) + 127) / 255) as u8))
++    });
++    let (w, h) = flat.dimensions();
++    let centre = |cw: u32, ch: u32| {
++        image::imageops::crop_imm(&flat, (w - cw) / 2, (h - ch) / 2, cw, ch).to_image()
++    };
++    let scaled = |image: &image::RgbImage, w, h| {
++        image::imageops::resize(image, w, h, image::imageops::FilterType::Triangle)
++    };
++    let kept = match kind {
++        "photo" => scaled(&centre(w.min(h), w.min(h)), 512, 512),
++        "capture" => centre(w.min(512) & !1, h.min(512) & !1),
++        "drawing" => {
++            let fit = |side: u32| (side * 512 / w.max(h)).min(side) & !1;
++            scaled(&flat, fit(w), fit(h))
++        }
++        _ => panic!("unknown kind {kind}"),
++    };
++    kept.save(output).expect("write the PNG");
++}
++
+ fn main() {
+     let args: Vec<String> = std::env::args().skip(1).collect();
+     let args: Vec<&str> = args.iter().map(String::as_str).collect();
+     match args[..] {
+         ["measure", ref rest @ ..] => measure(&plan(rest)),
++        ["prepare", kind, input, output] => prepare(kind, input, output),
+         ["curves", rd] => curves(rd),
+         ["efforts", rd] => efforts(rd),
+         ["chroma", rd] => chroma(rd),

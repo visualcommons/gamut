@@ -5,7 +5,11 @@
 //! of variance `v` is quantized at `q / (0.15 · strength · (10 − log2 v) + 1)`, so nothing changes
 //! from `v = 1024` up. What the formula leaves open is fixed here as those encoders fix it: `v` is
 //! the variance of 8×8 luma blocks in 8-bit sample units, read near the middle of the superblock's
-//! 64 sorted ones, and `q` is the quantizer step.
+//! sorted ones, and `q` is the quantizer step.
+//!
+//! A block of variance 0, rounded down, is left out (#1402). It has next to no detail for a coarse quantizer
+//! to lose, so a finer one only spends bits on the blocks around it: text on a plain ground would take the
+//! largest boost of all.
 //!
 //! Everything is integer arithmetic, so the superblocks' quantizers are the same on every target.
 
@@ -23,21 +27,37 @@ pub(crate) struct VarianceCurve {
     pub(crate) res: u32,
 }
 
+impl Default for VarianceCurve {
+    /// What a lossy encode codes with, chosen on photographs (`experiments/1217/RESULTS.md`).
+    fn default() -> Self {
+        Self {
+            strength: 150,
+            octile: 5,
+            res: 2,
+        }
+    }
+}
+
 /// The largest step ratio the curve may ask for, and the most quantizer indices it may take off.
 const MAX_RATIO: u64 = 8;
 const MAX_BOOST: i32 = 80;
 
 impl VarianceCurve {
     /// `CurrentQIndex` of a superblock whose 8×8 blocks have `variances`, in a frame at
-    /// `base_q_idx = base`: `base` less a multiple of `1 << res`, and at least 1.
+    /// `base_q_idx = base`: `base` less a multiple of `1 << res`, and at least 1. It is `base` where
+    /// no block varies.
     pub(crate) fn qindex(self, base: u8, bit_depth: u32, variances: &mut [u32]) -> u8 {
         variances.sort_unstable();
+        let variances = &variances[variances.partition_point(|&v| v == 0)..];
+        if variances.is_empty() {
+            return base;
+        }
         // The last block of the octile, and its neighbours an octile either side, weighed 1:2:1.
         let n = variances.len();
         let at = |octile: usize| u64::from(variances[(octile.clamp(1, 8) * n).div_ceil(8) - 1]);
         let v = (at(self.octile - 1) + 2 * at(self.octile) + at(self.octile + 1) + 2) / 4;
         let base = i32::from(base);
-        let target = finer_qindex(base, bit_depth, self.ratio(v.max(1) as u32));
+        let target = finer_qindex(base, bit_depth, self.ratio(v as u32));
         // The boost is scaled down at fine quantizers, as libaom scales it: to at most five eighths of
         // the way from `base` to 1, so the index never gets there.
         let boost = ((base + 544) * (base - target) + 639) / 1279;
@@ -126,14 +146,22 @@ mod tests {
             assert!(boosts[0] > boosts[2] && boosts[2] > 0, "{base}: {boosts:?}");
             assert!(boosts.iter().all(|b| b % 4 == 0 && *b <= 80), "{boosts:?}");
         }
-        // No variance at all reads as 1.
-        assert_eq!(flat(CURVE, 114, 0), flat(CURVE, 114, 1));
+    }
+
+    #[test]
+    fn a_block_of_no_variance_does_not_count() {
+        assert_eq!(flat(CURVE, 114, 0), 114, "none is left");
+        // Sixty constant blocks around four of text, and around four of faint shading.
+        for v in [3000, 4] {
+            let mut around = [[0; 60].as_slice(), &[v; 4]].concat();
+            assert_eq!(CURVE.qindex(114, 8, &mut around), flat(CURVE, 114, v));
+        }
     }
 
     #[test]
     fn the_index_never_reaches_lossless() {
         for base in 1..=255 {
-            let q = flat(CURVE, base, 0);
+            let q = flat(CURVE, base, 1);
             assert!((1..=base).contains(&q), "{base} to {q}");
         }
     }

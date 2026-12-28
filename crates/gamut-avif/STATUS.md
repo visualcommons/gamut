@@ -209,10 +209,10 @@ adding it needs no container change.
 | tile_info: single tile | §5.9.15 | ✅ (`gamut-av1`'s default layout, libaom's, #1227) | M0 |
 | multi-tile (uniform spacing, tile_size_bytes, context_update_tile_id, tile group) | §5.9.15/.16 | ✅ in `gamut-av1` (`Tiling`: columns and rows); `AvifEncoder::with_tiling` requests a layout and `with_auto_tiling` picks libavif's (#1233), the one-tile default otherwise | M1 |
 | quantization: base_q_idx=0 ⇒ CodedLossless | §5.9.12 | ✅ | M0 |
-| quantization: base_q_idx>0, delta-Q, using_qmatrix | §5.9.12/.13,§9.5 | ✅ (base_q_idx>0; per-SB delta-Q as a test-only syntax exercise, #1011, and by luma variance as a non-default internal policy, #1217; `using_qmatrix = 1` on every lossy frame, #1217) | M1 |
+| quantization: base_q_idx>0, delta-Q, using_qmatrix | §5.9.12/.13,§9.5 | ✅ (base_q_idx>0; per-SB delta-Q by luma variance on every lossy frame, #1402; `using_qmatrix = 1` on every lossy frame, #1217) | M1 |
 | segmentation_params (disabled) | §5.9.14 | ✅ (off; the lossy default since #1011) | M0 |
 | segmentation (8 segments, features, temporal pred) | §5.9.14 | ✅ (SEG_LVL_ALT_Q + spatial segment_id map, as a test-only syntax exercise with a position-only map — default lossy encodes leave it off, #1011; content-driven segments ☐; temporal pred ☐) | M1 |
-| delta_q_params / delta_lf_params | §5.9.17/.18 | ✅ (delta_q + delta_lf as a test-only syntax exercise, and delta_q by luma variance as a non-default internal policy, #1217; default lossy encodes code `delta_q_present = 0`, #1011) | M1 |
+| delta_q_params / delta_lf_params | §5.9.17/.18 | ✅ (every lossy frame codes `delta_q_present = 1`, `delta_q_res = 2` and `delta_lf_present = 0`, #1402; delta_lf as a test-only syntax exercise, #1011) | M1 |
 | read_tx_mode → ONLY_4X4 (lossless) | §5.9.21 | ✅ | M0 |
 | TX_MODE_SELECT / TX_MODE_LARGEST | §5.9.21 | ✅ (TX_MODE_SELECT, lossy intra) | M1 |
 | `reduced_tx_set`=1 | §5.9.2 | ✅ | M0 |
@@ -232,7 +232,7 @@ adding it needs no container change.
 | `skip` flag = 0 (residual always coded) | §5.11.11 | ✅ | M0 |
 | `skip` = 1 (no-residual / all-zero blocks) | §5.11.11 | ✅ (lossy; all-skip 8×8 unfiltered by CDEF) | M1 |
 | intra_segment_id / read_segment_id (spatial pred, neg_interleave) | §5.11.8/.9 | ✅ (multi-segment, under the test-only syntax exercise, #1011) | M0/M1 |
-| per-block read_cdef / read_delta_qindex / read_delta_lf | §5.11.56/.12/.13 | ✅ (delta_q + delta_lf under the test-only syntax exercise, #1011, delta_q under the variance policy, #1217; read_cdef 0-bit) | M1 |
+| per-block read_cdef / read_delta_qindex / read_delta_lf | §5.11.56/.12/.13 | ✅ (delta_q on every lossy frame, #1402; delta_lf under the test-only syntax exercise, #1011; read_cdef 0-bit) | M1 |
 | read_tx_size / read_var_tx_size (per-block tx_depth) | §5.11.15-.17 | ✅ (TX_MODE_SELECT, tx_depth 0..2) | M0/M1 |
 
 ## D. AV1 — intra prediction (§7.11.2)
@@ -565,7 +565,7 @@ tuning-set curves, and how an experiment is compared with this are in
 ## Quantisation tuning on photographs (issue #1217)
 
 Four techniques, each measured on 21 held-out photographs against the defaults the one before it left:
-two are now defaults, one is a non-default option and one was rejected.
+two became defaults, one became a default later (#1402) and one was rejected.
 Negative means fewer bits at equal score; the figures are means at the default effort. 8-bit SDR
 photographs only, at most 576 pixels a side. A chosen setting was scored on this set once.
 The encode times are medians on a noisy shared host, good to within several percent.
@@ -574,7 +574,7 @@ The encode times are medians on a noisy shared host, good to within several perc
 | --- | ---: | ---: | ---: | ---: | ---: | --- |
 | Quantizer matrices | −6.9% | +1.5% | −7.6% | +1.9% | −4% | yes |
 | Coefficient selection | −1.2% | −1.3% | −1.0% | −0.8% | +8% | yes, `Balanced` and `Thorough` |
-| Variance delta-q | −4.1% | +0.4% | −2.9% | +1.6% | +3% | no: internal, #1402 |
+| Variance delta-q | −4.1% | +0.4% | −2.9% | +1.6% | +3% | since #1402, changed: next section |
 | `λ` doubled | −2.2% | −2.1% | −0.7% | −0.7% | −1% | no: rejected, #1403 |
 | **The two defaults together** | −8.0% | +0.2% | −8.5% | +1.1% | +3% |  |
 
@@ -584,13 +584,32 @@ The encode times are medians on a noisy shared host, good to within several perc
 - **Coefficient selection:** luma only, at `Effort::Balanced` and up, with `λ` scaled down in sparse blocks.
   At one `λ` for every block it lost 0.4% by SSIMULACRA 2.
 - **Variance delta-q:** each superblock finer the flatter its luma, along SVT-AV1's still-picture curve at
-  strength 1.5 and octile 5. It passed the bar of a default at `Effort::Balanced`, the only preset scored,
-  and is an internal policy that nothing sets. Adopting it is #1402.
+  strength 1.5 and octile 5. It passed the bar of a default at `Effort::Balanced`, the only preset scored
+  here; the next section scores the others.
 - **`λ`, rejected:** `q² / 512` instead of `q² / 1024` gains at `Effort::Balanced` and loses at the faster
   presets, by up to 1.9% in SSIMULACRA 2. The default is unchanged; choosing per preset is #1403.
 
 `mise run experiment 1217` regenerates it. The method, the settings tried and the other efforts are in
 [`experiments/1217/RESULTS.md`](../../experiments/1217/RESULTS.md).
+
+## Variance delta-q at every preset (issue #1402)
+
+Each superblock's quantizer follows the variance of its luma on every lossy frame, by the curve of the section
+above with one change: 8×8 blocks of constant luma do not count, because on text and drawings they made the
+curve lose. Held-out means against the encoder without it, measured after the changes of the next section.
+Negative means fewer bits at equal score. 8-bit SDR only, at most 576 pixels a side.
+
+| effort | 4:2:0, SSIMULACRA 2 | 4:2:0, PSNR | 4:4:4, SSIMULACRA 2 | 4:4:4, PSNR | encode time |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `Fastest` | −3.1% | +1.7% | −3.1% | +2.4% | +1.2% |
+| `Fast` | −4.0% | +1.4% | −3.8% | +1.8% | 0% |
+| `Balanced` | −4.0% | +0.4% | −3.1% | +1.4% | +2.8% |
+| `Thorough` | −3.9% | +0.4% | −3.1% | +1.6% | −1.1% |
+
+That is on 21 photographs. By SSIMULACRA 2, 24 screen images gain 0.8% to 1.7% and 13 drawings 0.3% to 1.0%,
+depending on the preset and chroma format. Single images can lose: the worst photograph needs 7.4% more bits.
+The method and the limits are in [`experiments/1402/RESULTS.md`](../../experiments/1402/RESULTS.md);
+`mise run experiment 1402` regenerates it.
 
 ## In-loop filters, screen detection and block shapes (issue #1036)
 
