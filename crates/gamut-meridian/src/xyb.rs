@@ -126,15 +126,6 @@ impl Xyb {
             planes,
         })
     }
-
-    /// The pixels of the block in column `x` of row `y`, for channel `c`.
-    pub fn block(&self, c: usize, x: usize, y: usize) -> [[f32; BLOCK]; BLOCK] {
-        let stride = self.columns * BLOCK;
-        core::array::from_fn(|line| {
-            let start = (y * BLOCK + line) * stride + x * BLOCK;
-            core::array::from_fn(|i| self.planes[c][start + i])
-        })
-    }
 }
 
 #[cfg(test)]
@@ -198,7 +189,6 @@ mod tests {
             assert_eq!(plane[2 * 16..3 * 16], plane[16..2 * 16]);
             assert_eq!(plane[7 * 16..], plane[16..2 * 16]);
         }
-        assert_eq!(xyb.block(1, 1, 0)[1][0], xyb.planes[1][16 + 8]);
     }
 
     #[test]

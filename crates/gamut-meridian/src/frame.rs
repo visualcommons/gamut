@@ -6,12 +6,12 @@ use gamut_jxl::codestream::{Channel, ContextTree, TreeProperty, table_of_content
 
 use crate::chroma::{Shares, TILE};
 use crate::coded::{Area, Coded};
+use crate::orders;
 use crate::quant::{B_SCALE, Quantizer, X_SCALE};
 use crate::sharpen::sharpen;
 use crate::tokens::{self, CONTEXTS, Orders};
 use crate::tuning::Tuning;
 use crate::xyb::{BLOCK, Xyb};
-use crate::{masking, orders};
 
 /// The side of a group, in blocks.
 const GROUP: usize = 32;
@@ -25,7 +25,14 @@ const LF_THRESHOLDS: [i32; 7] = [-25, -9, -2, 0, 2, 8, 24];
 /// Codes `image` for a Butteraugli distance: the frame's header, its table of contents and its
 /// sections.
 pub fn encode(mut image: Xyb, distance: f32, tuning: &Tuning) -> Result<Vec<u8>> {
-    let field = masking::field(&image, distance, tuning.masking);
+    let finer = |block: usize| {
+        if tuning.uneven {
+            (block % 4 + 1) as f32
+        } else {
+            1.0
+        }
+    };
+    let field: Vec<f32> = (0..image.columns * image.rows).map(finer).collect();
     let (quantizer, multiples) = Quantizer::new(distance, &field);
     if tuning.smoothing {
         let stride = image.columns * BLOCK;

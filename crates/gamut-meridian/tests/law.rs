@@ -12,7 +12,7 @@ use common::DecodedSamples;
 use gamut_jxl::ColorSpec;
 use gamut_meridian::MeridianEncoder;
 use gamut_meridian::invariants::{Raster, a_stream_decodes_near_its_image};
-use gamut_meridian::tuning::{Chroma, Masking, Tuning};
+use gamut_meridian::tuning::Tuning;
 use proptest::prelude::{Just, ProptestConfig, Strategy, prop_assert_eq, prop_oneof, proptest};
 use proptest::test_runner::RngSeed;
 
@@ -70,25 +70,17 @@ fn tuning() -> impl Strategy<Value = Tuning> {
         proptest::bool::ANY,
         0u32..=3,
         0i32..=7,
-        prop_oneof![
-            Just(Masking::Flat),
-            Just(Masking::Libjxl),
-            (0.05f32..0.5).prop_map(Masking::Contrast)
-        ],
-        prop_oneof![
-            Just(Chroma::Default),
-            Just(Chroma::LeastSquares),
-            Just(Chroma::Search)
-        ],
+        proptest::bool::ANY,
+        proptest::bool::ANY,
         prop_oneof![Just(1usize), Just(2), Just(4)],
         proptest::bool::ANY,
     )
         .prop_map(
-            |(smoothing, edge_passes, edge_strength, masking, chroma, longest, orders)| Tuning {
+            |(smoothing, edge_passes, edge_strength, uneven, chroma, longest, orders)| Tuning {
                 smoothing,
                 edge_passes,
                 edge_strength,
-                masking,
+                uneven,
                 chroma,
                 longest,
                 orders,

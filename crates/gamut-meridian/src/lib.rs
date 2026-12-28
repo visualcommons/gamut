@@ -33,7 +33,6 @@ mod frame;
 #[cfg(feature = "test-support")]
 #[doc(hidden)]
 pub mod invariants;
-mod masking;
 mod orders;
 mod quant;
 mod shape;

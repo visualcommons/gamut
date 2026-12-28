@@ -65,6 +65,13 @@ impl Coded {
                     .map(|c| dct.forward(shape, &image.planes[c], start, stride)),
             }
         };
+        let fit = |spectra: &[Spectrum]| {
+            if tuning.chroma {
+                chroma::fit(quantizer, spectra)
+            } else {
+                Shares::default()
+            }
+        };
         let mut lf = vec![[0; 3]; columns * rows];
         let mut transforms = Vec::new();
         let mut all_shares = Vec::new();
@@ -84,7 +91,7 @@ impl Coded {
             let mut placed = smallest;
             if tuning.longest > 1 {
                 let spectra: Vec<Spectrum> = placed.into_iter().map(|p| p.spectrum).collect();
-                let shares = chroma::fit(quantizer, &spectra, tuning.chroma);
+                let shares = fit(&spectra);
                 placed = Vec::new();
                 for square in areas(tile.xs.len(), tile.ys.len(), SQUARE) {
                     let (x, y) = (left + square.xs.start, top + square.ys.start);
@@ -104,7 +111,7 @@ impl Coded {
             }
             let (places, spectra): (Vec<_>, Vec<_>) =
                 placed.into_iter().map(|p| ((p.x, p.y), p.spectrum)).unzip();
-            let shares = chroma::fit(quantizer, &spectra, tuning.chroma);
+            let shares = fit(&spectra);
             all_shares.push(shares);
             let [share_x, share_b] = chroma::factors(shares);
             for ((x, y), spectrum) in places.into_iter().zip(spectra) {

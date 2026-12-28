@@ -147,3 +147,94 @@ impl<'a> Judge<'a> {
         best
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::dct::Dct;
+    use crate::xyb::BLOCK;
+
+    const SIDE: usize = SQUARE * BLOCK;
+
+    /// The shapes, with their places, that `tuning` divides a grey picture of Y into, `width` by
+    /// `height` blocks in size.
+    fn divided(
+        tuning: &Tuning,
+        (width, height): (usize, usize),
+        pixel: impl Fn(usize, usize) -> f32,
+    ) -> Vec<(usize, usize, usize, usize)> {
+        let quantizer = Quantizer::new(1.0, &[1.0]).0;
+        let dct = Dct::new();
+        let y: Vec<f32> = (0..SIDE * SIDE)
+            .map(|i| pixel(i % SIDE, i / SIDE))
+            .collect();
+        let transform = |shape: Shape, x: usize, row: usize| {
+            let luma = dct.forward(shape, &y, (row * SIDE + x) * BLOCK, SIDE);
+            Spectrum {
+                shape,
+                hf: 10,
+                // With the default shares, no X or B is left.
+                coefficients: [vec![0.0; shape.area()], luma.clone(), luma],
+            }
+        };
+        let judge = Judge::new(&quantizer, tuning);
+        let (_, placed) = judge.divide((0, 0), (width, height), SQUARE, [0; 2], &transform);
+        placed
+            .iter()
+            .map(|p| {
+                (
+                    p.x,
+                    p.y,
+                    p.spectrum.shape.columns(),
+                    p.spectrum.shape.rows(),
+                )
+            })
+            .collect()
+    }
+
+    fn up_to(longest: usize) -> Tuning {
+        Tuning {
+            longest,
+            ..Tuning::PLAIN
+        }
+    }
+
+    #[test]
+    fn a_flat_square_is_one_transform_of_the_longest_allowed() {
+        let of = |longest| divided(&up_to(longest), (4, 4), |_, _| 0.5);
+        assert_eq!(of(4), [(0, 0, 4, 4)]);
+        assert_eq!(
+            of(2),
+            [(0, 0, 2, 2), (2, 0, 2, 2), (0, 2, 2, 2), (2, 2, 2, 2)]
+        );
+        assert_eq!(of(1).len(), 16);
+    }
+
+    /// Two columns and three rows of blocks: the last row's transforms cannot be higher than it.
+    #[test]
+    fn no_transform_crosses_the_edge() {
+        let placed = divided(&up_to(4), (2, 3), |_, _| 0.5);
+        assert_eq!(placed, [(0, 0, 2, 2), (0, 2, 1, 1), (1, 2, 1, 1)]);
+    }
+
+    /// A fine grain in the left half, and nothing in the right.
+    #[test]
+    fn a_busy_half_is_kept_apart_from_a_smooth_one() {
+        let grain = |x: usize, y: usize| {
+            let noise = (x * 37 + y * 101 + x * y * 13) % 17;
+            if x < SIDE / 2 {
+                0.5 + noise as f32 * 0.01
+            } else {
+                0.5
+            }
+        };
+        let placed = divided(&up_to(4), (4, 4), grain);
+        assert!(
+            placed
+                .iter()
+                .all(|(x, _, width, _)| x + width <= 2 || *x >= 2),
+            "{placed:?}"
+        );
+        assert!(placed.contains(&(2, 0, 2, 4)), "{placed:?}");
+    }
+}

@@ -3,7 +3,7 @@
 use gamut_core::{Dimensions, EncodeImage, ImageRef, Rgb8, Rgb16};
 use gamut_jxl::{ColorSpec, Distance, JxlEncoder};
 use gamut_meridian::MeridianEncoder;
-use gamut_meridian::tuning::{Chroma, Masking, Tuning};
+use gamut_meridian::tuning::Tuning;
 use jixel::{
     ColorEncoding, EncodeConfig, Primaries, RenderingIntent, Speed, TransferFunction, WhitePoint,
 };
@@ -84,7 +84,7 @@ pub const ARMS: [Arm; 5] = [
 ];
 
 /// The arm called `name`: one of [`ARMS`], or `meridian:` and the choices of Meridian's that are not
-/// off, separated by `+`, as in `meridian:smoothing+edge=2/4+masking=libjxl+chroma=search`.
+/// off, separated by `+`, as in `meridian:smoothing+edge=2/4+longest=4+chroma=search`.
 pub fn arm(name: &str) -> Option<Arm> {
     if let Some(arm) = ARMS.into_iter().find(|arm| arm.name == name) {
         return Some(arm);
@@ -103,22 +103,10 @@ pub fn arm(name: &str) -> Option<Arm> {
                 tuning.edge_passes = passes.parse().ok()?;
                 tuning.edge_strength = strength.parse().ok()?;
             }
-            "masking" => {
-                tuning.masking = match value {
-                    "libjxl" => Masking::Libjxl,
-                    power => Masking::Contrast(power.parse().ok()?),
-                }
-            }
             "orders" => tuning.orders = true,
             "longest" => tuning.longest = value.parse().ok()?,
             "price" => tuning.bit_price = value.parse().ok()?,
-            "chroma" => {
-                tuning.chroma = match value {
-                    "squares" => Chroma::LeastSquares,
-                    "search" => Chroma::Search,
-                    _ => return None,
-                }
-            }
+            "chroma" if value == "search" => tuning.chroma = true,
             _ => return None,
         }
     }
