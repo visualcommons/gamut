@@ -39,3 +39,12 @@ plan {
     "Of the arms that pass, the one with the lowest primary mean is adopted"
   }
 }
+
+run = import("run.pkl")
+
+outcome {
+  verdict = "adopted"
+  summary = "A search in each tile makes the files 2.2% smaller at equal SSIMULACRA 2, 2.0% at equal Butteraugli and 2.5% at equal ColorVideoVDP. Least squares gets 1.7, 1.5 and 1.9%. The search is adopted."
+  decided = "2026-12-27"
+  cpuHours = 0.3
+}

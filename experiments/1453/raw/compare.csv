@@ -1,0 +1,7 @@
+size,variant,arm,metric,images,mean_pct,ci95_lo,ci95_hi,median_pct,min_pct,max_pct,worst_image,cpu_ratio
+2048,srgb-8,meridian:edge=3/4+chroma=search,ssimulacra2,24,-2.19,-2.69,-1.70,-2.09,-4.80,-0.15,1353-race-car,1.23
+2048,srgb-8,meridian:edge=3/4+chroma=search,butteraugli,24,-1.95,-2.40,-1.54,-1.61,-4.28,-0.44,1353-race-car,1.23
+2048,srgb-8,meridian:edge=3/4+chroma=search,cvvdp,24,-2.46,-3.09,-1.81,-2.51,-5.28,1.07,1797-green-canal,1.23
+2048,srgb-8,meridian:edge=3/4+chroma=squares,ssimulacra2,24,-1.71,-2.26,-1.16,-1.69,-4.66,0.91,1731-facade,1.02
+2048,srgb-8,meridian:edge=3/4+chroma=squares,butteraugli,24,-1.46,-1.97,-0.95,-1.39,-3.96,1.21,1731-facade,1.02
+2048,srgb-8,meridian:edge=3/4+chroma=squares,cvvdp,24,-1.91,-2.50,-1.31,-2.01,-4.24,0.78,1797-green-canal,1.02
