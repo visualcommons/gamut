@@ -39,3 +39,12 @@ plan {
     "The means of both guards are at most +1%"
   }
 }
+
+run = import("run.pkl")
+
+outcome {
+  verdict = "accepted"
+  summary = "The fit holds on whole photographs: files are 6.9% smaller by SSIMULACRA 2 (5.8 to 8.0%), 7.3% by Butteraugli and 3.8% by ColorVideoVDP than with the constants of Gate 2. Meridian is still behind jixel, by 1.5% by SSIMULACRA 2 and 2.2% by Butteraugli, where it was 8.8% and 9.9%."
+  decided = "2026-12-28"
+  cpuHours = 0.8
+}

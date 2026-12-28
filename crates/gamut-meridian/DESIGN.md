@@ -86,6 +86,7 @@ run. Each is a hypothesis; a rejected one is archived like the others. Sizes are
 | 11 | M4 | Does feedback from one metric improve the metrics that did not drive it? | M3 | No: 1.4% smaller by Butteraugli, which drives it, and nothing by the others (1473) |
 | 14 | M5 | Does each technique still earn its place? | Without each | All but the edge-preserving filter (1475) |
 | 15 | M5 | Does the finished encoder pass on held-out photographs? | libjxl effort 7 | Not by Butteraugli, by the other two everywhere (1477) |
+| 16 | M6 | Do constants fitted together on squares hold on whole photographs? | Those of Gate 2 | Yes: 6.9% smaller (1480) |
 
 ## A second look, after Gate 2
 
