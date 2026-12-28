@@ -655,6 +655,24 @@ Negative means fewer bits at equal score. 8-bit SDR only, at most 576 pixels a s
 The method, the settings tried and the limits are in
 [`experiments/1036/RESULTS.md`](../../experiments/1036/RESULTS.md); `mise run experiment 1036` regenerates it.
 
+## Encode time against libaom (issue #1257)
+
+**Every preset compares with libaom `cpu-used` 0, which is libavif `speed` 0.** Preset time over libaom time, one
+thread and one tile each, at the same `base_q_idx`, in two runs. The BD-rate is against `cpu-used` 0; negative means
+the preset needs fewer bits. Means over three 576×576 photographs, 8-bit 4:2:0, so good for the order of
+magnitude and not for single percents.
+
+| effort | encode time, run 1 / run 2 | SSIMULACRA 2 | PSNR |
+| --- | ---: | ---: | ---: |
+| `Fastest` | 1.00× / 0.91× | +2.5% | +20.8% |
+| `Fast` | 2.28× / 2.11× | −1.2% | +13.3% |
+| `Balanced` | 3.38× / 3.02× | −6.0% | +7.6% |
+| `Thorough` | 9.37× / 9.03× | −7.9% | +4.8% |
+
+libaom ran at its default tune; libavif's default, `tune=iq`, was not measured. The method, the other `cpu-used` values and
+the limits are in [`experiments/1257/RESULTS.md`](../../experiments/1257/RESULTS.md); `mise run experiment 1257`
+regenerates it.
+
 ## What the current major guarantees
 
 Every emitted file is a conformant MIAF/AVIF still image (brands `avif`/`mif1`/`miaf`, plus
