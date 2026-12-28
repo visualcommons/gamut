@@ -100,6 +100,13 @@ impl Shape {
         }
     }
 
+    /// The places of the coefficients that are coded: all but the lowest frequencies, one to a block, which
+    /// are in the LF image.
+    pub fn coded(self) -> impl Iterator<Item = usize> {
+        let side = self.long() * BLOCK;
+        (0..self.area()).filter(move |i| i / side >= self.short() || i % side >= self.long())
+    }
+
     /// The number the format gives the size's coefficient order.
     pub const fn order(self) -> usize {
         // The number between is that of the transforms of 8 × 8 pixels that this encoder does not use.
@@ -141,6 +148,18 @@ impl Shape {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn all_but_the_lowest_are_coded() {
+        let coded: Vec<usize> = Shape::ONE.coded().collect();
+        assert_eq!(coded, (1..64).collect::<Vec<_>>());
+        // Lines of 16, of which the first has the 2 lowest.
+        let coded: Vec<usize> = Shape::new(0, 1).coded().collect();
+        assert_eq!(coded, (2..128).collect::<Vec<_>>());
+        // Two lines of 32 with 4 each.
+        let coded: Vec<usize> = Shape::new(2, 1).coded().collect();
+        assert_eq!(coded, (4..32).chain(36..512).collect::<Vec<_>>());
+    }
 
     #[test]
     fn a_scan_has_every_place_once_and_the_lowest_first() {

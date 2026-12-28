@@ -63,29 +63,23 @@ impl<'a> Judge<'a> {
         } = spectrum;
         let (luma, luma_decoded) = self.quantizer.luma(*shape, *hf, &coefficients[1]);
         let shares = factors(shares);
-        let long = shape.long();
-        let side = long * crate::xyb::BLOCK;
         let (mut error, mut bits) = (0.0f32, 0.0f32);
         for (c, values) in coefficients.iter().enumerate() {
             let share = [shares[0], 0.0, shares[1]][c];
             let steps = self.quantizer.steps(*shape, c);
             let visible = &self.visible[shape.size()][c];
-            for (line, start) in (0..shape.area()).step_by(side).enumerate() {
-                // The lowest frequencies are in the LF image whatever the shape.
-                let first = if line < shape.short() { long } else { 0 };
-                for i in start + first..start + side {
-                    let steps = steps[i] * *hf as f32;
-                    let rest = values[i] - share * luma_decoded[i];
-                    let quantized = if c == 1 {
-                        luma[i] as f32
-                    } else {
-                        (rest * steps).round()
-                    };
-                    let missed = (rest - decoded(quantized) / steps) * visible[i] * *hf as f32;
-                    error += missed * missed;
-                    if quantized != 0.0 {
-                        bits += BITS_FOR_ONE + BITS_FOR_DOUBLE * quantized.abs().log2();
-                    }
+            for i in shape.coded() {
+                let steps = steps[i] * *hf as f32;
+                let rest = values[i] - share * luma_decoded[i];
+                let quantized = if c == 1 {
+                    luma[i] as f32
+                } else {
+                    (rest * steps).round()
+                };
+                let missed = (rest - decoded(quantized) / steps) * visible[i] * *hf as f32;
+                error += missed * missed;
+                if quantized != 0.0 {
+                    bits += BITS_FOR_ONE + BITS_FOR_DOUBLE * quantized.abs().log2();
                 }
             }
         }
@@ -197,6 +191,40 @@ mod tests {
             longest,
             ..Tuning::PLAIN
         }
+    }
+
+    #[test]
+    fn a_cost_is_the_visible_error_and_the_price_of_the_bits() {
+        let quantizer = Quantizer::new(1.0, &[1.0]).0;
+        let shape = Shape::new(1, 0);
+        let judge = Judge::new(&quantizer, &Tuning::PLAIN);
+        let step = |c: usize, i: usize| 1.0 / (quantizer.steps(shape, c)[i] * 10.0);
+        let mut spectrum = Spectrum {
+            shape,
+            hf: 10,
+            coefficients: [0; 3].map(|_| vec![0.0; 128]),
+        };
+        let [x, y, b] = &mut spectrum.coefficients;
+        // The lowest frequencies do not count.
+        for plane in [&mut *x, y, b] {
+            plane[..2].fill(1000.0);
+        }
+        // 4, which the decoder takes for 4 - 0.145 / 4. All of it is in X and in B too.
+        y[17] = 4.25 * step(1, 17);
+        x[17] = 3.963_75 * step(1, 17);
+        b[17] = 3.963_75 * step(1, 17);
+        // None, and -2, taken for -2 + 0.145 / 2.
+        x[2] = 0.3 * step(0, 2);
+        b[40] = -2.1 * step(2, 40);
+        let missed = [(1, 17, 0.286_25), (0, 2, 0.3), (2, 40, 0.172_5f32)].map(|(c, i, steps)| {
+            let visible = quantizer.like_the_smallest(shape, c)[i] / quantizer.steps(shape, c)[i];
+            (steps * visible).powi(2)
+        });
+        // 3.5 bits and 1.5 for each doubling, for 4 and for 2, and 6 for the transform.
+        let expected = 2.0 * missed.iter().sum::<f32>() + 0.12 * (6.5 + 5.0 + 6.0);
+        // A share of 84 / 84 of Y in X, and the default 1 in B.
+        let cost = judge.cost(&spectrum, [84, 0]);
+        assert!((cost - expected).abs() < 1e-3, "{cost} {expected}");
     }
 
     #[test]

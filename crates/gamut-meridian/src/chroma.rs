@@ -2,7 +2,6 @@
 
 use crate::quant::Quantizer;
 use crate::shape::Shape;
-use crate::xyb::BLOCK;
 
 /// The side of a tile, in blocks.
 pub const TILE: usize = 8;
@@ -41,23 +40,15 @@ pub fn fit(quantizer: &Quantizer, spectra: &[Spectrum]) -> Shares {
         let mut pairs: Vec<(f32, f32)> = Vec::new();
         for (spectrum, luma) in spectra.iter().zip(&lumas) {
             let channel = [0, 2][c];
-            let shape = spectrum.shape;
-            let long = shape.long();
-            let steps = quantizer.steps(shape, channel);
-            let values = luma.iter().zip(&spectrum.coefficients[channel]).zip(steps);
-            pairs.extend(
-                values
-                    .enumerate()
-                    // The lowest frequencies are not coded here.
-                    .filter(|(i, _)| {
-                        i / (long * BLOCK) >= shape.short() || i % (long * BLOCK) >= long
-                    })
-                    .filter(|(_, ((y, _), _))| **y != 0.0)
-                    .map(|(_, ((y, chroma), steps))| {
-                        let steps = steps * spectrum.hf as f32;
-                        (y * steps / DENOMINATOR, (chroma - DEFAULT[c] * y) * steps)
-                    }),
-            );
+            let chroma = &spectrum.coefficients[channel];
+            let steps = quantizer.steps(spectrum.shape, channel);
+            for i in spectrum.shape.coded().filter(|&i| luma[i] != 0.0) {
+                let steps = steps[i] * spectrum.hf as f32;
+                pairs.push((
+                    luma[i] * steps / DENOMINATOR,
+                    (chroma[i] - DEFAULT[c] * luma[i]) * steps,
+                ));
+            }
         }
         search(&pairs)
     })
