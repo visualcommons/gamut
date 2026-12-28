@@ -1,6 +1,6 @@
 # Experiment #1480: whether constants fitted together on squares hold on whole photographs
 
-**Result: accepted.** The fit holds on whole photographs: files are 6.9% smaller by SSIMULACRA 2 (5.8 to 8.0%),
+**Result: adopted.** The fit holds on whole photographs: files are 6.9% smaller by SSIMULACRA 2 (5.8 to 8.0%),
 7.3% by Butteraugli and 3.8% by ColorVideoVDP than with the constants of Gate 2.
 
 BD-rate against `meridian:gate2` in percent, with the 95% interval; less is better:
