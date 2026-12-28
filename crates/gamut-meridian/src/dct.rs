@@ -132,6 +132,13 @@ impl Dct {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_line_is_added_in_part() {
+        let mut sum = [1.0, 2.0];
+        add(&mut sum, &[10.0, -20.0], 0.5);
+        assert_eq!(sum, [6.0, -8.0]);
+    }
+
     /// A wave of one frequency each way over a block of `shape`, with a border of other pixels.
     fn wave(shape: Shape, u: usize, v: usize) -> Vec<f32> {
         let (width, height) = (shape.columns() * BLOCK, shape.rows() * BLOCK);

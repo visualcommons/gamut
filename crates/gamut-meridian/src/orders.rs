@@ -63,14 +63,15 @@ fn by_frequency(
             *count += u32::from(*value != 0);
         }
     }
-    let class = |place: &usize| {
-        let share = (counts[*place] as f32 + 0.5) / transforms.len() as f32;
-        // Two classes to each halving.
-        core::cmp::Reverse((share.log2() * 2.0).round() as i32)
-    };
     let mut order = default.to_vec();
-    order[shape.blocks()..].sort_by_key(class);
+    order[shape.blocks()..].sort_by_key(|&place| rarity(counts[place], transforms.len()));
     order
+}
+
+/// How rare something seen `count` times in `of` is: two classes to each halving.
+fn rarity(count: u32, of: usize) -> i32 {
+    let share = (count as f32 + 0.5) / of as f32;
+    (share.log2() * -2.0).round() as i32
 }
 
 /// The symbols that state `order` as a change of `default`: for each place in turn, how many of the
@@ -229,12 +230,22 @@ mod tests {
     }
 
     #[test]
+    fn rarity_has_two_classes_to_a_halving() {
+        // log2 of 0.5 / 200, 63.5 / 200 and 200.5 / 200 are -8.64, -1.66 and 0.004.
+        assert_eq!([0, 63, 200].map(|count| rarity(count, 200)), [17, 3, 0]);
+    }
+
+    #[test]
     fn the_estimate_is_the_entropy() {
         let symbol = |context, value| Symbol { context, value };
         // One bit each for two equally likely values; none where there is one value.
         let symbols = [symbol(0, 1), symbol(0, 2), symbol(1, 5), symbol(1, 5)];
         assert_eq!(estimate(&symbols, 2), 2.0);
-        // 40 is a size, and 5 raw bits.
+        // 40 is a size, 5, and 5 raw bits. No size is taken for a value: 11 is another.
         assert_eq!(estimate(&[symbol(0, 40)], 1), 5.0);
+        assert_eq!(estimate(&[symbol(0, 40), symbol(0, 11)], 1), 5.0 + 2.0);
+        // 15 is the last to stand for itself, and 16 the first size.
+        assert_eq!(estimate(&[symbol(0, 15)], 1), 0.0);
+        assert_eq!(estimate(&[symbol(0, 16)], 1), 4.0);
     }
 }

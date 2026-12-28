@@ -61,11 +61,8 @@ fn least_squares(pairs: &[(f32, f32)]) -> i32 {
         yy += y * y;
         yc += y * chroma;
     }
-    if yy > 0.0 {
-        (yc / yy).round().clamp(-128.0, 127.0) as i32
-    } else {
-        0
-    }
+    // Without any Y this is 0 / 0, which as an integer is 0.
+    (yc / yy).round().clamp(-128.0, 127.0) as i32
 }
 
 /// The share that leaves the least sum of logarithms, an estimate of the bits, found by halving steps
@@ -77,23 +74,23 @@ fn search(pairs: &[(f32, f32)]) -> i32 {
             .map(|(y, chroma)| (chroma - y * share as f32).abs().ln_1p())
             .sum()
     };
-    let start = [0, least_squares(pairs)].map(|share| (cost(share), share));
-    let mut best = if start[1].0 < start[0].0 {
-        start[1]
-    } else {
-        start[0]
+    let mut best = (cost(0), 0);
+    let mut consider = |share: i32| {
+        let cost = cost(share);
+        if cost < best.0 {
+            best = (cost, share);
+        }
+        best.1
     };
+    let mut middle = consider(least_squares(pairs));
     for step in [16, 8, 4, 2, 1] {
-        for share in [best.1 - step, best.1 + step] {
+        for share in [middle - step, middle + step] {
             if (-128..=127).contains(&share) {
-                let cost = cost(share);
-                if cost < best.0 {
-                    best = (cost, share);
-                }
+                middle = consider(share);
             }
         }
     }
-    best.1
+    middle
 }
 
 #[cfg(test)]
@@ -142,6 +139,33 @@ mod tests {
         assert_eq!(search(&[(1.0, 500.0)]), 127);
         assert_eq!(search(&[(1.0, -500.0)]), -128);
         assert_eq!(search(&[]), 0);
+    }
+
+    /// Many coefficients of about a step agree on one share, and a few large ones on another. By the sum
+    /// of differences the few would win, and by logarithms, in whole steps, the many do.
+    #[test]
+    fn coefficients_are_weighed_in_steps() {
+        let quantizer = Quantizer::new(1.0, &[1.0]).0;
+        let steps = quantizer
+            .steps(Shape::ONE, 1)
+            .iter()
+            .map(|steps| steps * 10.0);
+        let y: Vec<f32> = steps
+            .enumerate()
+            .map(|(i, steps)| if i >= 59 { 80.0 } else { 1.0 } / steps)
+            .collect();
+        let taken = quantizer.luma(Shape::ONE, 10, &y).1;
+        // A step of Y is about 6 of X, so the share is 1.5 steps there, and 120 for the large ones.
+        let x = taken.iter().enumerate();
+        let x = x
+            .map(|(i, y)| if i >= 59 { 0.0 } else { y * 20.0 / 84.0 })
+            .collect();
+        let spectrum = Spectrum {
+            shape: Shape::ONE,
+            hf: 10,
+            coefficients: [x, y, taken],
+        };
+        assert_eq!(fit(&quantizer, &[spectrum]), [20, 0]);
     }
 
     /// One large outlier moves the least squares, and not the least estimated bits.
