@@ -7,16 +7,117 @@ use core::f64::consts::SQRT_2;
 
 use gamut_bitstream::jxl::BitWriter;
 
-use crate::dct::Coefficients;
+use crate::shape::{SIZES, Shape};
 use crate::xyb::BLOCK;
 
-/// The first band and the fall from each band to the next, for X, Y and B, of the 8 × 8 table. A band
-/// is the one before it divided by one more than the fall; the format writes a fall as a negative
+/// The first band and the fall from each band to the next, for X, Y and B, of the table of each size. A
+/// band is the one before it divided by one more than the fall; the format writes a fall as a negative
 /// number.
-const BANDS: [[f64; 6]; 3] = [
-    [3150.0, 0.0, 0.4, 0.4, 0.4, 2.0],
-    [560.0, 0.0, 0.3, 0.3, 0.3, 0.3],
-    [512.0, 2.0, 1.0, 0.0, 1.0, 2.0],
+const BANDS: [[&[f64]; 3]; SIZES] = [
+    // 8 × 8.
+    [
+        &[3150.0, 0.0, 0.4, 0.4, 0.4, 2.0],
+        &[560.0, 0.0, 0.3, 0.3, 0.3, 0.3],
+        &[512.0, 2.0, 1.0, 0.0, 1.0, 2.0],
+    ],
+    // 16 × 16.
+    [
+        &[
+            8996.873,
+            1.300_078,
+            0.494_245_3,
+            0.439_093_8,
+            0.635_010_2,
+            0.901_772_6,
+            1.616_21,
+        ],
+        &[
+            3191.484,
+            0.674_245_8,
+            0.807_458_1,
+            0.449_258_4,
+            0.358_654_4,
+            0.313_223_9,
+            0.376_150_3,
+        ],
+        &[
+            1157.504,
+            2.053_142,
+            1.4,
+            0.506_871_3,
+            0.427_087_3,
+            1.485_683,
+            4.920_914,
+        ],
+    ],
+    // 32 × 32.
+    [
+        &[
+            15_718.41, 1.025, 0.98, 0.901_2, 0.4, 0.488_194, 0.421_064, 0.27,
+        ],
+        &[
+            7305.764,
+            0.804_195_8,
+            0.763_303_6,
+            0.556_603_8,
+            0.497_853,
+            0.436_995_9,
+            0.401_808_7,
+            0.273_216_8,
+        ],
+        &[
+            3803.532, 3.060_734, 2.041_327, 2.023_565, 0.549_539, 0.4, 0.4, 0.3,
+        ],
+    ],
+    // 16 × 8.
+    [
+        &[7240.773, 0.7, 0.7, 0.2, 0.2, 0.2, 0.5],
+        &[1448.155, 0.5, 0.5, 0.5, 0.2, 0.2, 0.2],
+        &[506.854_1, 1.4, 0.2, 0.5, 0.5, 1.5, 3.6],
+    ],
+    // 32 × 8.
+    [
+        &[
+            16_283.25, 1.781_285, 1.630_906, 1.038_218, 0.85, 0.7, 0.9, 1.236_064,
+        ],
+        &[
+            5089.158,
+            0.320_049_4,
+            0.353_628_5,
+            0.303_4,
+            0.61,
+            0.5,
+            0.5,
+            0.6,
+        ],
+        &[
+            3397.776,
+            0.321_327_4,
+            0.345_076_2,
+            0.703_4,
+            0.9,
+            1.0,
+            1.0,
+            1.175_461,
+        ],
+    ],
+    // 32 × 16.
+    [
+        &[
+            13_844.97, 0.971_138, 0.658, 0.420_26, 0.227_12, 0.220_6, 0.226, 0.6,
+        ],
+        &[
+            4798.964,
+            0.611_253_1,
+            0.837_707_9,
+            0.790_148_6,
+            0.269_272_7,
+            0.382_727_7,
+            0.229_242_2,
+            0.207_191,
+        ],
+        &[1807.237, 1.2, 1.2, 0.7, 0.7, 0.7, 0.4, 0.5],
+    ],
 ];
 /// Steps per unit of the LF image, for X, Y and B.
 const LF_WEIGHTS: [f32; 3] = [4096.0, 512.0, 256.0];
@@ -52,25 +153,38 @@ pub struct Quantizer {
     global_scale: u32,
     /// The LF image's multiple of it.
     lf: u32,
-    /// Steps per unit of each coefficient, for X, Y and B, at this scale and a multiple of 1.
-    weights: [Coefficients; 3],
+    /// Steps per unit of each coefficient, for X, Y and B of each size, at this scale and a multiple
+    /// of 1.
+    weights: [[Vec<f32>; 3]; SIZES],
 }
 
-/// The steps per unit of the 8 × 8 table: geometric between bands at equal distances from the lowest
-/// frequency.
-fn weights([first, falls @ ..]: [f64; 6]) -> Coefficients {
-    let mut bands = [first; 6];
-    for (i, fall) in falls.into_iter().enumerate() {
-        bands[i + 1] = bands[i] / (1.0 + fall);
+/// A table at a distance of `position` from the lowest frequency, where 1 is that of the highest along
+/// both sides: geometric between bands.
+fn weight(bands: &[f64], position: f64) -> f64 {
+    let [first, falls @ ..] = bands else {
+        return 1.0;
+    };
+    let mut position = position * falls.len() as f64;
+    let mut weight = *first;
+    for fall in falls {
+        // All of each fall before the position, and the part of the one it is in.
+        weight /= (1.0 + fall).powf(position.clamp(0.0, 1.0));
+        position -= 1.0;
     }
-    core::array::from_fn(|i| {
-        let (y, x) = ((i / BLOCK) as f64, (i % BLOCK) as f64);
-        // The last band is at the highest frequency, a hair beyond so that there is one above.
-        let position = 5.0 * x.hypot(y) / (7.0 * (SQRT_2 + 1e-6));
-        let band = position as usize;
-        let next = bands[band + 1] / bands[band];
-        (bands[band] * next.powf(position - band as f64)) as f32
-    })
+    weight
+}
+
+/// The table of a size, in the format's layout.
+fn weights(shape: Shape, bands: &[f64]) -> Vec<f64> {
+    let (long, short) = (shape.long() * BLOCK, shape.short() * BLOCK);
+    (0..shape.area())
+        .map(|i| {
+            let line = (i / long) as f64 / (short - 1) as f64;
+            let at = (i % long) as f64 / (long - 1) as f64;
+            // The last band is at the highest frequency, a hair beyond so that there is one above.
+            weight(bands, line.hypot(at) / (SQRT_2 + 1e-6))
+        })
+        .collect()
 }
 
 impl Quantizer {
@@ -96,10 +210,14 @@ impl Quantizer {
             1.0,
             1.25f32.powi(B_SCALE as i32 - 2),
         ];
-        let mut tables = BANDS.map(weights);
-        for (table, factor) in tables.iter_mut().zip(factors) {
-            for weight in table {
-                *weight *= scale * factor;
+        let mut tables: [[Vec<f32>; 3]; SIZES] = Default::default();
+        for shape in Shape::ALL {
+            let size = shape.size();
+            for (c, factor) in factors.into_iter().enumerate() {
+                tables[size][c] = weights(shape, BANDS[size][c])
+                    .into_iter()
+                    .map(|w| w as f32 * scale * factor)
+                    .collect();
             }
         }
         let quantizer = Self {
@@ -123,50 +241,74 @@ impl Quantizer {
         LF_WEIGHTS[c] * self.global_scale as f32 / SCALE_ONE * self.lf as f32
     }
 
-    /// Quantises the X, Y and B coefficients of a block, the first of each being the LF image's.
-    ///
-    /// `hf` is the block's multiple of the global scale. X and B are coded as what is left of them
-    /// after their `shares` of Y, as the decoder will have Y; the LF image's are always 0 and 1.
-    pub fn block(
-        &self,
-        block: &[Coefficients; 3],
-        hf: u32,
-        shares: [f32; 2],
-    ) -> [[i32; BLOCK * BLOCK]; 3] {
-        let y: [i32; BLOCK * BLOCK] =
-            core::array::from_fn(|i| self.quantize(1, i, hf, block[1][i]));
-        let rest = |c: usize, share: f32, lf: f32| {
-            core::array::from_fn(|i| {
-                let share = if i == 0 { lf } else { share };
-                let luma = share * self.decoded_y(i, y[i], hf);
-                self.quantize(c, i, hf, block[c][i] - luma)
+    /// Quantises one sample of the LF image, X, Y and B. B is coded as what is left of it after Y.
+    pub fn lf(&self, [x, y, b]: [f32; 3]) -> [i32; 3] {
+        let quantized = |c: usize, value: f32| (value * self.lf_steps(c)).round() as i32;
+        let y = quantized(1, y);
+        [
+            quantized(0, x),
+            y,
+            quantized(2, b - y as f32 / self.lf_steps(1)),
+        ]
+    }
+
+    /// Steps per unit of each coefficient of channel `c`, in a transform of multiple 1.
+    pub fn steps(&self, shape: Shape, c: usize) -> &[f32] {
+        &self.weights[shape.size()][c]
+    }
+
+    /// The steps the 8 × 8 transform has at the frequency of each coefficient of `shape`, at a multiple
+    /// of 1: a measure of how visible an error is that does not depend on the shape.
+    pub fn like_the_smallest(&self, shape: Shape, c: usize) -> Vec<f32> {
+        let scale = self.weights[0][c][0] / BANDS[0][c][0] as f32;
+        let (long, short) = (shape.long(), shape.short());
+        (0..shape.area())
+            .map(|i| {
+                let line = (i / (long * BLOCK)) as f64 / (short * (BLOCK - 1)) as f64;
+                let at = (i % (long * BLOCK)) as f64 / (long * (BLOCK - 1)) as f64;
+                weight(BANDS[0][c], line.hypot(at) / SQRT_2) as f32 * scale
             })
-        };
-        [rest(0, shares[0], 0.0), y, rest(2, shares[1], 1.0)]
+            .collect()
     }
 
-    /// The number of steps nearest to `value`.
-    pub fn quantize(&self, c: usize, i: usize, hf: u32, value: f32) -> i32 {
-        (value * self.steps(c, i, hf)).round() as i32
+    /// Quantises Y's coefficients. Gives the numbers of steps, and what a decoder takes them for.
+    pub fn luma(&self, shape: Shape, hf: u32, y: &[f32]) -> (Vec<i32>, Vec<f32>) {
+        y.iter()
+            .zip(self.steps(shape, 1))
+            .map(|(y, steps)| {
+                let steps = steps * hf as f32;
+                let quantized = (y * steps).round();
+                (quantized as i32, decoded(quantized) / steps)
+            })
+            .unzip()
     }
 
-    /// Steps per unit of coefficient `i` of channel `c` in a block of multiple `hf`.
-    pub fn steps(&self, c: usize, i: usize, hf: u32) -> f32 {
-        if i == 0 {
-            self.lf_steps(c)
-        } else {
-            self.weights[c][i] * hf as f32
-        }
+    /// Quantises the coefficients of X or B, as what is left of them after their `share` of Y as the
+    /// decoder has it.
+    pub fn chroma(
+        &self,
+        shape: Shape,
+        c: usize,
+        hf: u32,
+        chroma: &[f32],
+        luma: &[f32],
+        share: f32,
+    ) -> Vec<i32> {
+        chroma
+            .iter()
+            .zip(luma)
+            .zip(self.steps(shape, c))
+            .map(|((v, y), steps)| ((v - share * y) * steps * hf as f32).round() as i32)
+            .collect()
     }
+}
 
-    /// What a decoder takes `steps` steps of Y's coefficient `i` for.
-    pub fn decoded_y(&self, i: usize, steps: i32, hf: u32) -> f32 {
-        let value = match (i, steps) {
-            (0, _) | (_, 0) => steps as f32,
-            (_, 1 | -1) => steps as f32 * Y_ONE,
-            _ => steps as f32 - BIAS_NUMERATOR / steps as f32,
-        };
-        value / self.steps(1, i, hf)
+/// What a decoder takes a number of steps for.
+pub fn decoded(steps: f32) -> f32 {
+    if steps.abs() > 1.0 {
+        steps - BIAS_NUMERATOR / steps
+    } else {
+        steps * Y_ONE
     }
 }
 
@@ -174,70 +316,128 @@ impl Quantizer {
 mod tests {
     use super::*;
 
-    /// The corners by hand: the first band at the lowest frequency, and the last at the highest,
-    /// where Y's four factors of 1/1.3 meet.
+    /// The corners by hand: the first band at the lowest frequency, and the last at the highest, where
+    /// the factors of all the falls meet.
     #[test]
-    fn the_table_runs_from_the_first_band_to_the_last() {
-        let y = weights(BANDS[1]);
-        assert_eq!(y[0], 560.0);
-        let last = 560.0 / 1.3f32.powi(4);
-        assert!((y[63] - last).abs() < 0.01, "{}", y[63]);
+    fn each_table_runs_from_its_first_band_to_its_last() {
+        for shape in Shape::ALL {
+            for bands in BANDS[shape.size()] {
+                let table = weights(shape, bands);
+                assert_eq!(table[0], bands[0]);
+                let last = bands[0] / bands[1..].iter().map(|fall| 1.0 + fall).product::<f64>();
+                let corner = table[shape.area() - 1];
+                assert!(
+                    (corner / last - 1.0).abs() < 1e-4,
+                    "{shape:?}: {corner} {last}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_table_is_geometric_between_bands() {
+        let y = weights(Shape::ONE, BANDS[0][1]);
         // Symmetric, and flat up to the second band at 7 √2 / 5, which is 1.98.
         assert_eq!(y[1], y[8]);
         assert_eq!(y[1], 560.0);
         // Frequency (2, 0) lies 2 / 1.98 bands out: a hundredth of the way into the second fall.
         let position = 10.0 / (7.0 * SQRT_2);
         let expected = 560.0 * (1.0f64 / 1.3).powf(position - 1.0);
+        assert!((y[2] - expected).abs() < 0.01, "{} {expected}", y[2]);
+        // The highest frequency along the longer side alone, 1 / √2 of the way: 4.24 of 6 falls.
+        let long = weights(Shape::new(1, 0), BANDS[3][1]);
+        let expected = 1448.155 / 1.5f64.powi(3) / 1.2f64.powf(6.0 / SQRT_2 - 3.0);
         assert!(
-            (f64::from(y[2]) - expected).abs() < 0.01,
+            (long[15] - expected).abs() < 0.01,
             "{} {expected}",
-            y[2]
+            long[15]
         );
+        assert!(
+            (long[7 * 16] - expected).abs() < 0.01,
+            "{} {expected}",
+            long[7 * 16]
+        );
+    }
+
+    /// At the frequencies the shapes share, the steps are the same.
+    #[test]
+    fn visibility_goes_by_frequency() {
+        let q = Quantizer::new(1.0, &[1.0]).0;
+        let (one, four) = (
+            q.like_the_smallest(Shape::ONE, 1),
+            q.like_the_smallest(Shape::new(2, 2), 1),
+        );
+        for i in 0..64 {
+            let steps = q.steps(Shape::ONE, 1)[i];
+            assert!(
+                (one[i] / steps - 1.0).abs() < 1e-4,
+                "{i}: {} {steps}",
+                one[i]
+            );
+            let at = i / 8 * 4 * 32 + i % 8 * 4;
+            assert!(
+                (four[at] / steps - 1.0).abs() < 1e-4,
+                "{i}: {} {steps}",
+                four[at]
+            );
+        }
     }
 
     #[test]
     fn a_smaller_distance_takes_smaller_steps() {
         let [near, one, far] = [0.5, 1.0, 2.0].map(|distance| Quantizer::new(distance, &[1.0]).0);
         for c in 0..3 {
+            assert!(near.lf_steps(c) > one.lf_steps(c) && one.lf_steps(c) > far.lf_steps(c));
             for i in 0..64 {
-                assert!(near.steps(c, i, 10) > one.steps(c, i, 10));
-                assert!(one.steps(c, i, 10) > far.steps(c, i, 10));
+                let [near, one, far] = [&near, &one, &far].map(|q| q.steps(Shape::ONE, c)[i]);
+                assert!(near > one && one > far);
             }
         }
         // 0.765 of the table's 560 steps, to within the rounding of the global scale.
-        assert!(
-            (one.steps(1, 1, 10) - 428.4).abs() < 0.05,
-            "{}",
-            one.steps(1, 1, 10)
-        );
+        let steps = one.steps(Shape::ONE, 1)[1] * 10.0;
+        assert!((steps - 428.4).abs() < 0.05, "{steps}");
         // LF at 1: 1.0959 over 0.3 (1/0.3)^0.83, times 512.
         let expected = 512.0 * 1.095_924 / (0.3 * (1.0f32 / 0.3).powf(0.83));
-        assert!((one.steps(1, 0, 10) - expected).abs() < expected * 0.03);
+        assert!((one.lf_steps(1) - expected).abs() < expected * 0.03);
     }
 
-    /// B is what is left after the decoder's Y, bias included.
+    /// The usual block gets 10, a finer one more, and all stay within what the format has.
     #[test]
-    fn b_is_coded_against_the_decoded_y() {
+    fn each_block_has_a_multiple_of_the_scale() {
+        let (_, multiples) = Quantizer::new(0.7, &[1.0, 2.0, 0.5, 0.0, 1000.0]);
+        assert_eq!(multiples, [10, 20, 5, 1, 256]);
+    }
+
+    /// Chroma is what is left after its share of the decoder's Y, bias included.
+    #[test]
+    fn chroma_is_coded_against_the_decoded_y() {
         let q = Quantizer::new(1.0, &[1.0]).0;
-        let mut block = [[0.0; 64]; 3];
-        for (i, steps) in [(0, 3.0), (1, 1.0), (2, -1.0), (3, 4.0)] {
-            block[1][i] = steps / q.steps(1, i, 10);
-        }
-        let decoded = [
-            (0, 3.0),
+        let (y_steps, b_steps) = (q.steps(Shape::ONE, 1), q.steps(Shape::ONE, 2));
+        let wanted = [
             (1, 0.929_945_5),
-            (2, -0.929_945_5),
-            (3, 4.0 - 0.145 / 4.0),
+            (-1, -0.929_945_5),
+            (4, 4.0 - 0.145 / 4.0),
+            (0, 0.0),
         ];
-        for (i, value) in decoded {
-            let steps = block[1][i] * q.steps(1, i, 10);
-            let decoded = q.decoded_y(i, steps.round() as i32, 10) * q.steps(1, i, 10);
-            assert!((decoded - value).abs() < 1e-5, "{i}: {decoded} {value}");
-            block[2][i] = value / q.steps(1, i, 10) + 7.0 / q.steps(2, i, 10);
+        let (mut y, mut b) = (vec![0.0; 64], vec![0.0; 64]);
+        for (i, (steps, decoded)) in wanted.into_iter().enumerate() {
+            y[i] = steps as f32 / (y_steps[i] * 10.0);
+            b[i] = 0.5 * decoded / (y_steps[i] * 10.0) + 7.0 / (b_steps[i] * 10.0);
         }
-        let [x, y, b] = q.block(&block, 10, [0.0, 1.0]);
-        assert_eq!(x, [0; 64]);
-        assert_eq!(y[..5], [3, 1, -1, 4, 0]);
-        assert_eq!(b[..5], [7, 7, 7, 7, 0]);
+        let (coded, luma) = q.luma(Shape::ONE, 10, &y);
+        assert_eq!(coded[..5], [1, -1, 4, 0, 0]);
+        for (i, (_, decoded)) in wanted.into_iter().enumerate() {
+            assert!((luma[i] * y_steps[i] * 10.0 - decoded).abs() < 1e-5, "{i}");
+        }
+        let coded = q.chroma(Shape::ONE, 2, 10, &b, &luma, 0.5);
+        assert_eq!(coded[..5], [7, 7, 7, 7, 0]);
+    }
+
+    #[test]
+    fn the_lf_image_codes_b_against_y() {
+        let q = Quantizer::new(1.0, &[1.0]).0;
+        let [x_steps, y_steps, b_steps] = [0, 1, 2].map(|c| q.lf_steps(c));
+        let sample = [-2.0 / x_steps, 3.2 / y_steps, 3.0 / y_steps + 5.0 / b_steps];
+        assert_eq!(q.lf(sample), [-2, 3, 5]);
     }
 }

@@ -1,17 +1,15 @@
 //! One VarDCT frame, from its header to its last section (ISO/IEC 18181-1, F and G).
 
-use core::ops::Range;
-
-use gamut_bitstream::jxl::{BitWriter, EntropyCode, Histogram, Symbol};
+use gamut_bitstream::jxl::{BitWriter, EntropyCode, Histogram};
 use gamut_core::Result;
 use gamut_jxl::codestream::{Channel, ContextTree, TreeProperty, table_of_contents};
 
-use crate::chroma::{self, Quantified, Shares, TILE};
-use crate::dct::Dct;
+use crate::chroma::{Shares, TILE};
+use crate::coded::{Area, Coded};
 use crate::masking;
 use crate::quant::{B_SCALE, Quantizer, X_SCALE};
 use crate::sharpen::sharpen;
-use crate::tokens::{self, Block, CONTEXTS};
+use crate::tokens::{self, CONTEXTS};
 use crate::tuning::Tuning;
 use crate::xyb::{BLOCK, Xyb};
 
@@ -24,86 +22,6 @@ const LF_GROUP: usize = 256;
 /// `gamut-jxl`; nothing here has been tuned.
 const LF_THRESHOLDS: [i32; 7] = [-25, -9, -2, 0, 2, 8, 24];
 
-/// The quantised blocks of the image, row by row.
-struct Blocks {
-    columns: usize,
-    rows: usize,
-    blocks: Vec<Block>,
-    /// Each block's multiple of the global scale.
-    multiples: Vec<u32>,
-    /// What each tile takes from Y, row by row.
-    shares: Vec<Shares>,
-}
-
-/// A part of the image, in blocks.
-struct Area {
-    xs: Range<usize>,
-    ys: Range<usize>,
-}
-
-impl Blocks {
-    /// Transforms and quantises `image`.
-    fn new(image: &Xyb, quantizer: &Quantizer, multiples: Vec<u32>, tuning: &Tuning) -> Self {
-        let dct = Dct::new();
-        let (columns, rows) = (image.columns, image.rows);
-        let mut coded = Self {
-            columns,
-            rows,
-            blocks: vec![[[0; BLOCK * BLOCK]; 3]; columns * rows],
-            multiples,
-            shares: Vec::new(),
-        };
-        let tiles: Vec<Area> = coded.areas(TILE).collect();
-        for tile in tiles {
-            let at = |(x, y): (usize, usize)| y * columns + x;
-            let places: Vec<(usize, usize)> = tile
-                .ys
-                .clone()
-                .flat_map(|y| tile.xs.clone().map(move |x| (x, y)))
-                .collect();
-            let blocks: Vec<Quantified> = places
-                .iter()
-                .map(|&(x, y)| {
-                    let block = [0, 1, 2].map(|c| dct.forward(&image.block(c, x, y)));
-                    (block, coded.multiples[at((x, y))])
-                })
-                .collect();
-            let shares = chroma::fit(quantizer, &blocks, tuning.chroma);
-            for (place, (block, hf)) in places.into_iter().zip(&blocks) {
-                coded.blocks[at(place)] = quantizer.block(block, *hf, chroma::factors(shares));
-            }
-            coded.shares.push(shares);
-        }
-        coded
-    }
-
-    /// The parts of `side` blocks a side, row by row; those at the right and bottom may be smaller.
-    fn areas(&self, side: usize) -> impl Iterator<Item = Area> + use<> {
-        let (columns, rows) = (self.columns, self.rows);
-        let span = move |start: usize, end: usize| start..(start + side).min(end);
-        (0..rows).step_by(side).flat_map(move |y| {
-            (0..columns).step_by(side).map(move |x| Area {
-                xs: span(x, columns),
-                ys: span(y, rows),
-            })
-        })
-    }
-
-    /// What `all` has for the blocks of `area`, row by row.
-    fn within<'a, T>(&self, all: &'a [T], area: &Area) -> impl Iterator<Item = &'a T> {
-        let (xs, columns) = (area.xs.clone(), self.columns);
-        area.ys
-            .clone()
-            .flat_map(move |y| &all[y * columns..][xs.clone()])
-    }
-
-    /// The symbols of the coefficients of `area`.
-    fn symbols(&self, area: &Area, emit: impl FnMut(Symbol)) {
-        let blocks: Vec<Block> = self.within(&self.blocks, area).copied().collect();
-        tokens::group(&blocks, area.xs.len(), emit);
-    }
-}
-
 /// Codes `image` for a Butteraugli distance: the frame's header, its table of contents and its
 /// sections.
 pub fn encode(mut image: Xyb, distance: f32, tuning: &Tuning) -> Result<Vec<u8>> {
@@ -113,11 +31,12 @@ pub fn encode(mut image: Xyb, distance: f32, tuning: &Tuning) -> Result<Vec<u8>>
         let stride = image.columns * BLOCK;
         image.planes = image.planes.map(|plane| sharpen(&plane, stride));
     }
-    let blocks = Blocks::new(&image, &quantizer, multiples, tuning);
+    let blocks = Coded::new(&image, &quantizer, &multiples, tuning);
+    let orders = tokens::default_orders();
     let groups: Vec<Area> = blocks.areas(GROUP).collect();
     let mut histograms = vec![Histogram::new(); CONTEXTS];
     for group in &groups {
-        blocks.symbols(group, |s| histograms[s.context].add(s.value));
+        blocks.symbols(group, &orders, |s| histograms[s.context].add(s.value));
     }
 
     let mut sections = vec![BitWriter::default()];
@@ -138,7 +57,7 @@ pub fn encode(mut image: Xyb, distance: f32, tuning: &Tuning) -> Result<Vec<u8>>
     let code = write_hf_global(&mut sections[at], groups.len(), &histograms);
     for group in &groups {
         let mut symbols = Vec::new();
-        blocks.symbols(group, |symbol| symbols.push(symbol));
+        blocks.symbols(group, &orders, |symbol| symbols.push(symbol));
         let at = next(&mut sections);
         // The one set of histograms takes no bits to choose.
         code.write_symbols(&mut sections[at], &symbols);
@@ -203,18 +122,18 @@ fn write_global(w: &mut BitWriter, quantizer: &Quantizer) {
 /// The section of one LF group: its LF image, and the transforms and quantisation of its blocks.
 fn write_lf_group(
     w: &mut BitWriter,
-    blocks: &Blocks,
+    blocks: &Coded,
     area: &Area,
     edge_strength: i32,
 ) -> Result<()> {
     let (width, height) = (area.xs.len(), area.ys.len());
-    let count = width * height;
     // No finer steps than the global ones.
     w.put(0, 2);
     let lf = [1, 0, 2].map(|c| {
-        blocks
-            .within(&blocks.blocks, area)
-            .map(|b| b[c][0])
+        area.ys
+            .clone()
+            .flat_map(|y| &blocks.lf[y * blocks.columns..][area.xs.clone()])
+            .map(|samples| samples[c])
             .collect::<Vec<_>>()
     });
     write_channels(
@@ -223,8 +142,12 @@ fn write_lf_group(
         &LF_THRESHOLDS,
     )?;
 
-    // The number of transforms, one to each block here, less 1.
-    w.put(count as u32 - 1, count.next_power_of_two().ilog2());
+    // The number of transforms, of at most one to each block, less 1.
+    let count = blocks.within(area).count();
+    w.put(
+        count as u32 - 1,
+        (width * height).next_power_of_two().ilog2(),
+    );
     let tiles = width.div_ceil(TILE);
     // LF groups are whole tiles, so the tiles of one are a part of the image's.
     let shares: Vec<Shares> = (area.ys.start / TILE..area.ys.end.div_ceil(TILE))
@@ -235,14 +158,10 @@ fn write_lf_group(
         .copied()
         .collect();
     let [in_x, in_b] = [0, 1].map(|c| shares.iter().map(|s| s[c]).collect::<Vec<_>>());
-    // The kind of each transform, 0 for 8 x 8, and then its quantiser less 1.
-    let mut transforms = vec![0; count];
-    transforms.extend(
-        blocks
-            .within(&blocks.multiples, area)
-            .map(|&hf| hf as i32 - 1),
-    );
-    let sharpness = vec![edge_strength; count];
+    // The kind of each transform, and then its quantiser less 1.
+    let mut transforms: Vec<i32> = blocks.within(area).map(|t| t.shape.code()).collect();
+    transforms.extend(blocks.within(area).map(|t| t.hf as i32 - 1));
+    let sharpness = vec![edge_strength; width * height];
     write_channels(
         w,
         &[

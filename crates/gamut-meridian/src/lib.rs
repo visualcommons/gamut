@@ -25,7 +25,9 @@
 #[doc = include_str!("../README.md")]
 mod readme {}
 
+mod choose;
 mod chroma;
+mod coded;
 mod dct;
 mod frame;
 #[cfg(feature = "test-support")]
@@ -33,6 +35,7 @@ mod frame;
 pub mod invariants;
 mod masking;
 mod quant;
+mod shape;
 mod sharpen;
 mod tokens;
 #[cfg(feature = "test-support")]

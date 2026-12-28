@@ -36,6 +36,12 @@ pub struct Tuning {
     pub masking: Masking,
     /// The chroma-from-luma fit.
     pub chroma: Chroma,
+    /// The longest side of a transform, in blocks: 1, 2 or 4.
+    pub longest: usize,
+    /// What a bit costs when transforms are chosen, in squared steps of error.
+    pub bit_price: f32,
+    /// The width and height, in blocks, of the one transform to use wherever it fits, for tests.
+    pub only: Option<(usize, usize)>,
 }
 
 impl Tuning {
@@ -46,6 +52,9 @@ impl Tuning {
         edge_strength: 0,
         masking: Masking::Flat,
         chroma: Chroma::Default,
+        longest: 1,
+        bit_price: 0.12,
+        only: None,
     };
 }
 

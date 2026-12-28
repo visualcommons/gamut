@@ -17,8 +17,9 @@ use crate::MeridianEncoder;
 /// sample to another neighbour.
 const APART: f64 = 1.0;
 /// How far the picture may be from the image, likewise, for each unit of distance and at any. Saturated
-/// noise is lost most, in blue: 49 at distance 2 was the most in 4,000 images.
-const LOST: (f64, f64) = (20.0, 40.0);
+/// noise is lost most, in blue: 49 at distance 2 with the smallest transform alone, and 60 at distance
+/// 0.9 with all of them.
+const LOST: (f64, f64) = (20.0, 60.0);
 
 /// Codes `image` as `P` and decodes the stream with jxl-rs. Returns the stream and the samples.
 fn round_trip<P: Pixel>(

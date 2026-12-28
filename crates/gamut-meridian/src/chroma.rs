@@ -1,8 +1,9 @@
 //! Chroma from luma: how much of X and B each tile takes from Y (ISO/IEC 18181-1, I.2.3).
 
-use crate::dct::Coefficients;
 use crate::quant::Quantizer;
+use crate::shape::Shape;
 use crate::tuning::Chroma;
+use crate::xyb::BLOCK;
 
 /// The side of a tile, in blocks.
 pub const TILE: usize = 8;
@@ -19,31 +20,53 @@ pub fn factors(shares: Shares) -> [f32; 2] {
     core::array::from_fn(|c| DEFAULT[c] + shares[c] as f32 / DENOMINATOR)
 }
 
-/// A block's coefficients and the multiple of its quantiser.
-pub type Quantified = ([Coefficients; 3], u32);
+/// The coefficients of a transform, before they are quantised.
+#[derive(Debug, Clone)]
+pub struct Spectrum {
+    pub shape: Shape,
+    /// The multiple of the global scale its quantisers have.
+    pub hf: u32,
+    /// X, Y and B.
+    pub coefficients: [Vec<f32>; 3],
+}
 
-/// The best shares for the blocks of one tile.
-pub fn fit(quantizer: &Quantizer, blocks: &[Quantified], how: Chroma) -> Shares {
+/// The best shares for the transforms of one tile.
+pub fn fit(quantizer: &Quantizer, spectra: &[Spectrum], how: Chroma) -> Shares {
+    if how == Chroma::Default {
+        return [0; 2];
+    }
+    let lumas: Vec<Vec<f32>> = spectra
+        .iter()
+        .map(|s| quantizer.luma(s.shape, s.hf, &s.coefficients[1]).1)
+        .collect();
     [0, 1].map(|c| {
         // Of each coefficient, Y as the decoder has it and what the default leaves of the chroma, both
         // in steps of the chroma's quantiser. A share of 1/84 takes one of the first from the second.
-        let pairs: Vec<(f32, f32)> = blocks
-            .iter()
-            .flat_map(|(block, hf)| {
-                let channel = [0, 2][c];
-                (1..block[0].len()).map(move |i| {
-                    let y = quantizer.decoded_y(i, quantizer.quantize(1, i, *hf, block[1][i]), *hf);
-                    let steps = quantizer.steps(channel, i, *hf);
-                    let rest = block[channel][i] - DEFAULT[c] * y;
-                    (y * steps / DENOMINATOR, rest * steps)
-                })
-            })
-            .filter(|(y, _)| *y != 0.0)
-            .collect();
-        match how {
-            Chroma::Default => 0,
-            Chroma::LeastSquares => least_squares(&pairs),
-            Chroma::Search => search(&pairs),
+        let mut pairs: Vec<(f32, f32)> = Vec::new();
+        for (spectrum, luma) in spectra.iter().zip(&lumas) {
+            let channel = [0, 2][c];
+            let shape = spectrum.shape;
+            let long = shape.long();
+            let steps = quantizer.steps(shape, channel);
+            let values = luma.iter().zip(&spectrum.coefficients[channel]).zip(steps);
+            pairs.extend(
+                values
+                    .enumerate()
+                    // The lowest frequencies are not coded here.
+                    .filter(|(i, _)| {
+                        i / (long * BLOCK) >= shape.short() || i % (long * BLOCK) >= long
+                    })
+                    .filter(|(_, ((y, _), _))| **y != 0.0)
+                    .map(|(_, ((y, chroma), steps))| {
+                        let steps = steps * spectrum.hf as f32;
+                        (y * steps / DENOMINATOR, (chroma - DEFAULT[c] * y) * steps)
+                    }),
+            );
+        }
+        if how == Chroma::LeastSquares {
+            least_squares(&pairs)
+        } else {
+            search(&pairs)
         }
     })
 }

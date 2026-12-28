@@ -80,14 +80,17 @@ fn tuning() -> impl Strategy<Value = Tuning> {
             Just(Chroma::LeastSquares),
             Just(Chroma::Search)
         ],
+        prop_oneof![Just(1usize), Just(2), Just(4)],
     )
         .prop_map(
-            |(smoothing, edge_passes, edge_strength, masking, chroma)| Tuning {
+            |(smoothing, edge_passes, edge_strength, masking, chroma, longest)| Tuning {
                 smoothing,
                 edge_passes,
                 edge_strength,
                 masking,
                 chroma,
+                longest,
+                ..Tuning::PLAIN
             },
         )
 }

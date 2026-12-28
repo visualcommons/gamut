@@ -4,10 +4,32 @@
 
 use gamut_bitstream::jxl::Symbol;
 
-use crate::xyb::BLOCK;
+use crate::shape::{SIZES, Shape};
 
-/// The coefficients of one block, quantised, in the order X, Y and B.
-pub type Block = [[i32; BLOCK * BLOCK]; 3];
+/// One transform, quantised.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Transform {
+    /// The column and row of its first block, in the image.
+    pub x: usize,
+    pub y: usize,
+    pub shape: Shape,
+    /// The multiple of the global scale its quantisers have.
+    pub hf: u32,
+    /// The coefficients of X, Y and B, in the format's layout. The lowest frequencies are not used.
+    pub coefficients: [Vec<i32>; 3],
+}
+
+/// The order the coefficients of each size are coded in, for X, Y and B.
+pub type Orders = [[Vec<usize>; 3]; SIZES];
+
+/// The format's default orders.
+pub fn default_orders() -> Orders {
+    let mut orders: Orders = Default::default();
+    for shape in Shape::ALL {
+        orders[shape.size()] = [0; 3].map(|_| shape.scan());
+    }
+    orders
+}
 
 /// How many block contexts the default map has.
 const BLOCK_CONTEXTS: usize = 15;
@@ -18,8 +40,12 @@ const COEFFICIENT_CONTEXTS: usize = 458;
 /// All contexts.
 pub const CONTEXTS: usize = BLOCK_CONTEXTS * (COUNT_CONTEXTS + COEFFICIENT_CONTEXTS);
 
-/// The channels in coding order, each with the default map's context for an 8 × 8 transform.
-const CHANNELS: [(usize, usize); 3] = [(1, 0), (0, 7), (2, 7)];
+/// The channels in coding order, each with the default map's context for the transforms of each size.
+const CHANNELS: [(usize, [usize; SIZES]); 3] = [
+    (1, [0, 2, 2, 3, 3, 4]),
+    (0, [7, 9, 9, 10, 11, 12]),
+    (2, [7, 9, 9, 10, 11, 12]),
+];
 
 /// The count a block is predicted to have where it has no neighbour before it.
 const DEFAULT_COUNT: usize = 32;
@@ -45,65 +71,69 @@ const fn remaining(count: usize) -> usize {
     }
 }
 
-/// The indices of a block's coefficients in the order they are coded: diagonals from the lowest
-/// frequency, turning back at each end.
-pub fn scan() -> [usize; BLOCK * BLOCK] {
-    let mut order = core::array::from_fn(|i| i);
-    order.sort_by_key(|&i| {
-        let (y, x) = (i / BLOCK, i % BLOCK);
-        let diagonal = x + y;
-        (diagonal, if diagonal % 2 == 0 { x } else { y })
-    });
-    order
-}
-
 /// Maps signed to unsigned so that small magnitudes stay small.
 const fn zigzag(value: i32) -> u32 {
     ((value << 1) ^ (value >> 31)) as u32
 }
 
-/// The symbols of one group: `blocks` row by row, `columns` to a row.
-pub fn group(blocks: &[Block], columns: usize, mut emit: impl FnMut(Symbol)) {
-    let order = scan();
-    // The counts of the row above and, up to the current block, of its own row.
-    let mut above: Option<Vec<[usize; 3]>> = None;
-    for row in blocks.chunks(columns) {
-        let mut counts: Vec<[usize; 3]> = Vec::with_capacity(columns);
-        for (x, block) in row.iter().enumerate() {
-            let mut count = [0; 3];
-            for (c, context) in CHANNELS {
-                let coefficients = order[1..].iter().map(|&i| block[c][i]);
-                count[c] = coefficients.clone().filter(|&v| v != 0).count();
-                let north = above.as_ref().map(|row| row[x][c]);
-                let predicted = match (north, counts.last().map(|west| west[c])) {
-                    (None, None) => DEFAULT_COUNT,
-                    (Some(count), None) | (None, Some(count)) => count,
-                    (Some(north), Some(west)) => (north + west).div_ceil(2),
-                };
-                emit(Symbol {
-                    context: count_context(predicted) * BLOCK_CONTEXTS + context,
-                    value: count[c] as u32,
-                });
-                let first = BLOCK_CONTEXTS * COUNT_CONTEXTS + context * COEFFICIENT_CONTEXTS;
-                let mut left = count[c];
-                // Whether the coefficient before was not zero; for the first, whether few are.
-                let mut previous = left <= 4;
-                for (coefficient, place) in coefficients.zip(PLACE) {
-                    if left == 0 {
-                        break;
-                    }
-                    let pair = remaining(left) + usize::from(place);
-                    emit(Symbol {
-                        context: first + 2 * pair + usize::from(previous),
-                        value: zigzag(coefficient),
-                    });
-                    previous = coefficient != 0;
-                    left -= usize::from(previous);
+/// The symbols of one group, whose transforms are in the order of their first blocks, row by row.
+/// `columns` is the width of the group, and `x` and `y` are its first block's.
+pub fn group<'a>(
+    transforms: impl Iterator<Item = &'a Transform>,
+    (x, y): (usize, usize),
+    columns: usize,
+    orders: &Orders,
+    mut emit: impl FnMut(Symbol),
+) {
+    // The counts of the blocks so far, each its transform's shared out among its blocks.
+    let mut counts: Vec<[usize; 3]> = Vec::new();
+    for transform in transforms {
+        let shape = transform.shape;
+        let (x, y) = (transform.x - x, transform.y - y);
+        let blocks = shape.blocks();
+        let shared = |count: usize| count.div_ceil(blocks);
+        counts.resize(counts.len().max((y + shape.rows()) * columns), [0; 3]);
+        let mut count = [0; 3];
+        for (c, contexts) in CHANNELS {
+            let context = contexts[shape.size()];
+            let order = &orders[shape.size()][c][blocks..];
+            let coefficients = order.iter().map(|&i| transform.coefficients[c][i]);
+            count[c] = coefficients.clone().filter(|&v| v != 0).count();
+            let north = (y > 0).then(|| counts[(y - 1) * columns + x][c]);
+            let west = (x > 0).then(|| counts[y * columns + x - 1][c]);
+            let predicted = match (north, west) {
+                (None, None) => DEFAULT_COUNT,
+                (Some(count), None) | (None, Some(count)) => count,
+                (Some(north), Some(west)) => (north + west).div_ceil(2),
+            };
+            emit(Symbol {
+                context: count_context(predicted) * BLOCK_CONTEXTS + context,
+                value: count[c] as u32,
+            });
+            let first = BLOCK_CONTEXTS * COUNT_CONTEXTS + context * COEFFICIENT_CONTEXTS;
+            let mut left = count[c];
+            // Whether the coefficient before was not zero; for the first, whether few are.
+            let mut previous = left <= 4 * blocks;
+            // Each part of the context for a place holds as many places as there are blocks.
+            let places = PLACE
+                .iter()
+                .flat_map(|&place| core::iter::repeat_n(place, blocks));
+            for (coefficient, place) in coefficients.zip(places) {
+                if left == 0 {
+                    break;
                 }
+                let pair = remaining(shared(left)) + usize::from(place);
+                emit(Symbol {
+                    context: first + 2 * pair + usize::from(previous),
+                    value: zigzag(coefficient),
+                });
+                previous = coefficient != 0;
+                left -= usize::from(previous);
             }
-            counts.push(count);
         }
-        above = Some(counts);
+        for row in counts[y * columns..].chunks_mut(columns).take(shape.rows()) {
+            row[x..x + shape.columns()].fill(count.map(shared));
+        }
     }
 }
 
@@ -119,28 +149,33 @@ const fn count_context(predicted: usize) -> usize {
 mod tests {
     use super::*;
 
-    #[test]
-    fn the_scan_starts_along_the_first_row_and_turns_back() {
-        let scan = scan();
-        // libjxl's natural order: down the second diagonal from (1, 0), and up the third.
-        assert_eq!(scan[..10], [0, 1, 8, 16, 9, 2, 3, 10, 17, 24]);
-        assert_eq!(scan[62..], [62, 63]);
-    }
-
-    /// Every symbol of `blocks`, as its context and value.
-    fn symbols(blocks: &[Block], columns: usize) -> Vec<(usize, u32)> {
+    /// Every symbol of `transforms` in a group of `columns`, as its context and value.
+    fn symbols(transforms: &[Transform], columns: usize) -> Vec<(usize, u32)> {
         let mut symbols = Vec::new();
-        group(blocks, columns, |s| symbols.push((s.context, s.value)));
+        let orders = default_orders();
+        group(transforms.iter(), (0, 0), columns, &orders, |s| {
+            symbols.push((s.context, s.value));
+        });
         symbols
     }
 
-    /// A block whose Y has `coefficients`, each at a place of the scan, and whose X and B are zero.
-    fn luma(coefficients: &[(usize, i32)]) -> Block {
-        let mut block = [[0; 64]; 3];
+    /// A transform whose Y has `coefficients`, each at a place of the scan, and whose X and B are zero.
+    fn shaped(shape: Shape, coefficients: &[(usize, i32)]) -> Transform {
+        let mut all = [0; 3].map(|_| vec![0; shape.area()]);
         for &(place, value) in coefficients {
-            block[1][scan()[place]] = value;
+            all[1][shape.scan()[place]] = value;
         }
-        block
+        Transform {
+            x: 0,
+            y: 0,
+            shape,
+            hf: 1,
+            coefficients: all,
+        }
+    }
+
+    fn luma(coefficients: &[(usize, i32)]) -> Transform {
+        shaped(Shape::ONE, coefficients)
     }
 
     /// The context of Y's coefficients that a remaining count's part, a place's and the flag give.
@@ -177,8 +212,8 @@ mod tests {
     #[test]
     fn x_comes_before_b() {
         let mut block = luma(&[]);
-        block[0][1] = 1;
-        block[2][1] = -1;
+        block.coefficients[0][1] = 1;
+        block.coefficients[2][1] = -1;
         let first = 15 * 37 + 7 * 458 + 1;
         assert_eq!(
             symbols(&[block], 1)[1..],
@@ -193,7 +228,10 @@ mod tests {
             let coefficients: Vec<_> = (1..=count).map(|place| (place, 1)).collect();
             luma(&coefficients)
         };
-        let blocks = [with(1), with(9), with(6), with(0)];
+        let mut blocks = [with(1), with(9), with(6), with(0)];
+        for (i, block) in blocks.iter_mut().enumerate() {
+            (block.x, block.y) = (i % 2, i / 2);
+        }
         let counts: Vec<_> = symbols(&blocks, 2)
             .into_iter()
             .filter(|(context, _)| *context < 15 * 37 && context % 15 == 0)
@@ -222,5 +260,28 @@ mod tests {
         }
         // The last context of the last block context is the last of all.
         assert_eq!(15 * 37 + 14 * 458 + 2 * (206 + 22) + 1 + 1, CONTEXTS);
+    }
+
+    /// A transform of 2 blocks counts pairs of places as one, and lends both blocks half its count.
+    #[test]
+    fn a_larger_transform_shares_its_numbers_out() {
+        let coefficients: Vec<_> = (2..=10).map(|place| (place, 1)).collect();
+        let mut below = luma(&[]);
+        below.y = 1;
+        let mut beside = below.clone();
+        beside.x = 1;
+        let wide = shaped(Shape::new(1, 0), &coefficients);
+        let symbols = symbols(&[wide, below, beside], 2);
+        // Block context 3: 9 are more than 8, and half of 9 is 5.
+        let first = 15 * 37 + 3 * 458;
+        assert_eq!(symbols[..2], [(20 * 15 + 3, 9), (first + 2 * 93, 2)]);
+        // The second place has part 0 too, 4 pairs being left, and the third part 1.
+        assert_eq!(
+            symbols[2..4],
+            [(first + 2 * 62 + 1, 2), (first + 2 * 63 + 1, 2)]
+        );
+        // Both blocks below are predicted from 5: alone, and with 0 to the west, 3.
+        let counts: Vec<_> = symbols[10..].iter().filter(|(c, _)| c % 15 == 0).collect();
+        assert_eq!(counts, [&(5 * 15, 0), &(3 * 15, 0)]);
     }
 }

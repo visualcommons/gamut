@@ -1,0 +1,52 @@
+amends "../schema/Experiment.pkl"
+
+issue = 1454
+title = "Transforms of up to 16 x 16 and 32 x 32 pixels on photographs"
+
+plan {
+  hypothesis = "Smooth areas take fewer bits in larger transforms. Choosing among those of up to 32 x 32 pixels, by an estimate of bits and error, lowers the rate at equal quality, and most of the gain is there at 16 x 16."
+  sources {
+    new {
+      reference = "libjxl v0.13.0, doc/encode_effort.md"
+      url = "https://github.com/libjxl/libjxl/blob/v0.13.0/doc/encode_effort.md"
+      claim = "Efforts from 5 choose among transforms of several sizes"
+    }
+    new {
+      reference = "T. Wiegand, B. Girod, Lagrange multiplier selection in hybrid video coder control, ICIP 2001"
+      url = "https://doi.org/10.1109/ICIP.2001.959171"
+      claim = "Coding choices are made by the least error plus price times bits, and the price follows from the quantiser's step"
+    }
+    new {
+      reference = "A pilot on three of the tuning images (crowd, matterhorn, butterfly), before this plan"
+      claim = "Up to 32 x 32 saved 7.2, 7.9 and 8.7% by SSIMULACRA 2 with a bit priced at 0.2, 0.12 and 0.06 squared steps, and up to 16 x 16 saved 7.3% at 0.12"
+    }
+    new {
+      reference = "Experiments 1450 to 1453"
+      claim = "The edge-preserving filter and the search for chroma from luma are on, and Gaborish and masking are off"
+    }
+  }
+  arms {
+    ["meridian:edge=3/4+chroma=search"] = "8 x 8 alone"
+    ["meridian:edge=3/4+chroma=search+longest=2"] = "Up to 16 x 16, with a bit priced at 0.12"
+    ["meridian:edge=3/4+chroma=search+longest=4"] = "Up to 32 x 32, at 0.12"
+    ["meridian:edge=3/4+chroma=search+longest=4+price=0.06"] = "Up to 32 x 32, at 0.06"
+    ["meridian:edge=3/4+chroma=search+longest=4+price=0.03"] = "Up to 32 x 32, at 0.03"
+  }
+  baseline = "meridian:edge=3/4+chroma=search"
+  sets {
+    ["tuning"] = new { role = "tuning"; manifest = "experiments/1440/corpus.tsv"; images = 24 }
+  }
+  metrics {
+    ["ssimulacra2"] = new {
+      role = "primary"
+      definition = "BD-rate against the baseline by SSIMULACRA 2 at distances 0.5, 0.75, 1, 1.4 and 2, at 2048 pixels in 8-bit sRGB. Per image, then the mean, with a paired bootstrap 95% interval"
+    }
+    ["butteraugli"] = new { role = "guard"; definition = "The same by Butteraugli's 3-norm" }
+    ["cvvdp"] = new { role = "guard"; definition = "The same by ColorVideoVDP" }
+  }
+  bar {
+    "The 95% interval of the primary metric lies wholly below 0%"
+    "Neither guard's mean is above +1%"
+    "Of the arms that pass, the one with the lowest primary mean is adopted"
+  }
+}

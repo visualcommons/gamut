@@ -109,6 +109,8 @@ pub fn arm(name: &str) -> Option<Arm> {
                     power => Masking::Contrast(power.parse().ok()?),
                 }
             }
+            "longest" => tuning.longest = value.parse().ok()?,
+            "price" => tuning.bit_price = value.parse().ok()?,
             "chroma" => {
                 tuning.chroma = match value {
                     "squares" => Chroma::LeastSquares,

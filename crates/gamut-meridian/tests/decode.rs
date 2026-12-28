@@ -120,6 +120,38 @@ fn a_larger_distance_loses_more_and_takes_fewer_bytes() {
     );
 }
 
+/// Each transform alone, on a picture that is smooth in places and busy in others. A mistake in the
+/// place, scale or order of the coefficients of one loses far more than its neighbours do.
+#[cfg(feature = "test-support")]
+#[test]
+fn every_transform_gives_the_picture_back() {
+    use gamut_meridian::tuning::Tuning;
+
+    let samples: Vec<u8> = picture(136, 104).iter().map(|v| (v >> 8) as u8).collect();
+    let image = ImageRef::<Rgb8>::new(&samples, Dimensions::new(136, 104).unwrap()).unwrap();
+    let source: Vec<u16> = samples.iter().map(|&v| u16::from(v)).collect();
+    let mut losses = Vec::new();
+    for width in [1, 2, 4] {
+        for height in [1, 2, 4] {
+            let meridian = MeridianEncoder::with_tuning(Tuning {
+                longest: 4,
+                only: Some((width, height)),
+                ..Tuning::PLAIN
+            });
+            let stream = JxlEncoder::lossy(Distance::new(0.5).unwrap())
+                .with_backend(meridian)
+                .encode_to_vec(image)
+                .unwrap();
+            let DecodedSamples::U8(decoded) = common::decode(&stream).samples else {
+                panic!("8 bits were coded")
+            };
+            let decoded: Vec<u16> = decoded.into_iter().map(u16::from).collect();
+            losses.push((error(&source, &decoded, 255.0), width, height, stream.len()));
+        }
+    }
+    assert!(losses.iter().all(|(loss, ..)| *loss < 3.0), "{losses:?}");
+}
+
 /// The whole path of a file: the container, its metadata and the colour space, around this encoder.
 #[test]
 fn a_file_carries_its_metadata_and_colour_space() {
