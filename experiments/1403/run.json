@@ -1,0 +1,17 @@
+{
+  "issue": 1403,
+  "git_sha": "0213b5d478c8526d6d7518fb5f0db2a8629a400e",
+  "rustc": "rustc 1.101.0 (4fe83d837 2026-12-22);binary: rustc;commit-hash: 4fe83d837d4fb63f0c49e9bf5c74ea07cb8ced25;commit-date: 2026-12-22;host: x86_64-unknown-linux-gnu;release: 1.101.0;LLVM version: 23.1.8;",
+  "cargo_lock_sha256": "c50ff3fdf79e76bc5b3f218eaa90a9885753c91166d8148e967c32a1017ccb79",
+  "corpus_tsv_sha256": "c2e917d896fa189273e7d06ba4b20d3732a9d48148d9eafb762e32a1b9f83a5c",
+  "screen_tsv_sha256": "e915ebc78e8bf731bacf879f82954bc8423dc2333e813aa50a9df004d98a0b2d",
+  "drawings_tsv_sha256": "507f0ca695bc348c1419d01898b19d78b2fc38b31fea1ed5538972a593a5d4f4",
+  "knobs_patch_sha256": "866f16a3c70f7c98d14604fde752a46d091bed832eee3d710634eb6f63a72d27",
+  "decoder": "libavif c5240fc79fe5c2407e10afd35f5505ef6333ea49, dav1d b546257f770768b2c88258c533da38b91a06f737",
+  "seeds": "render.py's and time.py's are in their source; encodes are deterministic",
+  "jobs": 8,
+  "cpu_model": "AMD Ryzen 7 7800X3D 8-Core Processor",
+  "cpu_cores": 8,
+  "load_average_start": "2.27 4.88 6.54",
+  "load_average_end": "4.33 5.83 7.04"
+}

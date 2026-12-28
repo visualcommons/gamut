@@ -575,7 +575,7 @@ The encode times are medians on a noisy shared host, good to within several perc
 | Quantizer matrices | −6.9% | +1.5% | −7.6% | +1.9% | −4% | yes |
 | Coefficient selection | −1.2% | −1.3% | −1.0% | −0.8% | +8% | yes, `Balanced` and `Thorough` |
 | Variance delta-q | −4.1% | +0.4% | −2.9% | +1.6% | +3% | since #1402, changed: next section |
-| `λ` doubled | −2.2% | −2.1% | −0.7% | −0.7% | −1% | no: rejected, #1403 |
+| `λ` doubled | −2.2% | −2.1% | −0.7% | −0.7% | −1% | no: rejected, again in #1403 |
 | **The two defaults together** | −8.0% | +0.2% | −8.5% | +1.1% | +3% |  |
 
 - **Quantizer matrices:** luma level 8, 6 below about 0.4 bpp (`base_q_idx` above 150) and 2 below about
@@ -587,7 +587,7 @@ The encode times are medians on a noisy shared host, good to within several perc
   strength 1.5 and octile 5. It passed the bar of a default at `Effort::Balanced`, the only preset scored
   here; the next section scores the others.
 - **`λ`, rejected:** `q² / 512` instead of `q² / 1024` gains at `Effort::Balanced` and loses at the faster
-  presets, by up to 1.9% in SSIMULACRA 2. The default is unchanged; choosing per preset is #1403.
+  presets, by up to 1.9% in SSIMULACRA 2. The default is unchanged. #1403 looked for one per preset: see below.
 
 `mise run experiment 1217` regenerates it. The method, the settings tried and the other efforts are in
 [`experiments/1217/RESULTS.md`](../../experiments/1217/RESULTS.md).
@@ -610,6 +610,17 @@ That is on 21 photographs. By SSIMULACRA 2, 24 screen images gain 0.8% to 1.7% a
 depending on the preset and chroma format. Single images can lose: the worst photograph needs 7.4% more bits.
 The method and the limits are in [`experiments/1402/RESULTS.md`](../../experiments/1402/RESULTS.md);
 `mise run experiment 1402` regenerates it.
+
+## The rate–distortion multiplier for each preset (issue #1403)
+
+**Rejected: `λ` stays `q² / 1024` at every preset.** Each preset was swept over larger and smaller multipliers on
+tuning photographs, 23 of them and 12 at `Thorough`, after the changes of the sections above and below. No multiplier
+gained 0.5% by SSIMULACRA 2 at both chroma formats, which was the least that would have gone on to the held-out set.
+The closest is `q² / 1365` at `Fastest`, with 0.2% and 0.6%.
+
+`q² / 512` no longer gains at `Effort::Balanced`: it needs 0.7% more bits at 4:2:0 and 2.6% more at 4:4:4. With variance
+delta-q switched off it still saves 2.4% and 0.7%, so the two do not add up. The sweep and its limits are in
+[`experiments/1403/RESULTS.md`](../../experiments/1403/RESULTS.md); `mise run experiment 1403` regenerates it.
 
 ## In-loop filters, screen detection and block shapes (issue #1036)
 
