@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # What the run.sh of an experiment on Meridian does: measures arms on the 24 tuning photographs of
-# experiment 1440, at 2048 pixels in 8-bit sRGB, and compares them with the first.
+# experiment 1440, at 2048 pixels in 8-bit sRGB, and compares them with the first. With
+# EXPERIMENT_SET=held-out it is the 15 held-out ones, which a stage may look at once.
 #
 #   tooling/meridian-lab/experiment.sh ISSUE BASELINE ARM...
 #
@@ -26,7 +27,7 @@ experiments/1440/develop.sh
 cargo build --release --locked --quiet --manifest-path tooling/meridian-lab/Cargo.toml
 
 export lab=$PWD/tooling/meridian-lab/target/release/meridian-lab parts=$work/parts
-export masters=$PWD/target/experiments/1440/corpus/masters/tuning
+export masters=$PWD/target/experiments/1440/corpus/masters/${EXPERIMENT_SET:-tuning}
 rm -rf "$parts"
 mkdir -p "$parts" "$exp/raw"
 measure() {
