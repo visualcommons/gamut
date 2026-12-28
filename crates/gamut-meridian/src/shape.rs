@@ -55,16 +55,12 @@ impl Shape {
     }
 
     /// The length of a line of coefficients: the longer side, in blocks.
-    pub const fn long(self) -> usize {
-        if self.width > self.height {
-            self.columns()
-        } else {
-            self.rows()
-        }
+    pub fn long(self) -> usize {
+        self.columns().max(self.rows())
     }
 
     /// The number of those lines, in blocks.
-    pub const fn short(self) -> usize {
+    pub fn short(self) -> usize {
         self.blocks() / self.long()
     }
 
@@ -89,7 +85,7 @@ impl Shape {
     }
 
     /// The number of its size, below [`SIZES`]: 8 × 8, 16 × 16, 32 × 32, 16 × 8, 32 × 8, 32 × 16.
-    pub const fn size(self) -> usize {
+    pub fn size(self) -> usize {
         match (self.long(), self.short()) {
             (1, _) => 0,
             (2, 2) => 1,
@@ -108,7 +104,7 @@ impl Shape {
     }
 
     /// The number the format gives the size's coefficient order.
-    pub const fn order(self) -> usize {
+    pub fn order(self) -> usize {
         // The number between is that of the transforms of 8 × 8 pixels that this encoder does not use.
         match self.size() {
             0 => 0,
@@ -124,7 +120,8 @@ impl Shape {
         // A shorter side has only some of the square's lines.
         let step = long / short;
         let lowest = (0..short).flat_map(|line| (0..long).map(move |at| line * side + at));
-        let diagonals = (0..2 * side - 1).flat_map(move |diagonal| {
+        // The last of these is empty.
+        let diagonals = (0..2 * side).flat_map(move |diagonal| {
             let start = diagonal.saturating_sub(side - 1);
             (start..=diagonal.min(side - 1)).map(move |i| {
                 // Along the line at the start of each odd diagonal.

@@ -133,9 +133,6 @@ impl<'a> Judge<'a> {
             let mut placed = Vec::new();
             for y in (y..y + side).step_by(shape.rows()) {
                 for x in (x..x + side).step_by(shape.columns()) {
-                    if x >= width || y >= height {
-                        continue;
-                    }
                     let spectrum = transform(shape, x, y);
                     cost += self.cost(&spectrum, shares);
                     placed.push(Placed { x, y, spectrum });
@@ -255,6 +252,16 @@ mod tests {
         // A share of 84 / 84 of Y in X, and the default 1 in B.
         let cost = judge.cost(&spectrum, [84, 0]);
         assert!((cost - expected).abs() < 1e-3, "{cost} {expected}");
+    }
+
+    /// All transforms cost nothing here, and the first is as good as any.
+    #[test]
+    fn a_larger_transform_has_to_be_better() {
+        let free = Tuning {
+            bit_price: 0.0,
+            ..up_to(4)
+        };
+        assert_eq!(divided(&free, (4, 4), |_, _| 0.0).len(), 16);
     }
 
     #[test]

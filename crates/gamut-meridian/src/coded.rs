@@ -215,9 +215,73 @@ impl Coded {
             .filter(|t| area.xs.contains(&t.x))
     }
 
+    /// What each tile of `area` takes from Y, row by row. The area starts at a tile.
+    pub fn shares_within(&self, area: &Area) -> Vec<Shares> {
+        let tiles = |blocks: &Range<usize>| blocks.start / TILE..blocks.end.div_ceil(TILE);
+        self.shares
+            .chunks(self.columns.div_ceil(TILE))
+            .take(tiles(&area.ys).end)
+            .skip(tiles(&area.ys).start)
+            .flat_map(|row| &row[tiles(&area.xs)])
+            .copied()
+            .collect()
+    }
+
+    /// The format's number for the kind of each transform of `area`, and then the multiple of each less
+    /// 1.
+    pub fn kinds_and_quantisers(&self, area: &Area) -> Vec<i32> {
+        let kinds = self.within(area).map(|t| t.shape.code());
+        kinds
+            .chain(self.within(area).map(|t| t.hf as i32 - 1))
+            .collect()
+    }
+
     /// The symbols of the coefficients of `area`.
     pub fn symbols(&self, area: &Area, orders: &Orders, emit: impl FnMut(Symbol)) {
         let first = (area.xs.start, area.ys.start);
         tokens::group(self.within(area), first, area.xs.len(), orders, emit);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_area_has_its_own_transforms_and_tiles() {
+        // 20 by 18 blocks are 3 tiles by 3. Each transform is one block, with a multiple of its own.
+        let (columns, rows) = (20, 18);
+        let transform = |i: usize| Transform {
+            x: i % columns,
+            y: i / columns,
+            shape: Shape::ONE,
+            hf: i as u32 + 1,
+            coefficients: Default::default(),
+        };
+        let coded = Coded {
+            columns,
+            rows,
+            lf: Vec::new(),
+            transforms: (0..columns * rows).map(transform).collect(),
+            shares: (0..9).map(|i| [i, -i]).collect(),
+        };
+        let areas: Vec<Area> = coded.areas(8).collect();
+        assert_eq!(areas.len(), 9);
+        // The last is 4 blocks wide and 2 high, from (16, 16).
+        let firsts = [336, 337, 338, 339, 356, 357, 358, 359];
+        assert_eq!(
+            coded.kinds_and_quantisers(&areas[8]),
+            [[0; 8], firsts].concat()
+        );
+        // The four tiles at the bottom right.
+        let right = Area {
+            xs: 8..20,
+            ys: 8..18,
+        };
+        assert_eq!(
+            coded.shares_within(&right),
+            [[4, -4], [5, -5], [7, -7], [8, -8]]
+        );
+        assert_eq!(coded.shares_within(&areas[3]), [[3, -3]]);
     }
 }

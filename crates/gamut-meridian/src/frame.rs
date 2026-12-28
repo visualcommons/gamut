@@ -4,7 +4,7 @@ use gamut_bitstream::jxl::{BitWriter, EntropyCode, Histogram, Prices};
 use gamut_core::Result;
 use gamut_jxl::codestream::{Channel, ContextTree, TreeProperty, table_of_contents};
 
-use crate::chroma::{Shares, TILE};
+use crate::chroma::TILE;
 use crate::coded::{Area, Coded, Divided};
 use crate::orders;
 use crate::quant::{B_SCALE, Quantizer, X_SCALE};
@@ -26,14 +26,13 @@ const LF_THRESHOLDS: [i32; 7] = [-25, -9, -2, 0, 2, 8, 24];
 /// Codes `image` for a Butteraugli distance: the frame's header, its table of contents and its
 /// sections.
 pub fn encode(mut image: Xyb, distance: f32, tuning: &Tuning) -> Result<Vec<u8>> {
-    let finer = |block: usize| {
-        if tuning.uneven {
-            (block % 4 + 1) as f32
-        } else {
-            1.0
-        }
+    let finer: &[f32] = if tuning.uneven {
+        &[1.0, 2.0, 3.0, 4.0]
+    } else {
+        &[1.0]
     };
-    let field: Vec<f32> = (0..image.columns * image.rows).map(finer).collect();
+    let blocks = image.columns * image.rows;
+    let field: Vec<f32> = finer.iter().copied().cycle().take(blocks).collect();
     let (quantizer, multiples) = Quantizer::new(distance, &field);
     if tuning.smoothing {
         let stride = image.columns * BLOCK;
@@ -145,8 +144,10 @@ fn write_header(w: &mut BitWriter, tuning: &Tuning) {
         // The default strengths, channel weights and noise levels.
         w.put(0, 3);
     }
-    // No extensions of the filters, nor of this header.
-    w.put(0, 2 + 2);
+    // No extensions of the filters.
+    w.put(0, 2);
+    // No extensions of this header.
+    w.put(0, 2);
 }
 
 /// The section of what the whole frame shares.
@@ -188,18 +189,9 @@ fn write_lf_group(
         (width * height).next_power_of_two().ilog2(),
     );
     let tiles = width.div_ceil(TILE);
-    // LF groups are whole tiles, so the tiles of one are a part of the image's.
-    let shares: Vec<Shares> = (area.ys.start / TILE..area.ys.end.div_ceil(TILE))
-        .flat_map(|y| {
-            let across = blocks.columns.div_ceil(TILE);
-            &blocks.shares[y * across + area.xs.start / TILE..][..tiles]
-        })
-        .copied()
-        .collect();
+    let shares = blocks.shares_within(area);
     let [in_x, in_b] = [0, 1].map(|c| shares.iter().map(|s| s[c]).collect::<Vec<_>>());
-    // The kind of each transform, and then its quantiser less 1.
-    let mut transforms: Vec<i32> = blocks.within(area).map(|t| t.shape.code()).collect();
-    transforms.extend(blocks.within(area).map(|t| t.hf as i32 - 1));
+    let transforms = blocks.kinds_and_quantisers(area);
     let sharpness = vec![edge_strength; width * height];
     write_channels(
         w,
