@@ -7,6 +7,7 @@
 //! crate's decoder and pulls the profile out with its metadata reader. The profile bytes come out
 //! exactly as they went in — the containers never touch them.
 
+use gamut_core::convert::ConvertPolicy;
 use gamut_core::{DecodeImage, Dimensions, EncodeImage, ImageRef, Rgb8};
 use gamut_jpeg::{JpegDecoder, JpegEncoder};
 use gamut_png::{Effort, PngDecoder, PngEncoder};
@@ -81,7 +82,8 @@ pub fn encode(
     }
 }
 
-/// Decodes a `container` file to RGB8 and extracts its embedded profile.
+/// Decodes a `container` file to RGB8 and extracts its embedded profile. Grey is replicated,
+/// 16-bit samples are narrowed and alpha is dropped, so any photograph comes out as RGB8.
 ///
 /// # Errors
 ///
@@ -89,12 +91,14 @@ pub fn encode(
 pub fn decode(container: Container, bytes: &[u8]) -> gamut_core::Result<Decoded> {
     let (image, icc) = match container {
         Container::Png => {
-            let image: gamut_core::ImageBuf<Rgb8> = PngDecoder::new().decode_image(bytes)?;
+            let image: gamut_core::ImageBuf<Rgb8> = PngDecoder::new()
+                .with_convert_policy(ConvertPolicy::permissive())
+                .decode_image(bytes)?;
             let icc = gamut_png::metadata(bytes)?.icc_profile.map(|p| p.profile);
             (image, icc)
         }
         Container::Jpeg => {
-            let decoder = JpegDecoder::new();
+            let decoder = JpegDecoder::new().with_convert_policy(ConvertPolicy::permissive());
             let image: gamut_core::ImageBuf<Rgb8> = decoder.decode_image(bytes)?;
             (image, decoder.metadata(bytes)?.icc)
         }

@@ -12,7 +12,11 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "gamut ICC sandbox",
         options,
-        Box::new(|_cc| Ok(Box::new(app::SandboxApp::new()?))),
+        Box::new(|cc| {
+            let app = app::SandboxApp::new()?;
+            app.load_samples(&cc.egui_ctx);
+            Ok(Box::new(app))
+        }),
     )
 }
 
@@ -39,7 +43,11 @@ fn main() {
             .start(
                 canvas,
                 eframe::WebOptions::default(),
-                Box::new(|_cc| Ok(Box::new(app::SandboxApp::new()?))),
+                Box::new(|cc| {
+                    let app = app::SandboxApp::new()?;
+                    app.load_samples(&cc.egui_ctx);
+                    Ok(Box::new(app))
+                }),
             )
             .await;
         if let Err(e) = started {
