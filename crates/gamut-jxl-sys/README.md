@@ -46,8 +46,10 @@ does this crate — but only for the Rust target that shares emscripten's toolch
   source through `emcmake`/`emmake` (the `cmake` crate does this automatically for `*-emscripten`
   targets) with `JPEGXL_ENABLE_WASM_THREADS=OFF`, and links `jxl`/`jxl_cms`/`hwy`/`brotli*`
   statically. Requires an installed and activated emsdk (`emcc` on `PATH`); rustc performs the
-  final link through `emcc`, which supplies libc++. `GAMUT_JXL_SYS_LIBJXL_DIR` overrides where the
-  vendored libjxl tree is found (useful for `cargo vendor` layouts). Two link-time notes for
+  final link through `emcc`, and `build.rs` names libc++ and libc++abi on it, because since emsdk
+  6.0.6 `emcc` links them by default only when run as `em++`. It also builds a one-function throw
+  helper that unoptimised links need for the same reason. `GAMUT_JXL_SYS_LIBJXL_DIR` overrides where
+  the vendored libjxl tree is found (useful for `cargo vendor` layouts). Two link-time notes for
   consumers: use a **recent emsdk** (rustc's CI builds this target's std with `emsdk install
   latest`; old emsdks fail at link — 3.1.68's wasm-opt predates flags rustc 1.97 emits), and link
   final binaries with **`-C link-arg=-sALLOW_MEMORY_GROWTH=1`** — rustc's default emscripten link
