@@ -132,7 +132,7 @@ const BANDS: [[&[f64]; 3]; SIZES] = [
             0.327_338_5,
         ],
         &[
-            0.9 * 9311.323_871,
+            0.9 * 9_311.323_871,
             0.304_195_8,
             0.363_303_6,
             0.356_603_8,
@@ -141,7 +141,7 @@ const BANDS: [[&[f64]; 3]; SIZES] = [
             0.301_808_7,
             0.273_216_8,
         ],
-        &[0.9 * 4992.248_645, 1.2, 1.2, 0.8, 0.7, 0.7, 0.4, 0.5],
+        &[0.9 * 4_992.248_645, 1.2, 1.2, 0.8, 0.7, 0.7, 0.4, 0.5],
     ],
     // 64 × 32.
     [
@@ -156,7 +156,7 @@ const BANDS: [[&[f64]; 3]; SIZES] = [
             0.327_338_5,
         ],
         &[
-            0.65 * 8611.323_871,
+            0.65 * 8_611.323_871,
             0.304_195_8,
             0.363_303_6,
             0.356_603_8,
@@ -165,7 +165,7 @@ const BANDS: [[&[f64]; 3]; SIZES] = [
             0.301_808_7,
             0.273_216_8,
         ],
-        &[0.65 * 4492.248_645, 1.2, 1.2, 0.8, 0.7, 0.7, 0.4, 0.5],
+        &[0.65 * 4_492.248_645, 1.2, 1.2, 0.8, 0.7, 0.7, 0.4, 0.5],
     ],
 ];
 /// Steps per unit of the LF image, for X, Y and B.
@@ -192,6 +192,9 @@ pub struct Balance {
     pub weights: [[f32; MOST_BANDS]; 3],
     /// How much more an error counts in a transform of each size.
     pub sizes: [f32; SIZES],
+    /// How many times finer everything is than the distance asks for by itself. It makes up for coarser
+    /// tables, so that a distance still gives the quality it does in libjxl.
+    pub all: f32,
     /// How much finer than usual the LF image is.
     pub lf: f32,
     /// The factor on X's table is 1.25 to the power of this less 2, 0 to 7.
@@ -201,12 +204,79 @@ pub struct Balance {
 }
 
 impl Balance {
+    /// What a joint search over all constants found on squares of the tuning photographs (issue #1479):
+    /// the least bytes at equal score, by a mean of three metrics.
+    pub const FITTED: Self = Self {
+        steps: [
+            [
+                [-0.279, -0.729, -0.924, -0.864, -0.548, 0.022, 0.0, 0.0],
+                [0.825, 0.141, -0.242, -0.324, -0.106, 0.414, 0.0, 0.0],
+                [-0.531, -0.262, -0.117, -0.096, -0.198, -0.424, 0.0, 0.0],
+            ],
+            [
+                [-0.737, -0.562, -0.392, -0.226, -0.065, 0.091, 0.242, 0.0],
+                [-1.22, -1.049, -0.874, -0.693, -0.507, -0.316, -0.12, 0.0],
+                [-1.115, -0.715, -0.374, -0.093, 0.129, 0.292, 0.395, 0.0],
+            ],
+            [
+                [0.475, -0.059, -0.471, -0.759, -0.924, -0.966, -0.885, -0.68],
+                [-0.221, -0.526, -0.684, -0.695, -0.56, -0.28, 0.148, 0.722],
+                [0.489, -0.04, -0.383, -0.541, -0.513, -0.299, 0.1, 0.684],
+            ],
+            [
+                [-0.431, -0.519, -0.539, -0.489, -0.371, -0.185, 0.071, 0.0],
+                [-0.2, -0.18, -0.144, -0.091, -0.022, 0.063, 0.165, 0.0],
+                [-0.228, -0.113, -0.033, 0.01, 0.017, -0.012, -0.077, 0.0],
+            ],
+            [
+                [
+                    -0.619, -0.54, -0.462, -0.384, -0.306, -0.228, -0.149, -0.071,
+                ],
+                [
+                    -0.298, -0.28, -0.266, -0.258, -0.255, -0.257, -0.264, -0.276,
+                ],
+                [-1.042, -0.472, -0.062, 0.191, 0.284, 0.22, -0.004, -0.386],
+            ],
+            [
+                [-0.883, -0.408, -0.09, 0.07, 0.072, -0.083, -0.397, -0.868],
+                [-0.586, -0.446, -0.32, -0.202, -0.098, -0.006, 0.074, 0.141],
+                [-1.545, -1.2, -0.927, -0.726, -0.596, -0.539, -0.553, -0.64],
+            ],
+            [
+                [0.775, 0.153, -0.287, -0.545, -0.621, -0.514, -0.225, 0.246],
+                [
+                    -0.021, -0.233, -0.375, -0.447, -0.45, -0.382, -0.245, -0.038,
+                ],
+                [-1.139, -0.725, -0.399, -0.16, -0.008, 0.056, 0.032, -0.08],
+            ],
+            [
+                [
+                    -0.947, -0.958, -0.919, -0.829, -0.688, -0.497, -0.254, 0.039,
+                ],
+                [0.924, 0.232, -0.231, -0.464, -0.466, -0.239, 0.217, 0.904],
+                [0.355, 0.024, -0.239, -0.435, -0.562, -0.622, -0.614, -0.538],
+            ],
+        ],
+        lf_steps: [-0.99, 0.158, 0.084],
+        weights: [
+            [0.087, -0.441, -0.672, -0.606, -0.243, 0.417, 0.0, 0.0],
+            [0.853, 0.211, -0.173, -0.299, -0.169, 0.22, 0.0, 0.0],
+            [-0.492, -0.126, 0.062, 0.072, -0.096, -0.442, 0.0, 0.0],
+        ],
+        sizes: [0.0, 0.333, 0.237, 0.027, 0.173, 0.123, 0.132, 0.164],
+        // As good as libjxl's effort 7 at distance 1 by SSIMULACRA 2, on the tuning photographs.
+        all: 1.12,
+        lf: 1.4,
+        ..Self::USUAL
+    };
+
     /// What libjxl does at these distances.
     pub const USUAL: Self = Self {
         steps: [[[0.0; MOST_BANDS]; 3]; SIZES],
         lf_steps: [0.0; 3],
         weights: [[0.0; MOST_BANDS]; 3],
         sizes: [0.0; SIZES],
+        all: 1.0,
         lf: 1.0,
         x: 3,
         b: 2,
@@ -348,6 +418,7 @@ impl Quantizer {
     /// The quantisers for a Butteraugli distance, and each block's multiple of the global scale, where
     /// `field` has how much finer than the usual each is to be.
     pub fn new(distance: f32, field: &[f32], balance: Balance) -> (Self, Vec<u32>) {
+        let distance = distance / balance.all;
         let hf_scale = HF_AT_ONE / distance;
         let global_scale = (SCALE_ONE * hf_scale / USUAL).round();
         let multiples = field
@@ -403,16 +474,17 @@ impl Quantizer {
         (quantizer, multiples)
     }
 
-    /// Writes the tables.
-    pub fn write_tables(&self, w: &mut BitWriter) {
-        if self.tables.iter().all(Option::is_none) {
+    /// Writes the tables, of the sizes that are `used`: decoders never read the others.
+    pub fn write_tables(&self, w: &mut BitWriter, used: [bool; SIZES]) {
+        let table = |size: usize| self.tables[size].as_ref().filter(|_| used[size]);
+        if (0..SIZES).all(|size| table(size).is_none()) {
             w.put(1, 1);
             return;
         }
         w.put(0, 1);
         for place in 0..17 {
             let size = PLACES.iter().position(|p| *p == place);
-            let Some(table) = size.and_then(|size| self.tables[size].as_ref()) else {
+            let Some(table) = size.and_then(table) else {
                 // The default.
                 w.put(0, 3);
                 continue;
@@ -649,6 +721,21 @@ mod tests {
         assert_eq!(to_half(-1.0 / 16_385.0), 0);
         // To the nearest, with a carry into the exponent.
         assert_eq!(to_half(2047.6 / 1024.0), 0x4000);
+    }
+
+    /// A flag and 17 modes of 3 bits, and for a table that is written the number of its bands in 4 bits
+    /// and 16 for each band: 6 bands of 3 channels in the one of 8 by 8.
+    #[test]
+    fn only_the_tables_in_use_are_written() {
+        let (quantizer, _) = Quantizer::new(1.0, &[1.0], Balance::FITTED);
+        let bits = |used: [bool; SIZES]| {
+            let mut w = BitWriter::default();
+            quantizer.write_tables(&mut w, used);
+            w.bit_len()
+        };
+        assert_eq!(bits([false; SIZES]), 1);
+        let first = core::array::from_fn(|size| size == 0);
+        assert_eq!(bits(first), 1 + 17 * 3 + 4 + 3 * 6 * 16);
     }
 
     /// The corners by hand: the first band at the lowest frequency, and the last at the highest, where

@@ -3,7 +3,7 @@
 use gamut_core::{Dimensions, EncodeImage, ImageRef, Rgb8, Rgb16};
 use gamut_jxl::{ColorSpec, Distance, JxlEncoder};
 use gamut_meridian::MeridianEncoder;
-use gamut_meridian::tuning::Tuning;
+use gamut_meridian::tuning::{Balance, Tuning};
 use jixel::{
     ColorEncoding, EncodeConfig, Primaries, RenderingIntent, Speed, TransferFunction, WhitePoint,
 };
@@ -110,13 +110,30 @@ pub fn arm(name: &str) -> Option<Arm> {
     }
     let mut tuning = if name.starts_with("meridian:best") {
         Tuning::default()
+    } else if name.starts_with("meridian:gate2") {
+        // What it was before all constants were fitted together, but for the free division.
+        Tuning {
+            edge_passes: 3,
+            edge_strength: 4,
+            chroma: true,
+            longest: 4,
+            orders: true,
+            weighted: true,
+            balance: Balance {
+                lf: 1.4,
+                ..Balance::USUAL
+            },
+            searches: 1,
+            divide_again: true,
+            ..Tuning::PLAIN
+        }
     } else {
         Tuning::PLAIN
     };
     for choice in name
         .strip_prefix("meridian:")?
         .split('+')
-        .filter(|c| !matches!(*c, "plain" | "best"))
+        .filter(|c| !matches!(*c, "plain" | "best" | "gate2"))
     {
         let (key, value) = choice.split_once('=').unwrap_or((choice, ""));
         match key {
@@ -133,6 +150,7 @@ pub fn arm(name: &str) -> Option<Arm> {
             "no-search" => tuning.searches = 0,
             "no-again" => tuning.divide_again = false,
             "no-weighted" => tuning.weighted = false,
+            "all" => tuning.balance.all = value.parse().ok()?,
             "lf" => tuning.balance.lf = value.parse().ok()?,
             "x" => tuning.balance.x = value.parse().ok()?,
             "b" => tuning.balance.b = value.parse().ok()?,

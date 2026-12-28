@@ -88,6 +88,7 @@ fn balance() -> impl Strategy<Value = Balance> {
             lf_steps: array::from_fn(|c| lf_steps[c]),
             weights: array::from_fn(|c| array::from_fn(|band| weights[c * 8 + band])),
             sizes: array::from_fn(|size| sizes[size]),
+            all: 1.0,
             lf,
             x,
             b,

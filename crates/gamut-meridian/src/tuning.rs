@@ -89,21 +89,31 @@ impl Tuning {
 }
 
 impl Default for Tuning {
-    /// What the experiments on the tuning photographs chose.
+    /// What the experiments on the tuning photographs chose, and then a joint search over all constants.
     fn default() -> Self {
         Self {
-            edge_passes: 3,
-            edge_strength: 4,
+            edge_passes: 1,
+            edge_strength: 7,
             chroma: true,
-            longest: 4,
+            longest: 8,
+            bit_price: 0.074,
             orders: true,
             weighted: true,
-            balance: Balance {
-                lf: 1.4,
-                ..Balance::USUAL
-            },
+            balance: Balance::FITTED,
             searches: 1,
+            coefficient_price: 0.065,
             divide_again: true,
+            trait_prices: [0.0, 0.111, 0.0, 0.0],
+            trait_steps: [0.023, 0.003, 0.0, -0.008],
+            fit_lf: true,
+            learned: true,
+            rough_lf: true,
+            loss: Loss {
+                shrunk: -0.263,
+                zeroed: -0.074,
+            },
+            thorough: true,
+            lf_price: 0.148,
             ..Self::PLAIN
         }
     }

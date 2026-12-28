@@ -9,6 +9,7 @@ use crate::coded::{Area, Coded, Divided};
 use crate::orders;
 use crate::quant::Quantizer;
 use crate::search::Search;
+use crate::shape::SIZES;
 use crate::sharpen::sharpen;
 use crate::tokens::{self, CONTEXTS, Orders};
 use crate::tuning::Tuning;
@@ -116,13 +117,12 @@ pub fn encode(mut image: Xyb, distance: f32, tuning: &Tuning) -> Result<Vec<u8>>
         write_lf_group(&mut sections[at], &blocks, &area, tuning)?;
     }
     let at = next(&mut sections);
-    let code = write_hf_global(
-        &mut sections[at],
-        &quantizer,
-        groups.len(),
-        &orders,
-        &histograms,
-    );
+    let mut used = [false; SIZES];
+    for transform in &blocks.transforms {
+        used[transform.shape.size()] = true;
+    }
+    quantizer.write_tables(&mut sections[at], used);
+    let code = write_hf_global(&mut sections[at], groups.len(), &orders, &histograms);
     for group in &groups {
         let mut symbols = Vec::new();
         blocks.symbols(group, &orders, |symbol| symbols.push(symbol));
@@ -320,15 +320,13 @@ fn write_channels<'a>(
     Ok(())
 }
 
-/// The section of what the high frequencies share: their steps, orders and distributions.
+/// What the high frequencies share after their steps: the orders and distributions.
 fn write_hf_global(
     w: &mut BitWriter,
-    quantizer: &Quantizer,
     groups: usize,
     orders: &Orders,
     histograms: &[Histogram],
 ) -> EntropyCode {
-    quantizer.write_tables(w);
     // One set of histograms.
     w.put(0, groups.next_power_of_two().ilog2());
     orders::write(w, orders);

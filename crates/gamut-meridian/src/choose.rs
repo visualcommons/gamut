@@ -241,6 +241,9 @@ fn halves((x, y): (usize, usize), part: Shape, cut: Cut) -> (Shape, (usize, usiz
     }
 }
 
+/// The first block of a rectangle, and its columns and rows.
+type Part = ((usize, usize), (usize, usize));
+
 /// The search for a division.
 struct Division<F> {
     /// The size of what is divided, which may be less than a square.
@@ -249,7 +252,7 @@ struct Division<F> {
     /// The cost of a transform at a place, or anything above a limit if it is more than that.
     price: F,
     /// What was found for each rectangle.
-    known: HashMap<((usize, usize), (usize, usize)), (f32, Option<Cut>)>,
+    known: HashMap<Part, (f32, Option<Cut>)>,
 }
 
 impl<F: Fn(Shape, usize, usize, f32) -> f32> Division<F> {
