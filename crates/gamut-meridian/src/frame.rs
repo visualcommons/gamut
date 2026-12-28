@@ -37,14 +37,22 @@ pub fn encode(mut image: Xyb, distance: f32, tuning: &Tuning) -> Result<Vec<u8>>
         &[1.0]
     };
     let blocks = image.columns * image.rows;
-    let field: Vec<f32> = finer.iter().copied().cycle().take(blocks).collect();
+    let busy = image.busy();
+    let field = finer.iter().copied().cycle().take(blocks).zip(&busy);
+    let field: Vec<f32> = field
+        .map(|(finer, busy)| finer * (-tuning.busy_steps * busy).exp2())
+        .collect();
+    let block_prices: Vec<f32> = busy
+        .iter()
+        .map(|busy| (tuning.busy_price * busy).exp2())
+        .collect();
     let (quantizer, multiples) = Quantizer::new(distance, &field, tuning.balance);
     if tuning.smoothing {
         let stride = image.columns * BLOCK;
         image.planes = image.planes.map(|plane| sharpen(&plane, stride));
     }
-    let mut divided = Divided::new(&image, &quantizer, &multiples, tuning, None);
-    let mut blocks = divided.quantized(&quantizer, None);
+    let mut divided = Divided::new(&image, &quantizer, &multiples, &block_prices, tuning, None);
+    let mut blocks = divided.quantized(&quantizer, None, 0);
     let groups: Vec<Area> = blocks.areas(GROUP).collect();
     let statistics = |blocks: &Coded| {
         let orders = if tuning.orders {
@@ -68,9 +76,20 @@ pub fn encode(mut image: Xyb, distance: f32, tuning: &Tuning) -> Result<Vec<u8>>
         };
         if tuning.divide_again {
             let first = search(tuning.bit_price);
-            divided = Divided::new(&image, &quantizer, &multiples, tuning, Some(&first));
+            divided = Divided::new(
+                &image,
+                &quantizer,
+                &multiples,
+                &block_prices,
+                tuning,
+                Some(&first),
+            );
         }
-        blocks = divided.quantized(&quantizer, Some(&search(tuning.coefficient_price)));
+        blocks = divided.quantized(
+            &quantizer,
+            Some(&search(tuning.coefficient_price)),
+            tuning.trials,
+        );
         (orders, histograms) = statistics(&blocks);
     }
 

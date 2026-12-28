@@ -141,6 +141,10 @@ pub fn arm(name: &str) -> Option<Arm> {
                 tuning.coefficient_price = value.parse().ok()?;
             }
             "again" => tuning.divide_again = true,
+            "searches" => tuning.searches = value.parse().ok()?,
+            "busy-price" => tuning.busy_price = value.parse().ok()?,
+            "busy-steps" => tuning.busy_steps = value.parse().ok()?,
+            "trials" => tuning.trials = value.parse().ok()?,
             "price" => tuning.bit_price = value.parse().ok()?,
             "chroma" if value == "search" => tuning.chroma = true,
             _ => *gain(&mut tuning, key)? = value.parse().ok()?,

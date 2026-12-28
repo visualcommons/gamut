@@ -13,6 +13,7 @@ use crate::tokens::{self, Orders, block_context, expected};
 const PASSES: usize = 2;
 
 /// What a choice is judged by.
+#[derive(Clone, Copy)]
 pub struct Search<'a> {
     pub prices: &'a Prices,
     /// What the transforms are coded in.
@@ -30,9 +31,17 @@ struct Way {
 }
 
 impl Search<'_> {
-    /// The number of steps for each of `exact`, the coefficients of channel `c` in steps.
-    /// `visible` is how many steps of visibility a step is.
-    pub fn round(&self, shape: Shape, c: usize, exact: &[f32], visible: &[f32]) -> Vec<i32> {
+    /// The same where a bit costs `factor` times as much.
+    pub fn at_price(self, factor: f32) -> Self {
+        Self {
+            bit_price: self.bit_price * factor,
+            ..self
+        }
+    }
+
+    /// The number of steps for each of `exact`, the coefficients of channel `c` in steps, and before it
+    /// what that costs. `visible` is how many steps of visibility a step is.
+    pub fn round(&self, shape: Shape, c: usize, exact: &[f32], visible: &[f32]) -> (f32, Vec<i32>) {
         let order = &self.orders[shape.size()][c];
         let nearest: Vec<i32> = exact.iter().map(|&v| nearest(v)).collect();
         let expected = expected(shape, &nearest);
@@ -45,7 +54,7 @@ impl Search<'_> {
         // Of equals the first.
         cheapest(tried.into_iter().map(|steps| {
             let cost = self.cost(shape, c, exact, visible, &steps, expected);
-            (cost, steps)
+            (cost, (cost, steps))
         }))
         .unwrap_or_default()
     }
@@ -172,7 +181,7 @@ impl Search<'_> {
 }
 
 /// The first of those that cost the least.
-fn cheapest<T>(all: impl Iterator<Item = (f32, T)>) -> Option<T> {
+pub fn cheapest<T>(all: impl Iterator<Item = (f32, T)>) -> Option<T> {
     all.min_by(|a, b| a.0.total_cmp(&b.0)).map(|(_, one)| one)
 }
 
@@ -261,7 +270,7 @@ mod tests {
                 exact[shape.scan()[place]] = 5.0 * noise.next() - 2.5;
             }
             let visible: Vec<f32> = exact.iter().map(|_| 0.5 + noise.next()).collect();
-            let steps = search.round(shape, 1, &exact, &visible);
+            let steps = search.round(shape, 1, &exact, &visible).1;
             let nearest: Vec<i32> = exact.iter().map(|v| v.round() as i32).collect();
             let expected = expected(shape, &nearest);
             let cost = search.cost(shape, 1, &exact, &visible, &steps, expected);
@@ -337,7 +346,7 @@ mod tests {
         let exact: Vec<f32> = (0..64).map(|_| 8.0 * noise.next() - 4.0).collect();
         let nearest: Vec<i32> = exact.iter().map(|v| v.round() as i32).collect();
         // The place of the LF sample is not coded, and keeps what it has or is zero.
-        let steps = search.round(Shape::ONE, 0, &exact, &[1.0; 64]);
+        let (_, steps) = search.round(Shape::ONE, 0, &exact, &[1.0; 64]);
         assert_eq!(steps[1..], nearest[1..]);
     }
 }

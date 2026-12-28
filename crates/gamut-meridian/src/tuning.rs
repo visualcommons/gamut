@@ -31,6 +31,12 @@ pub struct Tuning {
     pub coefficient_price: f32,
     /// Whether the transforms are then chosen again too.
     pub divide_again: bool,
+    /// How much more a bit costs in a busy block than in a plain one, as the power of how busy it is.
+    pub busy_price: f32,
+    /// How much coarser a busy block is quantised, in the same way.
+    pub busy_steps: f32,
+    /// How many finer and coarser steps are tried for each transform, on each side of the usual.
+    pub trials: u32,
     /// Whether neighbouring blocks are quantised up to 4 times finer than usual, in turn, for tests.
     pub uneven: bool,
     /// The format's number for the one transform to use wherever it fits, for tests.
@@ -52,6 +58,9 @@ impl Tuning {
         searches: 0,
         coefficient_price: 0.05,
         divide_again: false,
+        busy_price: 0.0,
+        busy_steps: 0.0,
+        trials: 0,
         uneven: false,
         only: None,
     };

@@ -8,13 +8,13 @@
 #[path = "../../gamut-jxl/tests/common/mod.rs"]
 mod common;
 
+use std::array;
+
 use common::DecodedSamples;
 use gamut_jxl::ColorSpec;
 use gamut_meridian::MeridianEncoder;
 use gamut_meridian::invariants::{Raster, a_stream_decodes_near_its_image};
 use gamut_meridian::tuning::{Balance, Tuning};
-use std::array;
-
 use proptest::prelude::{Just, ProptestConfig, Strategy, prop_assert_eq, prop_oneof, proptest};
 use proptest::test_runner::RngSeed;
 

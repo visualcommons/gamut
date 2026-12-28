@@ -128,6 +128,33 @@ impl Xyb {
     }
 }
 
+/// The contrast, in units of Y, below which a block counts as plain.
+const PLAIN: f32 = 1.0 / 400.0;
+
+impl Xyb {
+    /// How busy each block is: the base-2 logarithm of the contrast of Y in it, less the mean over the
+    /// image.
+    pub fn busy(&self) -> Vec<f32> {
+        let stride = self.columns * BLOCK;
+        let contrast = |x: usize, y: usize| {
+            let rows = (0..BLOCK)
+                .map(|line| &self.planes[1][(y * BLOCK + line) * stride + x * BLOCK..][..BLOCK]);
+            let mean = rows.clone().flatten().sum::<f32>() / (BLOCK * BLOCK) as f32;
+            let squares = rows.flatten().map(|v| (v - mean) * (v - mean)).sum::<f32>();
+            ((squares / (BLOCK * BLOCK) as f32).sqrt() + PLAIN).log2()
+        };
+        let mut busy: Vec<f32> = (0..self.rows)
+            .flat_map(|y| (0..self.columns).map(move |x| (x, y)))
+            .map(|(x, y)| contrast(x, y))
+            .collect();
+        let mean = busy.iter().sum::<f32>() / busy.len() as f32;
+        for busy in &mut busy {
+            *busy -= mean;
+        }
+        busy
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use gamut_core::{Dimensions, PixelFormat};

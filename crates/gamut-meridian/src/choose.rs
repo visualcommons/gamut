@@ -93,7 +93,8 @@ impl<'a> Judge<'a> {
                     .sum::<f32>();
             }
         }
-        shape.blocks() as f32 * missed + self.bit_price * (bits + BITS_FOR_TRANSFORM)
+        shape.blocks() as f32 * missed
+            + self.bit_price * spectrum.price * (bits + BITS_FOR_TRANSFORM)
     }
 
     /// The same, at the prices of the entropy coder.
@@ -101,8 +102,10 @@ impl<'a> Judge<'a> {
         let Spectrum {
             shape,
             hf,
+            price,
             coefficients: [x, y, b],
         } = spectrum;
+        let search = search.at_price(*price);
         let (luma, taken) = self.quantizer.luma(*shape, *hf, y);
         let [in_x, in_b] = factors(shares);
         let rest = |chroma: &[f32], share: f32| -> Vec<f32> {
@@ -116,7 +119,7 @@ impl<'a> Judge<'a> {
             let visible = &self.visible[shape.size()][c];
             search.cost(*shape, c, &exact, visible, &steps, expected(*shape, &steps))
         };
-        self.bit_price * BITS_FOR_KIND
+        self.bit_price * price * BITS_FOR_KIND
             + cost(0, &rest(x, in_x), None)
             + cost(1, y, Some(&luma))
             + cost(2, &rest(b, in_b), None)
@@ -204,6 +207,7 @@ mod tests {
             Spectrum {
                 shape,
                 hf: 10,
+                price: 1.0,
                 // With the default shares, no X or B is left.
                 coefficients: [vec![0.0; shape.area()], luma.clone(), luma],
             }
@@ -239,6 +243,7 @@ mod tests {
         let mut spectrum = Spectrum {
             shape,
             hf: 10,
+            price: 1.0,
             coefficients: [0; 3].map(|_| vec![0.0; 128]),
         };
         let [x, y, b] = &mut spectrum.coefficients;
@@ -309,6 +314,7 @@ mod tests {
         let spectrum = Spectrum {
             shape,
             hf: 10,
+            price: 1.0,
             coefficients,
         };
         let cost = judge.cost(&spectrum, [42, 0]);

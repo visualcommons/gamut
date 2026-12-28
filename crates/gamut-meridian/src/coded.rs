@@ -8,11 +8,14 @@ use crate::choose::{Judge, Placed, SQUARE};
 use crate::chroma::{self, Shares, Spectrum, TILE};
 use crate::dct::Dct;
 use crate::quant::{Quantizer, nearest};
-use crate::search::Search;
+use crate::search::{Search, cheapest};
 use crate::shape::Shape;
 use crate::tokens::{self, Orders, Transform};
 use crate::tuning::Tuning;
 use crate::xyb::{BLOCK, Xyb};
+
+/// The estimated bits of a multiple of the global scale that is not the usual one.
+const BITS_FOR_MULTIPLE: f32 = 3.0;
 
 /// A part of the image, in blocks.
 #[derive(Debug, Clone)]
@@ -67,6 +70,7 @@ impl Divided {
         image: &Xyb,
         quantizer: &Quantizer,
         multiples: &[u32],
+        prices: &[f32],
         tuning: &Tuning,
         search: Option<&Search<'_>>,
     ) -> Self {
@@ -82,6 +86,10 @@ impl Divided {
             Spectrum {
                 shape,
                 hf: blocks.copied().max().unwrap_or(1),
+                price: (y..y + shape.rows())
+                    .flat_map(|y| &prices[y * columns + x..][..shape.columns()])
+                    .sum::<f32>()
+                    / shape.blocks() as f32,
                 coefficients: [0, 1, 2]
                     .map(|c| dct.forward(shape, &image.planes[c], start, stride)),
             }
@@ -150,7 +158,12 @@ impl Divided {
     }
 
     /// Quantises the coefficients: to the nearest step, or as `search` finds best.
-    pub fn quantized(&self, quantizer: &Quantizer, search: Option<&Search<'_>>) -> Coded {
+    pub fn quantized(
+        &self,
+        quantizer: &Quantizer,
+        search: Option<&Search<'_>>,
+        trials: u32,
+    ) -> Coded {
         let dct = Dct::new();
         let visible = quantizer.visibilities();
         let mut lf = vec![[0; 3]; self.columns * self.rows];
@@ -159,8 +172,8 @@ impl Divided {
             let Spectrum {
                 shape,
                 hf,
+                price,
                 coefficients,
-                ..
             } = spectrum;
             let (shape, hf) = (*shape, *hf);
             let means = [0, 1, 2].map(|c| dct.means(shape, &coefficients[c]));
@@ -169,26 +182,50 @@ impl Divided {
                 let (dx, dy) = (i % shape.columns(), i / shape.columns());
                 lf[(y + dy) * self.columns + x + dx] = quantizer.lf([*x_mean, *y_mean, *b_mean]);
             }
-            let round = |c: usize, exact: Vec<f32>| match search {
-                Some(search) => search.round(shape, c, &exact, &visible[shape.size()][c]),
-                None => exact.into_iter().map(nearest).collect(),
+            // The cost and the steps of the three channels at a multiple of the global scale.
+            let code = |tried: u32| {
+                let round = |c: usize, exact: Vec<f32>| match search {
+                    Some(search) => {
+                        // An error in steps of `tried` weighs less if they are finer.
+                        let finer = hf as f32 / tried as f32;
+                        let visible = visible[shape.size()][c].iter().map(|v| v * finer);
+                        let visible: Vec<f32> = visible.collect();
+                        search.at_price(*price).round(shape, c, &exact, &visible)
+                    }
+                    None => (0.0, exact.into_iter().map(nearest).collect()),
+                };
+                let luma = round(1, quantizer.in_steps(shape, 1, tried, &coefficients[1]));
+                let taken = quantizer.taken(shape, tried, &luma.1);
+                let chroma = |c: usize, share: f32| {
+                    let rest: Vec<f32> = coefficients[c]
+                        .iter()
+                        .zip(&taken)
+                        .map(|(v, y)| v - share * y)
+                        .collect();
+                    round(c, quantizer.in_steps(shape, c, tried, &rest))
+                };
+                let (x, b) = (chroma(0, shares[0]), chroma(2, shares[1]));
+                (luma.0 + x.0 + b.0, (tried, [x.1, luma.1, b.1]))
             };
-            let luma = round(1, quantizer.in_steps(shape, 1, hf, &coefficients[1]));
-            let taken = quantizer.taken(shape, hf, &luma);
-            let chroma = |c: usize, share: f32| {
-                let rest: Vec<f32> = coefficients[c]
-                    .iter()
-                    .zip(&taken)
-                    .map(|(v, y)| v - share * y)
-                    .collect();
-                round(c, quantizer.in_steps(shape, c, hf, &rest))
+            let trials = if search.is_some() { trials } else { 0 };
+            let tried = hf.saturating_sub(trials).max(1)..=(hf + trials).min(256);
+            // Another than the usual multiple takes bits to name, each time.
+            let named = |multiple: u32| {
+                let price = search.map_or(0.0, |search| search.bit_price * price);
+                price * BITS_FOR_MULTIPLE * f32::from(u8::from(multiple != hf))
+            };
+            let all = tried
+                .map(code)
+                .map(|(cost, coded)| (cost + named(coded.0), coded));
+            let Some((hf, coefficients)) = cheapest(all) else {
+                continue;
             };
             transforms.push(Transform {
                 x: *x,
                 y: *y,
                 shape,
                 hf,
-                coefficients: [chroma(0, shares[0]), luma, chroma(2, shares[1])],
+                coefficients,
             });
         }
         Coded {
