@@ -25,6 +25,10 @@ const BITS_FOR_TRANSFORM: f32 = 6.0;
 /// The estimated bits of a transform's kind alone.
 const BITS_FOR_KIND: f32 = 2.0;
 
+/// The part of a transform's cost with rounded coefficients that is left when they are searched for, at
+/// least. Rarely it is less.
+const SEARCHED_AT_LEAST: f32 = 0.85;
+
 /// A transform in its place, relative to the square.
 #[derive(Debug, Clone)]
 pub struct Placed {
@@ -69,10 +73,17 @@ impl<'a> Judge<'a> {
         }
     }
 
-    /// The cost of a transform, in squared steps of error over its area.
-    fn cost(&self, spectrum: &Spectrum, shares: Shares) -> f32 {
+    /// The cost of a transform, in squared steps of error over its area. It is only roughly that if it is
+    /// certain, or nearly, to be more than `limit`.
+    fn cost(&self, spectrum: &Spectrum, shares: Shares, limit: f32) -> f32 {
         if let Some(search) = self.search {
-            return self.priced(search, spectrum, shares);
+            let rounded = self.priced(search, spectrum, shares);
+            return if self.thorough && SEARCHED_AT_LEAST * rounded < limit {
+                let search = search.at_price(spectrum.price);
+                self.searched(&search, spectrum, shares)
+            } else {
+                rounded
+            };
         }
         let Spectrum {
             shape,
@@ -120,9 +131,6 @@ impl<'a> Judge<'a> {
             coefficients: [x, y, b],
         } = spectrum;
         let search = search.at_price(*price);
-        if self.thorough {
-            return self.searched(&search, spectrum, shares);
-        }
         let (luma, taken) = self.quantizer.luma(*shape, *hf, y);
         let [in_x, in_b] = factors(shares);
         let rest = |chroma: &[f32], share: f32| -> Vec<f32> {
@@ -175,11 +183,11 @@ impl<'a> Judge<'a> {
         shares: Shares,
         transform: &impl Fn(Shape, usize, usize) -> Spectrum,
     ) -> Vec<Placed> {
-        let price = |shape: Shape, x: usize, y: usize| match self.only {
+        let price = |shape: Shape, x: usize, y: usize, limit: f32| match self.only {
             // The one wanted beats all others.
             Some(only) if only == shape.code() => 0.0,
             Some(_) => shape.blocks() as f32,
-            None => self.cost(&transform(shape, x, y), shares),
+            None => self.cost(&transform(shape, x, y), shares, limit),
         };
         let mut division = Division {
             size: (width, height),
@@ -238,13 +246,13 @@ struct Division<F> {
     /// The size of what is divided, which may be less than a square.
     size: (usize, usize),
     longest: usize,
-    /// The cost of a transform at a place.
+    /// The cost of a transform at a place, or anything above a limit if it is more than that.
     price: F,
     /// What was found for each rectangle.
     known: HashMap<((usize, usize), (usize, usize)), (f32, Option<Cut>)>,
 }
 
-impl<F: Fn(Shape, usize, usize) -> f32> Division<F> {
+impl<F: Fn(Shape, usize, usize, f32) -> f32> Division<F> {
     /// The least cost of the rectangle at `at` of the size of `part`, and what becomes of it: `None` if it
     /// is outside the image.
     fn cheapest(&mut self, at: (usize, usize), part: Shape) -> (f32, Option<Cut>) {
@@ -273,7 +281,7 @@ impl<F: Fn(Shape, usize, usize) -> f32> Division<F> {
         // A part cut by the image's edge can only be divided further.
         let inside = x + part.columns() <= width && y + part.rows() <= height;
         if inside && part.long() <= self.longest && Shape::ALL.contains(&part) {
-            let cost = (self.price)(part, x, y);
+            let cost = (self.price)(part, x, y, best.0);
             if cost < best.0 {
                 best = (cost, Some(Cut::None));
             }
@@ -371,7 +379,7 @@ mod tests {
         // 3.5 bits and 1.5 for each doubling, for 4 and for 2, and 6 for the transform.
         let expected = 2.0 * missed.iter().sum::<f32>() + 0.12 * (6.5 + 5.0 + 6.0);
         // A share of 84 / 84 of Y in X, and the default 1 in B.
-        let cost = judge.cost(&spectrum, [84, 0]);
+        let cost = judge.cost(&spectrum, [84, 0], f32::INFINITY);
         assert!((cost - expected).abs() < 1e-3, "{cost} {expected}");
     }
 
@@ -428,7 +436,7 @@ mod tests {
             price: 1.0,
             coefficients,
         };
-        let cost = judge.cost(&spectrum, [42, 0]);
+        let cost = judge.cost(&spectrum, [42, 0], f32::INFINITY);
         assert!((cost - expected).abs() < 1e-3, "{cost} {expected}");
     }
 

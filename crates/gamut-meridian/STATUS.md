@@ -40,7 +40,7 @@ The bar is less than 0% by SSIMULACRA 2, with certainty, and at most +1% by the 
 ## Deferred
 
 - ProPhoto RGB: nothing is tuned for it.
-- Distances above 2 (web quality), then below 0.5. The maintainer decides at Gate 2.
+- Distances above 2 (web quality), then below 0.5: after high quality.
 
 ## Out of scope
 
