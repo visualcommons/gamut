@@ -44,3 +44,12 @@ plan {
     "The stage passes if its mean BD-rate against libjxl effort 7, from the same encodes, is at most +10% by the primary metric"
   }
 }
+
+run = import("run.pkl")
+
+outcome {
+  verdict = "rejected"
+  summary = "The finished stage beats libjxl effort 7 on the tuning photographs: its files are 5.0% smaller at equal SSIMULACRA 2 (95% interval −5.9 to −4.0%), where the bar was to be no more than 10% larger. They are 18.6% smaller at equal ColorVideoVDP, and 3.3% larger at equal Butteraugli (1.9 to 4.8%). None of the filter settings tried is adopted: the edge-preserving filter stays at 3 passes and strength 4, and Gaborish stays off."
+  decided = "2026-12-27"
+  cpuHours = 0.9
+}
