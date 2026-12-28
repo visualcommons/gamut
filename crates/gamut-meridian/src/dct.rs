@@ -5,9 +5,6 @@ use core::f64::consts::{PI, SQRT_2};
 use crate::shape::Shape;
 use crate::xyb::BLOCK;
 
-/// The longest transform, in points.
-const LONGEST: usize = 32;
-
 /// What one length of transform needs, a power of two times 8.
 #[derive(Debug, Clone)]
 struct Line {
@@ -90,7 +87,7 @@ impl Dct {
     /// differences the odd ones.
     fn columns<const W: usize, const H: usize>(&self, mut rows: [[f32; W]; H]) -> [[f32; W]; H] {
         let mut out = [[0.0; W]; H];
-        let mut differences = [[0.0; W]; LONGEST / 2];
+        let mut differences = [[0.0; W]; H];
         let mut n = H;
         let mut step = 1;
         while n > 1 {

@@ -87,12 +87,9 @@ impl<'a> Judge<'a> {
             let steps: Vec<i32> = exact.iter().map(|&v| nearest(v)).collect();
             missed += error(*shape, &exact, &steps, &self.visible[shape.size()][c]);
             for line in shape.coded_lines() {
-                let sizes = steps[line]
-                    .iter()
-                    .map(|steps| steps.unsigned_abs() as usize);
+                let sizes = steps[line].iter().map(|steps| steps.unsigned_abs());
                 bits += sizes
-                    .filter(|&size| size > 0)
-                    .map(|size| self.bits[size.min(self.bits.len() - 1)])
+                    .map(|size| self.bits[(size as usize).min(self.bits.len() - 1)])
                     .sum::<f32>();
             }
         }
