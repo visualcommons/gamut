@@ -160,27 +160,31 @@ fn cluster(histograms: &[Histogram]) -> (Vec<usize>, Vec<Histogram>) {
     )
 }
 
-/// Writes which of `clusters` clusters each context uses (C.2.2).
+/// Writes which of `clusters` clusters each context uses (C.2.2), in the shorter of the two forms.
 fn write_context_map(w: &mut BitWriter, map: &[usize], clusters: usize) {
-    if clusters <= 8 {
-        // Simple: a fixed-width field per context.
+    // An entropy-coded stream of its own, without the move-to-front transform.
+    let mut coded = BitWriter::default();
+    coded.put(0, 2);
+    let symbols: Vec<Symbol> = map
+        .iter()
+        .map(|&cluster| Symbol {
+            context: 0,
+            value: cluster as u32,
+        })
+        .collect();
+    write_stream(&mut coded, &symbols, 1);
+
+    // Simple: a fixed-width field per context, of up to 3 bits.
+    let bits = clusters.next_power_of_two().ilog2();
+    if bits <= 3 && 3 + map.len() * bits as usize <= coded.bit_len() {
         w.put(1, 1);
-        let bits = clusters.next_power_of_two().ilog2();
         w.put(bits, 2);
         for &cluster in map {
             w.put(cluster as u32, bits);
         }
     } else {
-        // An entropy-coded stream of its own, without the move-to-front transform.
-        w.put(0, 2);
-        let symbols: Vec<Symbol> = map
-            .iter()
-            .map(|&cluster| Symbol {
-                context: 0,
-                value: cluster as u32,
-            })
-            .collect();
-        write_stream(w, &symbols, 1);
+        let len = coded.bit_len();
+        w.put_bits(&coded.finish(), len);
     }
 }
 
@@ -255,7 +259,8 @@ impl EntropyCode {
 
 #[cfg(test)]
 mod tests {
-    use super::{Histogram, Token, cluster};
+    use super::{Histogram, Token, cluster, write_context_map};
+    use crate::jxl::BitWriter;
 
     #[test]
     fn a_token_keeps_the_leading_three_bits_and_leaves_the_rest_raw() {
@@ -317,6 +322,27 @@ mod tests {
         let (map, clusters) = cluster(&[empty, also_low.clone(), high.clone(), low.clone()]);
         assert_eq!(map, [0, 0, 1, 0]);
         assert_eq!(clusters, [low.merged(&also_low), high]);
+    }
+
+    #[test]
+    fn a_context_map_takes_the_shorter_form() {
+        let bits = |map: &[usize], clusters: usize| {
+            let mut w = BitWriter::default();
+            write_context_map(&mut w, map, clusters);
+            let len = w.bit_len();
+            (len, w.finish()[0])
+        };
+        // Few contexts: 3 bits of header, and as many for each as tell 5 clusters apart.
+        assert_eq!(bits(&[0, 1, 2, 3, 4], 5), (3 + 5 * 3, 0b111 | 0b1000 << 3));
+        // No field at all for one cluster, however many contexts.
+        assert_eq!(bits(&[0; 1000], 1), (3, 1));
+        // Many contexts that mostly share one: the coded form, whose first two bits are 0.
+        let mut map = [0; 1000];
+        map[..5].copy_from_slice(&[0, 1, 2, 3, 4]);
+        let (len, first) = bits(&map, 5);
+        assert!(len < 400 && first & 0b11 == 0, "{len} {first}");
+        // Nine clusters have no fixed-width form.
+        assert_eq!(bits(&[0, 1, 2, 3, 4, 5, 6, 7, 8], 9).1 & 0b11, 0);
     }
 
     /// Contexts that would each take a distribution of their own share once the format's limit is
