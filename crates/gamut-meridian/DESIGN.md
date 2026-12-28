@@ -107,8 +107,8 @@ them:
 | A context stayed in the cluster it was first put in | Contexts move for as long as that saves bits |
 
 Still built in: one set of histograms for the whole image, the default map of block contexts, one split of
-integers into tokens, no transforms smaller than 8 × 8, no choice that sees the decoded picture, and one
-strength of the edge-preserving filter for all blocks.
+integers into tokens, no transforms smaller than 8 × 8, no choice that sees the decoded picture, one
+strength of the edge-preserving filter for all blocks, and the same constants at every distance.
 
 **What was tried?** The 15 experiments above. Each changed one thing and left the rest at libjxl's values.
 
@@ -129,6 +129,24 @@ some ideas failed for want of what they need: 64 × 64 transforms were tried onl
    already, at the cost of the other two.
 5. **Confirm** by an experiment with its plan committed first, on whole tuning photographs. The held-out
    photographs still serve once per stage.
+
+### What the second look found
+
+- **The fit is most of the gain** (1480). The gap to `jixel` went from 8.8 to 1.5% by SSIMULACRA 2.
+- **Quantisation tables are nearly used up.** Fitted apart, the tables of 8 × 8, 16 × 8, 32 × 16 and 64 × 64
+  arrived at about the same steps for Y at the same frequency. One curve for all sizes scored within 0.2% of
+  the separate ones, on squares.
+- **A search can switch off what it is to tune.** Once a size costs more than the others no block has it, so
+  its table no longer matters and nothing brings it back. That happened to 16 × 16, 32 × 32 and 32 × 8.
+  Starting again with them saved about 0.3% on whole photographs and lost 1.2% by ColorVideoVDP, for 27%
+  more time, so they are still nearly unused.
+- **Squares overstate the fixed parts of a file:** tables, headers and trees. A score on them must charge
+  every arm for these alike.
+- **A fit moves the meaning of a distance.** Scores at equal quality do not show it, so `Balance::all` sets it
+  back to libjxl's by hand.
+- **Tried, and of no use:** steps and prices by how busy a block is (0.1% at most), several steps tried for each
+  transform, and smoothing the LF image at the larger distances. Each on squares only.
+- **Open:** why `jixel` pulls ahead from its distance 1.4 (#1484).
 
 ## How it is measured
 
