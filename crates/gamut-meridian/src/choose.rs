@@ -184,6 +184,7 @@ impl<'a> Judge<'a> {
 mod tests {
     use super::*;
     use crate::dct::Dct;
+    use crate::quant::Balance;
     use crate::xyb::BLOCK;
 
     const SIDE: usize = SQUARE * BLOCK;
@@ -195,7 +196,7 @@ mod tests {
         (width, height): (usize, usize),
         pixel: impl Fn(usize, usize) -> f32,
     ) -> Vec<(usize, usize, usize, usize)> {
-        let quantizer = Quantizer::new(1.0, &[1.0]).0;
+        let quantizer = Quantizer::new(1.0, &[1.0], Balance::USUAL).0;
         let dct = Dct::new();
         let y: Vec<f32> = (0..SIDE * SIDE)
             .map(|i| pixel(i % SIDE, i / SIDE))
@@ -234,7 +235,7 @@ mod tests {
 
     #[test]
     fn a_cost_is_the_visible_error_and_the_price_of_the_bits() {
-        let quantizer = Quantizer::new(1.0, &[1.0]).0;
+        let quantizer = Quantizer::new(1.0, &[1.0], Balance::USUAL).0;
         let shape = Shape::new(1, 0);
         let judge = Judge::new(&quantizer, &Tuning::PLAIN, None);
         let step = |c: usize, i: usize| 1.0 / (quantizer.steps(shape, c)[i] * 10.0);

@@ -12,8 +12,6 @@ use crate::tokens::{self, Orders, PER_BLOCK_CONTEXT, Transform};
 const MOST: usize = 16;
 /// The numbers the format has for coefficient orders, each a size of transform or several.
 const ORDERS: usize = 13;
-/// How many ranges Y's LF image is divided into, for a map made for the image.
-const RANGES: usize = 4;
 /// The classes of a threshold: how many bits follow, and what is added to them.
 const THRESHOLD: [(u32, u32); 4] = [(4, 0), (8, 16), (16, 272), (32, 65808)];
 /// How many kinds of value the estimate of the bits tells apart.
@@ -70,13 +68,13 @@ impl BlockContexts {
         self.map[row(c)][shape.size()][range]
     }
 
-    /// A map made for `transforms`: ranges of the LF image with as many transforms each, and then the
+    /// A map made for `transforms`: `ranges` of the LF image with as many transforms each, and then the
     /// pairs merged that lose the least by it, until there are as many as the format has.
-    pub fn choose(transforms: &[Transform], orders: &Orders) -> Self {
+    pub fn choose(transforms: &[Transform], orders: &Orders, ranges: usize) -> Self {
         let mut levels: Vec<i32> = transforms.iter().map(|t| t.lf).collect();
         levels.sort_unstable();
-        let mut thresholds: Vec<i32> = (1..RANGES)
-            .map(|i| levels[(levels.len() - 1) * i / RANGES])
+        let mut thresholds: Vec<i32> = (1..ranges)
+            .map(|i| levels[(levels.len() - 1) * i / ranges])
             .collect();
         thresholds.dedup();
         let ranges = thresholds.len() + 1;

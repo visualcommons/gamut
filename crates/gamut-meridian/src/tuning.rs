@@ -1,6 +1,8 @@
 //! The choices the experiments of `DESIGN.md` compare. Not part of the API: a caller has no use for a
 //! choice that lost.
 
+pub use crate::quant::Balance;
+
 /// One set of choices.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Tuning {
@@ -18,8 +20,11 @@ pub struct Tuning {
     pub bit_price: f32,
     /// Whether coefficient orders are made for the image.
     pub orders: bool,
-    /// Whether block contexts are made for the image.
-    pub contexts: bool,
+    /// How finely the parts of the image are quantised against each other.
+    pub balance: Balance,
+    /// How many ranges of the LF image have block contexts of their own in a map made for the image, 1 to
+    /// 16, or 0 for the default map.
+    pub contexts: usize,
     /// How often the coefficients are searched for at the prices of the last result, 0 for rounding.
     pub searches: usize,
     /// What a bit costs in that search, in squared steps of error.
@@ -42,7 +47,8 @@ impl Tuning {
         longest: 1,
         bit_price: 0.12,
         orders: false,
-        contexts: false,
+        balance: Balance::USUAL,
+        contexts: 0,
         searches: 0,
         coefficient_price: 0.05,
         divide_again: false,

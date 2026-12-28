@@ -98,6 +98,7 @@ fn search(pairs: &[(f32, f32)]) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::quant::Balance;
 
     /// Two transforms whose X and B are Y as the decoder has it times `x` and `b`, but for the lowest
     /// frequencies, which say something else.
@@ -127,7 +128,7 @@ mod tests {
 
     #[test]
     fn a_tile_takes_the_share_that_is_there() {
-        let quantizer = Quantizer::new(1.0, &[1.0]).0;
+        let quantizer = Quantizer::new(1.0, &[1.0], Balance::USUAL).0;
         // B's share is on top of 1, and both are in 1/84.
         for (x, b) in [(0, 0), (21, -42), (-7, 100)] {
             let shares = [x, b].map(|share| share as f32 / 84.0);
@@ -148,7 +149,7 @@ mod tests {
     /// of differences the few would win, and by logarithms, in whole steps, the many do.
     #[test]
     fn coefficients_are_weighed_in_steps() {
-        let quantizer = Quantizer::new(1.0, &[1.0]).0;
+        let quantizer = Quantizer::new(1.0, &[1.0], Balance::USUAL).0;
         let steps = quantizer
             .steps(Shape::ONE, 1)
             .iter()

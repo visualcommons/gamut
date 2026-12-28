@@ -315,7 +315,10 @@ mod tests {
             }
         }
         // The last context of the last block context is the last of all.
-        assert_eq!(15 * 37 + 14 * 458 + 2 * (206 + 22) + 1 + 1, 15 * PER_BLOCK_CONTEXT);
+        assert_eq!(
+            15 * 37 + 14 * 458 + 2 * (206 + 22) + 1 + 1,
+            15 * PER_BLOCK_CONTEXT
+        );
     }
 
     /// A transform of 2 blocks counts pairs of places as one, and lends both blocks half its count.

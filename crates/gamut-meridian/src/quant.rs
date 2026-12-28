@@ -125,9 +125,25 @@ const LF_WEIGHTS: [f32; 3] = [4096.0, 512.0, 256.0];
 const Y_ONE: f32 = 0.929_945_5;
 const BIAS_NUMERATOR: f32 = 0.145;
 
-/// The factor on X's table is 1.25 to the power of this less 2, and on B's likewise.
-pub const X_SCALE: u32 = 3;
-pub const B_SCALE: u32 = 2;
+/// How finely the parts of the image are quantised against each other.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Balance {
+    /// How much finer than usual the LF image is.
+    pub lf: f32,
+    /// The factor on X's table is 1.25 to the power of this less 2, 0 to 7.
+    pub x: u32,
+    /// The same for B.
+    pub b: u32,
+}
+
+impl Balance {
+    /// What libjxl does at these distances.
+    pub const USUAL: Self = Self {
+        lf: 1.0,
+        x: 3,
+        b: 2,
+    };
+}
 
 /// The denominator of the global scale.
 const SCALE_ONE: f32 = 65536.0;
@@ -193,7 +209,7 @@ fn weights(shape: Shape, bands: &[f64]) -> Vec<f64> {
 impl Quantizer {
     /// The quantisers for a Butteraugli distance, and each block's multiple of the global scale, where
     /// `field` has how much finer than the usual each is to be.
-    pub fn new(distance: f32, field: &[f32]) -> (Self, Vec<u32>) {
+    pub fn new(distance: f32, field: &[f32], balance: Balance) -> (Self, Vec<u32>) {
         let hf_scale = HF_AT_ONE / distance;
         let global_scale = (SCALE_ONE * hf_scale / USUAL).round();
         let multiples = field
@@ -206,12 +222,12 @@ impl Quantizer {
             .collect();
         let knee = LF_KNEE * (distance / LF_KNEE).powf(LF_POWER);
         let lf_scale = LF_AT_ONE / knee.min(distance).max(distance / 2.0);
-        let lf = (lf_scale * SCALE_ONE / global_scale).round();
+        let lf = (balance.lf * lf_scale * SCALE_ONE / global_scale).round();
         let scale = global_scale / SCALE_ONE;
         let factors = [
-            1.25f32.powi(X_SCALE as i32 - 2),
+            1.25f32.powi(balance.x as i32 - 2),
             1.0,
-            1.25f32.powi(B_SCALE as i32 - 2),
+            1.25f32.powi(balance.b as i32 - 2),
         ];
         let mut tables: [[Vec<f32>; 3]; SIZES] = Default::default();
         for shape in Shape::ALL {
@@ -375,7 +391,7 @@ mod tests {
     /// At the frequencies the shapes share, the steps are the same.
     #[test]
     fn visibility_goes_by_frequency() {
-        let q = Quantizer::new(1.0, &[1.0]).0;
+        let q = Quantizer::new(1.0, &[1.0], Balance::USUAL).0;
         let (one, four) = (
             q.like_the_smallest(Shape::ONE, 1),
             q.like_the_smallest(Shape::new(2, 2), 1),
@@ -389,7 +405,8 @@ mod tests {
 
     #[test]
     fn a_smaller_distance_takes_smaller_steps() {
-        let [near, one, far] = [0.5, 1.0, 2.0].map(|distance| Quantizer::new(distance, &[1.0]).0);
+        let [near, one, far] =
+            [0.5, 1.0, 2.0].map(|distance| Quantizer::new(distance, &[1.0], Balance::USUAL).0);
         for c in 0..3 {
             assert!(near.lf_steps(c) > one.lf_steps(c) && one.lf_steps(c) > far.lf_steps(c));
             for i in 0..64 {
@@ -408,14 +425,14 @@ mod tests {
     /// The usual block gets 10, a finer one more, and all stay within what the format has.
     #[test]
     fn each_block_has_a_multiple_of_the_scale() {
-        let (_, multiples) = Quantizer::new(0.7, &[1.0, 2.0, 0.5, 0.0, 1000.0]);
+        let (_, multiples) = Quantizer::new(0.7, &[1.0, 2.0, 0.5, 0.0, 1000.0], Balance::USUAL);
         assert_eq!(multiples, [10, 20, 5, 1, 256]);
     }
 
     /// Chroma is what is left after its share of the decoder's Y, bias included.
     #[test]
     fn chroma_is_coded_against_the_decoded_y() {
-        let q = Quantizer::new(1.0, &[1.0]).0;
+        let q = Quantizer::new(1.0, &[1.0], Balance::USUAL).0;
         let (y_steps, b_steps) = (q.steps(Shape::ONE, 1), q.steps(Shape::ONE, 2));
         let wanted = [
             (1, 0.929_945_5),
@@ -441,7 +458,7 @@ mod tests {
 
     #[test]
     fn the_lf_image_codes_b_against_y() {
-        let q = Quantizer::new(1.0, &[1.0]).0;
+        let q = Quantizer::new(1.0, &[1.0], Balance::USUAL).0;
         let [x_steps, y_steps, b_steps] = [0, 1, 2].map(|c| q.lf_steps(c));
         let sample = [-2.0 / x_steps, 3.2 / y_steps, 3.0 / y_steps + 5.0 / b_steps];
         assert_eq!(q.lf(sample), [-2, 3, 5]);

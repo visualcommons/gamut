@@ -8,7 +8,7 @@ use crate::chroma::TILE;
 use crate::coded::{Area, Coded, Divided};
 use crate::contexts::BlockContexts;
 use crate::orders;
-use crate::quant::{B_SCALE, Quantizer, X_SCALE};
+use crate::quant::Quantizer;
 use crate::search::Search;
 use crate::sharpen::sharpen;
 use crate::tokens::{Model, Orders};
@@ -34,7 +34,7 @@ pub fn encode(mut image: Xyb, distance: f32, tuning: &Tuning) -> Result<Vec<u8>>
     };
     let blocks = image.columns * image.rows;
     let field: Vec<f32> = finer.iter().copied().cycle().take(blocks).collect();
-    let (quantizer, multiples) = Quantizer::new(distance, &field);
+    let (quantizer, multiples) = Quantizer::new(distance, &field, tuning.balance);
     if tuning.smoothing {
         let stride = image.columns * BLOCK;
         image.planes = image.planes.map(|plane| sharpen(&plane, stride));
@@ -47,8 +47,9 @@ pub fn encode(mut image: Xyb, distance: f32, tuning: &Tuning) -> Result<Vec<u8>>
         if tuning.orders {
             model.orders = orders::choose(&blocks.transforms, &model.contexts);
         }
-        if tuning.contexts {
-            model.contexts = BlockContexts::choose(&blocks.transforms, &model.orders);
+        if tuning.contexts > 0 {
+            model.contexts =
+                BlockContexts::choose(&blocks.transforms, &model.orders, tuning.contexts);
         }
         let mut histograms = vec![Histogram::new(); model.contexts.contexts()];
         for group in &groups {
@@ -118,8 +119,8 @@ fn write_header(w: &mut BitWriter, tuning: &Tuning) {
         (0, 1), // VarDCT.
         (0, 2), // No flags.
         (0, 2), // No upsampling.
-        (X_SCALE, 3),
-        (B_SCALE, 3),
+        (tuning.balance.x, 3),
+        (tuning.balance.b, 3),
         (0, 2),                           // One pass.
         (0, 1),                           // The full image.
         (0, 2),                           // It replaces what is below it.
