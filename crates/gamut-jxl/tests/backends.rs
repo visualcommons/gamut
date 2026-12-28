@@ -19,8 +19,7 @@ use gamut_codec_abi::{
     StreamConfig,
 };
 use gamut_core::{
-    DecodeImage, DecodeLimits, Dimensions, EncodeImage, ErrorKind, Gray8, ImageBuf, ImageRef, Rgb8,
-    Rgba8,
+    DecodeImage, DecodeLimits, Dimensions, EncodeImage, ErrorKind, ImageBuf, ImageRef, Rgb8, Rgba8,
 };
 use gamut_jxl::{
     AbiJxlDecoder, AbiJxlEncoder, BitDepth, Container, Distance, Effort, JXL_CODEC_ID,
@@ -422,9 +421,9 @@ fn a_codec_abi_decode_backend_round_trips_a_zeroed_raster() {
     // the host returns exactly what the backend was asked to fill.
     let stream = encode_fixture(&JxlEncoder::lossless());
     let decoder = JxlDecoder::new().with_backend(AbiJxlDecoder::new(AbiDecodeFixture(Status::OK)));
-    let decoded: ImageBuf<Gray8> = decoder.decode_image(&stream).expect("decode");
+    let decoded: ImageBuf<Rgb8> = decoder.decode_image(&stream).expect("decode");
     assert_eq!(decoded.dimensions(), Dimensions::new(16, 16).unwrap());
-    assert_eq!(decoded.as_samples(), vec![0u8; 16 * 16].as_slice());
+    assert_eq!(decoded.as_samples(), [0u8; 16 * 16 * 3]);
 }
 
 /// A `gamut-codec-abi` decoder that accepts every JPEG XL stream, leaves the host-zeroed raster
@@ -512,4 +511,68 @@ fn the_public_surface_composes_for_alpha_layouts_too() {
 
     let decoded: ImageBuf<Rgba8> = JxlDecoder::new().decode_image(&produced).expect("decode");
     assert_eq!(decoded.as_samples(), pixels.as_slice());
+}
+
+#[test]
+fn a_decode_that_must_drop_alpha_follows_the_policy_not_the_backend() {
+    use gamut_core::convert::{AlphaPolicy, ConvertPolicy};
+
+    let dims = Dimensions::new(1, 1).unwrap();
+    let stream = JxlEncoder::lossless()
+        .encode_to_vec(gamut_core::ImageRef::<gamut_core::Rgba8>::new(&[1, 2, 3, 4], dims).unwrap())
+        .unwrap();
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(None));
+    let raster = JxlDecoded::new(
+        gamut_core::PixelFormat::Rgb8,
+        dims,
+        JxlOwnedSamples::U8(vec![0x42; 3]),
+    )
+    .expect("raster");
+    let decoder = JxlDecoder::new().with_backend(CannedDecode {
+        raster,
+        seen: std::sync::Arc::clone(&seen),
+    });
+
+    let refused: gamut_core::Result<ImageBuf<Rgb8>> = decoder.decode_image(&stream);
+    assert_eq!(
+        refused.unwrap_err().kind(),
+        gamut_core::ErrorKind::Unsupported
+    );
+    let dropping =
+        decoder.with_convert_policy(ConvertPolicy::lossless().with_alpha(AlphaPolicy::Drop));
+    let dropped: ImageBuf<Rgb8> = dropping.decode_image(&stream).unwrap();
+    assert_eq!(dropped.as_samples(), [1, 2, 3]);
+    assert!(seen.lock().unwrap().is_none(), "the backend was offered it");
+}
+
+#[test]
+fn an_icc_profile_of_another_colour_family_is_refused_before_a_backend_sees_it() {
+    let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let mut gray_profile = vec![0u8; 128];
+    gray_profile[16..20].copy_from_slice(b"GRAY");
+    let encoder = JxlEncoder::lossless()
+        .with_icc_profile(&gray_profile)
+        .with_backend(CountingEncode(std::sync::Arc::clone(&calls)));
+    let pixel = gamut_core::ImageRef::<Rgb8>::new(&[1, 2, 3], Dimensions::new(1, 1).unwrap());
+    let error = encoder.encode_to_vec(pixel.unwrap()).unwrap_err();
+    assert_eq!(error.kind(), gamut_core::ErrorKind::InvalidInput);
+    assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 0);
+}
+
+/// An encoder that accepts anything and counts how often it is asked.
+struct CountingEncode(std::sync::Arc<std::sync::atomic::AtomicUsize>);
+
+impl JxlCodestreamEncoder for CountingEncode {
+    fn supports(&mut self, _req: &JxlEncodeRequest<'_>) -> bool {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        true
+    }
+
+    fn encode(
+        &mut self,
+        _req: &JxlEncodeRequest<'_>,
+        _image: &JxlImageRef<'_>,
+    ) -> gamut_core::Result<Vec<u8>> {
+        Ok(vec![0xFF, 0x0A])
+    }
 }

@@ -36,6 +36,10 @@
 //! [`FrameSettings`] field, explicit `Off`/`Tier0` included: a progressive layout, or a stream built
 //! for a decode-speed tier, is a property of the output the caller asked for by name, and a
 //! backend that ignored it would hand back a stream without it.
+//!
+//! In the other direction [`StreamConfig`] carries the storage width of the samples but not the range
+//! they should fill, so [`AbiJxlDecoder`] declines a decode at the
+//! [codestream's own bit depth](crate::JxlDecoder::with_codestream_bit_depth).
 
 use gamut_codec_abi::{
     Decoder as AbiDecoder, EncodeConfig, Encoder as AbiEncoder, ImageDesc, MAX_PLANES, Status,
@@ -246,6 +250,9 @@ impl<D> AbiJxlDecoder<D> {
 
 impl<D: AbiDecoder> JxlCodestreamDecoder for AbiJxlDecoder<D> {
     fn supports(&mut self, info: &JxlStreamInfo) -> bool {
+        if info.codestream_bit_depth() {
+            return false;
+        }
         let (Some(dims), Some((_, _, bits))) = (info.dimensions(), layout_of(info.format())) else {
             return false;
         };
@@ -782,7 +789,7 @@ mod tests {
             PixelFormat::Rgba16,
             JxlFraming::Codestream,
             Some(dims),
-            true,
+            false,
         );
         let mut backend = AbiJxlDecoder::new(FakeAbiDecoder {
             supported: true,
@@ -798,6 +805,22 @@ mod tests {
             decoded.into_samples(),
             JxlOwnedSamples::U16(vec![0x1111; 16])
         );
+    }
+
+    #[test]
+    fn abi_decode_backend_declines_the_codestreams_own_bit_depth() {
+        let mut backend = AbiJxlDecoder::new(FakeAbiDecoder {
+            supported: true,
+            status: Status::OK,
+            fill: 0,
+            seen_size: None,
+        });
+        let dims = Some(Dimensions::new(2, 2).unwrap());
+        for (own_depth, accepted) in [(false, true), (true, false)] {
+            let info =
+                JxlStreamInfo::new(PixelFormat::Rgb16, JxlFraming::Codestream, dims, own_depth);
+            assert_eq!(backend.supports(&info), accepted);
+        }
     }
 
     #[test]

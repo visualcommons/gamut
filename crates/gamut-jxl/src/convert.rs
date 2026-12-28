@@ -62,6 +62,24 @@ pub(crate) fn reassemble<S: ConvSample>(src: &[u8]) -> Vec<S> {
     src.chunks_exact(S::BYTES).map(S::from_ne_bytes).collect()
 }
 
+/// Rescales `samples` between the full range of `S` and the coded range `0 ..= 2^bits - 1`,
+/// rounding to nearest: onto the full range when `widen`, back onto the coded one otherwise. There
+/// and back is exact.
+pub(crate) fn rescale_coded_range<S: ConvSample>(samples: &mut [S], bits: u8, widen: bool) {
+    // Both ends on the 16-bit scale every `Sample` maps to, where an 8-bit step is 257.
+    let step = if S::BYTES == 1 { 257 } else { 1 };
+    let coded = ((1u32 << bits) - 1) * step;
+    let (from, to) = if widen {
+        (coded, 65535)
+    } else {
+        (65535, coded)
+    };
+    for sample in samples {
+        let scaled = (u32::from(sample.to_full_range_u16()) * to + from / 2) / from;
+        *sample = S::from_full_range_u16(u16::try_from(scaled).unwrap_or(u16::MAX));
+    }
+}
+
 /// The [`PixelFormat`] describing jxl-rs's natural output layout for a frame.
 ///
 /// `color` is 1 (grayscale) or 3 (RGB) as the stream carries it, `alpha` whether an interleaved
@@ -119,6 +137,25 @@ mod tests {
         bytes.extend_from_slice(&0x1234u16.to_ne_bytes());
         bytes.extend_from_slice(&0x5678u16.to_ne_bytes());
         assert_eq!(reassemble::<u16>(&bytes), vec![0x1234u16, 0x5678]);
+    }
+
+    #[test]
+    fn the_coded_range_survives_the_full_range_and_back() {
+        fn check<S: ConvSample>(bits: u8, value: impl Fn(u16) -> S) {
+            let coded: Vec<S> = (0..1u32 << bits).map(|v| value(v as u16)).collect();
+            let mut samples = coded.clone();
+            rescale_coded_range(&mut samples, bits, true);
+            assert_eq!(samples.first(), coded.first());
+            assert_eq!(samples.last(), Some(&S::MAX_VALUE), "{bits} bits");
+            rescale_coded_range(&mut samples, bits, false);
+            assert_eq!(samples, coded, "{bits} bits");
+        }
+        for bits in 1..=8 {
+            check::<u8>(bits, |v| v as u8);
+        }
+        for bits in 1..=16 {
+            check::<u16>(bits, |v| v);
+        }
     }
 
     #[test]

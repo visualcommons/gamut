@@ -15,7 +15,7 @@ use jxl::api::{
 
 use crate::backend::layout_of;
 use crate::color::JxlColorEncoding;
-use crate::convert::{ConvSample, native_format, reassemble};
+use crate::convert::{ConvSample, native_format, reassemble, rescale_coded_range};
 use crate::decoder::check_limits;
 use crate::error::map_decode_error;
 
@@ -291,6 +291,8 @@ struct RawFrame {
     src_color: usize,
     /// Whether an interleaved alpha sample follows the colour samples in `bytes`.
     src_alpha: bool,
+    /// The bits the samples occupy when that is not their type's full range.
+    coded_bits: Option<u8>,
 }
 
 impl RawFrame {
@@ -405,6 +407,12 @@ fn decode_raw<S: ConvSample>(
         },
         (_, _, format) => format,
     };
+    let coded_bits = match (options.codestream_bit_depth, stream_int_bits) {
+        (true, Some(bits)) => u8::try_from(bits)
+            .ok()
+            .filter(|&bits| bits < 8 * S::BYTES as u8),
+        _ => None,
+    };
 
     if premultiplied {
         return Err(Error::unsupported(
@@ -509,6 +517,7 @@ fn decode_raw<S: ConvSample>(
             len: total,
             src_color,
             src_alpha,
+            coded_bits,
         },
         report,
     ))
@@ -576,7 +585,7 @@ fn decode_samples<P: Pixel>(
     policy: ConvertPolicy,
     limits: DecodeLimits,
     truncation: Truncation,
-) -> Result<(Vec<P::Sample>, PixelFormat, Dimensions, JxlPartialReport)>
+) -> Result<(Samples<P::Sample>, JxlPartialReport)>
 where
     P::Sample: ConvSample,
 {
@@ -603,12 +612,57 @@ where
                 "JXL: stream layout is not a gamut pixel format",
             )
         })?;
-    Ok((
-        reassemble::<P::Sample>(raw.samples()),
+    let mut samples = reassemble::<P::Sample>(raw.samples());
+    // The conversion fills in and weighs alpha on the full range, so a frame about to be converted
+    // is brought onto it, and back afterwards.
+    let coded_bits = raw.coded_bits.filter(|_| format != P::FORMAT);
+    if let Some(bits) = coded_bits {
+        rescale_coded_range(&mut samples, bits, true);
+    }
+    let frame = Samples {
+        samples,
         format,
-        raw.dims,
-        report,
-    ))
+        dims: raw.dims,
+        coded_bits,
+    };
+    Ok((frame, report))
+}
+
+/// A decoded frame in the stream's own layout, ready to be converted to the requested one.
+struct Samples<S> {
+    samples: Vec<S>,
+    format: PixelFormat,
+    dims: Dimensions,
+    /// The coded range to put the converted samples back on, or `None` to leave them as they are.
+    coded_bits: Option<u8>,
+}
+
+impl<S: ConvSample> Samples<S> {
+    /// The frame as an image of layout `P`.
+    fn convert<P: Pixel<Sample = S>>(&self, policy: ConvertPolicy) -> Result<ImageBuf<P>> {
+        let raw = RawImage::new(&self.samples, self.format, self.dims)?;
+        let mut image = convert_from_raw(raw, policy)?;
+        self.restore_range(image.as_mut_samples());
+        Ok(image)
+    }
+
+    /// [`Samples::convert`] into storage the caller holds.
+    fn convert_into<P: Pixel<Sample = S>>(
+        &self,
+        policy: ConvertPolicy,
+        dst: &mut [S],
+    ) -> Result<()> {
+        let raw = RawImage::new(&self.samples, self.format, self.dims)?;
+        gamut_core::convert::convert_from_raw_into::<_, P>(raw, policy, dst)?;
+        self.restore_range(dst);
+        Ok(())
+    }
+
+    fn restore_range(&self, samples: &mut [S]) {
+        if let Some(bits) = self.coded_bits {
+            rescale_coded_range(samples, bits, false);
+        }
+    }
 }
 
 /// Decodes `data` into a fresh [`ImageBuf`] of layout `P`.
@@ -621,14 +675,14 @@ pub(crate) fn decode_to_buf<P: Pixel>(
 where
     P::Sample: ConvSample,
 {
-    let (samples, format, dims, _) = decode_samples::<P>(
+    let (frame, _) = decode_samples::<P>(
         data,
         codestream_bit_depth,
         policy,
         limits,
         Truncation::Reject,
     )?;
-    convert_from_raw(RawImage::new(&samples, format, dims)?, policy)
+    frame.convert(policy)
 }
 
 /// Decodes `data` best-effort into a fresh [`ImageBuf`] of layout `P`, tolerating truncation.
@@ -641,15 +695,14 @@ pub(crate) fn decode_partial_to_buf<P: Pixel>(
 where
     P::Sample: ConvSample,
 {
-    let (samples, format, dims, report) = decode_samples::<P>(
+    let (frame, report) = decode_samples::<P>(
         data,
         codestream_bit_depth,
         policy,
         limits,
         Truncation::BestEffort,
     )?;
-    let image = convert_from_raw(RawImage::new(&samples, format, dims)?, policy)?;
-    Ok((image, report))
+    Ok((frame.convert(policy)?, report))
 }
 
 /// Decodes `data` into `dst`, reusing its sample allocation when the decoded dimensions match.
@@ -663,19 +716,18 @@ pub(crate) fn decode_into_buf<P: Pixel>(
 where
     P::Sample: ConvSample,
 {
-    let (samples, format, dims, _) = decode_samples::<P>(
+    let (frame, _) = decode_samples::<P>(
         data,
         codestream_bit_depth,
         policy,
         limits,
         Truncation::Reject,
     )?;
-    let src = RawImage::new(&samples, format, dims)?;
-    if dst.dimensions() == dims {
+    if dst.dimensions() == frame.dims {
         // Same geometry: convert straight into the existing storage (its length is invariant).
-        gamut_core::convert::convert_from_raw_into::<_, P>(src, policy, dst.as_mut_samples())
+        frame.convert_into::<P>(policy, dst.as_mut_samples())
     } else {
-        *dst = convert_from_raw(src, policy)?;
+        *dst = frame.convert(policy)?;
         Ok(())
     }
 }

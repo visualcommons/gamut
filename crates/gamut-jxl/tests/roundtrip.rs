@@ -418,3 +418,37 @@ fn convert_policy_round_trips_and_reaches_the_decode() {
         .expect("grey decode needs no policy");
     assert_eq!(back.as_samples(), gray.as_slice());
 }
+
+#[test]
+fn the_codestream_bit_depth_holds_through_a_layout_change() {
+    // Ten-bit pixels, the alpha of the first opaque and of the second clear.
+    let dims = Dimensions::new(2, 1).unwrap();
+    let encoder = JxlEncoder::lossless().with_bit_depth(BitDepth::Ten);
+    let decoder = JxlDecoder::new().with_codestream_bit_depth(true);
+
+    // Alpha that is added is opaque at the coded depth, not at 65535.
+    let rgb: [u16; 6] = [0, 511, 1023, 7, 8, 9];
+    let bytes = encoder
+        .encode_to_vec(ImageRef::<Rgb16>::new(&rgb, dims).unwrap())
+        .unwrap();
+    let want: [u16; 8] = [0, 511, 1023, 1023, 7, 8, 9, 1023];
+    let added: ImageBuf<Rgba16> = decoder.decode_image(&bytes).unwrap();
+    assert_eq!(added.as_samples(), want);
+    let mut into = ImageBuf::<Rgba16>::new(vec![0; 8], dims).unwrap();
+    decoder.decode_image_into(&bytes, &mut into).unwrap();
+    assert_eq!(into.as_samples(), want);
+
+    // Alpha that is composited weighs as much as its coded depth says.
+    let rgba: [u16; 8] = [0, 511, 1023, 1023, 7, 8, 9, 0];
+    let bytes = encoder
+        .encode_to_vec(ImageRef::<Rgba16>::new(&rgba, dims).unwrap())
+        .unwrap();
+    let over_white = ConvertPolicy::lossless()
+        .with_alpha(AlphaPolicy::CompositeOver)
+        .with_background([u16::MAX; 3]);
+    let flat: ImageBuf<Rgb16> = decoder
+        .with_convert_policy(over_white)
+        .decode_image(&bytes)
+        .unwrap();
+    assert_eq!(flat.as_samples(), [0, 511, 1023, 1023, 1023, 1023]);
+}
