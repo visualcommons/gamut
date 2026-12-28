@@ -108,6 +108,12 @@ pub fn arm(name: &str) -> Option<Arm> {
                 tuning.edge_strength = strength.parse().ok()?;
             }
             "weighted" => tuning.weighted = true,
+            // What `meridian:best` has on, off.
+            "no-chroma" => tuning.chroma = false,
+            "no-orders" => tuning.orders = false,
+            "no-search" => tuning.searches = 0,
+            "no-again" => tuning.divide_again = false,
+            "no-weighted" => tuning.weighted = false,
             "lf" => tuning.balance.lf = value.parse().ok()?,
             "x" => tuning.balance.x = value.parse().ok()?,
             "b" => tuning.balance.b = value.parse().ok()?,
