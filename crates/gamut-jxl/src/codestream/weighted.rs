@@ -159,7 +159,7 @@ mod tests {
     }
 
     /// Errors too large for 32 bits wrap, as they do in decoders. The expected predictions are from a
-    /// transcription of `State` in libjxl v0.13.0's `context_predict.h`; without wrapping, north_east of them
+    /// transcription of `State` in libjxl v0.13.0's `context_predict.h`; without wrapping, 4 of them
     /// differ.
     #[test]
     fn errors_wrap_at_32_bits() {
