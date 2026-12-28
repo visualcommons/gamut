@@ -144,7 +144,12 @@ fn write_header(w: &mut BitWriter, tuning: &Tuning) {
         (0, 1), // Not all default.
         (0, 2), // A regular frame.
         (0, 1), // VarDCT.
-        (0, 2), // No flags.
+        if tuning.rough_lf {
+            // The LF image is not smoothed: a number of 8 bits, 17 and on.
+            ((128 - 17) << 2 | 2, 10)
+        } else {
+            (0, 2) // No flags.
+        },
         (0, 2), // No upsampling.
         (tuning.balance.x, 3),
         (tuning.balance.b, 3),

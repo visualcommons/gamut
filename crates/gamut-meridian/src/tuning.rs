@@ -41,6 +41,8 @@ pub struct Tuning {
     pub fit_lf: bool,
     /// Whether the contexts of the LF image and of what goes with the transforms are made for the image.
     pub learned: bool,
+    /// Whether the decoder is told not to smooth the LF image.
+    pub rough_lf: bool,
     /// Whether neighbouring blocks are quantised up to 4 times finer than usual, in turn, for tests.
     pub uneven: bool,
     /// The format's number for the one transform to use wherever it fits, for tests.
@@ -67,6 +69,7 @@ impl Tuning {
         trials: 0,
         fit_lf: false,
         learned: false,
+        rough_lf: false,
         uneven: false,
         only: None,
     };

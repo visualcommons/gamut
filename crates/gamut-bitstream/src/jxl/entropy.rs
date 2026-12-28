@@ -126,9 +126,77 @@ const MAX_CLUSTERS: usize = 256;
 /// Groups `histograms` into clusters that share a distribution. Returns each context's cluster and
 /// each cluster's counts.
 ///
+/// Contexts that were placed early met other clusters than there are in the end, so each is then moved to
+/// the one that codes it in the fewest bits, for as long as that saves some.
+fn cluster(histograms: &[Histogram]) -> (Vec<usize>, Vec<Histogram>) {
+    let (mut map, mut clusters) = greedy(histograms);
+    let bits = |clusters: &[Histogram]| clusters.iter().map(Histogram::cost).sum::<f64>();
+    let mut least = bits(&clusters);
+    for _ in 0..REFINEMENTS {
+        let (moved, parted) = refined(histograms, &clusters);
+        let now = bits(&parted);
+        if now >= least {
+            break;
+        }
+        (map, clusters, least) = (moved, parted, now);
+    }
+    (map, clusters)
+}
+
+/// The most times that contexts are moved between clusters.
+const REFINEMENTS: usize = 8;
+
+/// Moves every context to the one of `clusters` whose distribution codes it in the fewest bits, and leaves
+/// out those that none is left in.
+fn refined(histograms: &[Histogram], clusters: &[Histogram]) -> (Vec<usize>, Vec<Histogram>) {
+    // The bits of each token. One that a cluster does not have is priced as if seen a quarter of a time.
+    let prices: Vec<[f64; ALPHABET]> = clusters
+        .iter()
+        .map(|cluster| {
+            let total = cluster.total().max(1) as f64;
+            cluster.0.map(|n| (total / (n as f64).max(0.25)).log2())
+        })
+        .collect();
+    let mut moved = vec![Histogram::new(); clusters.len()];
+    let nearest: Vec<usize> = histograms
+        .iter()
+        .map(|histogram| {
+            let used: Vec<(usize, u64)> = (0..).zip(histogram.0).filter(|(_, n)| *n > 0).collect();
+            let bits = |prices: &[f64; ALPHABET]| -> f64 {
+                used.iter()
+                    .map(|(token, n)| *n as f64 * prices[*token])
+                    .sum()
+            };
+            let all = prices.iter().map(bits).enumerate();
+            let best = all.min_by(|(_, a), (_, b)| a.total_cmp(b));
+            best.map_or(0, |(cluster, _)| cluster)
+        })
+        .collect();
+    for (histogram, cluster) in histograms.iter().zip(&nearest) {
+        moved[*cluster] = moved[*cluster].merged(histogram);
+    }
+    // Contexts without any counts are all in the first cluster, which may have no others.
+    let mut kept = vec![false; clusters.len()];
+    for cluster in &nearest {
+        kept[*cluster] = true;
+    }
+    let mut numbers = vec![0; clusters.len()];
+    let mut next = 0;
+    for (number, kept) in numbers.iter_mut().zip(&kept) {
+        *number = next;
+        next += usize::from(*kept);
+    }
+    let map = nearest
+        .into_iter()
+        .map(|cluster| numbers[cluster])
+        .collect();
+    let left = moved.into_iter().zip(kept).filter(|(_, kept)| *kept);
+    (map, left.map(|(histogram, _)| histogram).collect())
+}
+
 /// Greedy, from the fullest context down: a context joins the cluster it adds the fewest bits to,
 /// unless a distribution of its own costs fewer still and there are not yet [`MAX_CLUSTERS`].
-fn cluster(histograms: &[Histogram]) -> (Vec<usize>, Vec<Histogram>) {
+fn greedy(histograms: &[Histogram]) -> (Vec<usize>, Vec<Histogram>) {
     let mut order: Vec<usize> = (0..histograms.len()).collect();
     order.sort_by_key(|&context| core::cmp::Reverse(histograms[context].total()));
     let mut clusters: Vec<(Histogram, f64)> = Vec::new();
