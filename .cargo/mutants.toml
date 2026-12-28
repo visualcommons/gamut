@@ -463,7 +463,7 @@ exclude_re = [
     # mode is already lossless), so its body *is* `Self::default()` and the `-> Default::default()`
     # replacement is byte-identical — provably equivalent, unkillable. Same shape and justification
     # as the AvifEncoder::lossless / WebpEncoder::lossless entries above.
-    '^crates/gamut-jxl/src/encoder\.rs:184:9: replace JxlEncoder::lossless -> Self with Default::default\(\)$',
+    '^crates/gamut-jxl/src/encoder\.rs:185:9: replace JxlEncoder::lossless -> Self with Default::default\(\)$',
     # gamut-jxl `Distance::from_quality` — `if quality >= 30.0 { line } else { parabola }`, libjxl's
     # `JxlEncoderDistanceFromQuality` transcribed (issue #1242). `>=` and `>` disagree only at
     # quality == 30, where libjxl built the two pieces to meet: the line gives
