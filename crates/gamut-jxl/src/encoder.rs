@@ -20,6 +20,7 @@ use crate::backend::{
 };
 use crate::config::{
     AlphaDistance, ColorSpec, Container, Distance, Effort, FrameSettings, Mode, ModularMode,
+    validate_icc,
 };
 use crate::container::{CodestreamLevel, JxlContainer};
 
@@ -301,7 +302,9 @@ impl JxlEncoder {
     /// In JPEG XL the profile *is* the codestream's colour encoding, not a container box, so it
     /// needs no container (unless it is [above 4 MiB](Container#which-images-need-the-container)).
     /// Its data colour space must match the image (`RGB ` for a 3-channel, `GRAY` for a 1-channel
-    /// layout), which encoding validates with a typed error. Like [`with_color`](Self::with_color)
+    /// layout), which encoding validates with a typed error. A **lossy** stream may state the same
+    /// colour space as a structured encoding instead of holding the profile; see
+    /// [`Container`]. Like [`with_color`](Self::with_color)
     /// the choice is explicit, and a later [`with_color`](Self::with_color) replaces it.
     ///
     /// If this crate has another major version, this method will be renamed `with_icc`.
@@ -604,6 +607,9 @@ impl JxlEncoder {
         self.validate_alpha_distance()?;
         self.validate_photon_noise()?;
         self.validate_container(image)?;
+        if let Some(icc) = self.icc_profile() {
+            validate_icc(icc, image.color_channels() == 1)?;
+        }
         let mut container = JxlContainer {
             level: CodestreamLevel::Five,
             exif: self.exif(),

@@ -23,7 +23,7 @@ mod common;
 
 use common::{DecodedSamples, decode, recompress_direct, reconstruct_jpeg};
 use gamut_core::{DecodeImage, ErrorKind, Rgb8};
-use gamut_jxl::{Container, FrameSettings, JxlDecoder, JxlEncoder, Toggle};
+use gamut_jxl::{Container, Effort, FrameSettings, JxlDecoder, JxlEncoder, Toggle};
 use gamut_jxl_sys::encode::JxlEncoderFrameSettingId as Id;
 
 /// A tiny deterministic 16x16 baseline JPEG (see `fixtures/README.md` for provenance).
@@ -250,4 +250,18 @@ fn truncated_jpeg_is_rejected() {
         "unexpected error class: {err:?}"
     );
     assert!(out.is_empty(), "output buffer not restored on error");
+}
+
+#[test]
+fn the_effort_reaches_the_recompression() {
+    let recompress = |effort| {
+        let mut jxl = Vec::new();
+        JxlEncoder::new()
+            .with_effort(effort)
+            .recompress_jpeg(SMOOTH_444_JPEG, &mut jxl)
+            .expect("recompression failed");
+        assert_eq!(reconstruct_jpeg(&jxl), SMOOTH_444_JPEG);
+        jxl
+    };
+    assert!(recompress(Effort::Lightning) != recompress(Effort::Kitten));
 }

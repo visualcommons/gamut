@@ -455,8 +455,9 @@ impl JxlDecoder {
     /// A JPEG XL stream declares its samples' bit depth N (e.g. 10-bit). By default a
     /// 16-bit decode scales samples to full-range `0 ..= 65535`; with this set, samples keep
     /// their coded range `0 ..= 2^N - 1` — the reading a raw-code-value consumer (e.g. an N-bit
-    /// DNG tile) needs. Streams with a float sample type are unaffected. Returns the updated
-    /// decoder for chaining.
+    /// DNG tile) needs. Streams with a float sample type are unaffected. An 8-bit layout holds at
+    /// most 8 bits, so a deeper stream fills its range, as it does by default. An alpha channel the
+    /// stream does not have is opaque at `2^N - 1` too. Returns the updated decoder for chaining.
     #[must_use]
     pub fn with_codestream_bit_depth(mut self, enabled: bool) -> Self {
         self.codestream_bit_depth = enabled;
@@ -477,6 +478,14 @@ impl JxlDecoder {
     /// alpha-less layout, and a colour stream cannot be decoded as grayscale. Grayscale still
     /// widens into RGB and opaque alpha is still added, since neither loses anything. Returns the
     /// updated decoder for chaining.
+    ///
+    /// The policy's [`depth`](ConvertPolicy::depth) is **not consulted**: samples are always scaled
+    /// to the width of the requested type, so a 16-bit stream decodes as [`Rgb8`](gamut_core::Rgb8)
+    /// without being asked twice. Compare [`JxlDecoder::info`] first if that matters.
+    ///
+    /// A stream that needs one of these conversions is decoded by the built-in decoder, not by a
+    /// [backend](Self::with_backend), which could not be told the policy. Without the `decode`
+    /// feature there is neither, and the backend decides.
     #[must_use]
     pub fn with_convert_policy(mut self, policy: ConvertPolicy) -> Self {
         self.policy = policy;
@@ -625,21 +634,29 @@ impl JxlDecoder {
         Ok(metadata)
     }
 
-    /// The stream's dimensions when the built-in header parser can determine them, else `None`.
+    /// The stream's dimensions when the built-in header parser can determine them, else `None`, and
+    /// whether decoding it to `format` loses alpha or colour, which only
+    /// [`JxlDecoder::with_convert_policy`] decides.
     ///
-    /// Used for two things: the pre-dispatch `check_limits` call, which refuses an over-limit header
+    /// The dimensions are used for two things: the pre-dispatch `check_limits` call, which refuses an over-limit header
     /// before any backend runs, and populating
     /// [`JxlStreamInfo::dimensions`](crate::JxlStreamInfo::dimensions). Both happen only when a
     /// backend has actually been added, so the default decode path never pays for it.
-    fn probe_dimensions(&self, data: &[u8]) -> Option<gamut_core::Dimensions> {
+    fn probe(&self, data: &[u8], format: PixelFormat) -> (Option<gamut_core::Dimensions>, bool) {
         #[cfg(feature = "decode")]
         {
-            crate::jxlrs::info(data).ok().map(|info| info.dimensions)
+            let Ok(info) = crate::jxlrs::info(data) else {
+                return (None, false);
+            };
+            let loses = backend::layout_of(format).is_some_and(|(color, alpha, _)| {
+                (info.has_alpha && !alpha) || u32::from(info.color_channels) > color
+            });
+            (Some(info.dimensions), loses)
         }
         #[cfg(not(feature = "decode"))]
         {
-            let _ = data;
-            None
+            let _ = (data, format);
+            (None, false)
         }
     }
 
@@ -654,7 +671,12 @@ impl JxlDecoder {
         if self.backends.is_empty() {
             return Ok(None);
         }
-        let declared = self.probe_dimensions(data);
+        let (declared, loses) = self.probe(data, format);
+        if loses {
+            // A `JxlStreamInfo` cannot carry the conversion policy, so the built-in decoder, which
+            // applies it, takes the job.
+            return Ok(None);
+        }
         if let Some(dims) = declared {
             check_limits(
                 self.limits,

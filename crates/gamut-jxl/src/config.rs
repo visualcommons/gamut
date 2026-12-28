@@ -6,10 +6,6 @@
 //! [`Container`] selector, the [`ColorSpec`] colour signalling, and the internal [`Mode`] that makes
 //! a lossless-with-a-distance state unrepresentable.
 
-#[cfg(all(
-    feature = "encode",
-    any(not(target_arch = "wasm32"), target_os = "emscripten")
-))]
 use gamut_core::{Error, Result};
 
 mod distance;
@@ -356,11 +352,7 @@ pub enum ColorSpec {
 /// matching grayscale (`GRAY`) vs colour (`RGB `).
 ///
 /// This is a cheap structural pre-check so an obvious mismatch is a clear typed error before the
-/// bytes reach libjxl; full profile validation remains libjxl's job.
-#[cfg(all(
-    feature = "encode",
-    any(not(target_arch = "wasm32"), target_os = "emscripten")
-))]
+/// bytes reach an encoder; full profile validation remains the encoder's job.
 pub(crate) fn validate_icc(icc: &[u8], is_gray: bool) -> Result<()> {
     // The fixed ICC header is 128 bytes; anything shorter cannot be a profile at all.
     if icc.len() < 128 {
