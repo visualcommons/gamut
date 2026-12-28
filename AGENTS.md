@@ -345,6 +345,16 @@ repo — nothing here sets file modes — so do not work around it by editing bu
   `impl <Trait> + Send + 'static` — keeping single-threaded backends usable. Stub codecs
   `gamut-av2`/`gamut-vvc` adopt this convention when implemented.
 
+## Audited code
+
+`.countersign/config.toml` lists code a person has read and signed. Changing it is allowed and never
+blocks a merge, but every change costs a person another review before the next release. After a commit
+that does so, the `post-commit` hook names the files. If you did not mean to change them, undo that
+part: identical content needs no new review. If you did, carry on, and explain nothing.
+
+Only a person audits. Agents never run `countersign init`, sign or waive, and never edit
+`.countersign/signers` or `.countersign/records/`.
+
 ## Issue triage and ordering
 
 - Work moves **up** the dependency graph, never across it. When a defect or missing capability

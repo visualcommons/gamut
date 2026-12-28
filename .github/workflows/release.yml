@@ -4,8 +4,8 @@ name: Release
 # each woken by its own event and each asking `tooling/release-gate/run.sh` before it acts:
 #
 #   * workflow_run -> `release-pr`. When CI passes on a push to master, and that commit is
-#     still master's head, release-plz opens or refreshes the release PR and this workflow starts
-#     its checks. Coverage, Extended and Mutants report on master and hold nothing (issue #1354).
+#     still master's head, release-plz opens or refreshes the release PR, as the release app.
+#     Coverage, Extended and Mutants report on master and hold nothing (issue #1354).
 #     CI has no full test run, so whoever merges the release PR checks its Coverage run first.
 #   * push to master -> `release`. When the pushed commit is the merge of a release PR, its crates
 #     are published. Every other push, a pull request's merge included, publishes nothing.
@@ -62,23 +62,32 @@ jobs:
   release-pr:
     name: Release PR
     needs: master-green
-    if: needs.master-green.outputs.run == 'true'
+    if: needs.master-green.outputs.run == 'true' && vars.RELEASE_APP_CLIENT_ID != ''
     runs-on: ubuntu-latest
     # One writer of the release branch at a time.
     concurrency:
       group: release-pr
       cancel-in-progress: false
     permissions:
-      actions: write # start the release PR's checks
-      contents: write # push the release branch
-      pull-requests: write # open and update the release PR
+      actions: write # start the release PR's coverage run
+      contents: read
     steps:
+      # The release app opens the pull request: one opened with GITHUB_TOKEN would not start CI.
+      - name: Get a token for the release app
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        id: app
+        with:
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
       - uses: actions/checkout@v7
         with:
           # The commit CI passed, not master's current tip, which may be newer
           # and not yet green.
           ref: ${{ github.event.workflow_run.head_sha }}
           fetch-depth: 0 # release-plz needs full history for changelogs
+          token: ${{ steps.app.outputs.token }} # the lockfile refresh below pushes with it
       # Checking out a SHA leaves HEAD detached; release-plz reads the current branch
       # name, so name it after the branch CI ran on, still at the green commit.
       - name: Attach the green commit to its branch name
@@ -93,12 +102,10 @@ jobs:
           # No registry token needed: release-pr only opens/updates the version-bump
           # PR; it never publishes. crates.io reads (version checks) are unauthenticated.
           #
-          # The default token may open a pull request only while the repository enables
-          # Settings → Actions → "Allow GitHub Actions to create and approve pull requests"
-          # (issue #377). It is also why the PR's author is `github-actions[bot]`, which
+          # The app's token makes the PR's author `gamut-release[bot]`, which
           # `tooling/release-gate/run.sh publish` requires: a PAT here would open the PR as its
           # owner, and merging that PR would publish nothing.
-          GITHUB_TOKEN: ${{ github.token }}
+          GITHUB_TOKEN: ${{ steps.app.outputs.token }}
       # `tooling/c2pa-oracle` and `examples/icc-sandbox` are excluded from the workspace,
       # so release-plz never touches their lockfiles, yet each records the version of every
       # `gamut-*` crate it reaches by path, and `mise run check-c2pa` and
@@ -138,23 +145,18 @@ jobs:
             commit -m 'chore: refresh workspace-excluded Cargo.lock path entries' \
             -- "${lockfiles[@]}"
           git push origin "HEAD:refs/heads/${HEAD_BRANCH}"
-      # Pushes and pull requests made with the default token start no checks by themselves: GitHub
-      # holds their `pull_request` runs at "action required". `workflow_dispatch` is the exception
-      # it allows that token, so the checks are started by name, on the branch, once its last
-      # commit is pushed. They report on the PR's head commit, which is where the required checks
-      # are looked up. ci.yml carries both required checks, which are all that holds the merge;
-      # coverage.yml runs the test suite on what will be published, once master has been quiet for
+      # ci.yml, which carries both required checks, starts by itself on the app's pushes. coverage.yml
+      # has no `pull_request` trigger, so it is started here, once the branch's last commit is
+      # pushed. It runs the test suite on what will be published, once master has been quiet for
       # an hour; a later refresh of the PR replaces a run that is still waiting (issue #1413). It
       # does not hold the merge, so the maintainer reads its result before merging: nothing else
       # here runs the full suite.
-      - name: Start the release PR's checks
+      - name: Start the release PR's coverage run
         if: steps.release-pr.outputs.prs_created == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           HEAD_BRANCH: ${{ fromJSON(steps.release-pr.outputs.pr).head_branch }}
-        run: |
-          gh workflow run ci.yml --ref "${HEAD_BRANCH}"
-          gh workflow run coverage.yml --ref "${HEAD_BRANCH}"
+        run: gh workflow run coverage.yml --ref "${HEAD_BRANCH}"
 
   release-merged:
     name: Was a release PR merged?
