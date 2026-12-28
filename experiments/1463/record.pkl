@@ -1,0 +1,61 @@
+amends "../schema/Experiment.pkl"
+
+issue = 1463
+title = "Coefficients chosen at the entropy coder's prices"
+
+plan {
+  hypothesis = "Choosing each coefficient by its error plus the price of its bits, at the prices of a first pass, lowers the rate at equal quality. Too high a price wipes out faint texture, which ColorVideoVDP sees first."
+  sources {
+    new {
+      reference = "K. Ramchandran, M. Vetterli, Rate-distortion optimal fast thresholding with complete JPEG/MPEG decoder compatibility, IEEE Trans. Image Processing 3(5), 1994"
+      url = "https://doi.org/10.1109/83.334987"
+      claim = "Dropping coefficients by error and bits together, by dynamic programming over the scan, lowers the rate at equal squared error"
+    }
+    new {
+      reference = "ISO/IEC 18181-1, C.2 and I.4"
+      claim = "The contexts of a coefficient depend on its place, on whether the one before was zero, and on how many are left"
+    }
+    new {
+      reference = "A pilot on three of the tuning images (crowd, matterhorn, butterfly), before this plan"
+      claim = "At 0.05 squared steps for a bit, 2.3% saved by SSIMULACRA 2 and 3.1% by Butteraugli, and 2.1% lost by ColorVideoVDP. At 0.1, 10% lost by the last"
+    }
+    new {
+      reference = "Experiment 1461"
+      claim = "The baseline is what the encoder ships, stage M2. It is 3.3% behind libjxl effort 7 by Butteraugli"
+    }
+  }
+  arms {
+    ["meridian"] = "Stage M2: each coefficient rounded to the nearest step"
+    ["meridian:best+search=0.02"] = "A search in one pass over the image, with a bit priced at 0.02 squared steps"
+    ["meridian:best+search=0.03"] = "A search in one pass over the image, with a bit priced at 0.03 squared steps"
+    ["meridian:best+search=0.04"] = "A search in one pass over the image, with a bit priced at 0.04 squared steps"
+    ["meridian:best+search=0.05"] = "A search in one pass over the image, with a bit priced at 0.05 squared steps"
+    ["meridian:best+search=0.07"] = "A search in one pass over the image, with a bit priced at 0.07 squared steps"
+  }
+  baseline = "meridian"
+  sets {
+    ["tuning"] = new { role = "tuning"; manifest = "experiments/1440/corpus.tsv"; images = 24 }
+  }
+  metrics {
+    ["ssimulacra2"] = new {
+      role = "primary"
+      definition = "BD-rate against the baseline by SSIMULACRA 2 at distances 0.5, 0.75, 1, 1.4 and 2, at 2048 pixels in 8-bit sRGB. Per image, then the mean, with a paired bootstrap 95% interval"
+    }
+    ["butteraugli"] = new { role = "guard"; definition = "The same by Butteraugli's 3-norm" }
+    ["cvvdp"] = new { role = "guard"; definition = "The same by ColorVideoVDP" }
+  }
+  bar {
+    "The 95% interval of the primary metric lies wholly below 0%"
+    "Neither guard's mean is above +1%"
+    "Of the arms that pass, the one with the lowest primary mean is adopted"
+  }
+}
+
+run = import("run.pkl")
+
+outcome {
+  verdict = "adopted"
+  summary = "Choosing each coefficient by its error plus the price of its bits makes the files 2.1% smaller at equal SSIMULACRA 2 and 2.5% at equal Butteraugli, with a bit priced at 0.05 squared steps. ColorVideoVDP loses 0.65%, within the bar. That is adopted."
+  decided = "2026-12-27"
+  cpuHours = 1.1
+}

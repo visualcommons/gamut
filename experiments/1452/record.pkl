@@ -1,0 +1,56 @@
+amends "../schema/Experiment.pkl"
+
+issue = 1452
+title = "Which masking model sets the quantisation of each block"
+
+plan {
+  hypothesis = "Errors are harder to see in busy blocks than in smooth ones, so quantising each block by its contrast lowers the rate at equal quality. libjxl's model, fitted to Butteraugli, does better than a plain power of contrast."
+  sources {
+    new {
+      reference = "libjxl v0.13.0, lib/jxl/enc_adaptive_quantization.cc"
+      url = "https://github.com/libjxl/libjxl/blob/v0.13.0/lib/jxl/enc_adaptive_quantization.cc"
+      claim = "Its model of masking, brightness, texture and blue"
+    }
+    new {
+      reference = "Experiment 1451"
+      claim = "The edge-preserving filter is on, with three passes at strength 4"
+    }
+    new {
+      reference = "A pilot on three of the tuning images (crowd, matterhorn, butterfly), before this plan's last change"
+      claim = "Every model lost by SSIMULACRA 2, by 2 to 8%, so an arm that is finer where contrast is high was added. It also found and fixed two defects: a scale the header could not hold, and a contrast four times too small in the port of libjxl's model"
+    }
+  }
+  arms {
+    ["meridian:edge=3/4"] = "The same quantisation everywhere"
+    ["meridian:edge=3/4+masking=libjxl"] = "libjxl's model"
+    ["meridian:edge=3/4+masking=0.1"] = "Coarser by the contrast to the power 0.1"
+    ["meridian:edge=3/4+masking=0.2"] = "To the power 0.2"
+    ["meridian:edge=3/4+masking=-0.1"] = "Finer by the contrast to the power 0.1"
+  }
+  baseline = "meridian:edge=3/4"
+  sets {
+    ["tuning"] = new { role = "tuning"; manifest = "experiments/1440/corpus.tsv"; images = 24 }
+  }
+  metrics {
+    ["ssimulacra2"] = new {
+      role = "primary"
+      definition = "BD-rate against the baseline by SSIMULACRA 2 at distances 0.5, 0.75, 1, 1.4 and 2, at 2048 pixels in 8-bit sRGB. Per image, then the mean, with a paired bootstrap 95% interval"
+    }
+    ["butteraugli"] = new { role = "guard"; definition = "The same by Butteraugli's 3-norm" }
+    ["cvvdp"] = new { role = "guard"; definition = "The same by ColorVideoVDP" }
+  }
+  bar {
+    "The 95% interval of the primary metric lies wholly below 0%"
+    "Neither guard's mean is above +1%"
+    "Of the arms that pass, the one with the lowest primary mean is adopted"
+  }
+}
+
+run = import("run.pkl")
+
+outcome {
+  verdict = "rejected"
+  summary = "No model beats flat quantisation by SSIMULACRA 2: libjxl's makes the files 3.5% larger, and a power of contrast 0.7 to 2.8%, whether busy blocks get coarser or finer. Every block keeps the same quantiser."
+  decided = "2026-12-27"
+  cpuHours = 0.4
+}

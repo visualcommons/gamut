@@ -125,13 +125,14 @@ Each crate's own documentation says what it supports and what it defers.
 | `gamut-bitstream` | Bit readers and writers, and entropy coders                            | 0.x by design; no 1.0 is planned       |
 | `gamut-tonemap`   | Tone mapping for HDR→SDR                                               | stable                                 |
 | `gamut-codec-abi` | The seam through which a foreign or alternate codestream backend plugs into a format crate | stable             |
-| `gamut-isobmff`   | ISOBMFF container utilities (AVIF, HEIC)                               | stable                                 |
+| `gamut-isobmff`   | ISOBMFF container utilities (AVIF, HEIC, JPEG XL)                      | stable                                 |
 | `gamut-riff`      | RIFF container utilities (WebP)                                        | stable                                 |
 | `gamut-av1`       | AV1 still-image encoder and decoder, the codec layer beneath AVIF      | 0.x; the [decoder ledger][av1-decoder-ledger] lists the tools it refuses |
 | `gamut-av2`       | AV2 still-image codec                                                  | placeholder                            |
 | `gamut-avif`      | AVIF encoder and decoder                                               | released, but its API is not frozen (#1355) |
 | `gamut-jxl`       | JPEG XL encoder and decoder, wrapping libjxl and jxl-rs; `encode-pure` adds a pure-Rust lossless encoder | stable                                 |
 | `gamut-jxl-sys`   | Static libjxl build and FFI declarations for `gamut-jxl`               | 0.x                                    |
+| `gamut-meridian`  | Experimental lossy JPEG XL encoder for camera photographs              | experimental; not published           |
 | `gamut-jpeg`      | JPEG-1 (ISO/IEC 10918-1) encoder and decoder                           | stable                                 |
 | `gamut-webp`      | WebP encoder and decoder                                               | stable                                 |
 | `gamut-heic`      | HEIC decoder; HEVC decoding comes from a pluggable backend             | 0.x; no encoder, by charter            |

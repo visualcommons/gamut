@@ -153,8 +153,11 @@ fn env(key: &str) -> String {
 /// - `JPEGXL_ENABLE_WASM_THREADS=OFF`: gamut-jxl never uses the parallel runner (`jxl_threads` is
 ///   not even linked), and Rust's emscripten target links without `-pthread`, which would reject
 ///   pthread-flavoured (shared-memory/atomics) objects.
-/// - No C++-runtime link line: rustc drives the final link through `emcc`, which provides libc++
-///   itself (the native path's `stdc++`/`c++` line would fail here).
+/// - The C++ runtime is `c++` plus `c++abi`, which emscripten ships as separate archives. Both must
+///   be named: rustc drives the final link through `emcc`, which since emsdk 6.0.6 links them only
+///   when invoked as `em++` (`DEFAULT_TO_CXX` is off). `emcc` maps each name to the variant that
+///   matches the link's exception and threading mode. [`build_cxx_throw_shim`] supplies the one
+///   helper that naming them does not.
 ///
 /// The `cmake` crate wraps configure/build in `emcmake`/`emmake` automatically for `*-emscripten`
 /// targets; emsdk (`emcc` on `PATH`) must be installed and activated.
@@ -201,6 +204,53 @@ fn build_emscripten() {
     ] {
         println!("cargo:rustc-link-lib=static={lib}");
     }
+    build_cxx_throw_shim();
+    // Not `static=`: rustc would search for the archive itself, and `emcc` must pick the variant.
+    for lib in ["c++", "c++abi"] {
+        println!("cargo:rustc-link-lib={lib}");
+    }
+}
+
+/// Builds and links the throw helper that `emcc`'s debug libc++abi expects.
+///
+/// An unoptimised link (`-O0`: Cargo's `dev` profile, and every doctest) gets the debug libc++abi,
+/// which throws through `__throw_exception_with_stack_trace`. Emscripten defines that in a
+/// JavaScript library it includes only when linking as C++, so naming the archives leaves it
+/// undefined. This definition throws the way the release libc++abi does, through libunwind, and so
+/// drops only the stack trace. It is an archive member, which an optimised link never pulls in.
+///
+/// The alternative, `-sDEFAULT_TO_CXX`, is a linker argument, and Cargo does not pass those on from
+/// a dependency's build script: every program using this crate would have to set it.
+fn build_cxx_throw_shim() {
+    let dir = std::path::PathBuf::from(env("OUT_DIR")).join("cxx-throw-shim");
+    std::fs::create_dir_all(&dir)
+        .unwrap_or_else(|err| panic!("cannot create {}: {err}", dir.display()));
+    for (name, text) in [
+        (
+            "CMakeLists.txt",
+            "cmake_minimum_required(VERSION 3.16)\n\
+             project(gamut_jxl_cxx_throw C)\n\
+             add_library(gamut_jxl_cxx_throw STATIC throw.c)\n\
+             install(TARGETS gamut_jxl_cxx_throw ARCHIVE DESTINATION lib)\n",
+        ),
+        (
+            "throw.c",
+            "int _Unwind_RaiseException(void *exception);\n\
+             void __throw_exception_with_stack_trace(void *exception) {\n  \
+               _Unwind_RaiseException(exception);\n\
+             }\n",
+        ),
+    ] {
+        let path = dir.join(name);
+        std::fs::write(&path, text)
+            .unwrap_or_else(|err| panic!("cannot write {}: {err}", path.display()));
+    }
+    let prefix = cmake::Config::new(&dir).out_dir(&dir).build();
+    println!(
+        "cargo:rustc-link-search=native={}",
+        prefix.join("lib").display()
+    );
+    println!("cargo:rustc-link-lib=static=gamut_jxl_cxx_throw");
 }
 
 /// Locates jpegxl-src's vendored libjxl source tree.

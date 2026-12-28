@@ -1,0 +1,132 @@
+/// The record of one experiment: what was claimed, how it was tested, the bar it had to pass, and
+/// what came of it.
+///
+/// `experiments/<issue>/record.pkl` amends this module by hand. `docs/benchmarking.md` describes the
+/// files beside it, and `mise run check-experiments` evaluates every record.
+///
+/// The plan is written before the run. The run stores [planSha256] in its `run.pkl`, so a plan
+/// changed afterwards no longer evaluates.
+@ModuleInfo { minPklVersion = "0.33.0" }
+module gamut.experiments.Experiment
+
+import "Run.pkl"
+
+/// The issue the experiment belongs to, which names its directory.
+issue: Int(isPositive)
+
+/// One line saying what is tested.
+title: Text
+
+/// Everything decided before the run.
+plan: Plan
+
+/// The run, `import("run.pkl")`, once there is one.
+///
+/// Its digest is that of the plan as it was when the run started.
+run: Run?(this == null || this.planSha256 == module.planSha256)
+
+/// What came of it. A verdict needs a run.
+outcome: Outcome?(this == null || run != null)
+
+/// Every time the held-out set was looked at.
+///
+/// Once per stage. A verdict on a plan with a held-out set needs at least one entry.
+heldOutUses: Listing<HeldOutUse>(
+  isDistinctBy((use) -> use.stage),
+  outcome == null || isEmpty != plan.usesHeldOut
+)
+
+/// The SHA-256 of [plan], which `run.pkl` records when the run starts.
+fixed planSha256: String = new JsonRenderer { omitNullProperties = false }.renderValue(plan).sha256
+
+/// Text that says something.
+typealias Text = String(!isBlank)
+
+/// A date, as `YYYY-MM-DD`.
+typealias Day = String(matches(Regex(#"\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])"#)))
+
+class Plan {
+  /// The claim under test, as something the run can show to be false.
+  hypothesis: Text
+
+  /// Where the idea comes from.
+  ///
+  /// The standard, the reference source, a published paper or one of our own experiments.
+  sources: Listing<Source>(!isEmpty)
+
+  /// The configurations compared, by name.
+  arms: Mapping<Text, Text>(length >= 2)
+
+  /// The arm the others are measured against.
+  baseline: String(arms.containsKey(this))
+
+  /// The data, by name.
+  sets: Mapping<Text, DataSet>(!isEmpty)
+
+  /// What is measured, by name.
+  metrics: Mapping<Text, Metric>(any((_, metric) -> metric.role == "primary"))
+
+  /// What the primary metrics and the guards must show for the idea to be adopted.
+  bar: Listing<Text>(!isEmpty)
+
+  /// The seed of each random step, by name. Empty if there is none.
+  seeds: Mapping<Text, Int>
+
+  /// Whether any set is held out.
+  hidden fixed usesHeldOut: Boolean = sets.any((_, set) -> set.role == "held-out")
+}
+
+class Source {
+  /// What it is, precisely enough to find: a section, a file and tag, or an experiment.
+  reference: Text
+
+  /// Where it is.
+  url: Uri?
+
+  /// What it is taken to show.
+  claim: Text
+}
+
+class DataSet {
+  /// `tuning` chooses, `held-out` reports, and `check` does neither, such as a reproducibility test.
+  role: "tuning"|"held-out"|"check"
+
+  /// The manifest that pins the files, relative to the repository's root.
+  manifest: Text
+
+  /// How many images it has.
+  images: Int(isPositive)
+}
+
+class Metric {
+  /// `primary` decides, a `guard` can only veto, and `context` does neither.
+  role: "primary"|"guard"|"context"
+
+  /// How it is computed.
+  definition: Text
+}
+
+class Outcome {
+  /// `rejected` and `inconclusive` are results too, and stay in the archive.
+  verdict: "adopted"|"rejected"|"inconclusive"
+
+  /// The result in a few lines. `RESULTS.md` has the tables.
+  summary: Text
+
+  /// When it was decided.
+  decided: Day
+
+  /// What the run cost, over all cores.
+  cpuHours: Float(isPositive)
+}
+
+class HeldOutUse {
+  /// The stage or experiment it was used for.
+  stage: Text
+
+  /// The day.
+  date: Day
+
+  /// What was compared.
+  purpose: Text
+}

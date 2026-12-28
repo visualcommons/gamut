@@ -1,0 +1,56 @@
+amends "../schema/Experiment.pkl"
+
+issue = 1455
+title = "Coefficient orders made for the image"
+
+plan {
+  hypothesis = "Coding first the coefficients that are most often not zero shortens the runs of zeros, and saves more than it takes to state the orders. The picture is unchanged, so every metric gains the same."
+  sources {
+    new {
+      reference = "ISO/IEC 18181-1, I.3.2"
+      claim = "A frame can state its own order for the transforms of each size, for X, Y and B"
+    }
+    new {
+      reference = "libjxl v0.13.0, lib/jxl/enc_coeff_order.cc"
+      url = "https://github.com/libjxl/libjxl/blob/v0.13.0/lib/jxl/enc_coeff_order.cc"
+      claim = "The reference encoder sorts the places by how often they are zero"
+    }
+    new {
+      reference = "A pilot on three of the tuning images (crowd, matterhorn, butterfly), before this plan"
+      claim = "0.9% saved, from 0.6 to 1.1% by image"
+    }
+    new {
+      reference = "Experiments 1450 to 1454"
+      claim = "The edge-preserving filter, the search for chroma from luma and transforms of up to 32 x 32 are on"
+    }
+  }
+  arms {
+    ["meridian:edge=3/4+chroma=search+longest=4"] = "The format's default orders"
+    ["meridian:edge=3/4+chroma=search+longest=4+orders"] = "An order for each size of transform, where an estimate says that it saves bits"
+  }
+  baseline = "meridian:edge=3/4+chroma=search+longest=4"
+  sets {
+    ["tuning"] = new { role = "tuning"; manifest = "experiments/1440/corpus.tsv"; images = 24 }
+  }
+  metrics {
+    ["ssimulacra2"] = new {
+      role = "primary"
+      definition = "BD-rate against the baseline by SSIMULACRA 2 at distances 0.5, 0.75, 1, 1.4 and 2, at 2048 pixels in 8-bit sRGB. Per image, then the mean, with a paired bootstrap 95% interval"
+    }
+    ["butteraugli"] = new { role = "guard"; definition = "The same by Butteraugli's 3-norm" }
+    ["cvvdp"] = new { role = "guard"; definition = "The same by ColorVideoVDP" }
+  }
+  bar {
+    "The 95% interval of the primary metric lies wholly below 0%"
+    "Neither guard's mean is above +1%"
+  }
+}
+
+run = import("run.pkl")
+
+outcome {
+  verdict = "adopted"
+  summary = "Coefficient orders made for the image make the files 1.0% smaller at equal quality by all three metrics, as they should, since the picture is the same. No image got larger: the least saved was 0.09% and the most 3.9%. That is adopted."
+  decided = "2026-12-27"
+  cpuHours = 0.4
+}

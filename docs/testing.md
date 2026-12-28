@@ -272,7 +272,7 @@ cover it.
 | gamut-core | *none* — no oracle exists | **property** (`convert`, `image` stride math) | — |
 | gamut-ifd | *none in-crate* — libtiff/exiv2 reach it via the consuming codecs (STATUS.md P7) | **property** + exact-byte | `IfdReader`, `read` ☑ laws; ☑ driver |
 | gamut-tonemap | *none* | **property** (monotonicity, endpoints, no NaN) | — |
-| gamut-bitstream | *none* — self-inverse (bit I/O); T.81 Annex C/K.2 derivations (Huffman table builder) | property + exact-byte | — |
+| gamut-bitstream | *none* — self-inverse (bit I/O); T.81 Annex C/K.2 derivations (Huffman table builder); ISO/IEC 18181-1 C (rANS), by a test-only decoder | property + exact-byte | — |
 | gamut-dsp | AV1 §7.13 / T.81 §A.3 transform definitions | example + in-test reference transform | — |
 | gamut-codec-abi | *none* | exact-byte + compile-time assertion | — |
 | gamut-color | Little-CMS | differential | — |
@@ -290,7 +290,8 @@ cover it.
 | gamut-avif | libavif; dav1d | differential + law | `decode` ☑ |
 | gamut-heic | libheif + libde265 | differential + law | container `parse`, NAL `parse` ☑ |
 | gamut-av1 | libaom (definitive); dav1d | differential | `Av1Decoder::{inspect, decode, decode16}` ☑ |
-| gamut-jxl | libjxl (the `jxl` crate is the decoder under test, not an authority) | differential + law | `decode`, `PureJxlEncoder` ☑ |
+| gamut-jxl | libjxl (the `jxl` crate is the decoder under test, not an authority) | differential + law | `decode`, `PureJxlEncoder`, `JxlContainer` ☑ |
+| gamut-meridian | libjxl and jxl-rs, which both decode every stream | differential + law | `MeridianEncoder` ☑ |
 | gamut-exif | exiv2 | differential + golden | `parse` ☑ |
 | gamut-xmp | exiv2 XMPCore | differential + golden | `parse` ☑ |
 | gamut-iptc | exiv2; IPTC tech reference | differential + drift guard | `read_irb` ☑ |
@@ -304,7 +305,9 @@ exact-byte assertions and libavif's reach through `gamut-avif`; `gamut-heif` has
 exact-sample tests and its decode-limit law (`src/invariants.rs`), driven by a pinned-seed property
 and the `heif_decode_limits` fuzz target; `gamut-ifd` is covered through
 `gamut-tiff`'s libtiff and `gamut-exif`'s exiv2; `gamut-dsp` checks against a reference
-transform; `gamut-bitstream` checks its bit I/O against a self-inverse and its T.81 Annex K.2
+transform; `gamut-bitstream` checks its bit I/O against a self-inverse, its JPEG XL rANS streams
+against a test-only decoder written from ISO/IEC 18181-1 (libjxl and jxl-rs decode them inside whole
+images, in `gamut-jxl`'s tests), and its T.81 Annex K.2
 Huffman table builder against hand derivations from Annexes C and K plus exact-byte regression
 goldens (no libjpeg table-byte differential); `gamut-codec-abi` pins its ABI at compile time;
 `gamut-uniffi` compares bytes with the Rust API it wraps.

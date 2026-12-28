@@ -1,0 +1,13 @@
+size,variant,arm,metric,images,mean_pct,ci95_lo,ci95_hi,median_pct,min_pct,max_pct,worst_image,cpu_ratio
+2048,srgb-8,meridian:best+search=0.05+again,ssimulacra2,24,-0.44,-0.69,-0.23,-0.37,-2.61,0.41,1797-green-canal,1.69
+2048,srgb-8,meridian:best+search=0.05+again,butteraugli,24,-0.79,-0.99,-0.61,-0.75,-2.39,-0.11,1143-duck,1.69
+2048,srgb-8,meridian:best+search=0.05+again,cvvdp,24,0.05,-0.44,0.55,-0.26,-2.90,2.73,2247-tea-hill,1.69
+2048,srgb-8,meridian:best+search=0.05+again+price=0.05,ssimulacra2,24,-0.01,-0.81,0.93,-0.55,-4.65,6.43,1342-polar-bear,1.70
+2048,srgb-8,meridian:best+search=0.05+again+price=0.05,butteraugli,24,-1.41,-1.95,-0.88,-1.54,-4.91,1.52,1303-annatto,1.70
+2048,srgb-8,meridian:best+search=0.05+again+price=0.05,cvvdp,24,1.81,0.03,4.12,0.50,-3.73,19.40,1342-polar-bear,1.70
+2048,srgb-8,meridian:best+search=0.05+again+price=0.06,ssimulacra2,24,-0.21,-0.87,0.54,-0.65,-4.12,5.03,1342-polar-bear,1.70
+2048,srgb-8,meridian:best+search=0.05+again+price=0.06,butteraugli,24,-1.42,-1.88,-0.98,-1.51,-4.35,0.97,1303-annatto,1.70
+2048,srgb-8,meridian:best+search=0.05+again+price=0.06,cvvdp,24,1.31,-0.25,3.30,-0.05,-3.79,16.33,1342-polar-bear,1.70
+2048,srgb-8,meridian:best+search=0.05+again+price=0.08,ssimulacra2,24,-0.43,-0.89,0.03,-0.51,-3.82,2.33,1883-vulture,1.69
+2048,srgb-8,meridian:best+search=0.05+again+price=0.08,butteraugli,24,-1.25,-1.58,-0.95,-1.15,-3.50,0.18,1303-annatto,1.69
+2048,srgb-8,meridian:best+search=0.05+again+price=0.08,cvvdp,24,0.46,-0.54,1.67,-0.31,-3.73,9.23,1342-polar-bear,1.69

@@ -1,0 +1,10 @@
+size,variant,arm,metric,images,mean_pct,ci95_lo,ci95_hi,median_pct,min_pct,max_pct,worst_image,cpu_ratio
+2048,srgb-8,meridian:best+feedback=1/0.2,ssimulacra2,24,-0.13,-0.43,0.22,-0.12,-1.55,2.56,2037-sunset-tree,2.06
+2048,srgb-8,meridian:best+feedback=1/0.2,butteraugli,24,-1.38,-1.78,-0.98,-1.34,-3.55,1.05,1303-annatto,2.06
+2048,srgb-8,meridian:best+feedback=1/0.2,cvvdp,24,0.17,-0.46,0.78,0.54,-3.52,3.45,2137-matterhorn,2.06
+2048,srgb-8,meridian:best+feedback=2/0.1,ssimulacra2,24,-0.12,-0.42,0.23,-0.21,-1.50,2.57,2037-sunset-tree,3.06
+2048,srgb-8,meridian:best+feedback=2/0.1,butteraugli,24,-1.38,-1.78,-0.98,-1.35,-3.34,1.06,1303-annatto,3.06
+2048,srgb-8,meridian:best+feedback=2/0.1,cvvdp,24,0.18,-0.44,0.78,0.52,-3.47,3.20,2137-matterhorn,3.06
+2048,srgb-8,meridian:best+feedback=2/0.3,ssimulacra2,24,0.62,-0.10,1.40,0.51,-2.64,6.54,2037-sunset-tree,3.10
+2048,srgb-8,meridian:best+feedback=2/0.3,butteraugli,24,-2.29,-3.13,-1.50,-1.85,-7.78,0.72,1303-annatto,3.10
+2048,srgb-8,meridian:best+feedback=2/0.3,cvvdp,24,1.62,0.24,3.13,1.54,-4.04,10.38,1342-polar-bear,3.10

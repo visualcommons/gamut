@@ -1,0 +1,13 @@
+size,variant,arm,metric,images,mean_pct,ci95_lo,ci95_hi,median_pct,min_pct,max_pct,worst_image,cpu_ratio
+2048,srgb-8,libjxl-e7,ssimulacra2,24,5.31,4.27,6.36,5.42,-1.79,12.47,2037-sunset-tree,0.57
+2048,srgb-8,libjxl-e7,butteraugli,24,-3.10,-4.45,-1.80,-2.03,-9.31,2.59,1143-duck,0.57
+2048,srgb-8,libjxl-e7,cvvdp,24,24.06,19.29,30.11,21.06,12.54,66.80,1342-polar-bear,0.57
+2048,srgb-8,meridian:edge=3/5+chroma=search+longest=4+orders,ssimulacra2,24,0.51,0.31,0.73,0.44,-0.28,1.90,1731-facade,0.99
+2048,srgb-8,meridian:edge=3/5+chroma=search+longest=4+orders,butteraugli,24,-0.42,-0.75,-0.05,-0.39,-1.99,2.45,1303-annatto,0.99
+2048,srgb-8,meridian:edge=3/5+chroma=search+longest=4+orders,cvvdp,24,0.89,0.46,1.36,0.43,-0.27,3.62,1731-facade,0.99
+2048,srgb-8,meridian:edge=3/7+chroma=search+longest=4+orders,ssimulacra2,24,2.90,2.19,3.65,2.61,0.27,6.93,1731-facade,1.00
+2048,srgb-8,meridian:edge=3/7+chroma=search+longest=4+orders,butteraugli,24,0.21,-0.82,1.32,-0.08,-4.55,7.13,1303-annatto,1.00
+2048,srgb-8,meridian:edge=3/7+chroma=search+longest=4+orders,cvvdp,24,3.91,2.42,5.54,2.54,-0.33,13.50,1731-facade,1.00
+2048,srgb-8,meridian:smoothing+edge=3/4+chroma=search+longest=4+orders,ssimulacra2,24,4.87,3.88,6.03,4.28,1.10,14.15,1303-annatto,1.12
+2048,srgb-8,meridian:smoothing+edge=3/4+chroma=search+longest=4+orders,butteraugli,24,-4.17,-5.47,-2.61,-5.14,-8.62,6.02,2037-sunset-tree,1.12
+2048,srgb-8,meridian:smoothing+edge=3/4+chroma=search+longest=4+orders,cvvdp,24,16.07,13.17,19.50,14.13,8.20,38.93,1342-polar-bear,1.12

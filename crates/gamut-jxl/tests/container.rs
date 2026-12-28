@@ -5,6 +5,8 @@
 //! The limit of 2^28 pixels is not reached here, since libjxl would have to encode an image that
 //! size; it is tested on the predicate alone, in `encoder.rs`.
 //!
+//! The container itself, which gamut writes, is compared with libjxl's box by box (issue #1405).
+//!
 //! Uses both codec halves and the libjxl oracle, so it is compiled only when both are available.
 #![cfg(all(
     feature = "encode",
@@ -14,11 +16,15 @@
 
 mod common;
 
-use common::{DecodedSamples, decode, gen_u16, icc_profile};
+use common::{
+    DecodedSamples, DirectEncode, decode, encode_direct, encode_direct_framed, gen_u8, gen_u16,
+    icc_profile,
+};
 use gamut_core::{
     DecodeImage, Dimensions, EncodeImage, ErrorKind, Gray8, Gray16, GrayAlpha16, ImageBuf,
     ImageRef, Pixel, Rgb8,
 };
+use gamut_isobmff::BoxReader;
 use gamut_jxl::{BitDepth, Container, Distance, Effort, JxlDecoder, JxlEncoder};
 
 /// The signature of a bare codestream.
@@ -177,4 +183,84 @@ fn a_profile_libjxl_drops_from_a_lossy_image_leaves_auto_bare_and_codestream_ref
         .encode_to_vec(image)
         .unwrap_err();
     assert_eq!(error.kind(), ErrorKind::InvalidInput);
+}
+
+/// The boxes of a container, with a codestream that libjxl split into `jxlp` boxes joined into the
+/// one `jxlc` it stands for, in the place of the last part.
+fn boxes(file: &[u8]) -> Vec<([u8; 4], Vec<u8>)> {
+    let (mut boxes, mut codestream) = (Vec::new(), Vec::new());
+    for next in BoxReader::new(file) {
+        let next = next.unwrap();
+        if &next.ty == b"jxlp" {
+            let (index, part) = next.body.split_first_chunk::<4>().unwrap();
+            codestream.extend_from_slice(part);
+            if index[0] & 0x80 != 0 {
+                boxes.push((*b"jxlc", std::mem::take(&mut codestream)));
+            }
+        } else {
+            boxes.push((next.ty, next.body.to_vec()));
+        }
+    }
+    boxes
+}
+
+#[test]
+fn the_container_is_libjxls_box_by_box() {
+    let (exif, xmp): (&[u8], &[u8]) = (b"II*\0exif", b"<x:xmpmeta xmlns:x='adobe:ns:meta/'/>");
+    let exif_payload = [&[0; 4], exif].concat();
+    let metadata: &[(&[u8; 4], &[u8])] = &[(b"Exif", &exif_payload), (b"xml ", xmp)];
+    // The second image is past level 5 by its width.
+    for (width, height, distance) in [
+        (24, 17, None),
+        ((1 << 18) + 1, 1, None),
+        (24, 17, Some(1.0)),
+    ] {
+        let pixels = gen_u8(width, height, 3);
+        let image =
+            ImageRef::<Rgb8>::new(&pixels, Dimensions::new(width, height).unwrap()).unwrap();
+        let ours = distance
+            .map_or_else(JxlEncoder::lossless, |d| {
+                JxlEncoder::lossy(Distance::new(d).unwrap())
+            })
+            .with_effort(Effort::Lightning)
+            .with_container(Container::IsoBmff);
+        let job = DirectEncode {
+            width,
+            height,
+            alpha: false,
+            pixels: &pixels,
+            distance,
+            alpha_distance: None,
+            effort: 1,
+            options: &[],
+            float_options: &[],
+        };
+        for (ours, theirs) in [
+            (ours.clone(), encode_direct_framed(&job, Some(&[]))),
+            (
+                ours.with_exif(exif).with_xmp(xmp),
+                encode_direct_framed(&job, Some(metadata)),
+            ),
+        ] {
+            let ours = ours.encode_to_vec(image).unwrap();
+            assert!(
+                boxes(&ours) == boxes(&theirs),
+                "{width}x{height} {distance:?}"
+            );
+            // Without metadata libjxl does not split the codestream, and the files are the same.
+            assert_eq!(ours == theirs, !theirs.windows(4).any(|ty| ty == b"jxlp"));
+            assert!(decode(&ours).samples == decode(&theirs).samples);
+        }
+        // And what is inside is the bare codestream, where libjxl would write one.
+        if width < 1 << 18 {
+            let bare = encode_direct(&job);
+            assert_eq!(
+                boxes(&encode_direct_framed(&job, Some(&[])))
+                    .last()
+                    .unwrap()
+                    .1,
+                bare
+            );
+        }
+    }
 }

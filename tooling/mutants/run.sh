@@ -370,7 +370,7 @@ if [ -n "$want_diff" ]; then
 	diff_file="$target_dir/mutants.diff"
 	# The base is the branch this work will merge into, which is not always master: this repo
 	# stacks pull requests on each other. Diffing a stacked branch against master would hand the
-	# gate every mutant the *base* branch introduced as well, failing it on already-reviewed code
+	# survey every mutant the *base* branch introduced as well, failing it on already-reviewed code
 	# and blowing out the shard budget. The Mutants workflow passes the base it was started with.
 	base_ref="${GAMUT_MUTANTS_BASE:-origin/master}"
 	git rev-parse --verify --quiet "$base_ref" >/dev/null ||
@@ -393,7 +393,7 @@ fi
 #
 # The limit is a constant, not a share of the budget (issue #613). A mutant that allocates
 # without bound is scored by whichever limit it meets first: this one aborts it as `caught`, the
-# test timeout ends it as `TIMEOUT` (exit 3, which fails the gate). When the limit was
+# test timeout ends it as `TIMEOUT` (exit 3, which fails the survey). When the limit was
 # budget ÷ jobs, the same mutant scored `caught` on an 8 GiB workstation and `TIMEOUT` on a
 # 14 GiB CI runner, so the verdict was a property of the machine. A fixed limit makes it one of
 # the code. The budget still derives every parallelism dial above; only this ceiling is pinned.

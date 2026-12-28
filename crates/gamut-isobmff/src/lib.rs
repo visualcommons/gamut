@@ -39,7 +39,8 @@
 //! [`walk_segments`], which lives here rather than in a consumer since #436: `gamut-avif` and
 //! `gamut-heic` had a copy each, and after normalising the format names the two were identical.
 //! The box-walk primitives [`BoxReader`] and [`RawBox`] stay re-exported for a consumer that
-//! wants to account for something this walk does not model.
+//! wants to account for something this walk does not model, and [`append_box`] is the write side for a
+//! format that is a flat list of boxes rather than this model.
 //!
 //! ```
 //! use gamut_isobmff::{
@@ -82,7 +83,7 @@ mod reader;
 mod segments;
 mod writer;
 
-pub use boxes::{BoxReader, RawBox};
+pub use boxes::{BoxReader, RawBox, append_box};
 pub use c2pa::{
     C2PA_UUID, C2paBoxPurpose, C2paSlot, C2paUnreadReason, C2paUuidBox, content_provenance_payload,
     content_provenance_reserved,

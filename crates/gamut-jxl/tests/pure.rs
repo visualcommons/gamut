@@ -24,8 +24,8 @@ use gamut_core::{
 #[cfg(feature = "decode")]
 use gamut_jxl::JxlDecoder;
 use gamut_jxl::{
-    AlphaDistance, BitDepth, Container, Distance, Effort, FrameSettings, JxlEncoder, ModularMode,
-    PureJxlEncoder, Toggle,
+    AlphaDistance, BitDepth, ColorSpec, Container, Distance, Effort, FrameSettings, JxlEncoder,
+    ModularMode, Orientation, PureJxlEncoder, Toggle,
 };
 
 /// The lossless encoder with the pure backend added.
@@ -119,6 +119,77 @@ fn every_16_bit_layout_is_exact_at_every_size() {
         exact_16::<Rgb16>(size, &gen_u16(w, h, 3));
         exact_16::<Rgba16>(size, &gen_u16(w, h, 4));
     }
+}
+
+/// The 64-bit FNV-1a hash of `files`, one after another, each from its codestream signature on: a
+/// container around the codestream is not this encoder's.
+fn fnv(files: &[Vec<u8>]) -> u64 {
+    let codestream = |file: &Vec<u8>| {
+        let start = file.windows(2).position(|pair| pair == [0xFF, 0x0A]);
+        file[start.unwrap()..].to_vec()
+    };
+    files
+        .iter()
+        .flat_map(codestream)
+        .fold(0xCBF2_9CE4_8422_2325, |hash, byte| {
+            (hash ^ u64::from(byte)).wrapping_mul(0x100_0000_01B3)
+        })
+}
+
+/// The encoder's choices, pinned to the byte: a decoder accepts a worse table or context as readily
+/// as the best one. Recorded before its entropy coder moved to `gamut-bitstream` (issue #1439).
+#[test]
+fn the_streams_are_the_ones_recorded() {
+    fn all_8<P: Pixel<Sample = u8>>(encoder: &JxlEncoder) -> u64
+    where
+        JxlEncoder: EncodeImage<P>,
+    {
+        let channels = P::CHANNELS;
+        fnv(&SIZES.map(|(w, h)| encode::<P>(encoder, (w, h), &gen_u8(w, h, channels)).unwrap()))
+    }
+    fn all_16<P: Pixel<Sample = u16>>(encoder: &JxlEncoder) -> u64
+    where
+        JxlEncoder: EncodeImage<P>,
+    {
+        let channels = P::CHANNELS;
+        fnv(&SIZES.map(|(w, h)| encode::<P>(encoder, (w, h), &gen_u16(w, h, channels)).unwrap()))
+    }
+    let bare = pure();
+    let noise: Vec<u8> = noise()
+        .take(300 * 270 * 3)
+        .map(|bits| (bits >> 29) as u8)
+        .collect();
+    let signalled = bare
+        .clone()
+        .with_color(ColorSpec::AdobeRgb)
+        .with_orientation(Orientation::Rotate90Cw);
+    let recorded = [
+        all_8::<Gray8>(&bare),
+        all_8::<GrayAlpha8>(&bare),
+        all_8::<Rgb8>(&bare),
+        all_8::<Rgba8>(&bare),
+        all_16::<Gray16>(&bare),
+        all_16::<GrayAlpha16>(&bare),
+        all_16::<Rgb16>(&bare),
+        all_16::<Rgba16>(&bare),
+        fnv(&[encode::<Rgb8>(&bare, (300, 270), &noise).unwrap()]),
+        all_8::<Rgba8>(&signalled),
+        all_16::<Gray16>(&signalled.with_color(ColorSpec::Pq)),
+    ];
+    let expected = [
+        0x1ADC_B985_9AE3_188B,
+        0xAE89_5BF6_B780_9B3C,
+        0x679C_2EFC_64FD_53AC,
+        0xEBB2_4C79_2423_062A,
+        0x526D_5408_00E4_68CE,
+        0xFD28_F40E_A284_11B8,
+        0x7251_F5D7_6086_D4D3,
+        0xFB53_0EF0_6B50_95DB,
+        0x6230_F55A_649C_E39E,
+        0x0E3E_EFBE_534B_9DDB,
+        0x8115_7F1B_4BD8_D73B,
+    ];
+    assert_eq!(recorded, expected, "{recorded:#018X?}");
 }
 
 /// An LF group is 2048 samples a side, and each adds a section to the table of contents.
@@ -220,8 +291,6 @@ fn a_flat_image_costs_next_to_nothing() {
 #[cfg(feature = "encode")]
 #[test]
 fn colour_and_orientation_are_signalled_as_libjxl_signals_them() {
-    use gamut_jxl::{ColorSpec, Orientation};
-
     let size = (5, 4);
     let (gray, rgb) = (gen_u8(5, 4, 1), gen_u8(5, 4, 3));
     for color in [
@@ -229,6 +298,8 @@ fn colour_and_orientation_are_signalled_as_libjxl_signals_them() {
         ColorSpec::LinearSrgb,
         ColorSpec::Pq,
         ColorSpec::Hlg,
+        ColorSpec::DisplayP3,
+        ColorSpec::AdobeRgb,
     ] {
         let streams = [pure(), JxlEncoder::lossless()].map(|encoder| {
             let encoder = encoder.with_color(color);
@@ -308,8 +379,6 @@ fn a_declined_request_goes_to_libjxl_or_is_unsupported() {
         lossy,
         JxlEncoder::lossless().with_frame_settings(settings),
         JxlEncoder::lossless().with_icc_profile(&icc),
-        JxlEncoder::lossless().with_container(Container::IsoBmff),
-        JxlEncoder::lossless().with_xmp(b"<x/>"),
     ] {
         let with_pure = encoder.clone().with_backend(PureJxlEncoder::new());
         let outcome = encode::<Rgb8>(&with_pure, (20, 20), &samples);
@@ -318,6 +387,32 @@ fn a_declined_request_goes_to_libjxl_or_is_unsupported() {
         } else {
             assert_eq!(outcome.unwrap_err().kind(), ErrorKind::Unsupported);
         }
+    }
+}
+
+/// A container needs no libjxl: this holds in a build without its encoder too.
+#[test]
+fn a_container_with_metadata_is_written_around_the_pure_codestream() {
+    let (exif, xmp): (&[u8], &[u8]) = (b"II*\0exif", b"<x:xmpmeta xmlns:x='adobe:ns:meta/'/>");
+    let samples = gen_u16(20, 20, 3);
+    // 16-bit lossless is level 10, so the container is not even a choice.
+    let plain = encode::<Rgb16>(&pure(), (20, 20), &samples).unwrap();
+    let file = encode::<Rgb16>(&pure().with_exif(exif).with_xmp(xmp), (20, 20), &samples).unwrap();
+    for file in [&plain, &file] {
+        assert!(file.starts_with(b"\0\0\0\x0CJXL \r\n\x87\n"));
+        assert_eq!(file[32..41], *b"\0\0\0\x09jxll\x0A");
+        assert_eq!(
+            common::decode(file).samples,
+            DecodedSamples::U16(samples.clone())
+        );
+    }
+    #[cfg(feature = "decode")]
+    {
+        let decoded: ImageBuf<Rgb16> = JxlDecoder::new().decode_image(&file).unwrap();
+        assert_eq!(decoded.as_samples(), samples);
+        let metadata = JxlDecoder::new().metadata(&file).unwrap();
+        assert_eq!(metadata.exif.as_deref(), Some(exif));
+        assert_eq!(metadata.xmp.as_deref(), Some(xmp));
     }
 }
 

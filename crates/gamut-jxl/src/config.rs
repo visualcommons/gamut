@@ -319,6 +319,12 @@ pub enum Container {
 ///   HDR10-style encoding for absolute-luminance HDR samples (typically 16-bit).
 /// - [`ColorSpec::Hlg`] — Rec. ITU-R BT.2100 with the Hybrid Log-Gamma transfer function, the
 ///   scene-referred broadcast HDR encoding.
+/// - [`ColorSpec::DisplayP3`] — the DCI-P3 primaries with D65 and the sRGB transfer curve, as phones
+///   and displays use it. It is not DCI-P3 cinema, whose white point and gamma differ.
+/// - [`ColorSpec::AdobeRgb`] — Adobe RGB (1998): its own primaries, D65 and a pure gamma of
+///   563/256 (about 2.2). JPEG XL has no name for it, so the stream states the values.
+///
+/// A gray image has no primaries: only the white point and the transfer curve are signalled.
 ///
 /// An embedded ICC profile is not a [`ColorSpec`]: it is set with
 /// [`JxlEncoder::with_icc_profile`](crate::JxlEncoder::with_icc_profile), and while one is set it
@@ -339,6 +345,10 @@ pub enum ColorSpec {
     Pq = 2,
     /// Rec. BT.2100 primaries with the Hybrid Log-Gamma (HLG) transfer function.
     Hlg = 3,
+    /// Display P3: the DCI-P3 primaries, D65 and the sRGB transfer function.
+    DisplayP3 = 4,
+    /// Adobe RGB (1998): custom primaries, D65 and a gamma of 563/256.
+    AdobeRgb = 5,
 }
 
 /// Validates that an ICC profile is plausibly attachable to an image with the given colour family:
@@ -369,6 +379,17 @@ pub(crate) fn validate_icc(icc: &[u8], is_gray: bool) -> Result<()> {
     }
     Ok(())
 }
+
+/// The exponent that encodes light in [`ColorSpec::AdobeRgb`]: the inverse of the 563/256 that Adobe
+/// RGB (1998), 4.3.1.2, decodes with.
+#[cfg(any(
+    feature = "encode-pure",
+    all(
+        feature = "encode",
+        any(not(target_arch = "wasm32"), target_os = "emscripten")
+    )
+))]
+pub(crate) const ADOBE_RGB_GAMMA: f64 = 256.0 / 563.0;
 
 /// The encoder's lossless-vs-lossy state.
 ///
@@ -539,6 +560,8 @@ mod tests {
         assert_eq!(ColorSpec::LinearSrgb as u8, 1);
         assert_eq!(ColorSpec::Pq as u8, 2);
         assert_eq!(ColorSpec::Hlg as u8, 3);
+        assert_eq!(ColorSpec::DisplayP3 as u8, 4);
+        assert_eq!(ColorSpec::AdobeRgb as u8, 5);
     }
 
     /// A minimal 128-byte "profile": all zeros except the data colour space signature.

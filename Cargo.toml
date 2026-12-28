@@ -45,6 +45,10 @@ exclude = [
     # from the published `iqa`. Nothing depends on it, so neither reaches a test build; it commits
     # its own lockfile (see .gitignore). Run it with `mise run experiment 1414`.
     "tooling/jpeg-gap",
+    # Dev-only measurement lab of the photographic JPEG XL encoder (issue #1440), which links libjxl
+    # and `iqa`. Nothing depends on it, so neither reaches a test build; it commits its own lockfile
+    # (see .gitignore). Gate it with `mise run check-meridian-lab`.
+    "tooling/meridian-lab",
     "tooling/exiv2-oracle",
     # Dev-only libwebp differential oracle (issue #1163): owns the `unsafe` FFI so gamut-webp's
     # inline tests can call libwebp under that crate's `#![forbid(unsafe_code)]`.
@@ -149,12 +153,12 @@ serde_json = "1"
 # Property testing (issue #240). Dev-only: pulled in as a `dev-dependency` by the crates whose
 # `invariants` module states executable laws, never by shipped code. Every gamut property pins
 # `rng_seed`, finite shrink bounds and `failure_persistence: None` IN CODE (`docs/testing.md`),
-# because the `--in-diff` mutation gate is blocking and cargo-mutants' pass/fail must be
-# reproducible run to run — the `PROPTEST_*` env overrides are additionally `#[cfg]`'d out on
-# wasm32, so configuration outside the code silently stops applying on any target the workspace
-# tests there. `default-features = false` drops `fork`/`timeout` (rusty-fork, tempfile,
-# wait-timeout and friends), which the mutants runner's per-process `ulimit -v` makes unusable
-# anyway; `bit-set` stays, because collection shrinking is the reason to adopt proptest at all.
+# because a mutation survey must give the same verdict on every run — the `PROPTEST_*` env
+# overrides are additionally `#[cfg]`'d out on wasm32, so configuration outside the code
+# silently stops applying on any target the workspace tests there. `default-features = false`
+# drops `fork`/`timeout` (rusty-fork, tempfile, wait-timeout and friends), which the mutants
+# runner's per-process `ulimit -v` makes unusable anyway; `bit-set` stays, because collection
+# shrinking is the reason to adopt proptest at all.
 proptest = { version = "1.11", default-features = false, features = ["std", "bit-set"] }
 
 # Cross-language binding scaffolding for gamut-uniffi (issue #1301), and only for it: that crate is

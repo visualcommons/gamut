@@ -1,0 +1,16 @@
+{
+  "issue": 1257,
+  "git_sha": "2e46e2f786a8c8ab52ae5df2315cf75defb5dfcf",
+  "rustc": "rustc 1.101.0 (4fe83d837 2026-12-22);binary: rustc;commit-hash: 4fe83d837d4fb63f0c49e9bf5c74ea07cb8ced25;commit-date: 2026-12-22;host: x86_64-unknown-linux-gnu;release: 1.101.0;LLVM version: 23.1.8;",
+  "cargo_lock_sha256": "a584aac7e4a59f3c1047c5cf12a834c3249ba78879a21a29b6ae0a5966fc1a9d",
+  "corpus_tsv_sha256": "c2e917d896fa189273e7d06ba4b20d3732a9d48148d9eafb762e32a1b9f83a5c",
+  "images": "dog night nyc",
+  "libaom": "03087864cf4bea6abb0d28f95cf7843511413d8f",
+  "libavif": "c5240fc79fe5c2407e10afd35f5505ef6333ea49",
+  "seeds": "none: encodes are deterministic",
+  "jobs": 1,
+  "cpu_model": "AMD Ryzen 7 7800X3D 8-Core Processor",
+  "cpu_cores": 8,
+  "load_average_start": "5.55 7.08 7.49",
+  "load_average_end": "1.00 1.00 1.60"
+}

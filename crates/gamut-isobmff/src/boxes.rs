@@ -8,7 +8,9 @@
 //! bounds-checked cursor that iterates a box list, never trusting a length from the stream without
 //! checking it against the remaining bytes.
 //!
-//! Visibility: [`BoxBuilder`] is an internal writer detail and stays crate-private. [`BoxReader`]
+//! Visibility: [`BoxBuilder`] is an internal writer detail and stays crate-private. [`append_box`] is
+//! the public way to write one complete box, for a format whose file is a flat list of them
+//! (`gamut-jxl`), and the only writer here that uses the 64-bit size form. [`BoxReader`]
 //! and [`RawBox`] are re-exported from the crate root as the box-walk primitive a byte-accounting
 //! consumer (e.g. `gamut-heic`) uses to map every byte of a file to a box; their public surface is
 //! deliberately the walk only — [`BoxReader::new`], its [`Iterator`] impl,
@@ -19,6 +21,47 @@
 //! not a consumer's.
 
 use gamut_core::{Error, Result};
+
+/// Appends one complete box to `out`: its header, then `payload`.
+///
+/// The header is the 8-byte form with a 32-bit size, or the 16-byte form with a 64-bit `largesize`
+/// for a box of 4 GiB or more (ISO/IEC 14496-12 §4.2). [`BoxReader`] reads back either. The payload
+/// is written as given: that of a `uuid` box starts with its 16-byte user type, and that of a
+/// `FullBox` with its version and flags.
+///
+/// ```
+/// use gamut_isobmff::{BoxReader, append_box};
+///
+/// let mut file = Vec::new();
+/// append_box(&mut file, b"xml ", b"<x/>");
+/// assert_eq!(file, b"\0\0\0\x0Cxml <x/>");
+/// let read = BoxReader::new(&file).next().expect("one box").unwrap();
+/// assert_eq!((&read.ty, read.body), (b"xml ", &b"<x/>"[..]));
+/// ```
+pub fn append_box(out: &mut Vec<u8>, box_type: &[u8; 4], payload: &[u8]) {
+    append_header(out, box_type, payload.len() as u64);
+    out.extend_from_slice(payload);
+}
+
+/// Appends the header of a box with `payload_len` bytes of payload.
+///
+/// Apart from [`append_box`] so that the switch to the 64-bit form is testable without 4 GiB.
+fn append_header(out: &mut Vec<u8>, box_type: &[u8; 4], payload_len: u64) {
+    // The size counts the header, whose length is that of the form in use. No slice is long enough
+    // for either sum to overflow.
+    match u32::try_from(payload_len + 8) {
+        Ok(size) => {
+            out.extend_from_slice(&size.to_be_bytes());
+            out.extend_from_slice(box_type);
+        }
+        Err(_) => {
+            // A 32-bit size of 1 says that a 64-bit one follows the type.
+            out.extend_from_slice(&1u32.to_be_bytes());
+            out.extend_from_slice(box_type);
+            out.extend_from_slice(&(payload_len + 16).to_be_bytes());
+        }
+    }
+}
 
 /// Append-only big-endian box writer.
 pub(crate) struct BoxBuilder {
@@ -303,7 +346,8 @@ impl<'a> Iterator for BoxReader<'a> {
     /// The yielded [`RawBox::offset`] records where this box's header began within the slice.
     ///
     /// A 32-bit `size` of 1 selects the following 64-bit `largesize`; a size of 0 extends the box
-    /// through the end of this reader's slice. The writer continues to emit only 32-bit sizes.
+    /// through the end of this reader's slice. Of this crate's writers only [`append_box`] emits the
+    /// 64-bit form.
     ///
     /// Yields an [`ErrorKind::InvalidInput`](gamut_core::ErrorKind::InvalidInput) error if the
     /// header or body is truncated, the declared size is smaller than its header, a size cannot
@@ -320,5 +364,32 @@ impl<'a> Iterator for BoxReader<'a> {
             self.pos = self.data.len();
         }
         Some(result)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{append_box, append_header};
+
+    /// The header of a `jxlc` box with `payload_len` bytes of payload.
+    fn header(payload_len: u64) -> Vec<u8> {
+        let mut out = Vec::new();
+        append_header(&mut out, b"jxlc", payload_len);
+        out
+    }
+
+    #[test]
+    fn a_box_is_appended_after_what_is_there() {
+        let mut out = vec![0xEE];
+        append_box(&mut out, b"free", &[]);
+        append_box(&mut out, b"jxll", &[10]);
+        assert_eq!(out, b"\xEE\0\0\0\x08free\0\0\0\x09jxll\x0A");
+    }
+
+    #[test]
+    fn a_box_of_4_gib_takes_the_64_bit_size() {
+        // The largest box a 32-bit size can state, header included, and the next one.
+        assert_eq!(header(0xFFFF_FFF7), b"\xFF\xFF\xFF\xFFjxlc");
+        assert_eq!(header(0xFFFF_FFF8), b"\0\0\0\x01jxlc\0\0\0\x01\0\0\0\x08");
     }
 }

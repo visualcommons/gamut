@@ -129,6 +129,83 @@ fn hlg_signals_bt2100_hlg() {
 }
 
 #[test]
+fn display_p3_signals_p3_primaries_with_the_srgb_curve() {
+    let jxl = encode_rgb8(ColorSpec::DisplayP3);
+    assert_signalled(
+        &jxl,
+        ty::JxlColorSpace::RGB,
+        ty::JxlTransferFunction::SRGB,
+        ty::JxlPrimaries::P3,
+    );
+    assert_reports_cicp(&jxl, 12, 13);
+}
+
+/// The coordinates and the gamma, as libjxl and [`JxlInfo`](gamut_jxl::JxlInfo) read them back, from
+/// a lossless and a lossy stream. The stream holds the coordinates in millionths, and the gamma in
+/// steps of 1e-7.
+#[test]
+fn adobe_rgb_signals_its_primaries_and_gamma() {
+    let expected = [[0.64, 0.33], [0.21, 0.71], [0.15, 0.06]];
+    let gamma = 256.0 / 563.0;
+    let lossy = JxlEncoder::lossy(Distance::new(1.0).unwrap());
+    for encoder in [JxlEncoder::lossless(), lossy] {
+        let jxl = encode_rgb8_with(encoder.with_color(ColorSpec::AdobeRgb));
+        assert_signalled(
+            &jxl,
+            ty::JxlColorSpace::RGB,
+            ty::JxlTransferFunction::GAMMA,
+            ty::JxlPrimaries::CUSTOM,
+        );
+        let read = encoded_color_profile(&jxl).unwrap();
+        let primaries = [
+            read.primaries_red_xy,
+            read.primaries_green_xy,
+            read.primaries_blue_xy,
+        ];
+        for (read, expected) in primaries.as_flattened().iter().zip(expected.as_flattened()) {
+            assert!((read - expected).abs() <= 5e-7, "{primaries:?}");
+        }
+        assert!((read.gamma - gamma).abs() <= 1e-7, "{}", read.gamma);
+
+        let JxlColorEncoding::Custom(custom) = reported(&jxl) else {
+            panic!("not custom: {:?}", reported(&jxl));
+        };
+        let primaries = custom.primaries.expect("RGB has primaries");
+        for (read, expected) in primaries.as_flattened().iter().zip(expected.as_flattened()) {
+            assert!((f64::from(*read) - expected).abs() <= 5e-7, "{custom:?}");
+        }
+        let JxlTransfer::Gamma(read) = custom.transfer else {
+            panic!("not a gamma: {custom:?}");
+        };
+        assert!((f64::from(read) - gamma).abs() <= 1e-7, "{read}");
+    }
+}
+
+/// A lossy stream of a wide-gamut image decodes to the space it signals, in both decoders: read as
+/// sRGB instead, a saturated colour would be far off.
+#[test]
+fn lossy_wide_gamut_decodes_in_its_own_space() {
+    let pixel = [40u8, 200, 60];
+    let samples = pixel.repeat(24 * 17);
+    let image = ImageRef::<Rgb8>::new(&samples, Dimensions::new(24, 17).unwrap()).unwrap();
+    for color in [ColorSpec::DisplayP3, ColorSpec::AdobeRgb] {
+        let jxl = JxlEncoder::lossy(Distance::new(0.5).unwrap())
+            .with_color(color)
+            .encode_to_vec(image)
+            .unwrap();
+        let gamut: ImageBuf<Rgb8> = JxlDecoder::new().decode_image(&jxl).unwrap();
+        let DecodedSamples::U8(libjxl) = decode(&jxl).samples else {
+            panic!("an 8-bit stream decodes to 8 bits");
+        };
+        for (name, decoded) in [("jxl-rs", gamut.as_samples()), ("libjxl", &libjxl)] {
+            for (got, want) in decoded.iter().zip(&samples) {
+                assert!(got.abs_diff(*want) <= 3, "{name}, {color:?}: {got}, {want}");
+            }
+        }
+    }
+}
+
+#[test]
 fn gray_pq_signals_gray_color_space() {
     let dims = Dimensions::new(9, 11).unwrap();
     let samples = gen_u16(9, 11, 1);
@@ -155,6 +232,8 @@ fn lossless_is_bit_exact_for_every_built_in_color_spec() {
         ColorSpec::LinearSrgb,
         ColorSpec::Pq,
         ColorSpec::Hlg,
+        ColorSpec::DisplayP3,
+        ColorSpec::AdobeRgb,
     ] {
         let (samples, jxl) = encode_rgb16(color);
 

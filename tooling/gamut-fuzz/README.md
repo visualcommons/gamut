@@ -100,9 +100,12 @@ over normalised inputs, per the section above.
 | `deflate_inflate_zlib` | `gamut-deflate` | `inflation_stays_within_cap` |
 | `color_gray8_view` | `gamut-color` | `gray8_view_is_lossless_widening_then_gray16_view` |
 | `jxl_pure_encode` | `gamut-jxl` | `a_lossless_stream_decodes_to_its_image`, for the pure-Rust encoder and for libjxl's, decoded by jxl-rs and by libjxl |
+| `jxl_meridian_encode` | `gamut-meridian` | `a_stream_decodes_near_its_image`, decoded by jxl-rs and by libjxl |
+| `jxl_container_write` | `gamut-jxl` | `a_container_returns_what_went_in` |
+| `jxl_container_decode` | `gamut-jxl` | `a_wrapped_stream_decodes_as_its_codestream`, by jxl-rs and by libjxl |
 
-One file per crate, deliberately, so adding a crate is an additive change — with two exceptions,
-both because a crate's laws need different inputs. `gamut-ifd` has two: `ifd_read_ledger` reads
+One file per crate, deliberately, so adding a crate is an additive change — with three exceptions,
+each because a crate's laws need different inputs. `gamut-ifd` has two: `ifd_read_ledger` reads
 the bytes as byte ranges, `ifd_one_store` as setter calls — once as a flat edit sequence for
 `setters_keep_one_store_per_tag`, once as a program building a nested directory tree for
 `one_store_per_tag`, whose descent into children the flat law never reaches. `gamut-avif` has two:
@@ -116,15 +119,19 @@ target therefore searches. `heif_decode_limits` is the same driver one layer dow
 `IsoBmffImage::parse` and `HeifImage::new` and decodes every item through `gamut-heif`'s own stub
 codec binding (`hvc1` items, a four-byte `hvcC`), so the shared derivation walk is searched with no
 codec crate in front of it, under the same trailer-borne limits and the same ceiling.
+`gamut-jxl` has three: `jxl_pure_encode` reads the bytes as an image, `jxl_container_write` as a
+codestream and its metadata, none of which has to be valid, and `jxl_container_decode` as a
+codestream or, half the time, as an image it encodes first, because the engine rarely writes a frame
+that decodes.
 `deflate_inflate_zlib` is likewise its crate's robustness target: it hands the engine's bytes, past
 a two-byte little-endian cap, to `inflate_zlib`, an untrusted-input entry point `docs/testing.md`
 names for `gamut-deflate`. The other, `inflate_zlib_into`, is the function it calls, here over an empty
 buffer; `tiff_decode` can reach it over one that holds earlier strips.
 
-`jxl_pure_encode` is the one target that links a C++ library: its reference is libjxl, built from
-source, so it needs cmake and a C++ compiler. Its `[[bin]]` asks for the `libjxl` feature, which
-`mise run fuzz` turns on for it alone, and it runs without AddressSanitizer, whose runtime the C++
-compiler and rustc do not share. `mise run check-fuzz` compiles and lints it with the
+`jxl_pure_encode`, `jxl_container_decode` and `jxl_meridian_encode` are the targets that link a C++
+library: their reference is libjxl, built from source, so they need cmake and a C++ compiler. Their
+`[[bin]]`s ask for the `libjxl` feature, which `mise run fuzz` turns on for them alone, and they run
+without AddressSanitizer, whose runtime the C++ compiler and rustc do not share. `mise run check-fuzz` compiles and lints them with the
 rest, but does not build libjxl: Clippy links nothing, so the declarations are enough.
 
 `Drago` is held to monotonicity only where `Drago::is_monotonic` says it claims it (#439); every
@@ -511,10 +518,10 @@ width, so no row is a multiple of a filter stride: `png_decode/` an RGB and an R
 before its tile bodies are read; `xmp_parse/` an `XmpMeta::to_bytes` packet with two properties;
 and `iptc_read_irb/` `IptcWriter::write_irb`'s block for a headline and a city.
 
-`jxl_decode/` has **no seed**: it was added when the only JPEG XL encoder here was libjxl through
-`gamut-jxl-sys`, and the target is built without that. It starts cold: the engine synthesised the `FF 0A` signature and a
-header the decoder accepts within a 60-second local run, but a seed written once by libjxl and
-committed would start it at a frame instead.
+`jxl_decode/`, `jxl_container_write/` and `jxl_container_decode/` hold files that `JxlEncoder` wrote
+around one 5 × 3 image: the pure encoder's lossless codestream and libjxl's lossy one, bare and in the
+container with an Exif and an XMP box. `isobmff_boxes/` has the wrapped lossless file too, as a box
+list with no `meta` box.
 
 ## Dictionaries
 

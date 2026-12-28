@@ -14,6 +14,7 @@
 //!   camera would record for it.
 //! - [`formats`] — the same pixels embedded in PNG (`iCCP`) and JPEG (APP2 `ICC_PROFILE`) with
 //!   `gamut-png`/`gamut-jpeg`, and the profile extracted back out of each container.
+//! - [`photo`] — a real photograph and printer profile, from sample or dropped files.
 //! - [`panels`] — the per-panel computations: the TRC evaluator, the tag/matrix inspector, the
 //!   CLUT slice, the full image pipeline with intent/BPC toggles, and the xy gamut hull.
 //! - `conformance` (feature `oracle`, native only) — the battery cross-checked against Little-CMS,
@@ -29,5 +30,6 @@
 pub mod conformance;
 pub mod formats;
 pub mod panels;
+pub mod photo;
 pub mod profiles;
 pub mod scene;
