@@ -1,0 +1,28 @@
+version = 1
+kind = "audit"
+created = "2026-12-28T00:21:45.198855342Z"
+
+[[file]]
+path = ".countersign/config.toml"
+mode = "100644"
+blob = "74e0d7ebd89f620553397b164af7bb2ddf3d3053"
+
+[[file]]
+path = ".countersign/signers"
+mode = "100644"
+blob = "20a25ef1e7751668fde9f3bb9cd05787c738eb7d"
+
+[[file]]
+path = "Cargo.toml"
+mode = "100644"
+blob = "7814c6c6f8cdcc3c88a576f694a646c999079f08"
+
+[[file]]
+path = "crates/gamut-codec-abi/Cargo.toml"
+mode = "100644"
+blob = "b0393d20e95758c8c990786eedc48e83068f269f"
+
+[[file]]
+path = "rust-toolchain.toml"
+mode = "100644"
+blob = "566c74e4f17811839920bc4d8158b09487531cc1"
