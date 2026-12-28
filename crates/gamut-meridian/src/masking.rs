@@ -99,7 +99,8 @@ fn libjxl(image: &Xyb, distance: f32) -> Vec<f32> {
         0.06 * (1.0 - near),
     ];
     let sum: f32 = weights.iter().sum();
-    let weights = weights.map(|w| w * 0.299_597_06 / sum);
+    // libjxl's cells are a fourth of the sum of 16 pixels, and these are the mean.
+    let weights = weights.map(|w| w * 4.0 * 0.299_597_06 / sum);
     let eroded = erode(&cells, image.columns, image.rows, weights);
     eroded
         .into_iter()

@@ -15,13 +15,17 @@ plan {
       reference = "Experiment 1451"
       claim = "The edge-preserving filter is on, with three passes at strength 4"
     }
+    new {
+      reference = "A pilot on three of the tuning images (crowd, matterhorn, butterfly), before this plan's last change"
+      claim = "Every model lost by SSIMULACRA 2, by 2 to 8%, so an arm that is finer where contrast is high was added. It also found and fixed two defects: a scale the header could not hold, and a contrast four times too small in the port of libjxl's model"
+    }
   }
   arms {
     ["meridian:edge=3/4"] = "The same quantisation everywhere"
     ["meridian:edge=3/4+masking=libjxl"] = "libjxl's model"
     ["meridian:edge=3/4+masking=0.1"] = "Coarser by the contrast to the power 0.1"
     ["meridian:edge=3/4+masking=0.2"] = "To the power 0.2"
-    ["meridian:edge=3/4+masking=0.35"] = "To the power 0.35"
+    ["meridian:edge=3/4+masking=-0.1"] = "Finer by the contrast to the power 0.1"
   }
   baseline = "meridian:edge=3/4"
   sets {

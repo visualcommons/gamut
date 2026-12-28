@@ -17,6 +17,7 @@ mod common;
 
 use common::DecodedSamples;
 use gamut_jxl::ColorSpec;
+use gamut_meridian::MeridianEncoder;
 use gamut_meridian::invariants::{Raster, a_stream_decodes_near_its_image};
 use libfuzzer_sys::fuzz_target;
 
@@ -77,7 +78,9 @@ fuzz_target!(|data: &[u8]| {
         samples,
     };
     let distance = 0.5 + f32::from(*distance) / 255.0 * 1.5;
-    if let Err(violation) = a_stream_decodes_near_its_image(&image, color, distance, libjxl) {
+    if let Err(violation) =
+        a_stream_decodes_near_its_image(MeridianEncoder::new(), &image, color, distance, libjxl)
+    {
         panic!("{violation}");
     }
 });

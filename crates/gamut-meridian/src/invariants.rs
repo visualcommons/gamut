@@ -56,13 +56,15 @@ fn distance_between(a: &[u16], b: &[u16], sixteen_bit: bool) -> f64 {
     (sum / a.len() as f64).sqrt() * 255.0 / top
 }
 
-/// The law, for an RGB `image` in `color` coded at `distance`, which must be one Meridian accepts.
+/// The law, for an RGB `image` in `color` coded by `meridian` at `distance`, all of which must be ones
+/// it accepts.
 /// `libjxl` decodes a stream with the reference decoder.
 ///
 /// # Errors
 ///
 /// What did not hold.
 pub fn a_stream_decodes_near_its_image(
+    meridian: MeridianEncoder,
     image: &Raster,
     color: ColorSpec,
     distance: f32,
@@ -71,7 +73,7 @@ pub fn a_stream_decodes_near_its_image(
     let text = |error: gamut_core::Error| error.to_string();
     let encoder = JxlEncoder::lossy(Distance::new(distance).map_err(text)?)
         .with_color(color)
-        .with_backend(MeridianEncoder::new());
+        .with_backend(meridian);
     let (stream, jxl_rs) = if image.sixteen_bit {
         round_trip::<Rgb16>(&encoder, image, |s| s)
     } else {

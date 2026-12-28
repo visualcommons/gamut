@@ -12,4 +12,4 @@ exec tooling/meridian-lab/experiment.sh 1452 \
   'meridian:edge=3/4+masking=libjxl' \
   'meridian:edge=3/4+masking=0.1' \
   'meridian:edge=3/4+masking=0.2' \
-  'meridian:edge=3/4+masking=0.35'
+  'meridian:edge=3/4+masking=-0.1'

@@ -10,7 +10,9 @@ mod common;
 
 use common::DecodedSamples;
 use gamut_jxl::ColorSpec;
+use gamut_meridian::MeridianEncoder;
 use gamut_meridian::invariants::{Raster, a_stream_decodes_near_its_image};
+use gamut_meridian::tuning::{Chroma, Masking, Tuning};
 use proptest::prelude::{Just, ProptestConfig, Strategy, prop_assert_eq, prop_oneof, proptest};
 use proptest::test_runner::RngSeed;
 
@@ -62,6 +64,34 @@ fn image() -> impl Strategy<Value = Raster> {
     )
 }
 
+/// Any set of choices, among them those that lost their experiment.
+fn tuning() -> impl Strategy<Value = Tuning> {
+    (
+        proptest::bool::ANY,
+        0u32..=3,
+        0i32..=7,
+        prop_oneof![
+            Just(Masking::Flat),
+            Just(Masking::Libjxl),
+            (0.05f32..0.5).prop_map(Masking::Contrast)
+        ],
+        prop_oneof![
+            Just(Chroma::Default),
+            Just(Chroma::LeastSquares),
+            Just(Chroma::Search)
+        ],
+    )
+        .prop_map(
+            |(smoothing, edge_passes, edge_strength, masking, chroma)| Tuning {
+                smoothing,
+                edge_passes,
+                edge_strength,
+                masking,
+                chroma,
+            },
+        )
+}
+
 proptest! {
     #![proptest_config(config())]
 
@@ -70,7 +100,9 @@ proptest! {
         image in image(),
         color in prop_oneof![Just(ColorSpec::Srgb), Just(ColorSpec::DisplayP3), Just(ColorSpec::AdobeRgb)],
         distance in 0.5f32..=2.0,
+        tuning in tuning(),
     ) {
-        prop_assert_eq!(a_stream_decodes_near_its_image(&image, color, distance, libjxl), Ok(()));
+        let meridian = MeridianEncoder::with_tuning(tuning);
+        prop_assert_eq!(a_stream_decodes_near_its_image(meridian, &image, color, distance, libjxl), Ok(()));
     }
 }

@@ -33,8 +33,9 @@ const SCALE_ONE: f32 = 65536.0;
 /// The classes of the global scale.
 const GLOBAL_SCALE: [(u32, u32); 4] = [(11, 1), (11, 2049), (12, 4097), (16, 8193)];
 
-/// The multiple of the global scale that the middle one of the blocks gets, as in libjxl.
-const MEDIAN: f32 = 5.0;
+/// The multiple of the global scale that a block of the usual quantiser gets. The most the format has
+/// is 256, so a block can be 25 times finer, and 10 times coarser.
+const USUAL: f32 = 10.0;
 
 /// How finely each part is quantised at a distance. The HF number is libjxl's own starting point, and
 /// the LF one its formula (`lib/jxl/enc_adaptive_quantization.cc`), so that a distance means about the
@@ -76,10 +77,8 @@ impl Quantizer {
     /// The quantisers for a Butteraugli distance, and each block's multiple of the global scale, where
     /// `field` has how much finer than the usual each is to be.
     pub fn new(distance: f32, field: &[f32]) -> (Self, Vec<u32>) {
-        let mut sorted = field.to_vec();
-        let (_, median, _) = sorted.select_nth_unstable_by(field.len() / 2, f32::total_cmp);
         let hf_scale = HF_AT_ONE / distance;
-        let global_scale = (SCALE_ONE * hf_scale * *median / MEDIAN).round();
+        let global_scale = (SCALE_ONE * hf_scale / USUAL).round();
         let multiples = field
             .iter()
             .map(|f| {
@@ -201,19 +200,19 @@ mod tests {
         let [near, one, far] = [0.5, 1.0, 2.0].map(|distance| Quantizer::new(distance, &[1.0]).0);
         for c in 0..3 {
             for i in 0..64 {
-                assert!(near.steps(c, i, 5) > one.steps(c, i, 5));
-                assert!(one.steps(c, i, 5) > far.steps(c, i, 5));
+                assert!(near.steps(c, i, 10) > one.steps(c, i, 10));
+                assert!(one.steps(c, i, 10) > far.steps(c, i, 10));
             }
         }
         // 0.765 of the table's 560 steps, to within the rounding of the global scale.
         assert!(
-            (one.steps(1, 1, 5) - 428.4).abs() < 0.05,
+            (one.steps(1, 1, 10) - 428.4).abs() < 0.05,
             "{}",
-            one.steps(1, 1, 5)
+            one.steps(1, 1, 10)
         );
         // LF at 1: 1.0959 over 0.3 (1/0.3)^0.83, times 512.
         let expected = 512.0 * 1.095_924 / (0.3 * (1.0f32 / 0.3).powf(0.83));
-        assert!((one.steps(1, 0, 5) - expected).abs() < expected * 0.03);
+        assert!((one.steps(1, 0, 10) - expected).abs() < expected * 0.03);
     }
 
     /// B is what is left after the decoder's Y, bias included.
@@ -222,7 +221,7 @@ mod tests {
         let q = Quantizer::new(1.0, &[1.0]).0;
         let mut block = [[0.0; 64]; 3];
         for (i, steps) in [(0, 3.0), (1, 1.0), (2, -1.0), (3, 4.0)] {
-            block[1][i] = steps / q.steps(1, i, 5);
+            block[1][i] = steps / q.steps(1, i, 10);
         }
         let decoded = [
             (0, 3.0),
@@ -231,12 +230,12 @@ mod tests {
             (3, 4.0 - 0.145 / 4.0),
         ];
         for (i, value) in decoded {
-            let steps = block[1][i] * q.steps(1, i, 5);
-            let decoded = q.decoded_y(i, steps.round() as i32, 5) * q.steps(1, i, 5);
+            let steps = block[1][i] * q.steps(1, i, 10);
+            let decoded = q.decoded_y(i, steps.round() as i32, 10) * q.steps(1, i, 10);
             assert!((decoded - value).abs() < 1e-5, "{i}: {decoded} {value}");
-            block[2][i] = value / q.steps(1, i, 5) + 7.0 / q.steps(2, i, 5);
+            block[2][i] = value / q.steps(1, i, 10) + 7.0 / q.steps(2, i, 10);
         }
-        let [x, y, b] = q.block(&block, 5, [0.0, 1.0]);
+        let [x, y, b] = q.block(&block, 10, [0.0, 1.0]);
         assert_eq!(x, [0; 64]);
         assert_eq!(y[..5], [3, 1, -1, 4, 0]);
         assert_eq!(b[..5], [7, 7, 7, 7, 0]);
