@@ -46,7 +46,6 @@ load_start=$(cut -d' ' -f1-3 /proc/loadavg)
 
 experiments/1216/fetch.sh
 experiments/1036/fetch.sh
-experiments/1402/fetch.sh
 # The arm's `prepare`, which draws the screen images and drawings, is experiment #1402's.
 git apply --include='crates/gamut-avif/examples/*' experiments/1402/knobs.patch
 trap 'git apply -R --include="crates/gamut-avif/examples/*" experiments/1402/knobs.patch' EXIT
@@ -88,9 +87,6 @@ if [ ! -d "$work/images-ready" ]; then
   python3 experiments/1036/render.py "$work/fonts/dejavu-fonts-ttf-2.37/ttf" "$work/overlaid" \
     "$work/rendered"
   cp "$work"/rendered/held-out/*.png "$images/screen/"
-  for file in target/experiments/1402/source/*.png; do
-    "$arm" prepare drawing "$file" "$images/drawing/$(basename "$file")"
-  done
   mkdir "$work/images-ready"
 fi
 
@@ -138,6 +134,12 @@ cat "$exp/raw/chosen.csv"
 
 declare -A chosen
 while IFS=, read -r effort lambda; do chosen[$effort]=$lambda; done < <(tail -n +2 "$exp/raw/chosen.csv")
+
+# The drawings come from a server that makes a burst of downloads wait, so the sweep does not wait for them.
+experiments/1402/fetch.sh
+for file in target/experiments/1402/source/*.png; do
+  "$arm" prepare drawing "$file" "$images/drawing/$(basename "$file")"
+done
 
 # Held-out, once. Experiment #1402's arm `curve` is this encoder before the change.
 awk -F, -v OFS=, 'NR == 1 || $1 == "curve" { sub(/^[^,]*,/, ""); print }' \
