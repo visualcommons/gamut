@@ -264,6 +264,52 @@ mod tests {
     }
 
     #[test]
+    fn the_bits_are_the_entropy_what_is_raw_and_what_is_learned() {
+        let samples = Samples::new(&[Channel::rows(4, &[0; 16])], 0);
+        let counts = |tokens: &[(u8, u8)]| {
+            let mut counts = Counts::NONE;
+            for token in tokens {
+                counts.add(*token);
+            }
+            counts
+        };
+        // Two of each of four tokens: 2 bits each. The 2 of the fourth have 3 raw bits. The 8 are 3
+        // doublings, which each token learns from.
+        let eight = [0, 0, 1, 1, 2, 2].map(|token| (token, 0));
+        let mut all = counts(&[eight.as_slice(), &[(20, 3), (20, 3)]].concat());
+        let expected = 8.0 * 2.0 + 6.0 + BITS_TO_LEARN * 4.0 * 3.0;
+        assert!((samples.bits(&all, &Counts::NONE) - expected).abs() < 1e-4);
+        // The same without what is not to count, of which one token is all there is.
+        let without = counts(&[(0, 0), (5, 0), (20, 3)]);
+        all.merge(&without);
+        assert!((samples.bits(&all, &without) - expected).abs() < 1e-4);
+    }
+
+    /// Of parts unlike each other the tree goes by what tells them apart, where they meet, and gives each
+    /// the predictor that leaves nothing.
+    #[test]
+    fn a_split_is_where_the_parts_meet() {
+        // 32 rows of noise, and below them a constant.
+        let noise = noise();
+        let samples: Vec<i32> = (0..64 * 64)
+            .map(|at| if at < 32 * 64 { noise[at] * 100 } else { 7 })
+            .collect();
+        let ContextTree::Split {
+            property,
+            threshold,
+            above,
+            ..
+        } = tree(&[Channel::rows(64, &samples)])
+        else {
+            panic!("the parts are unlike")
+        };
+        assert_eq!(property, TreeProperty::Row);
+        // Buckets are two rows, and the first row of the constant still has noise above it.
+        assert!((31..=33).contains(&threshold), "{threshold}");
+        assert!(matches!(*above, ContextTree::Leaf(_)));
+    }
+
+    #[test]
     fn a_token_is_the_one_the_stream_has() {
         assert_eq!(token(0), (0, 0));
         assert_eq!(token(-1), (1, 0));

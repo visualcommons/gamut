@@ -810,6 +810,30 @@ mod tests {
         assert!(is_weighted(&by_error));
     }
 
+    /// A chain of `count` decisions about `property`, and then `last`.
+    fn chain(property: TreeProperty, count: i32, last: ContextTree) -> ContextTree {
+        (0..count).fold(last, |below, at| {
+            ContextTree::split(property, at, LEAF, below)
+        })
+    }
+
+    /// Either way of coding gives the same stream, so only this shows which is taken.
+    #[test]
+    fn a_table_stands_for_small_trees_of_what_it_knows() {
+        let fits = |tree: &ContextTree| FlatTree::new(tree).fits_a_table();
+        for predictor in [Predictor::Zero, Predictor::Gradient, Predictor::Weighted] {
+            assert!(fits(&ContextTree::Leaf(predictor)), "{predictor:?}");
+        }
+        assert!(!fits(&ContextTree::Leaf(Predictor::West)));
+        assert!(fits(&chain(TreeProperty::Channel, 1, LEAF)));
+        assert!(fits(&chain(TreeProperty::Row, 1, LEAF)));
+        assert!(!fits(&chain(TreeProperty::Column, 1, LEAF)));
+        // 127 thresholds make 128 buckets, and 128 times 128 is the most there may be.
+        let west = |count| chain(TreeProperty::West, count, LEAF);
+        assert!(fits(&chain(TreeProperty::Row, 127, west(127))));
+        assert!(!fits(&chain(TreeProperty::Row, 127, west(128))));
+    }
+
     #[test]
     fn a_channel_is_whole_rows_of_samples_in_range() {
         const LIMIT: i32 = 1 << 29;
