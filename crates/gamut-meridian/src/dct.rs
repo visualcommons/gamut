@@ -5,27 +5,27 @@ use core::f64::consts::{PI, SQRT_2};
 use crate::shape::Shape;
 use crate::xyb::BLOCK;
 
-/// The transform of one length, a power of two times 8.
+/// The longest transform, in points.
+const LONGEST: usize = 32;
+
+/// What one length of transform needs, a power of two times 8.
 #[derive(Debug, Clone)]
 struct Line {
-    /// The weight of each input for each frequency, input by input.
-    by_input: Vec<f32>,
-    /// The same, frequency by frequency.
-    by_frequency: Vec<f32>,
     /// The weight of each of the lowest frequencies, one to a block, for the mean of each block as a
     /// decoder's LF image has it, block by block.
     means: Vec<f32>,
 }
 
+/// The value at point `i` of `n` of the wave of a frequency. All but the mean are √2 times as high, so that
+/// each has the same power.
+fn wave(frequency: usize, i: usize, n: usize) -> f64 {
+    let height = if frequency == 0 { 1.0 } else { SQRT_2 };
+    height * ((2 * i + 1) as f64 * frequency as f64 * PI / (2 * n) as f64).cos()
+}
+
 impl Line {
-    /// The DCT-II of `blocks` times 8 points, scaled so that the first output is the mean.
     fn new(blocks: usize) -> Self {
         let n = blocks * BLOCK;
-        let scale = |frequency: usize| if frequency == 0 { 1.0 } else { SQRT_2 };
-        let wave = |frequency: usize, i: usize, n: usize| {
-            scale(frequency) * ((2 * i + 1) as f64 * frequency as f64 * PI / (2 * n) as f64).cos()
-        };
-        let weight = |frequency: usize, i: usize| (wave(frequency, i, n) / n as f64) as f32;
         // What averaging over blocks of 8 leaves of a frequency.
         let shrink = |frequency: usize| -> f64 {
             [2.0, 1.0, 0.5]
@@ -33,24 +33,14 @@ impl Line {
                 .map(|part| (frequency as f64 * PI / (n as f64 * part)).cos())
                 .product()
         };
-        let mean = |block: usize, frequency: usize| {
-            (wave(frequency, block, blocks) * shrink(frequency)) as f32
-        };
-        let table = |len: usize, at: &dyn Fn(usize, usize) -> f32| {
-            (0..len * len).map(|i| at(i / len, i % len)).collect()
-        };
         Self {
-            by_input: table(n, &|i, frequency| weight(frequency, i)),
-            by_frequency: table(n, &weight),
-            means: table(blocks, &mean),
+            means: (0..blocks * blocks)
+                .map(|i| {
+                    let (block, frequency) = (i / blocks, i % blocks);
+                    (wave(frequency, block, blocks) * shrink(frequency)) as f32
+                })
+                .collect(),
         }
-    }
-}
-
-/// `sum[i] += factor * line[i]`, which compiles to vector code.
-fn add(sum: &mut [f32], line: &[f32], factor: f32) {
-    for (sum, v) in sum.iter_mut().zip(line) {
-        *sum += factor * v;
     }
 }
 
@@ -59,12 +49,33 @@ fn add(sum: &mut [f32], line: &[f32], factor: f32) {
 pub struct Dct {
     /// Of 1, 2 and 4 blocks.
     lines: [Line; 3],
+    /// For 2, 4, 8, 16 and 32 points, the weights of the differences between the points and their mirror
+    /// images for each odd frequency, frequency by frequency.
+    odd: [Vec<f32>; 5],
+}
+
+/// `rows` turned over: columns of `W` become rows of `H`.
+fn turned<const W: usize, const H: usize>(rows: &[[f32; W]; H]) -> [[f32; H]; W] {
+    let mut out = [[0.0; H]; W];
+    for (y, row) in rows.iter().enumerate() {
+        for (x, v) in row.iter().enumerate() {
+            out[x][y] = *v;
+        }
+    }
+    out
 }
 
 impl Dct {
     pub fn new() -> Self {
+        let odd = |half: usize| {
+            let n = 2 * half;
+            (0..half * half)
+                .map(|i| (wave(2 * (i / half) + 1, i % half, n) / n as f64) as f32)
+                .collect()
+        };
         Self {
             lines: [1, 2, 4].map(Line::new),
+            odd: [1, 2, 4, 8, 16].map(odd),
         }
     }
 
@@ -72,31 +83,69 @@ impl Dct {
         &self.lines[blocks.ilog2() as usize]
     }
 
+    /// The DCT-II of each column, scaled so that the first output is the mean.
+    ///
+    /// Even waves are the same from both ends and odd ones are opposite, so the sums of the points and
+    /// their mirror images hold the even frequencies, which are all those of half the length, and the
+    /// differences the odd ones.
+    fn columns<const W: usize, const H: usize>(&self, mut rows: [[f32; W]; H]) -> [[f32; W]; H] {
+        let mut out = [[0.0; W]; H];
+        let mut differences = [[0.0; W]; LONGEST / 2];
+        let mut n = H;
+        let mut step = 1;
+        while n > 1 {
+            let half = n / 2;
+            for i in 0..half {
+                for x in 0..W {
+                    let (a, b) = (rows[i][x], rows[n - 1 - i][x]);
+                    rows[i][x] = (a + b) / 2.0;
+                    differences[i][x] = a - b;
+                }
+            }
+            let weights = &self.odd[half.ilog2() as usize];
+            for (k, weights) in weights.chunks_exact(half).enumerate() {
+                let sum = &mut out[(2 * k + 1) * step];
+                for (weight, row) in weights.iter().zip(&differences) {
+                    for (sum, v) in sum.iter_mut().zip(row) {
+                        *sum += weight * v;
+                    }
+                }
+            }
+            n = half;
+            step *= 2;
+        }
+        out[0] = rows[0];
+        out
+    }
+
     /// Transforms the pixels of `plane`, of rows of `stride`, from `start` on. The coefficients are in
     /// the format's layout: lines of the frequencies along the longer side, or the height if equal.
     pub fn forward(&self, shape: Shape, plane: &[f32], start: usize, stride: usize) -> Vec<f32> {
-        let (width, height) = (shape.columns() * BLOCK, shape.rows() * BLOCK);
-        let across = &self.line(shape.columns()).by_input;
-        let down = &self.line(shape.rows()).by_frequency;
-        let mut rows = vec![0.0; shape.area()];
-        for (y, row) in rows.chunks_exact_mut(width).enumerate() {
-            let pixels = &plane[start + y * stride..][..width];
-            for (v, weights) in pixels.iter().zip(across.chunks_exact(width)) {
-                add(row, weights, *v);
-            }
+        let pixels = &plane[start..];
+        match (shape.columns(), shape.rows()) {
+            (1, 1) => self.rectangle::<8, 8>(pixels, stride),
+            (1, 2) => self.rectangle::<8, 16>(pixels, stride),
+            (2, 1) => self.rectangle::<16, 8>(pixels, stride),
+            (2, 2) => self.rectangle::<16, 16>(pixels, stride),
+            (1, _) => self.rectangle::<8, 32>(pixels, stride),
+            (_, 1) => self.rectangle::<32, 8>(pixels, stride),
+            (2, _) => self.rectangle::<16, 32>(pixels, stride),
+            (_, 2) => self.rectangle::<32, 16>(pixels, stride),
+            _ => self.rectangle::<32, 32>(pixels, stride),
         }
-        let mut out = vec![0.0; shape.area()];
-        for (line, weights) in out.chunks_exact_mut(width).zip(down.chunks_exact(height)) {
-            for (row, weight) in rows.chunks_exact(width).zip(weights) {
-                add(line, row, *weight);
-            }
+    }
+
+    fn rectangle<const W: usize, const H: usize>(&self, pixels: &[f32], stride: usize) -> Vec<f32> {
+        let mut rows = [[0.0; W]; H];
+        for (row, pixels) in rows.iter_mut().zip(pixels.chunks(stride)) {
+            row.copy_from_slice(&pixels[..W]);
         }
-        if shape.lies() {
-            out
+        if W > H {
+            let across = self.columns(turned(&rows));
+            self.columns(turned(&across)).as_flattened().to_vec()
         } else {
-            (0..shape.area())
-                .map(|i| out[i % height * width + i / height])
-                .collect()
+            let down = self.columns(rows);
+            self.columns(turned(&down)).as_flattened().to_vec()
         }
     }
 
@@ -131,13 +180,6 @@ impl Dct {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_line_is_added_in_part() {
-        let mut sum = [1.0, 2.0];
-        add(&mut sum, &[10.0, -20.0], 0.5);
-        assert_eq!(sum, [6.0, -8.0]);
-    }
 
     /// A wave of one frequency each way over a block of `shape`, with a border of other pixels.
     fn wave(shape: Shape, u: usize, v: usize) -> Vec<f32> {
