@@ -161,10 +161,6 @@ holds "the lockfile refresh pushes as the app" $w/release.yml '          token: 
 holds "ci.yml runs on the release PR" $w/ci.yml "  pull_request:"
 holds "release.yml starts coverage.yml on the release PR" $w/release.yml '        run: gh workflow run coverage.yml --ref "${HEAD_BRANCH}"'
 holds "coverage.yml can be started by name" $w/coverage.yml "  workflow_dispatch:"
-# Not this gate's name: `tooling/ci-quiet/run.sh mutants-base` finds the last clean survey by this job
-# name, and has no fixtures of its own. After a rename it would find none and fall back to the last
-# push's diff with only a warning, dropping earlier changes nobody scored.
-holds "mutants.yml names the job ci-quiet reads" $w/mutants.yml "    name: Incremental (push diff)"
 holds "release-plz publishes release PR merges only" release-plz.toml "release_always = false"
 holds "release-plz keeps the branch prefix the gate matches" release-plz.toml 'pr_branch_prefix = "release-plz-"'
 

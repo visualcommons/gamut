@@ -850,7 +850,7 @@ fn restoration_units_decided_one_by_one_match_both_decoders() {
     // That unit test codes the full search, so this one names `Thorough` to code the same frame.
     let encoded = encode_still_with_recon(
         &planes(640, 64, smooth_field),
-        &Av1EncodeConfig::new(138).with_effort(Effort::Thorough),
+        &Av1EncodeConfig::new(136).with_effort(Effort::Thorough),
     )
     .unwrap();
     let header = gamut_av1::Av1Decoder::new()
@@ -860,7 +860,7 @@ fn restoration_units_decided_one_by_one_match_both_decoders() {
         header.frame.lr.frame_restoration_type[0],
         gamut_av1::RestorationType::Wiener
     );
-    check_with(encoded, 138);
+    check_with(encoded, 136);
     // With superres the units are counted on the upscaled frame — three here, where the coded
     // width alone would count two — and a superblock's columns are scaled up onto that grid
     // (§5.11.57): 640 upscaled from 427 (SuperresDenom 12) and from 320 (SuperresDenom 16). Both

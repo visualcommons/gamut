@@ -373,7 +373,7 @@ impl FrameEncoder<'_> {
         // intra_segment_id / read_segment_id (§5.11.9): with segmentation on, code the block's
         // segment id right after the skip flag (`SegIdPreSkip = 0`). A skip block inherits the
         // predicted id with no bits. Without segmentation (the default, and always when lossless)
-        // nothing is coded and every block is segment 0, at the frame quantizer.
+        // nothing is coded and every block is segment 0, at its superblock's `CurrentQIndex`.
         let segid = if self.block_variation {
             self.signal_segment_id(r, c, skip)
         } else {

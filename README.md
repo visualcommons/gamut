@@ -27,7 +27,7 @@ implementation wins.
   directly, so serverless and edge image optimization (Workers, Lambda, and friends) is
   practical. The [Extended workflow](.github/workflows/extended.yml) `cargo check`s the library
   surface for `wasm32-unknown-unknown`, `wasm32-unknown-emscripten`, `aarch64-unknown-linux-gnu`,
-  and `x86_64-unknown-linux-musl` on every merge.
+  and `x86_64-unknown-linux-musl` nightly.
 
 - **A genuinely clean license story.** gamut deliberately targets royalty-free formats and
   ships under MIT OR Apache-2.0 — no GPL/LGPL reach. Patent-unencumbered formats deserve
@@ -206,8 +206,8 @@ serves as the headline project version.
 
 The lifecycle runs off commit history. Commits are
 [Conventional Commits](https://www.conventionalcommits.org), enforced by the git hooks and on every
-pull request. Pull requests gate on fast static checks; the full test suite, the 80% coverage gate
-and mutation testing run on `master` after merge. Once `master`'s latest commit has passed CI,
+pull request. Pull requests gate on fast static checks; the full test suite and the 80% coverage
+gate run on `master` after merge. Once `master`'s latest commit has passed CI,
 [release-plz](https://release-plz.dev) opens or refreshes a release pull request with each changed
 crate's version bump and `CHANGELOG.md`. CI holds no full test run, so check that Coverage passed on
 that pull request before merging it. Merging it is the only thing that publishes: those crates go to

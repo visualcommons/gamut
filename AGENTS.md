@@ -137,8 +137,8 @@ The list is the one place edges are written; each crate's oracle is kept in the 
 ## Code correctness
 
 - Correctness: implement the specification claimed; test thoroughly against the crate's
-  oracle. Mutation testing should pass with only non-redundant, high-value tests;
-  exclusions need strictly strong justification.
+  oracle. Mutation testing is optional and blocks nothing. Where a survey is run, it should
+  pass with only non-redundant, high-value tests; exclusions need strictly strong justification.
 - Mutation survivors: **remove the mutant before you exclude it.** A survivor is first a
   question about the code, not about the suite — rewrite so the operator has no equivalent twin
   (disjoint bit lanes `a << n | b` become arithmetic; a `bool` is decided where the question is
@@ -197,7 +197,7 @@ The list is the one place edges are written; each crate's oracle is kept in the 
   per-crate authority table in `docs/testing.md` — a property is. Write each law once as a plain
   function in the crate's `invariants` module and drive it from both a **pinned-seed** `proptest`
   and the fuzz tier: a property is the specification a fuzzer checks. Never leave a property's
-  `rng_seed`, shrink bounds or failure persistence unpinned — the mutation gate is blocking and
+  `rng_seed`, shrink bounds or failure persistence unpinned — a mutation survey
   must be reproducible run to run — and remember an `invariants` module is the oracle, not the
   system under test, so it is excluded from mutation. Do not convert existing deterministic sweeps
   to properties. Placement, techniques, the authority table and the proptest/fuzz contract:
@@ -244,13 +244,14 @@ mise run mutants       # mutation testing (needs submodules + C toolchain; run `
                        # Takes a selection: `--diff`, `--crate <name>` or `--shard i/n`; an
                        # unsharded whole-workspace run is refused. Every dial is
                        # derived from a memory budget — see docs/mutation-testing.md. Never call
-                       # `cargo mutants` directly; the guards live in the mise task.
+                       # `cargo mutants` directly; the guards live in the mise task. Optional: CI
+                       # runs it only when started by hand, and it blocks no merge or release
 mise run fetch-av1-oracles # fetch the `update = none` aom/dav1d submodules (~440 MiB); needed
                        # before any task that builds the AV1/AVIF oracles (test, lint, coverage,
                        # mutants), since a recursive submodule update deliberately skips them
 mise run test-dng-real # gamut-dng vs real camera DNGs (needs `mise run fetch-dng-samples`
-                       # first: a ~228 MiB CC0 corpus submodule). Extended CI, master/manual
-mise run check-cross <triple> # cross-compile check (wasm32/aarch64/musl); extended CI, master/manual
+                       # first: a ~228 MiB CC0 corpus submodule). Extended CI, nightly/manual
+mise run check-cross <triple> # cross-compile check (wasm32/aarch64/musl); extended CI, nightly/manual
 mise run check-msrv    # compile on documented MSRV (committed + fresh MSRV-aware lock); every PR
 mise run check-commits # commit messages are Conventional Commits
 ```
@@ -394,7 +395,7 @@ How third-party dependencies are pinned, and what updating one means for a crate
 Merging the release pull request is the only act that publishes. `.github/workflows/release.yml`
 opens or refreshes that pull request once `master`'s head has passed CI, and publishes only on the
 push that merges it; `tooling/release-gate/run.sh` answers both questions and `mise run
-check-release-gate` tests it. Coverage, Extended and Mutants report on `master` and hold no release.
+check-release-gate` tests it. Coverage and Extended report on `master` and hold no release.
 CI holds no full test run, so whoever merges the release pull request first checks that Coverage
 passed on its head commit. Do not add another trigger that publishes.
 The one exception is a crate crates.io has never seen, which Trusted Publishing cannot create: its

@@ -26,10 +26,11 @@
 //! filter-intra, chroma-from-luma, and palette), DCT/ADST transforms with variable
 //! `tx_depth` and `TX_SET_INTRA_2` type selection, recursive partitioning, uniform multi-tile, and
 //! the in-loop filters (deblocking, CDEF, loop restoration, superres). Quantizer matrices (§9.5)
-//! coarsen the high frequencies, by a level the quantizer picks. Every block is coded at the
-//! frame-level quantizer and loop-filter level: the encoder emits segmentation and per-superblock
-//! delta-Q/delta-LF only under crate-internal policies (a syntax exercise for its oracle tests, and
-//! delta-Q by luma variance), never on a public encode. Symbols are coded against **adapting CDFs** (`disable_cdf_update = 0`): each tile
+//! coarsen the high frequencies, by a level the quantizer picks, and per-superblock delta-Q gives
+//! smooth superblocks a finer quantizer, except that one whose 8×8 luma blocks all have a variance
+//! below 1 (in 8-bit units) keeps the frame's. Every block is at the frame's loop-filter level: the encoder
+//! emits segmentation and delta-LF only as a crate-internal syntax exercise for its oracle tests, never
+//! on a public encode. Symbols are coded against **adapting CDFs** (`disable_cdf_update = 0`): each tile
 //! starts from the §9.4 defaults and nudges every context toward what it codes, which costs no
 //! fidelity and shrinks a still by roughly 20–35%. It produces the AV1 temporal unit that
 //! `gamut-avif` wraps in an AVIF still image.
@@ -77,8 +78,8 @@
 //! context (§9.2/§9.4/§8.2.6/§8.3.2),
 //! `quant` = quantizer tables, matrices and dequant (§7.12, §9.5), `filter` = in-loop filters (§7.14-§7.17).
 //! `policy` gathers the decisions a lossy encode leaves to the encoder (distortion measure, `λ`,
-//! sharpness, quantizer matrices, coefficient levels, screen-content tools) into one crate-internal
-//! value, and `variance` = the quantizers one of its non-default choices gives the superblocks.
+//! superblock quantizers, sharpness, quantizer matrices, coefficient levels, screen-content tools) into
+//! one crate-internal value, and `variance` = the quantizer each superblock gets from its luma.
 #![forbid(unsafe_code)]
 
 // Compiles README.md's code blocks as doctests; exists only while rustdoc collects them.

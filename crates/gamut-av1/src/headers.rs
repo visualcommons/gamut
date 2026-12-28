@@ -1,7 +1,7 @@
 //! AV1 OBU framing (§5.3, Annex B), the reduced-still-picture sequence header (§5.5), and the
 //! all-intra keyframe uncompressed frame header (§5.9.2). Both the lossless M0 config and the lossy
 //! intra path are emitted: `base_q_idx > 0` with CDEF, loop restoration, superres, and uniform
-//! multi-tile (plus per-superblock delta-Q/delta-LF and segmentation, `SEG_LVL_ALT_Q`, under the
+//! multi-tile, with per-superblock delta-Q (plus delta-LF and segmentation, `SEG_LVL_ALT_Q`, under the
 //! test-only [`crate::tile::BlockVariation::SyntaxExercise`]) — all under
 //! `disable_cdf_update = 0` (adapting CDFs, §8.2.6), with the screen-content, quantizer-matrix and
 //! sharpness fields the frame's [`EncodePolicy`] decides.
@@ -808,8 +808,8 @@ pub(crate) fn frame_header_payload(
     }
 
     if !lossless {
-        // delta_q_params() (§5.9.17), coded since base_q_idx > 0. delta_q_present = 0 by default,
-        // which also leaves delta_lf_params() (§5.9.18) uncoded with delta_lf_present = 0.
+        // delta_q_params() (§5.9.17), coded since base_q_idx > 0. delta_q_present = 1 by default;
+        // 0 also leaves delta_lf_params() (§5.9.18) uncoded with delta_lf_present = 0.
         let varies = policy.block_variation.varies_quantizer(base_q_idx);
         w.put_bit(u8::from(varies)); // delta_q_present
         if varies {
