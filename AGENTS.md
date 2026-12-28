@@ -38,8 +38,7 @@ The list is the one place edges are written; each crate's oracle is kept in the 
   `serde` (optional, `serde` feature).
 - **gamut-color** — shared primitive: coded-plane formats, CICP code points, planar buffers and
   `f64` colour science. ← core, dsp, `serde` (optional, `serde` feature).
-- **gamut-bitstream** — shared primitive: bit readers/writers and entropy coders, JPEG XL's rANS
-  encoder among them. ← core.
+- **gamut-bitstream** — shared primitive: bit readers/writers and entropy coders. ← core.
 - **gamut-dsp** — shared primitive: per-spec transform kernels, the reference decoders' chroma
   upsampling kernels, and integer arithmetic (rounding, pixel-range clamps). ← nothing.
 - **gamut-tonemap** — tone-mapping math for HDR→SDR pipelines, between `gamut-color`'s transfer
