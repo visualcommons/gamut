@@ -302,6 +302,17 @@ mod tests {
         assert_eq!(15 * 37 + 14 * 458 + 2 * (206 + 22) + 1 + 1, CONTEXTS);
     }
 
+    #[test]
+    fn a_count_is_expected_to_be_shared_by_the_blocks() {
+        let mut steps = [0; 256];
+        // The four lowest, which are not coded, and seven others.
+        for i in [0, 1, 16, 17, 2, 3, 4, 5, 6, 7, 255] {
+            steps[i] = -1;
+        }
+        assert_eq!(expected(Shape::new(1, 1), &steps), 2);
+        assert_eq!(expected(Shape::new(1, 1), &[0; 256]), 0);
+    }
+
     /// A transform of 2 blocks counts pairs of places as one, and lends both blocks half its count.
     #[test]
     fn a_larger_transform_shares_its_numbers_out() {
