@@ -93,6 +93,30 @@ fn both_decoders_give_the_picture_back_at_every_size() {
     }
 }
 
+/// A chessboard of single pixels in two saturated colours, which the fuzz target `jxl_meridian_encode`
+/// found. The first division has none but large transforms, so nothing tells what the small ones cost;
+/// they were chosen for that, and coded as nothing: 123 were lost.
+#[test]
+fn a_transform_that_was_never_used_is_not_taken_for_cheap() {
+    let side = 263;
+    let samples: Vec<u8> = [33u8, 253]
+        .into_iter()
+        .cycle()
+        .take(side as usize * side as usize * 3)
+        .collect();
+    let image = ImageRef::<Rgb8>::new(&samples, Dimensions::new(side, side).unwrap()).unwrap();
+    let stream = encoder(1.988)
+        .with_color(ColorSpec::AdobeRgb)
+        .encode_to_vec(image)
+        .unwrap();
+    let DecodedSamples::U8(decoded) = common::decode(&stream).samples else {
+        panic!("8 bits were coded")
+    };
+    let wide = |v: &[u8]| v.iter().map(|&v| u16::from(v)).collect::<Vec<_>>();
+    let lost = error(&wide(&samples), &wide(&decoded), 255.0);
+    assert!(lost < 40.0, "{lost}");
+}
+
 #[test]
 fn every_colour_space_comes_back_at_16_bits() {
     let samples = picture(70, 50);
