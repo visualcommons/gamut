@@ -12,7 +12,8 @@
 #   publish      Is $SHA the merge of a release pull request? It is when a pull request associated
 #                with $SHA was merged into master, produced exactly that commit, came from a
 #                `release-plz-*` branch of this repository (not of a fork), and was opened by
-#                `github-actions[bot]`, the identity release.yml opens it with. release-plz's own
+#                `gamut-release[bot]`, the app release.yml opens it with, or `github-actions[bot]`,
+#                which opened it before the app did. release-plz's own
 #                `release_always = false` looks at the branch name alone, so a hand-made
 #                `release-plz-foo` branch would pass it; it does not pass this.
 #                A merge and its pull request can take a moment to be associated, so an empty
@@ -54,7 +55,7 @@ cmd_publish() {
       and .base.ref == "master"
       and .head.repo.full_name == $repo
       and (.head.ref | startswith("release-plz-"))
-      and .user.login == "github-actions[bot]"
+      and (.user.login == "gamut-release[bot]" or .user.login == "github-actions[bot]")
     ) | .number] | first // empty' <<< "$pulls")
   if [ -n "$number" ]; then
     answer true "$sha is the merge of release pull request #$number; publishing"
