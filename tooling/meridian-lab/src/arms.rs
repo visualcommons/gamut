@@ -84,16 +84,20 @@ pub const ARMS: [Arm; 5] = [
 ];
 
 /// The arm called `name`: one of [`ARMS`], or `meridian:` and the choices of Meridian's that are not
-/// off, separated by `+`, as in `meridian:smoothing+edge=2/4+longest=4+chroma=search`.
+/// off, separated by `+`; or `meridian:best` and those that differ from the shipped ones. As in `meridian:smoothing+edge=2/4+longest=4+chroma=search`.
 pub fn arm(name: &str) -> Option<Arm> {
     if let Some(arm) = ARMS.into_iter().find(|arm| arm.name == name) {
         return Some(arm);
     }
-    let mut tuning = Tuning::PLAIN;
+    let mut tuning = if name.starts_with("meridian:best") {
+        Tuning::default()
+    } else {
+        Tuning::PLAIN
+    };
     for choice in name
         .strip_prefix("meridian:")?
         .split('+')
-        .filter(|c| *c != "plain")
+        .filter(|c| !matches!(*c, "plain" | "best"))
     {
         let (key, value) = choice.split_once('=').unwrap_or((choice, ""));
         match key {
@@ -105,6 +109,10 @@ pub fn arm(name: &str) -> Option<Arm> {
             }
             "orders" => tuning.orders = true,
             "longest" => tuning.longest = value.parse().ok()?,
+            "search" => {
+                tuning.searches = 1;
+                tuning.coefficient_price = value.parse().ok()?;
+            }
             "price" => tuning.bit_price = value.parse().ok()?,
             "chroma" if value == "search" => tuning.chroma = true,
             _ => return None,

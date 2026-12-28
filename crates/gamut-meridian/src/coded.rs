@@ -8,6 +8,7 @@ use crate::choose::{Judge, Placed, SQUARE};
 use crate::chroma::{self, Shares, Spectrum, TILE};
 use crate::dct::Dct;
 use crate::quant::Quantizer;
+use crate::search::Search;
 use crate::shape::Shape;
 use crate::tokens::{self, Orders, Transform};
 use crate::tuning::Tuning;
@@ -32,6 +33,19 @@ pub fn areas(columns: usize, rows: usize, side: usize) -> impl Iterator<Item = A
     })
 }
 
+/// The image divided into transforms, before their coefficients are quantised.
+#[derive(Debug, Clone)]
+pub struct Divided {
+    /// The size in blocks.
+    columns: usize,
+    rows: usize,
+    /// The transforms, in the order of their first blocks, row by row, each with the share of Y in its X
+    /// and in its B.
+    placed: Vec<(Placed, [f32; 2])>,
+    /// What each tile takes from Y, row by row.
+    shares: Vec<Shares>,
+}
+
 /// The quantised image.
 #[derive(Debug, Clone)]
 pub struct Coded {
@@ -46,8 +60,8 @@ pub struct Coded {
     pub shares: Vec<Shares>,
 }
 
-impl Coded {
-    /// Transforms and quantises `image`, with each block's multiple of the global scale.
+impl Divided {
+    /// Divides `image`, with each block's multiple of the global scale.
     pub fn new(image: &Xyb, quantizer: &Quantizer, multiples: &[u32], tuning: &Tuning) -> Self {
         let dct = Dct::new();
         let judge = Judge::new(quantizer, tuning);
@@ -72,8 +86,7 @@ impl Coded {
                 Shares::default()
             }
         };
-        let mut lf = vec![[0; 3]; columns * rows];
-        let mut transforms = Vec::new();
+        let mut all = Vec::new();
         let mut all_shares = Vec::new();
         for tile in areas(columns, rows, TILE) {
             let (left, top) = (tile.xs.start, tile.ys.start);
@@ -113,42 +126,74 @@ impl Coded {
                 placed.into_iter().map(|p| ((p.x, p.y), p.spectrum)).unzip();
             let shares = fit(&spectra);
             all_shares.push(shares);
-            let [share_x, share_b] = chroma::factors(shares);
-            for ((x, y), spectrum) in places.into_iter().zip(spectra) {
-                let Spectrum {
-                    shape,
-                    hf,
-                    coefficients,
-                } = spectrum;
-                let means = [0, 1, 2].map(|c| dct.means(shape, &coefficients[c]));
-                let [in_x, in_y, in_b] = &means;
-                for (i, ((x_mean, y_mean), b_mean)) in in_x.iter().zip(in_y).zip(in_b).enumerate() {
-                    let (dx, dy) = (i % shape.columns(), i / shape.columns());
-                    lf[(y + dy) * columns + x + dx] = quantizer.lf([*x_mean, *y_mean, *b_mean]);
-                }
-                let (luma, decoded) = quantizer.luma(shape, hf, &coefficients[1]);
-                let chroma = |c: usize, share| {
-                    quantizer.chroma(shape, c, hf, &coefficients[c], &decoded, share)
-                };
-                transforms.push(Transform {
-                    x,
-                    y,
-                    shape,
-                    hf,
-                    coefficients: [chroma(0, share_x), luma, chroma(2, share_b)],
-                });
-            }
+            all.extend(
+                places
+                    .into_iter()
+                    .zip(spectra)
+                    .map(|((x, y), spectrum)| (Placed { x, y, spectrum }, chroma::factors(shares))),
+            );
         }
-        transforms.sort_unstable_by_key(|t| (t.y, t.x));
+        all.sort_unstable_by_key(|(placed, _)| (placed.y, placed.x));
         Self {
             columns,
             rows,
-            lf,
-            transforms,
+            placed: all,
             shares: all_shares,
         }
     }
 
+    /// Quantises the coefficients: to the nearest step, or as `search` finds best.
+    pub fn quantized(&self, quantizer: &Quantizer, search: Option<&Search<'_>>) -> Coded {
+        let dct = Dct::new();
+        let visible = quantizer.visibilities();
+        let mut lf = vec![[0; 3]; self.columns * self.rows];
+        let mut transforms = Vec::new();
+        for (Placed { x, y, spectrum }, shares) in &self.placed {
+            let Spectrum {
+                shape,
+                hf,
+                coefficients,
+            } = spectrum;
+            let (shape, hf) = (*shape, *hf);
+            let means = [0, 1, 2].map(|c| dct.means(shape, &coefficients[c]));
+            let [in_x, in_y, in_b] = &means;
+            for (i, ((x_mean, y_mean), b_mean)) in in_x.iter().zip(in_y).zip(in_b).enumerate() {
+                let (dx, dy) = (i % shape.columns(), i / shape.columns());
+                lf[(y + dy) * self.columns + x + dx] = quantizer.lf([*x_mean, *y_mean, *b_mean]);
+            }
+            let round = |c: usize, exact: Vec<f32>| match search {
+                Some(search) => search.round(shape, c, &exact, &visible[shape.size()][c]),
+                None => exact.into_iter().map(|v| v.round() as i32).collect(),
+            };
+            let luma = round(1, quantizer.in_steps(shape, 1, hf, &coefficients[1]));
+            let taken = quantizer.taken(shape, hf, &luma);
+            let chroma = |c: usize, share: f32| {
+                let rest: Vec<f32> = coefficients[c]
+                    .iter()
+                    .zip(&taken)
+                    .map(|(v, y)| v - share * y)
+                    .collect();
+                round(c, quantizer.in_steps(shape, c, hf, &rest))
+            };
+            transforms.push(Transform {
+                x: *x,
+                y: *y,
+                shape,
+                hf,
+                coefficients: [chroma(0, shares[0]), luma, chroma(2, shares[1])],
+            });
+        }
+        Coded {
+            columns: self.columns,
+            rows: self.rows,
+            lf,
+            transforms,
+            shares: self.shares.clone(),
+        }
+    }
+}
+
+impl Coded {
     /// The parts of `side` blocks a side, row by row.
     pub fn areas(&self, side: usize) -> impl Iterator<Item = Area> + use<> {
         areas(self.columns, self.rows, side)

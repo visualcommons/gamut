@@ -18,6 +18,10 @@ pub struct Tuning {
     pub bit_price: f32,
     /// Whether coefficient orders are made for the image.
     pub orders: bool,
+    /// How often the coefficients are searched for at the prices of the last result, 0 for rounding.
+    pub searches: usize,
+    /// What a bit costs in that search, in squared steps of error.
+    pub coefficient_price: f32,
     /// Whether neighbouring blocks are quantised up to 4 times finer than usual, in turn, for tests.
     pub uneven: bool,
     /// The width and height, in blocks, of the one transform to use wherever it fits, for tests.
@@ -34,6 +38,8 @@ impl Tuning {
         longest: 1,
         bit_price: 0.12,
         orders: false,
+        searches: 0,
+        coefficient_price: 0.05,
         uneven: false,
         only: None,
     };

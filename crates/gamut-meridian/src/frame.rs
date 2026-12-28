@@ -1,13 +1,14 @@
 //! One VarDCT frame, from its header to its last section (ISO/IEC 18181-1, F and G).
 
-use gamut_bitstream::jxl::{BitWriter, EntropyCode, Histogram};
+use gamut_bitstream::jxl::{BitWriter, EntropyCode, Histogram, Prices};
 use gamut_core::Result;
 use gamut_jxl::codestream::{Channel, ContextTree, TreeProperty, table_of_contents};
 
 use crate::chroma::{Shares, TILE};
-use crate::coded::{Area, Coded};
+use crate::coded::{Area, Coded, Divided};
 use crate::orders;
 use crate::quant::{B_SCALE, Quantizer, X_SCALE};
+use crate::search::Search;
 use crate::sharpen::sharpen;
 use crate::tokens::{self, CONTEXTS, Orders};
 use crate::tuning::Tuning;
@@ -38,16 +39,34 @@ pub fn encode(mut image: Xyb, distance: f32, tuning: &Tuning) -> Result<Vec<u8>>
         let stride = image.columns * BLOCK;
         image.planes = image.planes.map(|plane| sharpen(&plane, stride));
     }
-    let blocks = Coded::new(&image, &quantizer, &multiples, tuning);
-    let orders = if tuning.orders {
-        orders::choose(&blocks.transforms)
-    } else {
-        tokens::default_orders()
+    let divided = Divided::new(&image, &quantizer, &multiples, tuning);
+    let mut blocks = divided.quantized(&quantizer, None);
+    let orders_for = |blocks: &Coded| {
+        if tuning.orders {
+            orders::choose(&blocks.transforms)
+        } else {
+            tokens::default_orders()
+        }
     };
+    let mut orders = orders_for(&blocks);
     let groups: Vec<Area> = blocks.areas(GROUP).collect();
-    let mut histograms = vec![Histogram::new(); CONTEXTS];
-    for group in &groups {
-        blocks.symbols(group, &orders, |s| histograms[s.context].add(s.value));
+    let histograms_of = |blocks: &Coded, orders: &Orders| {
+        let mut histograms = vec![Histogram::new(); CONTEXTS];
+        for group in &groups {
+            blocks.symbols(group, orders, |s| histograms[s.context].add(s.value));
+        }
+        histograms
+    };
+    let mut histograms = histograms_of(&blocks, &orders);
+    for _ in 0..tuning.searches {
+        let search = Search {
+            prices: &Prices::new(&histograms),
+            orders: &orders,
+            bit_price: tuning.coefficient_price,
+        };
+        blocks = divided.quantized(&quantizer, Some(&search));
+        orders = orders_for(&blocks);
+        histograms = histograms_of(&blocks, &orders);
     }
 
     let mut sections = vec![BitWriter::default()];

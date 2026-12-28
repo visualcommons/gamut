@@ -257,9 +257,44 @@ impl EntropyCode {
     }
 }
 
+/// What each integer costs in each context, for an encoder that chooses what to code.
+#[derive(Debug, Clone)]
+pub struct Prices {
+    /// Each context's cluster.
+    map: Vec<usize>,
+    /// The bits of each token in each cluster.
+    tokens: Vec<[f32; ALPHABET]>,
+}
+
+impl Prices {
+    /// The prices under the distributions that [`EntropyCode::write`] chooses for `histograms`, one per
+    /// context. A token that a cluster has not seen is priced as if seen half a time.
+    #[must_use]
+    pub fn new(histograms: &[Histogram]) -> Self {
+        let (map, clusters) = cluster(histograms);
+        let tokens = clusters
+            .iter()
+            .map(|counts| {
+                let total = counts.total().max(1) as f32;
+                counts
+                    .0
+                    .map(|count| (total / (count as f32).max(0.5)).log2())
+            })
+            .collect();
+        Self { map, tokens }
+    }
+
+    /// The bits `symbol` takes, those written raw included.
+    #[must_use]
+    pub fn of(&self, symbol: Symbol) -> f32 {
+        let token = Token::new(symbol.value);
+        self.tokens[self.map[symbol.context]][token.token as usize] + token.raw_bits as f32
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{Histogram, Token, cluster, write_context_map};
+    use super::{Histogram, Prices, Symbol, Token, cluster, write_context_map};
     use crate::jxl::BitWriter;
 
     #[test]
@@ -322,6 +357,22 @@ mod tests {
         let (map, clusters) = cluster(&[empty, also_low.clone(), high.clone(), low.clone()]);
         assert_eq!(map, [0, 0, 1, 0]);
         assert_eq!(clusters, [low.merged(&also_low), high]);
+    }
+
+    #[test]
+    fn a_price_is_the_logarithm_of_how_rare_a_token_is() {
+        // Contexts 0 and 2 are alike and share a distribution: 1 in 4 is a 1.
+        let few = histogram(&[(0, 300), (1, 100)]);
+        let high = histogram(&[(40, 512)]);
+        let prices = Prices::new(&[few.clone(), high, few]);
+        let of = |context, value| prices.of(Symbol { context, value });
+        assert_eq!((of(0, 1), of(2, 1)), (2.0, 2.0));
+        assert!((of(0, 0) - 0.415).abs() < 1e-3);
+        // 40 to 47 are one token, always there, and 3 raw bits.
+        assert_eq!((of(1, 40), of(1, 47)), (3.0, 3.0));
+        // Half a time in 512, and in 800.
+        assert_eq!(of(1, 0), 10.0);
+        assert!((of(0, 5) - 10.644).abs() < 1e-3);
     }
 
     #[test]

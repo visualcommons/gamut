@@ -271,35 +271,45 @@ impl Quantizer {
             .collect()
     }
 
-    /// Quantises Y's coefficients. Gives the numbers of steps, and what a decoder takes them for.
-    pub fn luma(&self, shape: Shape, hf: u32, y: &[f32]) -> (Vec<i32>, Vec<f32>) {
-        y.iter()
-            .zip(self.steps(shape, 1))
-            .map(|(y, steps)| {
-                let steps = steps * hf as f32;
-                let quantized = (y * steps).round();
-                (quantized as i32, decoded(quantized) / steps)
-            })
-            .unzip()
+    /// How many steps of visibility a step is, for each coefficient of X, Y and B of each size: the
+    /// steps of [`Self::like_the_smallest`] over the transform's own.
+    pub fn visibilities(&self) -> [[Vec<f32>; 3]; SIZES] {
+        let mut all: [[Vec<f32>; 3]; SIZES] = Default::default();
+        for shape in Shape::ALL {
+            all[shape.size()] = [0, 1, 2].map(|c| {
+                let like = self.like_the_smallest(shape, c);
+                like.iter()
+                    .zip(self.steps(shape, c))
+                    .map(|(like, own)| like / own)
+                    .collect()
+            });
+        }
+        all
     }
 
-    /// Quantises the coefficients of X or B, as what is left of them after their `share` of Y as the
-    /// decoder has it.
-    pub fn chroma(
-        &self,
-        shape: Shape,
-        c: usize,
-        hf: u32,
-        chroma: &[f32],
-        luma: &[f32],
-        share: f32,
-    ) -> Vec<i32> {
-        chroma
+    /// `coefficients` of channel `c` in steps, at a multiple of `hf`.
+    pub fn in_steps(&self, shape: Shape, c: usize, hf: u32, coefficients: &[f32]) -> Vec<f32> {
+        coefficients
             .iter()
-            .zip(luma)
             .zip(self.steps(shape, c))
-            .map(|((v, y), steps)| ((v - share * y) * steps * hf as f32).round() as i32)
+            .map(|(v, steps)| v * steps * hf as f32)
             .collect()
+    }
+
+    /// What a decoder takes the numbers of steps of Y's coefficients for.
+    pub fn taken(&self, shape: Shape, hf: u32, luma: &[i32]) -> Vec<f32> {
+        luma.iter()
+            .zip(self.steps(shape, 1))
+            .map(|(quantized, steps)| decoded(*quantized as f32) / (steps * hf as f32))
+            .collect()
+    }
+
+    /// Y's coefficients in numbers of steps, rounded to the nearest, and what a decoder takes them for.
+    pub fn luma(&self, shape: Shape, hf: u32, y: &[f32]) -> (Vec<i32>, Vec<f32>) {
+        let exact = self.in_steps(shape, 1, hf, y);
+        let luma: Vec<i32> = exact.into_iter().map(|v| v.round() as i32).collect();
+        let taken = self.taken(shape, hf, &luma);
+        (luma, taken)
     }
 }
 
@@ -420,8 +430,10 @@ mod tests {
         for (i, (_, decoded)) in wanted.into_iter().enumerate() {
             assert!((luma[i] * y_steps[i] * 10.0 - decoded).abs() < 1e-5, "{i}");
         }
-        let coded = q.chroma(Shape::ONE, 2, 10, &b, &luma, 0.5);
-        assert_eq!(coded[..5], [7, 7, 7, 7, 0]);
+        let rest: Vec<f32> = b.iter().zip(&luma).map(|(b, y)| b - 0.5 * y).collect();
+        for v in &q.in_steps(Shape::ONE, 2, 10, &rest)[..4] {
+            assert!((v - 7.0).abs() < 1e-4, "{v}");
+        }
     }
 
     #[test]

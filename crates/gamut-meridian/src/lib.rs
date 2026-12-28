@@ -35,6 +35,7 @@ mod frame;
 pub mod invariants;
 mod orders;
 mod quant;
+mod search;
 mod shape;
 mod sharpen;
 mod tokens;

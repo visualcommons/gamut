@@ -30,8 +30,7 @@ pub struct Placed {
 /// Judges transforms.
 pub struct Judge<'a> {
     quantizer: &'a Quantizer,
-    /// How visible an error of 1 is in each coefficient, for X, Y and B of each size, in steps of the
-    /// 8 × 8 transform at the same frequency.
+    /// How many steps of visibility a step is.
     visible: [[Vec<f32>; 3]; SIZES],
     /// The longest side allowed, in blocks.
     longest: usize,
@@ -41,13 +40,9 @@ pub struct Judge<'a> {
 
 impl<'a> Judge<'a> {
     pub fn new(quantizer: &'a Quantizer, tuning: &Tuning) -> Self {
-        let mut visible: [[Vec<f32>; 3]; SIZES] = Default::default();
-        for shape in Shape::ALL {
-            visible[shape.size()] = [0, 1, 2].map(|c| quantizer.like_the_smallest(shape, c));
-        }
         Self {
             quantizer,
-            visible,
+            visible: quantizer.visibilities(),
             longest: tuning.longest,
             bit_price: tuning.bit_price,
             only: tuning.only,
@@ -76,7 +71,7 @@ impl<'a> Judge<'a> {
                 } else {
                     (rest * steps).round()
                 };
-                let missed = (rest - decoded(quantized) / steps) * visible[i] * *hf as f32;
+                let missed = (rest * steps - decoded(quantized)) * visible[i];
                 error += missed * missed;
                 if quantized != 0.0 {
                     bits += BITS_FOR_ONE + BITS_FOR_DOUBLE * quantized.abs().log2();

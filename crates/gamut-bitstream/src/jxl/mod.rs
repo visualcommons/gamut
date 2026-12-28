@@ -16,4 +16,4 @@ mod decoder;
 mod entropy;
 
 pub use bits::BitWriter;
-pub use entropy::{EntropyCode, Histogram, Symbol, write_stream};
+pub use entropy::{EntropyCode, Histogram, Prices, Symbol, write_stream};

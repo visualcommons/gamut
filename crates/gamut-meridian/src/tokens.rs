@@ -40,12 +40,8 @@ const COEFFICIENT_CONTEXTS: usize = 458;
 /// All contexts.
 pub const CONTEXTS: usize = BLOCK_CONTEXTS * (COUNT_CONTEXTS + COEFFICIENT_CONTEXTS);
 
-/// The channels in coding order, each with the default map's context for the transforms of each size.
-const CHANNELS: [(usize, [usize; SIZES]); 3] = [
-    (1, [0, 2, 2, 3, 3, 4]),
-    (0, [7, 9, 9, 10, 11, 12]),
-    (2, [7, 9, 9, 10, 11, 12]),
-];
+/// The channels in coding order.
+const CHANNELS: [usize; 3] = [1, 0, 2];
 
 /// The count a block is predicted to have where it has no neighbour before it.
 const DEFAULT_COUNT: usize = 32;
@@ -72,8 +68,70 @@ const fn remaining(count: usize) -> usize {
 }
 
 /// Maps signed to unsigned so that small magnitudes stay small.
-const fn zigzag(value: i32) -> u32 {
+pub const fn zigzag(value: i32) -> u32 {
     ((value << 1) ^ (value >> 31)) as u32
+}
+
+/// The context of channel `c` in a transform of `shape`, in the default map.
+pub fn block_context(shape: Shape, c: usize) -> usize {
+    const LUMA: [usize; SIZES] = [0, 2, 2, 3, 3, 4];
+    const CHROMA: [usize; SIZES] = [7, 9, 9, 10, 11, 12];
+    let contexts = if c == 1 { LUMA } else { CHROMA };
+    contexts[shape.size()]
+}
+
+/// The context of the count of coefficients that are not zero, where `predicted` is expected.
+pub fn counted(block: usize, predicted: usize) -> usize {
+    count_context(predicted) * BLOCK_CONTEXTS + block
+}
+
+/// The context of the coefficient at `place` of the order, from 0 for the first that is coded, where
+/// `left` are not zero from there on. `previous` is whether the one before was not zero.
+pub fn coefficient(shape: Shape, block: usize, place: usize, left: usize, previous: bool) -> usize {
+    // Both are shared out among the blocks.
+    let blocks = shape.blocks();
+    let pair = remaining(left.div_ceil(blocks)) + usize::from(PLACE[place / blocks]);
+    BLOCK_CONTEXTS * COUNT_CONTEXTS
+        + block * COEFFICIENT_CONTEXTS
+        + 2 * pair
+        + usize::from(previous)
+}
+
+/// What stands for the coefficient before the first: whether few of `count` are not zero.
+pub const fn few(shape: Shape, count: usize) -> bool {
+    count <= 4 * shape.blocks()
+}
+
+/// The symbols of channel `c` of one transform. Gives its count of coefficients that are not zero.
+pub fn channel(
+    shape: Shape,
+    c: usize,
+    order: &[usize],
+    coefficients: &[i32],
+    predicted: usize,
+    emit: &mut impl FnMut(Symbol),
+) -> usize {
+    let block = block_context(shape, c);
+    let coefficients = order[shape.blocks()..].iter().map(|&i| coefficients[i]);
+    let count = coefficients.clone().filter(|&v| v != 0).count();
+    emit(Symbol {
+        context: counted(block, predicted),
+        value: count as u32,
+    });
+    let mut left = count;
+    let mut previous = few(shape, count);
+    for (place, value) in coefficients.enumerate() {
+        if left == 0 {
+            break;
+        }
+        emit(Symbol {
+            context: coefficient(shape, block, place, left, previous),
+            value: zigzag(value),
+        });
+        previous = value != 0;
+        left -= usize::from(previous);
+    }
+    count
 }
 
 /// The symbols of one group, whose transforms are in the order of their first blocks, row by row.
@@ -94,11 +152,7 @@ pub fn group<'a>(
         let shared = |count: usize| count.div_ceil(blocks);
         counts.resize(counts.len().max((y + shape.rows()) * columns), [0; 3]);
         let mut count = [0; 3];
-        for (c, contexts) in CHANNELS {
-            let context = contexts[shape.size()];
-            let order = &orders[shape.size()][c][blocks..];
-            let coefficients = order.iter().map(|&i| transform.coefficients[c][i]);
-            count[c] = coefficients.clone().filter(|&v| v != 0).count();
+        for c in CHANNELS {
             let north = (y > 0).then(|| counts[(y - 1) * columns + x][c]);
             let west = (x > 0).then(|| counts[y * columns + x - 1][c]);
             let predicted = match (north, west) {
@@ -106,30 +160,9 @@ pub fn group<'a>(
                 (Some(count), None) | (None, Some(count)) => count,
                 (Some(north), Some(west)) => (north + west).div_ceil(2),
             };
-            emit(Symbol {
-                context: count_context(predicted) * BLOCK_CONTEXTS + context,
-                value: count[c] as u32,
-            });
-            let first = BLOCK_CONTEXTS * COUNT_CONTEXTS + context * COEFFICIENT_CONTEXTS;
-            let mut left = count[c];
-            // Whether the coefficient before was not zero; for the first, whether few are.
-            let mut previous = left <= 4 * blocks;
-            // Each part of the context for a place holds as many places as there are blocks.
-            let places = PLACE
-                .iter()
-                .flat_map(|&place| core::iter::repeat_n(place, blocks));
-            for (coefficient, place) in coefficients.zip(places) {
-                if left == 0 {
-                    break;
-                }
-                let pair = remaining(shared(left)) + usize::from(place);
-                emit(Symbol {
-                    context: first + 2 * pair + usize::from(previous),
-                    value: zigzag(coefficient),
-                });
-                previous = coefficient != 0;
-                left -= usize::from(previous);
-            }
+            let order = &orders[shape.size()][c];
+            let coefficients = &transform.coefficients[c];
+            count[c] = channel(shape, c, order, coefficients, predicted, &mut emit);
         }
         for row in counts[y * columns..].chunks_mut(columns).take(shape.rows()) {
             row[x..x + shape.columns()].fill(count.map(shared));
