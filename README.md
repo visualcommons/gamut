@@ -173,6 +173,10 @@ mise tasks                   # list available tasks
 
 - Each crate is versioned **independently** under [SemVer](https://semver.org). Expect breaking API
   changes in crates below 1.0.
+- A stable crate has at most one major version every six months, counted from the first release after
+  28 December 2026. Security fixes and fixes for wrong output don't wait.
+- A planned major version is a release candidate (such as `5.0.0-rc.1`) for at least two weeks first.
+  Please try it and [tell us](https://github.com/visualcommons/gamut/issues/new/choose) what breaks.
 - Version numbers differ between crates, but all `gamut` crates are kept compatible with one another.
 - Depend on just the format crates you use (e.g. `gamut-jxl`, `gamut-webp`), or pin the umbrella
   `gamut` crate.
