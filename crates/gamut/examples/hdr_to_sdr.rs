@@ -5,8 +5,8 @@
 
 use gamut::avif::{AvifDecoder, AvifEncoder, BitDepth, ColorPrimaries, TransferCharacteristics};
 use gamut::core::luminance::BT2020_LUMA_WEIGHTS;
-use gamut::core::{DecodeImage, Dimensions, EncodeImage, ImageBuf, Rgb8, Rgb16};
-use gamut::png::{self, PngDecoder, PngEncoder};
+use gamut::core::{Cicp, DecodeImage, Dimensions, EncodeImage, ImageBuf, Rgb8, Rgb16};
+use gamut::png::{PngDecoder, PngEncoder};
 use gamut::tonemap::{CurveToneMapper, Hable, HdrToSdr};
 
 /// PQ signals for about 1, 10, 100, 400 and 1000 cd/m², darkest first.
@@ -35,8 +35,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .collect();
     let sdr = ImageBuf::<Rgb8>::new(samples, image.dimensions())?;
 
-    // BT.2020 primaries with the sRGB curve.
-    let label = png::Cicp::new(9, 13, true);
+    // The same primaries, now with the sRGB curve (number 13 in ITU-T H.273).
+    let label = Cicp {
+        transfer_characteristics: 13,
+        ..colour
+    }
+    .try_into()?;
     let png = PngEncoder::new()
         .with_cicp(label)
         .encode_to_vec(sdr.as_ref())?;

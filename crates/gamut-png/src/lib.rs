@@ -89,6 +89,7 @@ mod ancillary;
 mod backend;
 mod carry;
 mod chunk;
+mod cicp;
 mod color;
 mod crc32;
 mod decoded;
