@@ -1,31 +1,27 @@
 # gamut-meridian — status
 
-All five stages of [`DESIGN.md`](DESIGN.md) are done (epic
-[#1437](https://github.com/visualcommons/gamut/issues/1437)), and Gate 2 is open: the maintainer decides what
-to keep and whether to go on.
+Stage M6 of [`DESIGN.md`](DESIGN.md) is done but for its check on held-out photographs (epic
+[#1437](https://github.com/visualcommons/gamut/issues/1437)). All constants were fitted together on squares of
+the tuning photographs.
 
-**It misses its own bar by one metric.** Files against those of libjxl effort 7, on held-out photographs at equal
-score (experiment 1477). Less is better:
+**On the tuning photographs it beats libjxl effort 7 by all three metrics.** Files at equal score, at 2048 pixels
+in 8-bit sRGB, with the 95% interval (experiment 1480). Less is better:
 
-| Space, 8 bits | Size | SSIMULACRA 2 | Butteraugli | ColorVideoVDP |
-| --- | --- | ---: | ---: | ---: |
-| sRGB | 2048 pixels | −10.9% | +1.6% | −17.4% |
-| sRGB | full | −13.6% | −0.1% | −17.3% |
-| Display P3 | 2048 pixels | −15.0% | +1.3% | −22.0% |
-| Adobe RGB | 2048 pixels | −14.2% | +2.8% | −19.3% |
+| Against | SSIMULACRA 2 | Butteraugli | ColorVideoVDP |
+| --- | ---: | ---: | ---: |
+| libjxl effort 7 | −17.2% [−19.1, −15.5] | −8.0% [−9.6, −6.5] | −22.1% [−25.1, −19.5] |
+| Meridian at Gate 2 | −6.9% [−8.0, −5.8] | −7.3% [−8.3, −6.4] | −3.8% [−6.0, −1.8] |
+| `jixel` 0.6.0, slow | +1.5% [0.2, 3.0] | +2.2% [0.9, 3.5] | −1.8% [−4.4, 0.7] |
 
-The bar is less than 0% by SSIMULACRA 2, with certainty, and at most +1% by the others.
-
-- **Time:** coding takes 2.05 times the CPU time of effort 7, and decoding 1.66 times (experiment 1475).
-- **The edge-preserving filter is in doubt.** Without it files are smaller by all three metrics on the
-  held-out photographs, though by Butteraugli larger on those that chose the settings, and decoding takes 0.73
-  times as long as effort 7's. It is on until the maintainer decides.
-- **`jixel` 0.6.0 does better:** 8.8% smaller by SSIMULACRA 2 and 9.9% by Butteraugli than Meridian, and level
-  by ColorVideoVDP, for 1.8 times its time (experiment 1475).
+- **Not confirmed on photographs that chose nothing** (#1483): neither held-out ones, nor full size, Display P3
+  or Adobe RGB. Before the fit it passed there by SSIMULACRA 2 and ColorVideoVDP, and missed the bar of +1% by
+  Butteraugli by up to 1.8 points at 2048 pixels (experiment 1477).
+- **Time:** about 5 times the CPU time of effort 7, measured only beside other work. The limit is 10.
+- **`jixel` is still ahead** by two metrics, mostly from its distance 1.4. Why is not known (#1484).
+- **The photographs in Display P3 and Adobe RGB** are approved for now, and may be replaced.
 - **Not known:** whether it looks better, since no person has compared the pictures.
-- **Tried and off:** Gaborish, masking, context maps made for the image, transforms of 64 × 64 pixels, those
-  that divide a block of 8 × 8, and feedback from Butteraugli (experiments 1450, 1452, 1461, 1465, 1466 and
-  1473).
+- **Tried and off:** Gaborish, masking, context maps made for the image, transforms that divide a block of
+  8 × 8, and feedback from Butteraugli (experiments 1450, 1452, 1461, 1465, 1466 and 1473).
 
 ## Scope
 
