@@ -8,7 +8,7 @@
 # gone QUIET_SECS without a push, and then verifies only the head. The Extended workflow
 # (`.github/workflows/extended.yml`) runs nightly, and skips a master it has already built.
 #
-# Subcommands, each writing `key=value` lines to $GITHUB_OUTPUT (stdout when unset):
+# Subcommands. The first two write `key=value` lines to $GITHUB_OUTPUT (stdout when unset):
 #
 #   wait          Block until the last push to master is QUIET_SECS old, then emit
 #                 `run=true` and `sha=<head of EXPECT_BRANCH>`. The push time comes from the
@@ -32,6 +32,11 @@
 #                 job but the fuzz ones and the one asking concluded `success` or `failure`. Then
 #                 emit `run=false`, and exit 1 if any of them failed, so that a quiet night does not
 #                 turn a broken master green.
+#
+#   enabled       Fail if GitHub has turned a scheduled workflow off. It does that to a public
+#                 repository after 60 days without activity, and tells nobody who isn't watching. The
+#                 nightly checks cannot report that they no longer run, so ci.yml, which a push or a
+#                 pull request starts, asks for them. A workflow a person turned off is left alone.
 #
 # Environment: GH_TOKEN (any token that can read Actions and the repository), GITHUB_REPOSITORY
 # (owner/name); `unbuilt` also reads GITHUB_EVENT_NAME and GITHUB_SHA. GitHub sets all but the
@@ -133,11 +138,23 @@ cmd_unbuilt() {
   echo "run=true" >> "$out"
 }
 
+cmd_enabled() {
+  local off
+  off=$(gh api "repos/$repo/actions/workflows?per_page=100" \
+    --jq '.workflows[] | select(.state == "disabled_inactivity") | .path | sub(".*/"; "")')
+  if [ -n "$off" ]; then
+    echo "::error::GitHub turned these scheduled workflows off for inactivity: ${off//$'\n'/ }. Turn each back on with: gh workflow enable <file>"
+    exit 1
+  fi
+  echo "every scheduled workflow is on"
+}
+
 case "${1:-}" in
   wait) cmd_wait ;;
   unbuilt) cmd_unbuilt ;;
+  enabled) cmd_enabled ;;
   *)
-    echo "usage: $0 wait|unbuilt" >&2
+    echo "usage: $0 wait|unbuilt|enabled" >&2
     exit 2
     ;;
 esac
