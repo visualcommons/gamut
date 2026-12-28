@@ -1,0 +1,9 @@
+run,effort,cpu_used,encodes,time_ratio
+1,Fastest,0,12,1.001
+1,Fast,0,12,2.283
+1,Balanced,0,12,3.380
+1,Thorough,0,12,9.370
+2,Fastest,0,12,0.911
+2,Fast,0,12,2.108
+2,Balanced,0,12,3.017
+2,Thorough,0,12,9.031
