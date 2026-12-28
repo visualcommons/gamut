@@ -14,7 +14,7 @@ pub struct Tuning {
     pub edge_strength: i32,
     /// Whether the part of X and B that follows Y is searched for, or the format's default taken.
     pub chroma: bool,
-    /// The longest side of a transform, in blocks: 1, 2 or 4.
+    /// The longest side of a transform, in blocks: 1, 2, 4 or 8.
     pub longest: usize,
     /// What a bit costs when transforms are chosen, in squared steps of error.
     pub bit_price: f32,

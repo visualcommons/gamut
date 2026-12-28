@@ -44,11 +44,11 @@ impl Line {
 /// The transforms of every shape.
 #[derive(Debug, Clone)]
 pub struct Dct {
-    /// Of 1, 2 and 4 blocks.
-    lines: [Line; 3],
-    /// For 2, 4, 8, 16 and 32 points, the weights of the differences between the points and their mirror
+    /// Of 1, 2, 4 and 8 blocks.
+    lines: [Line; 4],
+    /// For 2, 4, 8, 16, 32 and 64 points, the weights of the differences between the points and their mirror
     /// images for each odd frequency, frequency by frequency.
-    odd: [Vec<f32>; 5],
+    odd: [Vec<f32>; 6],
 }
 
 /// `rows` turned over: columns of `W` become rows of `H`.
@@ -71,8 +71,8 @@ impl Dct {
                 .collect()
         };
         Self {
-            lines: [1, 2, 4].map(Line::new),
-            odd: [1, 2, 4, 8, 16].map(odd),
+            lines: [1, 2, 4, 8].map(Line::new),
+            odd: [1, 2, 4, 8, 16, 32].map(odd),
         }
     }
 
@@ -128,7 +128,10 @@ impl Dct {
             (_, 1) => self.rectangle::<32, 8>(pixels, stride),
             (2, _) => self.rectangle::<16, 32>(pixels, stride),
             (_, 2) => self.rectangle::<32, 16>(pixels, stride),
-            _ => self.rectangle::<32, 32>(pixels, stride),
+            (4, 4) => self.rectangle::<32, 32>(pixels, stride),
+            (4, _) => self.rectangle::<32, 64>(pixels, stride),
+            (_, 4) => self.rectangle::<64, 32>(pixels, stride),
+            _ => self.rectangle::<64, 64>(pixels, stride),
         }
     }
 

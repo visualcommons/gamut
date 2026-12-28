@@ -336,7 +336,8 @@ fn cut(
 
 /// Answers each line of stdin, the name of an arm, with one line: for each image and distance the bytes
 /// and the three scores, as `image,distance,bytes,ssimulacra2,butteraugli,cvvdp;`. Each image is a square
-/// of `side` pixels in 8-bit sRGB, which is read once. This is what a search over many arms needs.
+/// of `side` pixels in 8-bit sRGB, which is read once. A `!` before the name asks for one distance for each
+/// image, in turn. This is what a search over many arms needs.
 fn serve(paths: &[PathBuf], jobs: usize, side: usize, distances: &[f32]) -> Result<(), String> {
     let next = AtomicUsize::new(0);
     let loaded = Mutex::new(Vec::new());
@@ -371,13 +372,20 @@ fn serve(paths: &[PathBuf], jobs: usize, side: usize, distances: &[f32]) -> Resu
     let scorers: Vec<Mutex<Scorer>> = (0..jobs).map(|_| Mutex::new(Scorer::start())).collect();
     for line in std::io::stdin().lines() {
         let line = line.map_err(|e| e.to_string())?;
-        let Some(arm) = arm(&line) else {
+        // With a mark before it, each image is coded at one distance only, in turn.
+        let sparse = line.strip_prefix('!');
+        let Some(arm) = arm(sparse.unwrap_or(&line)) else {
             println!("no such arm");
             continue;
         };
         let cells: Vec<_> = squares
             .iter()
-            .flat_map(|square| distances.iter().map(move |d| (square, *d)))
+            .enumerate()
+            .flat_map(|(i, square)| {
+                let all = distances.iter().enumerate();
+                all.filter(move |(at, _)| sparse.is_none() || i % distances.len() == *at)
+                    .map(move |(_, d)| (square, *d))
+            })
             .collect();
         let next = AtomicUsize::new(0);
         let answers = Mutex::new(vec![String::new(); cells.len()]);

@@ -119,6 +119,54 @@ const BANDS: [[&[f64]; 3]; SIZES] = [
         ],
         &[1807.237, 1.2, 1.2, 0.7, 0.7, 0.7, 0.4, 0.5],
     ],
+    // 64 × 64.
+    [
+        &[
+            0.9 * 26_629.073_922,
+            1.025,
+            0.78,
+            0.650_12,
+            0.190_415_7,
+            0.208_194,
+            0.421_064,
+            0.327_338_5,
+        ],
+        &[
+            0.9 * 9311.323_871,
+            0.304_195_8,
+            0.363_303_6,
+            0.356_603_8,
+            0.344_307_4,
+            0.336_995_9,
+            0.301_808_7,
+            0.273_216_8,
+        ],
+        &[0.9 * 4992.248_645, 1.2, 1.2, 0.8, 0.7, 0.7, 0.4, 0.5],
+    ],
+    // 64 × 32.
+    [
+        &[
+            0.65 * 23_629.073_922,
+            1.025,
+            0.78,
+            0.650_12,
+            0.190_415_7,
+            0.208_194,
+            0.421_064,
+            0.327_338_5,
+        ],
+        &[
+            0.65 * 8611.323_871,
+            0.304_195_8,
+            0.363_303_6,
+            0.356_603_8,
+            0.344_307_4,
+            0.336_995_9,
+            0.301_808_7,
+            0.273_216_8,
+        ],
+        &[0.65 * 4492.248_645, 1.2, 1.2, 0.8, 0.7, 0.7, 0.4, 0.5],
+    ],
 ];
 /// Steps per unit of the LF image, for X, Y and B.
 const LF_WEIGHTS: [f32; 3] = [4096.0, 512.0, 256.0];
@@ -129,7 +177,7 @@ const BIAS_NUMERATOR: f32 = 0.145;
 /// The most bands that a table of [`BANDS`] has.
 pub const MOST_BANDS: usize = 8;
 /// The format's place for the table of each size among its 17.
-const PLACES: [usize; SIZES] = [0, 4, 5, 6, 7, 8];
+const PLACES: [usize; SIZES] = [0, 4, 5, 6, 7, 8, 11, 12];
 
 /// How finely the parts of the image are quantised against each other. Each gain is a base-2 logarithm,
 /// 0 for what is usual.
@@ -203,9 +251,10 @@ pub struct Quantizer {
     balance: Balance,
 }
 
-/// The 16-bit float nearest to `value`, which is of a size that has one with full precision, or 0.
+/// The 16-bit float nearest to `value`, which is below the largest there is. 0 stands for those too small to
+/// have full precision.
 fn to_half(value: f32) -> u16 {
-    if value == 0.0 {
+    if value.abs() < 1.0 / 16_384.0 {
         return 0;
     }
     let bits = value.to_bits();
@@ -589,6 +638,18 @@ pub fn decoded(steps: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn halves_keep_eleven_bits_and_drop_what_is_tiny() {
+        for (value, half) in [(0.0, 0), (1.0, 0x3C00), (-2.0, 0xC000), (65_504.0, 0x7BFF)] {
+            assert_eq!((to_half(value), from_half(half)), (half, value));
+        }
+        // The smallest with full precision, and just below it.
+        assert_eq!(to_half(1.0 / 16_384.0), 0x0400);
+        assert_eq!(to_half(-1.0 / 16_385.0), 0);
+        // To the nearest, with a carry into the exponent.
+        assert_eq!(to_half(2047.6 / 1024.0), 0x4000);
+    }
 
     /// The corners by hand: the first band at the lowest frequency, and the last at the highest, where
     /// the factors of all the falls meet.

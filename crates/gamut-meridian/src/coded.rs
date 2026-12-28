@@ -125,10 +125,8 @@ impl Divided {
                 placed = Vec::new();
                 for square in areas(tile.xs.len(), tile.ys.len(), SQUARE) {
                     let (x, y) = (left + square.xs.start, top + square.ys.start);
-                    let (_, divided) = judge.divide(
-                        (0, 0),
+                    let divided = judge.divide(
                         (square.xs.len(), square.ys.len()),
-                        SQUARE,
                         shares,
                         &|shape, dx, dy| spectrum(shape, x + dx, y + dy),
                     );

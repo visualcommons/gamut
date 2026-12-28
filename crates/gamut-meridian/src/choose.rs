@@ -1,8 +1,10 @@
 //! Which transforms cover the image.
 //!
-//! Each square of 32 × 32 pixels is divided the cheapest way, by an estimate of the bits and of the
-//! error of every transform that fits. Every division into rectangles of one shape is tried, at 32
-//! pixels and again in each quarter.
+//! Each square of 64 × 64 pixels is divided the cheapest way, by an estimate of the bits and of the
+//! error of every transform that fits. Every division is tried that halving, and halving the halves
+//! either way, leads to.
+
+use std::collections::HashMap;
 
 use crate::chroma::{Shares, Spectrum, factors};
 use crate::quant::{Factors, Quantizer, error, nearest};
@@ -12,7 +14,7 @@ use crate::tokens::expected;
 use crate::tuning::Tuning;
 
 /// The side of the largest transform, in blocks.
-pub const SQUARE: usize = 4;
+pub const SQUARE: usize = 8;
 
 /// The estimated bits of a coefficient of one step, its sign and the zeros before it included, and of
 /// each doubling.
@@ -163,55 +165,120 @@ impl<'a> Judge<'a> {
         self.bit_price * price * BITS_FOR_KIND + luma + chroma(0, x, in_x) + chroma(2, b, in_b)
     }
 
-    /// The cheapest division of a `width` by `height` part of the image, of at most
-    /// [`SQUARE`] blocks a side, with its first block at `x` and `y` of the square. `transform` gives
-    /// the spectrum of a shape at a place.
+    /// The cheapest division of a `width` by `height` part of the image, of at most [`SQUARE`] blocks a
+    /// side. `transform` gives the spectrum of a shape at a place in it.
+    ///
+    /// Each rectangle is one transform, or is cut in halves, across or down, that are divided the same way.
     pub fn divide(
         &self,
-        (x, y): (usize, usize),
         (width, height): (usize, usize),
-        side: usize,
         shares: Shares,
         transform: &impl Fn(Shape, usize, usize) -> Spectrum,
-    ) -> (f32, Vec<Placed>) {
-        // One shape all over.
-        let tiled = |shape: Shape| {
-            let mut cost = 0.0;
-            let mut placed = Vec::new();
-            for y in (y..y + side).step_by(shape.rows()) {
-                for x in (x..x + side).step_by(shape.columns()) {
-                    let spectrum = transform(shape, x, y);
-                    cost += self.cost(&spectrum, shares);
-                    placed.push(Placed { x, y, spectrum });
-                }
-            }
-            (cost, placed)
+    ) -> Vec<Placed> {
+        let price = |shape: Shape, x: usize, y: usize| match self.only {
+            // The one wanted beats all others.
+            Some(only) if only == shape.code() => 0.0,
+            Some(_) => shape.blocks() as f32,
+            None => self.cost(&transform(shape, x, y), shares),
         };
-        let mut best = if side == 1 {
-            return tiled(Shape::ONE);
-        } else {
-            let half = side / 2;
-            let mut all = (0.0, Vec::new());
-            for (x, y) in [(x, y), (x + half, y), (x, y + half), (x + half, y + half)] {
-                if x < width && y < height {
-                    let (cost, placed) =
-                        self.divide((x, y), (width, height), half, shares, transform);
-                    all.0 += cost;
-                    all.1.extend(placed);
-                }
-            }
-            all
+        let mut division = Division {
+            size: (width, height),
+            longest: self.longest,
+            price,
+            known: HashMap::new(),
         };
-        // A part cut by the image's edge can only be divided further.
-        if side <= self.longest && x + side <= width && y + side <= height {
-            for shape in Shape::ALL.into_iter().filter(|shape| shape.long() == side) {
-                let tiled = tiled(shape);
-                let forced = self.only == Some(shape.code());
-                if forced || self.only.is_none() && tiled.0 < best.0 {
-                    best = tiled;
+        let mut placed = Vec::new();
+        let mut parts = vec![((0, 0), WHOLE)];
+        while let Some((at, part)) = parts.pop() {
+            match division.cheapest(at, part).1 {
+                Some(Cut::None) => placed.push(Placed {
+                    x: at.0,
+                    y: at.1,
+                    spectrum: transform(part, at.0, at.1),
+                }),
+                Some(cut) => {
+                    let (half, second) = halves(at, part, cut);
+                    parts.extend([(second, half), (at, half)]);
                 }
+                None => {}
             }
         }
+        placed
+    }
+}
+
+/// The largest part that is divided.
+const WHOLE: Shape = Shape::new(3, 3);
+
+/// What becomes of a rectangle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Cut {
+    /// One transform.
+    None,
+    /// A left and a right half.
+    Across,
+    /// An upper and a lower half.
+    Down,
+}
+
+/// The size of the halves of `part`, and where the second is.
+fn halves((x, y): (usize, usize), part: Shape, cut: Cut) -> (Shape, (usize, usize)) {
+    let (width, height) = (part.columns().ilog2() as u8, part.rows().ilog2() as u8);
+    if cut == Cut::Across {
+        let half = Shape::new(width - 1, height);
+        (half, (x + half.columns(), y))
+    } else {
+        let half = Shape::new(width, height - 1);
+        (half, (x, y + half.rows()))
+    }
+}
+
+/// The search for a division.
+struct Division<F> {
+    /// The size of what is divided, which may be less than a square.
+    size: (usize, usize),
+    longest: usize,
+    /// The cost of a transform at a place.
+    price: F,
+    /// What was found for each rectangle.
+    known: HashMap<((usize, usize), (usize, usize)), (f32, Option<Cut>)>,
+}
+
+impl<F: Fn(Shape, usize, usize) -> f32> Division<F> {
+    /// The least cost of the rectangle at `at` of the size of `part`, and what becomes of it: `None` if it
+    /// is outside the image.
+    fn cheapest(&mut self, at: (usize, usize), part: Shape) -> (f32, Option<Cut>) {
+        let (x, y) = at;
+        let (width, height) = self.size;
+        if x >= width || y >= height {
+            return (0.0, None);
+        }
+        let key = (at, (part.columns(), part.rows()));
+        if let Some(known) = self.known.get(&key) {
+            return *known;
+        }
+        let mut best = (f32::INFINITY, None);
+        // Halves first: a larger transform has to be better.
+        let cuts = [
+            (part.columns() > 1, Cut::Across),
+            (part.rows() > 1, Cut::Down),
+        ];
+        for (_, cut) in cuts.into_iter().filter(|(can, _)| *can) {
+            let (half, second) = halves(at, part, cut);
+            let cost = self.cheapest(at, half).0 + self.cheapest(second, half).0;
+            if cost < best.0 {
+                best = (cost, Some(cut));
+            }
+        }
+        // A part cut by the image's edge can only be divided further.
+        let inside = x + part.columns() <= width && y + part.rows() <= height;
+        if inside && part.long() <= self.longest && Shape::ALL.contains(&part) {
+            let cost = (self.price)(part, x, y);
+            if cost < best.0 {
+                best = (cost, Some(Cut::None));
+            }
+        }
+        self.known.insert(key, best);
         best
     }
 }
@@ -251,7 +318,8 @@ mod tests {
             }
         };
         let judge = Judge::new(&quantizer, tuning, None);
-        let (_, placed) = judge.divide((0, 0), (width, height), SQUARE, [0; 2], &transform);
+        let mut placed = judge.divide((width, height), [0; 2], &transform);
+        placed.sort_by_key(|p| (p.y, p.x));
         placed
             .iter()
             .map(|p| {
@@ -376,6 +444,8 @@ mod tests {
 
     #[test]
     fn a_flat_square_is_one_transform_of_the_longest_allowed() {
+        let whole = divided(&up_to(8), (8, 8), |_, _| 0.5);
+        assert_eq!(whole, [(0, 0, 8, 8)]);
         let of = |longest| divided(&up_to(longest), (4, 4), |_, _| 0.5);
         assert_eq!(of(4), [(0, 0, 4, 4)]);
         assert_eq!(
@@ -389,7 +459,7 @@ mod tests {
     #[test]
     fn no_transform_crosses_the_edge() {
         let placed = divided(&up_to(4), (2, 3), |_, _| 0.5);
-        assert_eq!(placed, [(0, 0, 2, 2), (0, 2, 1, 1), (1, 2, 1, 1)]);
+        assert_eq!(placed, [(0, 0, 2, 2), (0, 2, 2, 1)]);
     }
 
     /// A fine grain in the left half, and nothing in the right.
@@ -397,7 +467,7 @@ mod tests {
     fn a_busy_half_is_kept_apart_from_a_smooth_one() {
         let grain = |x: usize, y: usize| {
             let noise = (x * 37 + y * 101 + x * y * 13) % 17;
-            if x < SIDE / 2 {
+            if x < 2 * BLOCK {
                 0.5 + noise as f32 * 0.01
             } else {
                 0.5

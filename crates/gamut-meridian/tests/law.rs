@@ -76,10 +76,10 @@ fn balance() -> impl Strategy<Value = Balance> {
     };
     (
         (0.5f32..2.0, 0u32..=7, 0u32..=7),
-        gains(6 * 3 * 8),
+        gains(8 * 3 * 8),
         gains(3),
         gains(3 * 8),
-        gains(6),
+        gains(8),
     )
         .prop_map(|((lf, x, b), steps, lf_steps, weights, sizes)| Balance {
             steps: array::from_fn(|size| {
@@ -102,7 +102,7 @@ fn tuning() -> impl Strategy<Value = Tuning> {
         0i32..=7,
         proptest::bool::ANY,
         proptest::bool::ANY,
-        prop_oneof![Just(1usize), Just(2), Just(4)],
+        prop_oneof![Just(1usize), Just(2), Just(4), Just(8)],
         proptest::bool::ANY,
         0usize..=1,
         proptest::bool::ANY,

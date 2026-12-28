@@ -46,6 +46,8 @@ fn one_of_each_size() -> [Shape; SIZES] {
         Shape::new(0, 1),
         Shape::new(0, 2),
         Shape::new(1, 2),
+        Shape::new(3, 3),
+        Shape::new(2, 3),
     ]
 }
 
