@@ -1,106 +1,47 @@
 # gamut
 
-> Project Status: Early development, working toward full spec compliance across modern still-image formats. API stability is per crate and follows SemVer alone — see [Versioning](#versioning).
+Memory-safe, spec-compliant still-image codecs and colour primitives in Rust, tuned for small output.
 
-Memory-safe, specs-compliant, quality-optimized image primitives.
+> **Status:** early development, working toward full spec compliance across modern still-image
+> formats. API stability varies by crate; see [Crates](#crates) and [Versioning](#versioning).
 
-## Why gamut?
+## Scope
 
-The world doesn't lack image codecs. libavif/libaom, libwebp, and libjpeg-turbo are
-mature, fast, and battle-tested — we're not out to beat a decade of hand-tuned SIMD
-assembly on raw encode speed. gamut exists because "fast C that works" still leaves real
-gaps, and those gaps are exactly where a clean-slate, pure-Rust, permissively-licensed
-implementation wins.
+### Formats
 
-- **Memory safety on the industry's worst attack surface.** Image parsers chew on hostile,
-  attacker-controlled bytes from the open internet, and the C codecs have the CVE record to
-  show how that goes — libwebp's CVE-2023-4863 was a zero-click, wormable heap overflow that
-  triggered emergency out-of-band patches across browsers, Electron apps, and mobile OSes in
-  a single week. Safe Rust deletes that entire bug class (spatial and temporal memory
-  corruption) from the encode and parse paths. For anything that ingests untrusted images,
-  that alone justifies the rewrite.
+| Format      | Encode | Decode | Notes                                                                    |
+| ----------- | ------ | ------ | ------------------------------------------------------------------------ |
+| AVIF        | yes    | yes    | The AV1 decoder returns a typed error for [coding tools it lacks][av1-decoder-ledger]; you can plug in another |
+| WebP        | yes    | yes    | Still images only, no animation                                          |
+| JPEG        | yes    | yes    |                                                                          |
+| PNG         | yes    | yes    | An APNG decodes as its default image                                      |
+| JPEG XL     | yes    | yes    | Wraps libjxl (encode) and jxl-rs (decode); see below                     |
+| TIFF 6.0    | yes    | yes    | YCbCr (outside JPEG) and Lab are deferred                                |
+| DNG 1.7.1   | yes    | yes    | Camera raw                                                               |
+| HEIC        | no     | yes    | Parses the container; you supply the HEVC decoder                        |
 
-- **Builds anywhere `cargo` does, WASM included.** No autotools, no CMake, no nasm/yasm, no
-  vendored C, no FFI boundary to audit: one toolchain, reproducible builds, no system-library
-  version skew. That makes wasm32 a first-class target rather than an Emscripten afterthought —
-  a native Rust → wasm build is smaller, instantiates faster, and talks to the JS/TS ecosystem
-  directly, so serverless and edge image optimization (Workers, Lambda, and friends) is
-  practical. The [Extended workflow](.github/workflows/extended.yml) `cargo check`s the library
-  surface for `wasm32-unknown-unknown`, `wasm32-unknown-emscripten`, `aarch64-unknown-linux-gnu`,
-  and `x86_64-unknown-linux-musl` nightly.
+**JPEG XL** is the one format that mostly wraps existing implementations. `gamut-jxl` also has an
+opt-in, pure-Rust lossless encoder (`encode-pure`, or `jxl-encode-pure` on the umbrella crate). As of
+December 2026, prefer the libjxl encoder.
 
-- **A genuinely clean license story.** gamut deliberately targets royalty-free formats and
-  ships under MIT OR Apache-2.0 — no GPL/LGPL reach. Patent-unencumbered formats deserve
-  permissively-licensed code to match.
+**AV2 and VVC** are placeholders, and may move or be dropped.
 
-  The one deliberate exception to both of the above is `gamut-jxl`'s optional `encode` feature,
-  which statically builds the BSD-3-Clause libjxl reference encoder (plus its permissive bundled
-  highway, brotli and skcms) and so needs cmake and a C++ toolchain at build time — a
-  maintainer-approved departure documented in that crate. Its `decode` and
-  `encode-pure` features are pure Rust, so decoding and lossless encoding are available C-free on
-  every target, and every other codec links no C at all.
+### Metadata and colour
 
-- **Encoder-first, size-first — the gap the Rust ecosystem actually has.** Most Rust imaging
-  is decode-only and hands the hard encoders off to C wrappers. gamut is built the other way
-  round: encoders are the product, and the thing we optimize is *output bytes at a given
-  quality and speed*, with the space/time tradeoff documented per format. That's the number
-  that lands on storage and bandwidth bills. Decoders follow where the Rust ecosystem lacks a
-  strong, feature-complete implementation.
+- **EXIF, XMP, IPTC and ICC** each have a crate, with `gamut-metadata` as a single entry point. They
+  are tested against exiv2 and Little-CMS. The long-term goal is exiftool-class coverage; what
+  remains is mostly vendor MakerNotes and less common tags (#416).
+- **Colour management** is in `gamut-cmm`, which applies ICC transforms. It is tested against
+  Little-CMS but is still much slower.
 
-- **One readable codebase, shared primitives.** Implemented clean-slate from the official specs
-  in `references/`, with color management, DSP, bitstream, and container parsing in shared
-  crates (`gamut-color`, `gamut-dsp`, `gamut-bitstream`, `gamut-isobmff`, `gamut-riff`) rather
-  than re-implemented inside each separate C library: consistent behavior across formats, one
-  API, one place to fix a color bug, and code you can actually audit, fork, and experiment with —
-  not decades of accreted platform `#ifdef`s and inline assembly. You compile in only the
-  formats you enable via Cargo features.
+See which [format crates support typed metadata](crates/gamut-metadata/README.md#consumer-integration)
+and which [MakerNote vendors are decoded](crates/gamut-exif/README.md#scope).
 
-### Author's Remarks
+### Still images only
 
-`gamut` started in 2026, when there were no robust, well-tested Rust implementations of many
-image and colour primitives. We want it to be the de facto, permissively licensed choice for most
-colour and image needs, primarily for professional use cases. Building an ecosystem of crates this
-size without commercial backing is feasible because image formats are spec-driven, and because LLM
-agents, used correctly, speed the work up considerably.
-
-### Scope
-
-**Formats.** gamut covers the royalty-free still-image formats with the best size-versus-
-compatibility tradeoff today:
-
-- **AVIF**, **WebP**, **JPEG** and **PNG** — clean-slate encoders and decoders. AVIF decode parses
-  the container natively and decodes the AV1 codestream with `gamut-av1`, which refuses the coding
-  tools it does not reconstruct yet with a typed error; a pluggable backend can go ahead of it.
-- **JPEG XL** — uniquely, mostly a wrapper over the format's reference implementations (libjxl for
-  encode, the pure-Rust jxl-rs for decode) rather than clean-slate, a maintainer decision
-  documented in `gamut-jxl`. One encoder is written here: the off-by-default `encode-pure` feature
-  (`jxl-encode-pure` on the umbrella) adds a pure-Rust lossless encoder that needs no libjxl, and
-  `gamut convert --jxl-encoder` picks between the two.
-- **TIFF 6.0** and **DNG 1.7.1** — encoder + decoder pairs on the shared `gamut-ifd` container
-  core, DNG as a TIFF/EP raw profile. TIFF's YCbCr/Lab photometrics are deferred.
-- **HEIC** — decode-only by charter: the HEIF container is parsed here, the HEVC bitstream is left
-  to a pluggable backend.
-
-`gamut-av2` and `gamut-vvc` are still placeholders, and may move or be dropped as the focus
-sharpens.
-
-**Metadata and colour.** Shared EXIF, XMP, ICC and IPTC crates, unified by the `gamut-metadata`
-facade, are all at 1.0 or later. EXIF, XMP and IPTC are gated differentially against exiv2 (which
-bundles Adobe's XMPCore), ICC against Little-CMS. `gamut-cmm` adds the ICC transform engine over
-the profiles `gamut-icc` parses, conformance-gated against Little-CMS though still well behind it
-on throughput. The long-term goal is exiftool-class coverage; the remaining gap is depth —
-per-vendor MakerNote payloads and tag breadth beyond the standard dictionary — tracked in issue
-#416. Which format crates wire the facade is listed in its
-[consumer integration](crates/gamut-metadata/README.md#consumer-integration) section, and which
-MakerNote vendors `gamut-exif` decodes in its [scope](crates/gamut-exif/README.md#scope).
-
-**gamut is image-first.** Even where a format's codec (AV1, AV2, VVC, HEVC) is fundamentally a
-video codec, gamut implements only the intra-frame, still-image subset those formats use — no
-inter-frame prediction, no motion compensation, no video sequences. The video-named codec
-crates (`gamut-av1`, `gamut-av2`, `gamut-vvc`, and HEVC-based `gamut-heic`) are still-image
-codecs, not video codecs, and gamut will not grow video primitives. This extends to
-container-level multi-frame sequences: WebP animation (`ANIM`/`ANMF`) is out of scope even
-though each frame is an independent keyframe — only single still images are supported.
+AV1, AV2, VVC and HEVC are video codecs, but gamut covers only the intra-frame subset that
+still-image formats use. Inter-frame prediction, video sequences and animation (including animated
+WebP) are out of scope.
 
 ## Usage
 
@@ -110,8 +51,8 @@ Add the umbrella `gamut` crate and enable only the formats you need:
 cargo add gamut -F png,avif,webp
 ```
 
-Every codec speaks the same `EncodeImage`/`DecodeImage` traits over typed pixel buffers, so one
-decoded image feeds any encoder — here a PNG transcoded to lossy AVIF and lossless WebP:
+Every codec uses the same `EncodeImage` and `DecodeImage` traits over typed pixel buffers, so a
+decoded image can go to any encoder. This converts a PNG to lossy AVIF and lossless WebP:
 
 ```rust,no_run
 use gamut::avif::AvifEncoder;
@@ -135,19 +76,48 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-The umbrella has no default features, so a bare dependency compiles only `gamut-core`; the
-feature-to-crate map is in [its README](crates/gamut/README.md#features), and complete programs are in
-[`crates/gamut/examples`](crates/gamut/examples). The `primitives` feature
-additionally re-exports the shared building blocks (`gamut::color` / `gamut::dsp` /
-`gamut::bitstream`) for tooling, and `all` enables everything.
+The umbrella crate has no default features, so on its own it compiles only `gamut-core`. `all` enables
+everything, and `primitives` exposes the shared building blocks (`gamut::color`, `gamut::dsp`,
+`gamut::bitstream`). See the [full feature list](crates/gamut/README.md#features).
+
+For complete programs, see the [use cases](crates/gamut/README.md#use-cases). CI runs them on every pull
+request, and you can suggest your own.
+
+## Why gamut?
+
+libaom, libwebp and libjpeg-turbo are mature and fast, and gamut is not trying to beat decades of
+hand-tuned SIMD on encode speed. It exists for what they leave open:
+
+- **Memory safety.** Image parsers read untrusted bytes, and C codecs have a long CVE record:
+  libwebp's CVE-2023-4863, a heap overflow exploited in the wild, forced emergency patches across
+  browsers, Electron apps and mobile OSes. Safe Rust rules out that class of bug.
+- **Small files first.** Most Rust imaging crates only decode, and leave encoding to C wrappers.
+  gamut puts encoders first and optimizes output size at a given quality and speed. It adds decoders
+  where Rust lacks a strong, complete one.
+- **Simple builds, WASM included.** `cargo` is the only toolchain you need: no CMake, no nasm, no
+  system libraries. CI [checks](.github/workflows/extended.yml) WebAssembly, ARM64 Linux and musl
+  targets nightly.
+- **Permissive licensing.** The code is MIT or Apache-2.0, and the published crates pull in no GPL or LGPL code.
+- **One readable codebase.** Codecs are written from the official specs in `references/` and share
+  their colour, DSP, bitstream and container code, so behaviour is consistent and a bug is fixed once.
+
+The exception is `gamut-jxl`'s optional `encode` feature. It statically builds libjxl (BSD-3-Clause)
+and its dependencies (highway, brotli and skcms), so it needs CMake and a C++ toolchain.
+(There are plans to gradually build a smoother and equally complete pure-Rust solution but the timeline is far.)
+
+### Author's Remarks
+
+`gamut` started in 2026, when there were no robust, well-tested Rust implementations of many
+image and colour primitives. We want it to be the de facto, permissively licensed choice for most
+colour and image needs, primarily for professional image use cases. Building an ecosystem of crates this
+size without commercial backing is feasible because image formats are spec-driven, and because LLM
+agents, used correctly, speed the work up considerably.
 
 ## Crates
 
-Rows describe each crate as it stands in this tree, not what crates.io currently serves, and state
-no version (`mise run versions` lists them). **Stable** means 1.0 or later: under
-[SemVer](#versioning) the public surface changes incompatibly only in a new major release, while a
-0.x crate may break on any minor. Each crate's own documents say what
-it supports and what it defers.
+**Stable** means 1.0 or later: breaking changes come only in a new major version. A 0.x crate may
+break in any minor version. The table describes this source tree, which may be ahead of crates.io.
+Each crate's own documentation says what it supports and what it defers.
 
 | Crate             | Purpose                                                                | Status                                 |
 | ----------------- | ---------------------------------------------------------------------- | -------------------------------------- |
@@ -186,44 +156,42 @@ it supports and what it defers.
 | `gamut-ffi`       | C API                                                                  | 0.x; codecs beyond AVIF encode pending (#242) |
 | `gamut-uniffi`    | UniFFI bindings, generated for Python, Swift and Kotlin                | not published                          |
 
-## Prerequisites
-
-Install [rustup](https://rustup.rs) and [mise](https://mise.jdx.dev). After cloning, run
-`mise trust && mise install` to provision the rest of the dev tooling; `mise tasks` lists what
-you can run.
-
 ## Minimum Supported Rust Version (MSRV)
 
-The MSRV is **Rust 1.92** (stable), on **edition 2024**, declared once as `rust-version` in the
-root `[workspace.package]` and inherited by every crate; CI compiles the libraries on it.
-Day-to-day development tracks the latest stable. Raising the MSRV is a deliberate,
-SemVer-relevant change, and a 0.x crate takes it in a minor release.
+Rust 1.92, edition 2024.
+
+## Development
+
+Install [rustup](https://rustup.rs) and [mise](https://mise.jdx.dev), then run this in your clone:
+
+```sh
+mise trust && mise install   # install the remaining dev tools
+mise tasks                   # list available tasks
+```
 
 ## Versioning
 
-Every crate is versioned **independently** under [SemVer](https://semver.org), from its own
-changes alone, so versions drift apart across the workspace; the umbrella `gamut` crate's version
-serves as the headline project version.
+- Each crate is versioned **independently** under [SemVer](https://semver.org). Expect breaking API
+  changes in crates below 1.0.
+- Version numbers differ between crates, but all `gamut` crates are kept compatible with one another.
+- Depend on just the format crates you use (e.g. `gamut-jxl`, `gamut-webp`), or pin the umbrella
+  `gamut` crate.
+- Changelogs are generated from commit messages, so the API itself, which is mostly
+  self-documenting, is usually the better guide to what changed.
 
-The lifecycle runs off commit history. Commits are
-[Conventional Commits](https://www.conventionalcommits.org), enforced by the git hooks and on every
-pull request. Pull requests gate on fast static checks and the [use cases](crates/gamut/README.md#use-cases); the full test suite and the 80% coverage
-gate run on `master` after merge. Once `master`'s latest commit has passed CI,
-[release-plz](https://release-plz.dev) opens or refreshes a release pull request with each changed
-crate's version bump and `CHANGELOG.md`. CI holds no full test run, so check that Coverage passed on
-that pull request before merging it. Merging it is the only thing that publishes: those crates go to
-crates.io in dependency order, tagged `<crate>-v<version>`.
+## Contributing
 
-## AI Policy
+Contributions are welcome. Please start with a GitHub issue or discussion, and get confirmation
+before opening a pull request.
 
-Vibe-coded contributions are welcome. AI-assisted PRs are accepted as long as you
-personally vouch for the work — you've read it, you understand it, and you stand behind it
-as if you'd written every line — and it matches the project's existing code style and
-requirements. The CI and git hooks loosely enforce the bare minimum; meeting that bar is
-necessary but not sufficient. Review your output before opening a PR.
+### AI Policy
+
+LLM-developed contributions are acceptable as long as you vouch for the work and it follows the
+guidelines in [AGENTS.md](AGENTS.md). CI and the git hooks enforce only the bare minimum; passing
+them is necessary but not sufficient.
 
 ## License
 
-Licensed under either of [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE) at your option.
+[MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option.
 
 [av1-decoder-ledger]: crates/gamut-avif/STATUS.md#n-pure-rust-av1-codestream-decoder-issue-259
