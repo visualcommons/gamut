@@ -15,9 +15,9 @@
 //! # Ok::<(), gamut_core::Error>(())
 //! ```
 //!
-//! This is the first of the stages in `DESIGN.md`: 8 × 8 transforms, the same quantisation for every
-//! block, and the format's default contexts. Its files are valid and much larger than libjxl's.
-//! `STATUS.md` says what is in and out of scope.
+//! It is at the second of the stages in `DESIGN.md`. An image is divided into transforms of 8 to 32
+//! pixels a side, chroma is coded as what is left of it after luma, and coefficients in an order made for
+//! the image. `STATUS.md` says what that gains, and what is in and out of scope.
 #![forbid(unsafe_code)]
 
 // Compiles the README's examples as doctests, so they cannot drift.

@@ -57,28 +57,29 @@ The decoder's edge-preserving filter (7.2.2) is steered by the weights of step 3
 | M5 | Speed, then the practicality review | Gate 2 |
 
 libjxl's effort 7 already has all of M2 as well as error diffusion and patches; effort 8 adds iterations on
-Butteraugli ([effort levels][effort]). So M2 is catching up, and any gain has to come from M3 and M4.
+Butteraugli ([effort levels][effort]). M2 was expected only to catch up. It passed effort 7 by SSIMULACRA 2 and
+ColorVideoVDP, and is behind by Butteraugli (experiments 1461 and 1462).
 
 [effort]: https://github.com/libjxl/libjxl/blob/v0.13.0/doc/encode_effort.md
 
 ## Experiments
 
 One change each, in this order. The bar and the arms are written in the experiment's `record.pkl` before the
-run. Each is a hypothesis; a rejected one is archived like the others.
+run. Each is a hypothesis; a rejected one is archived like the others. Sizes are by the primary metric.
 
-| # | Stage | Question | Compared with |
-| --- | --- | --- | --- |
-| 1 | M2 | Does Gaborish, with its inverse, lower the rate at distances this low? | Off |
-| 2 | M2 | Does the edge-preserving filter, and at how many iterations (0 to 3)? | Off |
-| 3 | M2 | Which masking model sets the adaptive quantisation weights best? | Flat weights |
-| 4 | M2 | Is a chroma-from-luma multiplier fitted by least squares good enough? | Off, and exhaustive search |
-| 5 | M2 | What do 16x16 and 32x32 transforms save on photographs at high quality? | 8x8 only |
-| 6 | M2 | Do signalled coefficient orders pay for themselves? | The default order |
-| 7 | M3 | Is it better to choose coefficients at the real entropy coder's prices? | Plain rounding |
-| 8 | M3 | Is a merge search over blocks, at the same prices, better than a heuristic? | M2's choice |
-| 9 | M3 | What does choosing the block context map and the clusters together save? | The default map |
-| 10 | M3 | Do 64x64 and the small 8 × 8 transforms (DCT4x4, DCT4x8, AFV) earn their search time? | Without each |
-| 11 | M4 | Does feedback from one metric improve the metrics that did not drive it? | M3 |
+| # | Stage | Question | Compared with | Result |
+| --- | --- | --- | --- | --- |
+| 1 | M2 | Does Gaborish, with its inverse, lower the rate at distances this low? | Off | No: 8.0% larger (1450), and 4.9% with the rest of M2 (1461) |
+| 2 | M2 | Does the edge-preserving filter, and at how many iterations (0 to 3)? | Off | 3 passes, 2.3% smaller (1451) |
+| 3 | M2 | Which masking model sets the adaptive quantisation weights best? | Flat weights | None: flat is best (1452) |
+| 4 | M2 | Is a chroma-from-luma multiplier fitted by least squares good enough? | Off, and exhaustive search | No: search, 2.2% smaller, against 1.7% (1453) |
+| 5 | M2 | What do 16x16 and 32x32 transforms save on photographs at high quality? | 8x8 only | 7.2% to 16x16, 7.9% to 32x32 (1454) |
+| 6 | M2 | Do signalled coefficient orders pay for themselves? | The default order | Yes: 1.0% smaller (1455) |
+| 7 | M3 | Is it better to choose coefficients at the real entropy coder's prices? | Plain rounding | |
+| 8 | M3 | Is a merge search over blocks, at the same prices, better than a heuristic? | M2's choice | |
+| 9 | M3 | What does choosing the block context map and the clusters together save? | The default map | |
+| 10 | M3 | Do 64x64 and the small 8 × 8 transforms (DCT4x4, DCT4x8, AFV) earn their search time? | Without each | |
+| 11 | M4 | Does feedback from one metric improve the metrics that did not drive it? | M3 | |
 
 ## How it is measured
 
