@@ -1,4 +1,4 @@
-//! Quantisation with the format's default tables (ISO/IEC 18181-1, I.2.4 and L.4).
+//! Quantisation, with the format's default tables or others (ISO/IEC 18181-1, I.2.4 and L.4).
 //!
 //! The tables and the numbers a decoder uses are from libjxl v0.13.0: `lib/jxl/quant_weights.cc` and
 //! `lib/jxl/quantizer.h`.
@@ -125,9 +125,24 @@ const LF_WEIGHTS: [f32; 3] = [4096.0, 512.0, 256.0];
 const Y_ONE: f32 = 0.929_945_5;
 const BIAS_NUMERATOR: f32 = 0.145;
 
-/// How finely the parts of the image are quantised against each other.
+/// The most bands that a table of [`BANDS`] has.
+pub const MOST_BANDS: usize = 8;
+/// The format's place for the table of each size among its 17.
+const PLACES: [usize; SIZES] = [0, 4, 5, 6, 7, 8];
+
+/// How finely the parts of the image are quantised against each other. Each gain is a base-2 logarithm,
+/// 0 for what is usual.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Balance {
+    /// How much finer the steps are at each band of [`BANDS`], for X, Y and B of each size.
+    pub steps: [[[f32; MOST_BANDS]; 3]; SIZES],
+    /// How much finer the LF image of X, Y and B is, on top of `lf`.
+    pub lf_steps: [f32; 3],
+    /// How much more an error counts at each band of the 8 × 8 transform, for X, Y and B. This guides
+    /// choices, and is not coded.
+    pub weights: [[f32; MOST_BANDS]; 3],
+    /// How much more an error counts in a transform of each size.
+    pub sizes: [f32; SIZES],
     /// How much finer than usual the LF image is.
     pub lf: f32,
     /// The factor on X's table is 1.25 to the power of this less 2, 0 to 7.
@@ -139,6 +154,10 @@ pub struct Balance {
 impl Balance {
     /// What libjxl does at these distances.
     pub const USUAL: Self = Self {
+        steps: [[[0.0; MOST_BANDS]; 3]; SIZES],
+        lf_steps: [0.0; 3],
+        weights: [[0.0; MOST_BANDS]; 3],
+        sizes: [0.0; SIZES],
         lf: 1.0,
         x: 3,
         b: 2,
@@ -172,6 +191,66 @@ pub struct Quantizer {
     /// Steps per unit of each coefficient, for X, Y and B of each size, at this scale and a multiple
     /// of 1.
     weights: [[Vec<f32>; 3]; SIZES],
+    /// The bands of each size's table that is not the format's default, as they are coded.
+    tables: [Option<[Vec<u16>; 3]>; SIZES],
+    /// The factors of the LF image as they are coded, unless they are the default.
+    lf_factors: Option<[u16; 3]>,
+    /// Steps per unit of the LF image at this scale and a multiple of 1.
+    lf_weights: [f32; 3],
+    /// What the default table of 8 × 8 has to be multiplied by for each channel.
+    scales: [f32; 3],
+    balance: Balance,
+}
+
+/// The 16-bit float nearest to `value`, which is of a size that has one with full precision, or 0.
+fn to_half(value: f32) -> u16 {
+    if value == 0.0 {
+        return 0;
+    }
+    let bits = value.to_bits();
+    let sign = (bits >> 16) as u16 & 0x8000;
+    // The exponent's bias goes from 127 to 15, and the last 13 bits go. A carry moves into the exponent.
+    let rest = (bits & 0x7FFF_FFFF) - (112 << 23) + (1 << 12);
+    sign | (rest >> 13) as u16
+}
+
+/// What a decoder takes such a number for.
+fn from_half(half: u16) -> f32 {
+    if half & 0x7FFF == 0 {
+        return 0.0;
+    }
+    let sign = u32::from(half & 0x8000) << 16;
+    f32::from_bits(sign | ((u32::from(half & 0x7FFF) << 13) + (112 << 23)))
+}
+
+/// The bands of a table with `gains` on top of the default `bands`, as they are coded: the first over 64,
+/// and what each adds to the one before it, or, if negative, takes from it.
+fn coded_bands(bands: &[f64], gains: &[f32]) -> Vec<u16> {
+    let gain = |i: usize| f64::from(gains[i]).exp2();
+    let falls = bands[1..].iter().enumerate().map(|(i, fall)| {
+        let up = gain(i + 1) / gain(i) / (1.0 + fall);
+        if up > 1.0 { up - 1.0 } else { 1.0 - 1.0 / up }
+    });
+    let first = bands[0] * gain(0) / 64.0;
+    let coded = core::iter::once(first).chain(falls);
+    coded.map(|band| to_half(band as f32)).collect()
+}
+
+/// Those bands in the form of [`BANDS`], as a decoder has them.
+fn decoded_bands(coded: &[u16]) -> Vec<f64> {
+    let mut bands: Vec<f64> = coded
+        .iter()
+        .map(|band| {
+            let up = f64::from(from_half(*band));
+            if up > 0.0 {
+                1.0 / (1.0 + up) - 1.0
+            } else {
+                -up
+            }
+        })
+        .collect();
+    bands[0] = f64::from(from_half(coded[0])) * 64.0;
+    bands
 }
 
 /// A table at a distance of `position` from the lowest frequency, where 1 is that of the highest along
@@ -188,6 +267,15 @@ fn weight(bands: &[f64], position: f64) -> f64 {
         position -= 1.0;
     }
     weight
+}
+
+/// `bands` with `gains` on top.
+fn weighted_bands(bands: &[f64], gains: &[f32]) -> Vec<f64> {
+    let gain = |i: usize| f64::from(gains[i]).exp2();
+    let mut weighted = vec![bands[0] * gain(0)];
+    let falls = bands[1..].iter().enumerate();
+    weighted.extend(falls.map(|(i, fall)| (1.0 + fall) * gain(i) / gain(i + 1) - 1.0));
+    weighted
 }
 
 /// Where the last band is: √2, the highest frequency along both sides, and 1e-6, so that there is always
@@ -229,26 +317,71 @@ impl Quantizer {
             1.0,
             1.25f32.powi(balance.b as i32 - 2),
         ];
-        let mut tables: [[Vec<f32>; 3]; SIZES] = Default::default();
+        let tables: [Option<[Vec<u16>; 3]>; SIZES] = core::array::from_fn(|size| {
+            let gains = &balance.steps[size];
+            let changed = *gains != Balance::USUAL.steps[size];
+            changed.then(|| [0, 1, 2].map(|c| coded_bands(BANDS[size][c], &gains[c])))
+        });
+        let mut all: [[Vec<f32>; 3]; SIZES] = Default::default();
         for shape in Shape::ALL {
             let size = shape.size();
             for (c, factor) in factors.into_iter().enumerate() {
-                tables[size][c] = weights(shape, BANDS[size][c])
-                    .into_iter()
-                    .map(|w| w as f32 * scale * factor)
-                    .collect();
+                let table = match &tables[size] {
+                    Some(coded) => weights(shape, &decoded_bands(&coded[c])),
+                    None => weights(shape, BANDS[size][c]),
+                };
+                let steps = table.into_iter().map(|w| w as f32 * scale * factor);
+                all[size][c] = steps.collect();
             }
         }
+        let changed = balance.lf_steps != Balance::USUAL.lf_steps;
+        // A unit of what is coded is 1/128.
+        let lf_factors = changed.then(|| {
+            [0, 1, 2].map(|c| to_half(128.0 / (LF_WEIGHTS[c] * balance.lf_steps[c].exp2())))
+        });
+        let lf_weights = lf_factors.map_or(LF_WEIGHTS, |coded| coded.map(|f| 128.0 / from_half(f)));
         let quantizer = Self {
             global_scale: global_scale as u32,
             lf: lf as u32,
-            weights: tables,
+            weights: all,
+            tables,
+            lf_factors,
+            lf_weights,
+            scales: factors.map(|factor| scale * factor),
+            balance,
         };
         (quantizer, multiples)
     }
 
-    /// Writes the global scale and the LF multiplier.
+    /// Writes the tables.
+    pub fn write_tables(&self, w: &mut BitWriter) {
+        if self.tables.iter().all(Option::is_none) {
+            w.put(1, 1);
+            return;
+        }
+        w.put(0, 1);
+        for place in 0..17 {
+            let size = PLACES.iter().position(|p| *p == place);
+            let Some(table) = size.and_then(|size| self.tables[size].as_ref()) else {
+                // The default.
+                w.put(0, 3);
+                continue;
+            };
+            // Bands by distance, the same number for each channel.
+            w.put(6, 3);
+            w.put(table[0].len() as u32 - 1, 4);
+            for band in table.iter().flatten() {
+                w.put(u32::from(*band), 16);
+            }
+        }
+    }
+
+    /// Writes the factors of the LF image, the global scale and the LF multiplier.
     pub fn write(&self, w: &mut BitWriter) {
+        w.put(u32::from(self.lf_factors.is_none()), 1);
+        for factor in self.lf_factors.iter().flatten() {
+            w.put(u32::from(*factor), 16);
+        }
         w.put_u32(self.global_scale, GLOBAL_SCALE);
         // The class of 16 bits, which holds every multiplier, rather than the shorter ones.
         w.put(3, 2);
@@ -257,7 +390,7 @@ impl Quantizer {
 
     /// Steps per unit of the LF image of channel `c`.
     fn lf_steps(&self, c: usize) -> f32 {
-        LF_WEIGHTS[c] * self.global_scale as f32 / SCALE_ONE * self.lf as f32
+        self.lf_weights[c] * self.global_scale as f32 / SCALE_ONE * self.lf as f32
     }
 
     /// Quantises one sample of the LF image, X, Y and B. B is coded as what is left of it after Y.
@@ -277,15 +410,17 @@ impl Quantizer {
     }
 
     /// The steps the 8 × 8 transform has at the frequency of each coefficient of `shape`, at a multiple
-    /// of 1: a measure of how visible an error is that does not depend on the shape.
+    /// of 1: a measure of how visible an error is that does not depend on the shape, but for the gains of
+    /// [`Balance`].
     pub fn like_the_smallest(&self, shape: Shape, c: usize) -> Vec<f32> {
-        let scale = self.weights[0][c][0] / BANDS[0][c][0] as f32;
+        let scale = self.scales[c] * self.balance.sizes[shape.size()].exp2();
+        let bands = weighted_bands(BANDS[0][c], &self.balance.weights[c]);
         let (long, short) = (shape.long(), shape.short());
         (0..shape.area())
             .map(|i| {
                 let line = (i / (long * BLOCK)) as f64 / (short * (BLOCK - 1)) as f64;
                 let at = (i % (long * BLOCK)) as f64 / (long * (BLOCK - 1)) as f64;
-                weight(BANDS[0][c], line.hypot(at) / SQRT_2) as f32 * scale
+                weight(&bands, line.hypot(at) / SQRT_2) as f32 * scale
             })
             .collect()
     }

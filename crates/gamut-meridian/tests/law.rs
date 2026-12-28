@@ -13,6 +13,8 @@ use gamut_jxl::ColorSpec;
 use gamut_meridian::MeridianEncoder;
 use gamut_meridian::invariants::{Raster, a_stream_decodes_near_its_image};
 use gamut_meridian::tuning::{Balance, Tuning};
+use std::array;
+
 use proptest::prelude::{Just, ProptestConfig, Strategy, prop_assert_eq, prop_oneof, proptest};
 use proptest::test_runner::RngSeed;
 
@@ -64,6 +66,34 @@ fn image() -> impl Strategy<Value = Raster> {
     )
 }
 
+/// Any balance: the format's own tables, or up to twice as fine or as coarse at each band.
+fn balance() -> impl Strategy<Value = Balance> {
+    let gains = |count: usize| {
+        prop_oneof![
+            Just(vec![0.0f32; count]),
+            proptest::collection::vec(-1.0f32..1.0, count),
+        ]
+    };
+    (
+        (0.5f32..2.0, 0u32..=7, 0u32..=7),
+        gains(6 * 3 * 8),
+        gains(3),
+        gains(3 * 8),
+        gains(6),
+    )
+        .prop_map(|((lf, x, b), steps, lf_steps, weights, sizes)| Balance {
+            steps: array::from_fn(|size| {
+                array::from_fn(|c| array::from_fn(|band| steps[(size * 3 + c) * 8 + band]))
+            }),
+            lf_steps: array::from_fn(|c| lf_steps[c]),
+            weights: array::from_fn(|c| array::from_fn(|band| weights[c * 8 + band])),
+            sizes: array::from_fn(|size| sizes[size]),
+            lf,
+            x,
+            b,
+        })
+}
+
 /// Any set of choices, among them those that lost their experiment.
 fn tuning() -> impl Strategy<Value = Tuning> {
     (
@@ -76,7 +106,7 @@ fn tuning() -> impl Strategy<Value = Tuning> {
         proptest::bool::ANY,
         0usize..=1,
         proptest::bool::ANY,
-        (0.5f32..2.0, 0u32..=7, 0u32..=7).prop_map(|(lf, x, b)| Balance { lf, x, b }),
+        balance(),
         proptest::bool::ANY,
     )
         .prop_map(

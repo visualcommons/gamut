@@ -83,6 +83,23 @@ pub const ARMS: [Arm; 5] = [
     },
 ];
 
+/// The gain of Meridian's [`Balance`](gamut_meridian::tuning::Balance) called `key`, from the digits of its
+/// indices: `s213` is `steps[2][1][3]`, `w13` is `weights[1][3]`, `z2` is `sizes[2]` and `l0` is
+/// `lf_steps[0]`.
+fn gain<'a>(tuning: &'a mut Tuning, key: &str) -> Option<&'a mut f32> {
+    let mut digits = key.chars();
+    let table = digits.next()?;
+    let at: Option<Vec<usize>> = digits.map(|c| Some(c.to_digit(10)? as usize)).collect();
+    let balance = &mut tuning.balance;
+    match (table, &at?[..]) {
+        ('s', &[size, c, band]) => balance.steps.get_mut(size)?.get_mut(c)?.get_mut(band),
+        ('w', &[c, band]) => balance.weights.get_mut(c)?.get_mut(band),
+        ('z', &[size]) => balance.sizes.get_mut(size),
+        ('l', &[c]) => balance.lf_steps.get_mut(c),
+        _ => None,
+    }
+}
+
 /// The arm called `name`: one of [`ARMS`], or `meridian:` and the choices of Meridian's that are not
 /// off, separated by `+`; or `meridian:best` and those that differ from the shipped ones. As in `meridian:smoothing+edge=2/4+longest=4+chroma=search`.
 pub fn arm(name: &str) -> Option<Arm> {
@@ -126,7 +143,7 @@ pub fn arm(name: &str) -> Option<Arm> {
             "again" => tuning.divide_again = true,
             "price" => tuning.bit_price = value.parse().ok()?,
             "chroma" if value == "search" => tuning.chroma = true,
-            _ => return None,
+            _ => *gain(&mut tuning, key)? = value.parse().ok()?,
         }
     }
     Some(Arm {

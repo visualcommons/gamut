@@ -89,7 +89,13 @@ pub fn encode(mut image: Xyb, distance: f32, tuning: &Tuning) -> Result<Vec<u8>>
         write_lf_group(&mut sections[at], &blocks, &area, tuning)?;
     }
     let at = next(&mut sections);
-    let code = write_hf_global(&mut sections[at], groups.len(), &orders, &histograms);
+    let code = write_hf_global(
+        &mut sections[at],
+        &quantizer,
+        groups.len(),
+        &orders,
+        &histograms,
+    );
     for group in &groups {
         let mut symbols = Vec::new();
         blocks.symbols(group, &orders, |symbol| symbols.push(symbol));
@@ -149,8 +155,6 @@ fn write_header(w: &mut BitWriter, tuning: &Tuning) {
 
 /// The section of what the whole frame shares.
 fn write_global(w: &mut BitWriter, quantizer: &Quantizer) {
-    // The default LF steps.
-    w.put(1, 1);
     quantizer.write(w);
     // The default map of block contexts and chroma from luma, and no tree for the Modular sub-streams.
     w.put(0b011, 3);
@@ -262,12 +266,13 @@ fn write_channels<'a>(
 /// The section of what the high frequencies share: their steps, orders and distributions.
 fn write_hf_global(
     w: &mut BitWriter,
+    quantizer: &Quantizer,
     groups: usize,
     orders: &Orders,
     histograms: &[Histogram],
 ) -> EntropyCode {
-    // The default tables and one set of histograms.
-    w.put(1, 1);
+    quantizer.write_tables(w);
+    // One set of histograms.
     w.put(0, groups.next_power_of_two().ilog2());
     orders::write(w, orders);
     EntropyCode::write(w, histograms)
