@@ -39,7 +39,7 @@ pub fn encode(mut image: Xyb, distance: f32, tuning: &Tuning) -> Result<Vec<u8>>
         let stride = image.columns * BLOCK;
         image.planes = image.planes.map(|plane| sharpen(&plane, stride));
     }
-    let divided = Divided::new(&image, &quantizer, &multiples, tuning);
+    let mut divided = Divided::new(&image, &quantizer, &multiples, tuning, None);
     let mut blocks = divided.quantized(&quantizer, None);
     let orders_for = |blocks: &Coded| {
         if tuning.orders {
@@ -59,8 +59,17 @@ pub fn encode(mut image: Xyb, distance: f32, tuning: &Tuning) -> Result<Vec<u8>>
     };
     let mut histograms = histograms_of(&blocks, &orders);
     for _ in 0..tuning.searches {
+        let prices = Prices::new(&histograms);
+        if tuning.divide_again {
+            let search = Search {
+                prices: &prices,
+                orders: &orders,
+                bit_price: tuning.bit_price,
+            };
+            divided = Divided::new(&image, &quantizer, &multiples, tuning, Some(&search));
+        }
         let search = Search {
-            prices: &Prices::new(&histograms),
+            prices: &prices,
             orders: &orders,
             bit_price: tuning.coefficient_price,
         };

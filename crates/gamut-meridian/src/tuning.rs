@@ -22,6 +22,8 @@ pub struct Tuning {
     pub searches: usize,
     /// What a bit costs in that search, in squared steps of error.
     pub coefficient_price: f32,
+    /// Whether the transforms are then chosen again too.
+    pub divide_again: bool,
     /// Whether neighbouring blocks are quantised up to 4 times finer than usual, in turn, for tests.
     pub uneven: bool,
     /// The width and height, in blocks, of the one transform to use wherever it fits, for tests.
@@ -40,6 +42,7 @@ impl Tuning {
         orders: false,
         searches: 0,
         coefficient_price: 0.05,
+        divide_again: false,
         uneven: false,
         only: None,
     };

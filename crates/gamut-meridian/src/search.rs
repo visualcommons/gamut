@@ -34,12 +34,7 @@ impl Search<'_> {
     pub fn round(&self, shape: Shape, c: usize, exact: &[f32], visible: &[f32]) -> Vec<i32> {
         let order = &self.orders[shape.size()][c];
         let mut best: Vec<i32> = exact.iter().map(|v| v.round() as i32).collect();
-        // What the counts of the neighbours predict is not known. That they are alike is a fair guess.
-        let expected = best
-            .iter()
-            .filter(|&&v| v != 0)
-            .count()
-            .div_ceil(shape.blocks());
+        let expected = expected(shape, &best);
         let mut least = self.cost(shape, c, exact, visible, &best, expected);
         let mut last = best.clone();
         for _ in 0..PASSES {
@@ -58,7 +53,7 @@ impl Search<'_> {
     }
 
     /// The error and the price of `steps`.
-    fn cost(
+    pub fn cost(
         &self,
         shape: Shape,
         c: usize,
@@ -163,6 +158,12 @@ impl Search<'_> {
         }
         steps
     }
+}
+
+/// The count that is expected of `steps` where its neighbours are not known: that they are alike.
+pub fn expected(shape: Shape, steps: &[i32]) -> usize {
+    let count = shape.coded().filter(|&i| steps[i] != 0).count();
+    count.div_ceil(shape.blocks())
 }
 
 /// The error of coding `exact` as `steps`, over the area of the transform.

@@ -61,10 +61,17 @@ pub struct Coded {
 }
 
 impl Divided {
-    /// Divides `image`, with each block's multiple of the global scale.
-    pub fn new(image: &Xyb, quantizer: &Quantizer, multiples: &[u32], tuning: &Tuning) -> Self {
+    /// Divides `image`, with each block's multiple of the global scale, by an estimate of the bits or at
+    /// the prices of `search`.
+    pub fn new(
+        image: &Xyb,
+        quantizer: &Quantizer,
+        multiples: &[u32],
+        tuning: &Tuning,
+        search: Option<&Search<'_>>,
+    ) -> Self {
         let dct = Dct::new();
-        let judge = Judge::new(quantizer, tuning);
+        let judge = Judge::new(quantizer, tuning, search);
         let (columns, rows) = (image.columns, image.rows);
         let spectrum = |shape: Shape, x: usize, y: usize| {
             let stride = columns * BLOCK;

@@ -6,6 +6,7 @@
 
 use crate::chroma::{Shares, Spectrum, factors};
 use crate::quant::{Quantizer, decoded};
+use crate::search::{Search, expected};
 use crate::shape::{SIZES, Shape};
 use crate::tuning::Tuning;
 
@@ -18,6 +19,8 @@ const BITS_FOR_ONE: f32 = 3.5;
 const BITS_FOR_DOUBLE: f32 = 1.5;
 /// The estimated bits of a transform with no coefficients: its kind and three counts.
 const BITS_FOR_TRANSFORM: f32 = 6.0;
+/// The estimated bits of a transform's kind alone.
+const BITS_FOR_KIND: f32 = 2.0;
 
 /// A transform in its place, relative to the square.
 #[derive(Debug, Clone)]
@@ -36,21 +39,27 @@ pub struct Judge<'a> {
     longest: usize,
     bit_price: f32,
     only: Option<(usize, usize)>,
+    /// What to price the coefficients with, or `None` for an estimate.
+    search: Option<&'a Search<'a>>,
 }
 
 impl<'a> Judge<'a> {
-    pub fn new(quantizer: &'a Quantizer, tuning: &Tuning) -> Self {
+    pub fn new(quantizer: &'a Quantizer, tuning: &Tuning, search: Option<&'a Search<'a>>) -> Self {
         Self {
             quantizer,
             visible: quantizer.visibilities(),
             longest: tuning.longest,
             bit_price: tuning.bit_price,
             only: tuning.only,
+            search,
         }
     }
 
     /// The cost of a transform, in squared steps of error over its area.
     fn cost(&self, spectrum: &Spectrum, shares: Shares) -> f32 {
+        if let Some(search) = self.search {
+            return self.priced(search, spectrum, shares);
+        }
         let Spectrum {
             shape,
             hf,
@@ -79,6 +88,32 @@ impl<'a> Judge<'a> {
             }
         }
         shape.blocks() as f32 * error + self.bit_price * (bits + BITS_FOR_TRANSFORM)
+    }
+
+    /// The same, at the prices of the entropy coder.
+    fn priced(&self, search: &Search<'_>, spectrum: &Spectrum, shares: Shares) -> f32 {
+        let Spectrum {
+            shape,
+            hf,
+            coefficients: [x, y, b],
+        } = spectrum;
+        let (luma, taken) = self.quantizer.luma(*shape, *hf, y);
+        let [in_x, in_b] = factors(shares);
+        let rest = |chroma: &[f32], share: f32| -> Vec<f32> {
+            let pairs = chroma.iter().zip(&taken);
+            pairs.map(|(v, y)| v - share * y).collect()
+        };
+        let cost = |c: usize, coefficients: &[f32], steps: Option<&[i32]>| {
+            let exact = self.quantizer.in_steps(*shape, c, *hf, coefficients);
+            let nearest = || exact.iter().map(|v| v.round() as i32).collect();
+            let steps = steps.map_or_else(nearest, <[i32]>::to_vec);
+            let visible = &self.visible[shape.size()][c];
+            search.cost(*shape, c, &exact, visible, &steps, expected(*shape, &steps))
+        };
+        self.bit_price * BITS_FOR_KIND
+            + cost(0, &rest(x, in_x), None)
+            + cost(1, y, Some(&luma))
+            + cost(2, &rest(b, in_b), None)
     }
 
     /// The cheapest division of a `width` by `height` part of the image, of at most
@@ -166,7 +201,7 @@ mod tests {
                 coefficients: [vec![0.0; shape.area()], luma.clone(), luma],
             }
         };
-        let judge = Judge::new(&quantizer, tuning);
+        let judge = Judge::new(&quantizer, tuning, None);
         let (_, placed) = judge.divide((0, 0), (width, height), SQUARE, [0; 2], &transform);
         placed
             .iter()
@@ -192,7 +227,7 @@ mod tests {
     fn a_cost_is_the_visible_error_and_the_price_of_the_bits() {
         let quantizer = Quantizer::new(1.0, &[1.0]).0;
         let shape = Shape::new(1, 0);
-        let judge = Judge::new(&quantizer, &Tuning::PLAIN);
+        let judge = Judge::new(&quantizer, &Tuning::PLAIN, None);
         let step = |c: usize, i: usize| 1.0 / (quantizer.steps(shape, c)[i] * 10.0);
         let mut spectrum = Spectrum {
             shape,

@@ -113,6 +113,7 @@ pub fn arm(name: &str) -> Option<Arm> {
                 tuning.searches = 1;
                 tuning.coefficient_price = value.parse().ok()?;
             }
+            "again" => tuning.divide_again = true,
             "price" => tuning.bit_price = value.parse().ok()?,
             "chroma" if value == "search" => tuning.chroma = true,
             _ => return None,
