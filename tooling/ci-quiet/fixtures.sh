@@ -122,6 +122,18 @@ pushed 0
 check "master stays busy past the longest wait" wait 0 true "still busy after 1s" MAX_WAIT_SECS=1
 rm "$work"/api/*
 check "the last push cannot be read" wait 1 "" "HTTP 502"
+
+# states <state>...: one workflow in each state, named after it.
+states() {
+    jq -n '{workflows: [$ARGS.positional[] | {path: ".github/workflows/\(.).yml", state: .}]}' --args "$@" \
+        > "$work/api/actions_workflows.json"
+}
+states active disabled_manually
+check "every schedule is on, or was turned off by hand" enabled 0 "" "every scheduled workflow is on"
+states active disabled_inactivity
+check "GitHub turned a schedule off" enabled 1 "" "for inactivity: disabled_inactivity.yml. Turn"
+rm "$work"/api/*
+check "the workflows cannot be read" enabled 1 "" "HTTP 502"
 check "an unknown subcommand" nonsense 2 "" "usage:"
 
 # triggers <workflow file>: the events that start it, on one line.

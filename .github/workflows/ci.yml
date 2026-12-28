@@ -44,6 +44,9 @@ jobs:
   fast:
     name: Format & Metadata
     runs-on: ubuntu-latest
+    permissions:
+      actions: read # whether GitHub turned a schedule off
+      contents: read
     env:
       MISE_TASK_RUN_AUTO_INSTALL: false
     steps:
@@ -158,6 +161,11 @@ jobs:
         # and Extended skip an unchanged master to its answers, and extended.yml and mutants.yml to
         # their triggers: a wrong answer there is a night that silently checked nothing.
         run: mise run check-ci-quiet
+      - name: Nightly schedules are on
+        # A schedule GitHub has turned off for inactivity cannot report itself, so ask here.
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: tooling/ci-quiet/run.sh enabled
       - name: Human audits
         # Static: lists code in `.countersign/config.toml`'s scopes that changed since a person signed
         # it. On the release PR this must pass, so nothing ships before that person has reviewed or
