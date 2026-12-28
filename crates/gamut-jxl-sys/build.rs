@@ -153,8 +153,10 @@ fn env(key: &str) -> String {
 /// - `JPEGXL_ENABLE_WASM_THREADS=OFF`: gamut-jxl never uses the parallel runner (`jxl_threads` is
 ///   not even linked), and Rust's emscripten target links without `-pthread`, which would reject
 ///   pthread-flavoured (shared-memory/atomics) objects.
-/// - No C++-runtime link line: rustc drives the final link through `emcc`, which provides libc++
-///   itself (the native path's `stdc++`/`c++` line would fail here).
+/// - The C++ runtime is `c++` plus `c++abi`, which emscripten ships as separate archives. Both must
+///   be named: rustc drives the final link through `emcc`, which since emsdk 6.0.6 links them only
+///   when invoked as `em++` (`DEFAULT_TO_CXX` is off). `emcc` maps each name to the variant that
+///   matches the link's exception and threading mode.
 ///
 /// The `cmake` crate wraps configure/build in `emcmake`/`emmake` automatically for `*-emscripten`
 /// targets; emsdk (`emcc` on `PATH`) must be installed and activated.
@@ -200,6 +202,10 @@ fn build_emscripten() {
         "brotlicommon",
     ] {
         println!("cargo:rustc-link-lib=static={lib}");
+    }
+    // Not `static=`: rustc would search for the archive itself, and `emcc` must pick the variant.
+    for lib in ["c++", "c++abi"] {
+        println!("cargo:rustc-link-lib={lib}");
     }
 }
 
