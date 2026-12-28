@@ -37,3 +37,12 @@ plan {
     "No setting changes on this result, whatever it is"
   }
 }
+
+run = import("run.pkl")
+
+outcome {
+  verdict = "adopted"
+  summary = "The gain holds on photographs that chose nothing: at equal SSIMULACRA 2 the files are 10.9% smaller than those of libjxl effort 7 (95% interval −13.2 to −9.0%), and 17.4% smaller at equal ColorVideoVDP. By Butteraugli they are 1.6% larger, where stage M2's were 4.7% larger."
+  decided = "2026-12-27"
+  cpuHours = 0.3
+}

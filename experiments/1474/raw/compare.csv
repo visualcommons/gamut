@@ -1,0 +1,4 @@
+size,variant,arm,metric,images,mean_pct,ci95_lo,ci95_hi,median_pct,min_pct,max_pct,worst_image,cpu_ratio
+2048,srgb-8,meridian,ssimulacra2,16,-10.92,-13.24,-8.97,-10.15,-23.67,-5.68,2421-snow-village,3.59
+2048,srgb-8,meridian,butteraugli,16,1.61,-0.52,3.97,1.11,-4.52,12.47,3041-pier-dusk,3.59
+2048,srgb-8,meridian,cvvdp,16,-17.39,-20.49,-14.32,-17.33,-31.04,-6.05,2521-orange-tulips,3.59
