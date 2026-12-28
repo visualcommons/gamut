@@ -100,7 +100,7 @@ impl Shape {
         }
     }
 
-    /// The bit the format gives the size's coefficient order.
+    /// The number the format gives the size's coefficient order.
     pub const fn order(self) -> usize {
         // The number between is that of the transforms of 8 × 8 pixels that this encoder does not use.
         match self.size() {

@@ -109,6 +109,7 @@ pub fn arm(name: &str) -> Option<Arm> {
                     power => Masking::Contrast(power.parse().ok()?),
                 }
             }
+            "orders" => tuning.orders = true,
             "longest" => tuning.longest = value.parse().ok()?,
             "price" => tuning.bit_price = value.parse().ok()?,
             "chroma" => {

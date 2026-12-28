@@ -367,19 +367,10 @@ mod tests {
             q.like_the_smallest(Shape::ONE, 1),
             q.like_the_smallest(Shape::new(2, 2), 1),
         );
-        for i in 0..64 {
-            let steps = q.steps(Shape::ONE, 1)[i];
-            assert!(
-                (one[i] / steps - 1.0).abs() < 1e-4,
-                "{i}: {} {steps}",
-                one[i]
-            );
-            let at = i / 8 * 4 * 32 + i % 8 * 4;
-            assert!(
-                (four[at] / steps - 1.0).abs() < 1e-4,
-                "{i}: {} {steps}",
-                four[at]
-            );
+        for (i, (steps, like)) in q.steps(Shape::ONE, 1).iter().zip(&one).enumerate() {
+            assert!((like / steps - 1.0).abs() < 1e-4, "{i}: {like} {steps}");
+            let like = four[i / 8 * 4 * 32 + i % 8 * 4];
+            assert!((like / steps - 1.0).abs() < 1e-4, "{i}: {like} {steps}");
         }
     }
 

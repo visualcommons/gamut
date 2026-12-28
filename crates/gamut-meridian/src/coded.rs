@@ -106,7 +106,7 @@ impl Coded {
                 placed.into_iter().map(|p| ((p.x, p.y), p.spectrum)).unzip();
             let shares = chroma::fit(quantizer, &spectra, tuning.chroma);
             all_shares.push(shares);
-            let [in_x, in_b] = chroma::factors(shares);
+            let [share_x, share_b] = chroma::factors(shares);
             for ((x, y), spectrum) in places.into_iter().zip(spectra) {
                 let Spectrum {
                     shape,
@@ -114,9 +114,10 @@ impl Coded {
                     coefficients,
                 } = spectrum;
                 let means = [0, 1, 2].map(|c| dct.means(shape, &coefficients[c]));
-                for i in 0..shape.blocks() {
+                let [in_x, in_y, in_b] = &means;
+                for (i, ((x_mean, y_mean), b_mean)) in in_x.iter().zip(in_y).zip(in_b).enumerate() {
                     let (dx, dy) = (i % shape.columns(), i / shape.columns());
-                    lf[(y + dy) * columns + x + dx] = quantizer.lf([0, 1, 2].map(|c| means[c][i]));
+                    lf[(y + dy) * columns + x + dx] = quantizer.lf([*x_mean, *y_mean, *b_mean]);
                 }
                 let (luma, decoded) = quantizer.luma(shape, hf, &coefficients[1]);
                 let chroma = |c: usize, share| {
@@ -127,7 +128,7 @@ impl Coded {
                     y,
                     shape,
                     hf,
-                    coefficients: [chroma(0, in_x), luma, chroma(2, in_b)],
+                    coefficients: [chroma(0, share_x), luma, chroma(2, share_b)],
                 });
             }
         }

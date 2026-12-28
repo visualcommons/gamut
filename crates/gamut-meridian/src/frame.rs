@@ -6,12 +6,12 @@ use gamut_jxl::codestream::{Channel, ContextTree, TreeProperty, table_of_content
 
 use crate::chroma::{Shares, TILE};
 use crate::coded::{Area, Coded};
-use crate::masking;
 use crate::quant::{B_SCALE, Quantizer, X_SCALE};
 use crate::sharpen::sharpen;
-use crate::tokens::{self, CONTEXTS};
+use crate::tokens::{self, CONTEXTS, Orders};
 use crate::tuning::Tuning;
 use crate::xyb::{BLOCK, Xyb};
+use crate::{masking, orders};
 
 /// The side of a group, in blocks.
 const GROUP: usize = 32;
@@ -32,7 +32,11 @@ pub fn encode(mut image: Xyb, distance: f32, tuning: &Tuning) -> Result<Vec<u8>>
         image.planes = image.planes.map(|plane| sharpen(&plane, stride));
     }
     let blocks = Coded::new(&image, &quantizer, &multiples, tuning);
-    let orders = tokens::default_orders();
+    let orders = if tuning.orders {
+        orders::choose(&blocks.transforms)
+    } else {
+        tokens::default_orders()
+    };
     let groups: Vec<Area> = blocks.areas(GROUP).collect();
     let mut histograms = vec![Histogram::new(); CONTEXTS];
     for group in &groups {
@@ -54,7 +58,7 @@ pub fn encode(mut image: Xyb, distance: f32, tuning: &Tuning) -> Result<Vec<u8>>
         write_lf_group(&mut sections[at], &blocks, &area, tuning.edge_strength)?;
     }
     let at = next(&mut sections);
-    let code = write_hf_global(&mut sections[at], groups.len(), &histograms);
+    let code = write_hf_global(&mut sections[at], groups.len(), &orders, &histograms);
     for group in &groups {
         let mut symbols = Vec::new();
         blocks.symbols(group, &orders, |symbol| symbols.push(symbol));
@@ -206,11 +210,16 @@ fn write_channels(
 }
 
 /// The section of what the high frequencies share: their steps, orders and distributions.
-fn write_hf_global(w: &mut BitWriter, groups: usize, histograms: &[Histogram]) -> EntropyCode {
-    // The default tables, one set of histograms, and the natural order for every transform.
+fn write_hf_global(
+    w: &mut BitWriter,
+    groups: usize,
+    orders: &Orders,
+    histograms: &[Histogram],
+) -> EntropyCode {
+    // The default tables and one set of histograms.
     w.put(1, 1);
     w.put(0, groups.next_power_of_two().ilog2());
-    w.put(2, 2);
+    orders::write(w, orders);
     EntropyCode::write(w, histograms)
 }
 

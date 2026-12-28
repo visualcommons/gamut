@@ -34,6 +34,7 @@ mod frame;
 #[doc(hidden)]
 pub mod invariants;
 mod masking;
+mod orders;
 mod quant;
 mod shape;
 mod sharpen;

@@ -40,6 +40,8 @@ pub struct Tuning {
     pub longest: usize,
     /// What a bit costs when transforms are chosen, in squared steps of error.
     pub bit_price: f32,
+    /// Whether coefficient orders are made for the image.
+    pub orders: bool,
     /// The width and height, in blocks, of the one transform to use wherever it fits, for tests.
     pub only: Option<(usize, usize)>,
 }
@@ -54,6 +56,7 @@ impl Tuning {
         chroma: Chroma::Default,
         longest: 1,
         bit_price: 0.12,
+        orders: false,
         only: None,
     };
 }
