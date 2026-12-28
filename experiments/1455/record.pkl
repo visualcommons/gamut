@@ -45,3 +45,12 @@ plan {
     "Neither guard's mean is above +1%"
   }
 }
+
+run = import("run.pkl")
+
+outcome {
+  verdict = "adopted"
+  summary = "Coefficient orders made for the image make the files 1.0% smaller at equal quality by all three metrics, as they should, since the picture is the same. No image got larger: the least saved was 0.09% and the most 3.9%. That is adopted."
+  decided = "2026-12-27"
+  cpuHours = 0.4
+}
