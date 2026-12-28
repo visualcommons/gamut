@@ -20,6 +20,9 @@ in 8-bit sRGB, with the 95% interval (experiment 1480). Less is better:
 - **`jixel` is still ahead** by two metrics, mostly from its distance 1.4. Why is not known (#1484).
 - **The photographs in Display P3 and Adobe RGB** are approved for now, and may be replaced.
 - **Not known:** whether it looks better, since no person has compared the pictures.
+- **Weak on the finest saturated detail.** A chessboard of single pixels in magenta and green loses its colours
+  at distance 2, where libjxl keeps most of them for far more bytes. Whether photographs show it is not known
+  (#1484).
 - **Tried and off:** Gaborish, masking, context maps made for the image, transforms that divide a block of
   8 × 8, and feedback from Butteraugli (experiments 1450, 1452, 1461, 1465, 1466 and 1473).
 
