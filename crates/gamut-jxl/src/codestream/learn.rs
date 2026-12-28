@@ -9,12 +9,16 @@ use super::modular::{Channel, ContextTree, PROPERTIES, Place, Predictor, TreePro
 /// What a decision and one more context cost, in bits: it has to save more. Contexts whose statistics are
 /// alike share a distribution, so this is less than a distribution of its own takes.
 const BITS_FOR_SPLIT: f32 = 24.0;
+/// What a context's statistics cost to learn, for each token in use and each doubling of the samples, in
+/// bits. Without it a tree fits the noise: a context of a few samples looks nearly free. In theory it is
+/// 1/2; a little less gives the smallest files on whole photographs.
+const BITS_TO_LEARN: f32 = 0.4;
 /// The most decisions one after the other. Decoders of level 5 take 64.
 const DEEPEST: usize = 40;
 /// The most values a property is told apart by.
 const BUCKETS: usize = 32;
 /// How many predictors are tried where samples are parted, of those that do best before it.
-const TRIED: usize = 4;
+const TRIED: usize = 2;
 /// More than the tokens of numbers of 32 bits: see [`token`].
 const TOKENS: usize = 128;
 
@@ -104,11 +108,17 @@ impl Samples {
     fn bits(&self, counts: &Counts, without: &Counts) -> f32 {
         let log = |n: u32| self.scaled_logs[n as usize];
         let tokens = counts.tokens.iter().zip(&without.tokens);
+        let mut used = 0.0f32;
         let apart: f32 = tokens
-            .filter(|(a, _)| **a > 0)
-            .map(|(a, b)| log(a - b))
+            .filter(|(a, b)| a > b)
+            .map(|(a, b)| {
+                used += 1.0;
+                log(a - b)
+            })
             .sum();
-        log(counts.total - without.total) - apart + (counts.raw - without.raw) as f32
+        let total = counts.total - without.total;
+        let learning = BITS_TO_LEARN * used * (total.max(1) as f32).log2();
+        log(total) - apart + learning + (counts.raw - without.raw) as f32
     }
 
     /// The bits of the samples `at` with each predictor, the least first.
@@ -213,4 +223,55 @@ pub(super) fn tree(channels: &[Channel<'_>]) -> ContextTree {
     (0i32..).zip(trees).fold(first, |below, (index, own)| {
         ContextTree::split(TreeProperty::Channel, index, own, below)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::modular::FlatTree;
+    use super::*;
+
+    /// How many contexts the tree for `samples`, 64 to a row, has.
+    fn contexts(samples: &[i32]) -> usize {
+        FlatTree::new(&tree(&[Channel::rows(64, samples)])).contexts()
+    }
+
+    /// 64 rows of 64 numbers from 0 to 7 without a pattern.
+    fn noise() -> Vec<i32> {
+        let mut state = 0x9E37_79B9_7F4A_7C15u64;
+        let next = || {
+            // xorshift64*, of which the high bits are good.
+            state ^= state >> 12;
+            state ^= state << 25;
+            state ^= state >> 27;
+            (state.wrapping_mul(0x2545_F491_4F6C_DD1D) >> 61) as i32
+        };
+        core::iter::repeat_with(next).take(64 * 64).collect()
+    }
+
+    #[test]
+    fn noise_has_few_contexts() {
+        let contexts = contexts(&noise());
+        assert!(contexts <= 3, "{contexts}");
+    }
+
+    /// Quiet on the left and loud on the right.
+    #[test]
+    fn unlike_parts_are_told_apart() {
+        let loudness = |at: usize| if at % 64 < 32 { 0 } else { 30 };
+        let samples = noise().into_iter().enumerate();
+        let samples: Vec<i32> = samples.map(|(at, v)| v * loudness(at)).collect();
+        assert!(contexts(&samples) >= 2);
+    }
+
+    #[test]
+    fn a_token_is_the_one_the_stream_has() {
+        assert_eq!(token(0), (0, 0));
+        assert_eq!(token(-1), (1, 0));
+        assert_eq!(token(-8), (15, 0));
+        // 16 and 17 share the first token with a raw bit below it, of which there are 2.
+        assert_eq!(token(8), (16, 2));
+        assert_eq!(token(-10), (16, 2));
+        assert_eq!(token(10), (17, 2));
+        assert_eq!(token(i32::MIN), (127, 29));
+    }
 }
