@@ -158,8 +158,15 @@ jobs:
         run: mise run check-ci-quiet
       - name: Human audits
         # Static: lists code in `.countersign/config.toml`'s scopes that changed since a person signed
-        # it. Reports only, so it never holds a merge.
-        run: mise run check-audits --report
+        # it. On the release PR this must pass, so nothing ships before that person has reviewed or
+        # waived every change. Everywhere else it only reports, so it never holds a merge.
+        env:
+          BRANCH: ${{ github.head_ref || github.ref_name }}
+        run: |
+          case "$BRANCH" in
+            release-plz-*) mise run check-audits ;;
+            *) mise run check-audits --report ;;
+          esac
       - name: Check PR commit messages
         # Only PRs have a base..head range; validate just the PR's own commits so the pre-existing
         # non-conventional history on master doesn't fail the check. A dispatched run (the release
