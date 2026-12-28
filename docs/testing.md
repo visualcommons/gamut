@@ -319,9 +319,15 @@ vectors shipped with a specification. Each keeps its laws in `src/invariants.rs`
 ## Not governed here
 
 Compile-time assertions (`gamut-codec-abi/src/lib.rs`'s `const _` ABI pins), the `mise run check-*`
-gates, doctests (`mise run test-doc`), benchmarks, and the excluded
-`tooling/gamut-dng-real-conformance` tier. These are real checks; they are simply not tests this
+gates, doctests (`mise run test-doc`), the use cases (`mise run test-use-cases`), benchmarks, and the
+excluded `tooling/gamut-dng-real-conformance` tier. These are real checks; they are simply not tests this
 document places or classifies.
+
+A **use case** is a program in `crates/gamut/examples/` that does one whole job through the public
+`gamut` API, built with only the features it declares. It checks that crates combine, so a defect it
+finds is pinned by a test in the crate that owns it, never by the use case alone. It imports only
+`gamut` and `std` and shares no helper with another. Changing one to keep it passing means the change
+that broke it is a breaking change.
 
 Benchmarks have their own document, [`benchmarking.md`](benchmarking.md): where one lives, what its
 tables must record, and where the numbers are kept. The boundary is that a benchmark reports and

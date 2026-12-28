@@ -54,7 +54,7 @@ cargo add gamut -F png,avif,webp
 Every codec uses the same `EncodeImage` and `DecodeImage` traits over typed pixel buffers, so a
 decoded image can go to any encoder. This converts a PNG to lossy AVIF and lossless WebP:
 
-```rust
+```rust,no_run
 use gamut::avif::AvifEncoder;
 use gamut::core::{DecodeImage, EncodeImage, ImageBuf, Rgba8};
 use gamut::png::PngDecoder;
@@ -79,6 +79,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 The umbrella crate has no default features, so on its own it compiles only `gamut-core`. `all` enables
 everything, and `primitives` exposes the shared building blocks (`gamut::color`, `gamut::dsp`,
 `gamut::bitstream`). See the [full feature list](crates/gamut/README.md#features).
+
+For complete programs, see the [use cases](crates/gamut/README.md#use-cases). CI runs them on every pull
+request, and you can suggest your own.
 
 ## Why gamut?
 

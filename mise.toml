@@ -507,6 +507,28 @@ echo "check-iim-names: $committed matches the table derived from references/iptc
 description = "Run doctests only (the slice `coverage` cannot instrument on stable)"
 run = "cargo test --workspace --all-features --doc"
 
+# The use cases: every `[[example]]` of the umbrella crate, run with only the features it declares.
+# `lint`, `coverage` and `test-doc` all build with `--all-features`, so they cannot see an item that a
+# caller with fewer features fails to reach (#1238). The list is captured before the loop because
+# `sh` is dash on CI, where a failure inside a pipeline is lost. It is `cargo run`, not a test
+# harness, so that a program with no assertions reached cannot pass as an empty test suite.
+[tasks.test-use-cases]
+description = "Run each use case in crates/gamut/examples with exactly the features it declares"
+run = '''
+set -eu
+metadata=$(cargo metadata --no-deps --format-version 1)
+cases=$(printf '%s' "$metadata" | jq -r -e '
+  [.packages[] | select(.name == "gamut").targets[] | select(.kind == ["example"])]
+  | if length == 0 then error("gamut has no use cases") else .[] end
+  | if (."required-features" // []) == []
+    then error("use case \(.name) declares no required-features in crates/gamut/Cargo.toml")
+    else "\(.name) \(."required-features" | join(","))" end')
+printf '%s\n' "$cases" | while read -r name features; do
+  echo "use case $name ($features)"
+  cargo run --quiet -p gamut --no-default-features --features "$features" --example "$name" </dev/null || exit 1
+done
+'''
+
 # Rustdoc with warnings as errors (issue #549). A broken intra-doc link — `broken_intra_doc_links`,
 # `private_intra_doc_links`, `redundant_explicit_links` — is a warning by default, and nothing read
 # the log it went to; links broke as a side effect of unrelated, correct refactors (an import
