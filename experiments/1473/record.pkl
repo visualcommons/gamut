@@ -44,3 +44,12 @@ plan {
     "A gain by Butteraugli alone does not count: it drives the feedback"
   }
 }
+
+run = import("run.pkl")
+
+outcome {
+  verdict = "rejected"
+  summary = "The gain is in the metric that drives the feedback, and in no other. One round to the power of 0.2 makes files 1.4% smaller at equal Butteraugli, but by SSIMULACRA 2 the 0.1% is within the noise (−0.4 to +0.2%), and by ColorVideoVDP they are 0.2% larger. The stronger setting gains 2.3% by Butteraugli and loses 0.6 and 1.6% by the others."
+  decided = "2026-12-27"
+  cpuHours = 1.4
+}

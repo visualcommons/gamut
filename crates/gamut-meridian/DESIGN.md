@@ -82,7 +82,7 @@ run. Each is a hypothesis; a rejected one is archived like the others. Sizes are
 | 10 | M3 | Do 64x64 and the small 8 × 8 transforms (DCT4x4, DCT4x8, AFV) earn their search time? | Without each | No: 0.1% smaller, within the noise, for 1.25 to 1.6 times the time (1466) |
 | 12 | M3 | Is another balance of the LF image, X and B better? | libjxl's | An LF image 1.4 times finer: 2.7% smaller (1468) |
 | 13 | M3 | Does the weighted predictor suit the LF image better? | The clamped gradient | Yes: 0.7% smaller (1470) |
-| 11 | M4 | Does feedback from one metric improve the metrics that did not drive it? | M3 | |
+| 11 | M4 | Does feedback from one metric improve the metrics that did not drive it? | M3 | No: 1.4% smaller by Butteraugli, which drives it, and nothing by the others (1473) |
 
 ## How it is measured
 

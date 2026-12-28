@@ -18,7 +18,8 @@ Its files against those of libjxl effort 7, in 8-bit sRGB at 2048 pixels, at equ
 - **Tried and off:** Gaborish, masking, context maps made for the image, transforms of 64 × 64 pixels, and
   those that divide a block of 8 × 8 (experiments 1450, 1452, 1461, 1465 and 1466).
 
-The next stage, M4, is to ask whether feedback from a metric on each block's quantisation helps.
+Stage M4 asked whether feedback from a metric on each block's quantisation helps. It helps only by the
+metric that gives it, so it is off (experiment 1473). M5, speed and a review of what each part costs, is next.
 
 ## Scope
 
