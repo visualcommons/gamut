@@ -23,7 +23,7 @@ jq                            = "1.8.2"
 "cargo:cargo-mutants"         = "27.1.0"
 "cargo:cargo-fuzz"            = "0.13.2"
 "cargo:cbindgen"              = "0.29.4"  # gamut-ffi C header generation (gen-ffi-header / check-ffi-header)
-"github:getkono/countersign"  = "0.1.0-rc.2" # signed human audits of settled code (check-audits); config in .countersign/
+"github:getkono/countersign"  = "0.1.0-rc.3" # signed human audits of settled code (check-audits); config in .countersign/
 actionlint                    = "1.7.12"  # GitHub Actions workflow linter (lint-workflows)
 shellcheck                    = "0.12.0"  # actionlint runs it over every `run:` block when it is on PATH
 
@@ -127,7 +127,7 @@ env = { GAMUT_JXL_SYS_SKIP_NATIVE = "1" }
 run = "cargo clippy --workspace -- -D warnings"
 depends_post = ["check-ffi"]
 
-# Portability checks. In CI, `check-cross` runs on master / manual dispatch (extended.yml) and
+# Portability checks. In CI, `check-cross` runs nightly / on manual dispatch (extended.yml) and
 # `check-msrv` on every pull request and master push (ci.yml), both under .github/workflows/.
 # Both `cargo check` the shipped library surface only — no `--all-targets`/`--tests`, so the C-oracle
 # dev-deps never compile and no submodules/C toolchain are needed. `gamut-cli` (a binary sandbox pulling
@@ -220,7 +220,7 @@ run = "git submodule update --init --checkout third_party/aom third_party/dav1d"
 # Real camera DNGs (issue #174). The corpus is the `gamut-dng-samples` submodule — ~228 MiB of
 # CC0 files written by actual cameras — and the harness is `tooling/gamut-dng-real-conformance`,
 # excluded from the workspace so `test` above never drags either in. Off the per-PR path by
-# design; the `real-dng` job in `.github/workflows/extended.yml` runs it on master and on demand.
+# design; the `real-dng` job in `.github/workflows/extended.yml` runs it nightly and on demand.
 [tasks.fetch-dng-samples]
 description = "Fetch the real-camera DNG corpus submodule (~228 MiB; needed by test-dng-real)"
 run = "git submodule update --init --checkout third_party/gamut-dng-samples"
@@ -343,7 +343,7 @@ run = "cargo test --locked --manifest-path tooling/c2pa-oracle/Cargo.toml"
 # signing anything.
 #
 # Wired like the DNG pair (issue #541): `check-c2pa` runs in ci.yml's per-PR `lint` job beside
-# `check-dng-real`, and `test-c2pa` in extended.yml's `c2pa` job on master. Because both pass
+# `check-dng-real`, and `test-c2pa` nightly in extended.yml's `c2pa` job. Because both pass
 # `--locked`, a release-plz bump of any of the path-reached gamut crates fails the lint step
 # until the lockfile refresh above is committed.
 [tasks.check-c2pa]
@@ -556,7 +556,7 @@ run = "./tooling/mutants/run.sh"
 # same budget, guards and dials as everything else. Arguments after the task name reach the
 # runner; anything after a second `--` is passed through to cargo-mutants verbatim.
 [tasks.mutants-diff]
-description = "Mutation testing of only the code changed vs master; fast (mirrors the master push CI run)"
+description = "Mutation testing of only the code changed vs master; fast"
 run = "./tooling/mutants/run.sh --diff"
 
 [tasks.mutants-crate]
@@ -641,7 +641,7 @@ run = "./tooling/check-agents-edges/run.sh"
 # `run:` block — which is why shellcheck is a pinned tool above rather than whatever the PATH holds:
 # actionlint silently skips that half when shellcheck is absent, so the task refuses to run
 # without it. actionlint does not follow a `run:` block into the script it calls, so the two scripts
-# that only workflows run, with no fixtures of their own, go to shellcheck here. Static, a few
+# that only workflows run go to shellcheck here. Static, a few
 # seconds, builds nothing; CI runs it in the Format & Metadata job.
 [tasks.lint-workflows]
 description = "Lint the GitHub Actions workflows with actionlint (schema, expressions, and shellcheck over every run: block) and the ci-apt and ci-quiet scripts with shellcheck"
@@ -777,6 +777,13 @@ run = '''cargo metadata --no-deps --format-version 1 | jq -r -e '
 [tasks.check-release-gate]
 description = "Run the release gate (publish only a merged release PR; offer one only on a green master) against its fixture battery"
 run = "./tooling/release-gate/fixtures.sh"
+
+# `tooling/ci-quiet/run.sh` decides when Coverage starts and whether a nightly Extended run has
+# anything to build (issues #956, #1457). A wrong answer is a night that silently checked nothing, so
+# the fixtures hold the answers, the job names they rest on, and what may start Extended and Mutants.
+[tasks.check-ci-quiet]
+description = "Run the script that schedules Coverage and Extended against its fixture battery, and hold Extended and Mutants to their triggers"
+run = "./tooling/ci-quiet/fixtures.sh"
 
 # Which audited files changed since a person last signed them. The scopes are in
 # `.countersign/config.toml`; `countersign` with no arguments opens the review itself. Reads git

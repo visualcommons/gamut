@@ -146,9 +146,8 @@ Config {
 }
 ```
 
-- proptest seeds from OS entropy by default. The `--in-diff` mutation job is **blocking**, so a
-  mutant revealed by a small fraction of the input space would be reported CAUGHT on one run and
-  MISSED on the next — and the equivalence proofs in `.cargo/mutants.toml` are only meaningful
+- proptest seeds from OS entropy by default. A mutant revealed by a small fraction of the input
+  space would then be reported CAUGHT by one mutation survey and MISSED by the next — and the equivalence proofs in `.cargo/mutants.toml` are only meaningful
   against a deterministic suite.
 - The shrink defaults are `u32::MAX` iterations and *no* wall-clock cap, and shrinking runs on the
   failing path — which is most of what a mutation survey does.
@@ -190,12 +189,12 @@ by `cargo fuzz cmin` before it is saved and kept in an ignored `state/<target>/`
 from the tracked seeds (#603; `tooling/gamut-fuzz/README.md`, "The search corpus"). The cache is a
 search aid like the corpus it holds, never the regression record. Because that corpus accumulates,
 the job is an exploration run rather than a regression gate: it runs **nightly** on `extended.yml`'s
-`schedule:` trigger at an hour per target, and on manual dispatch, but not per push (#594;
-`tooling/gamut-fuzz/README.md`, "The cadence").
+`schedule:` trigger at an hour per target, whether or not master moved, and on manual dispatch
+(#594; `tooling/gamut-fuzz/README.md`, "The cadence").
 
 What the per-PR path *does* carry is the **compile** half, for the reason the excluded real-DNG
 tier already carries it: nothing else builds an excluded crate, so an API change in a driven crate
-breaks its targets unnoticed until the next run on master. CI's lint job runs `mise run
+breaks its targets unnoticed until the next nightly run. CI's lint job runs `mise run
 check-fuzz` — Clippy under `-D warnings` over every target, so the tier is linted as well as
 compiled (#615); no nightly, no sanitizer, no engine, nothing unbounded — and its `Format & Metadata`
 job runs `mise run check-fuzz-matrix`, which reconciles the three hand-maintained lists that

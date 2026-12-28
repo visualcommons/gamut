@@ -5,12 +5,15 @@
 # Regenerates everything under experiments/1403/ except RESULTS.md, knobs.patch and the scripts:
 #   raw/tuning.csv   -- the sweep: every other tuning photograph, every fourth at the slowest preset
 #   raw/chosen.csv   -- the multiplier choose.py picks for each preset from it
+#   raw/uniform.csv  -- the default preset at the old and the doubled multiplier with every superblock at the
+#                       frame's quantizer, to find out why experiment #1217's gain is gone. No choice reads it
 #   raw/held-out.csv -- the chosen multipliers on the held-out photographs, screen images and drawings,
 #                       for the presets that got one. The anchor is experiment #1402's rows, after a
 #                       check that this encoder repeats a sample of them
 #   raw/bd-rate.csv  -- the BD-rates of both, per summary
 #   raw/time.csv     -- crops of three held-out photographs coded serially, the arms in turn
 #   raw/time-summary.csv -- the median ratio of the pairs in it (time.py)
+#                       held-out.csv, time.csv and time-summary.csv are absent if no preset leaves 64
 #   run.json         -- provenance
 # The measured files have the columns of experiment #1216's arm, whose module doc describes them, behind
 # a `lambda` column: the multiplier in 1/64 of `q² / 1024`, which knobs.patch reads from LAMBDA. 64 is the
@@ -24,7 +27,8 @@
 #
 # EXPERIMENT_JOBS (default: all cores but one) encodes run at once; sizes and scores do not depend on
 # it. The timing pass always runs one, and needs an otherwise idle machine. A file already complete in
-# target/experiments/1403/run is not made again. A whole run takes about 26 CPU hours.
+# target/experiments/1403/run is not made again. A whole run takes about six hours
+# at eight jobs.
 set -euo pipefail
 
 root=$(git rev-parse --show-toplevel)
@@ -46,18 +50,19 @@ load_start=$(cut -d' ' -f1-3 /proc/loadavg)
 
 experiments/1216/fetch.sh
 experiments/1036/fetch.sh
-# The arm's `prepare`, which draws the screen images and drawings, is experiment #1402's.
-git apply --include='crates/gamut-avif/examples/*' experiments/1402/knobs.patch
-trap 'git apply -R --include="crates/gamut-avif/examples/*" experiments/1402/knobs.patch' EXIT
+# Experiment #1402's knobs switch variance delta-q off, and its `prepare` draws the screen images and
+# drawings.
+git apply experiments/1402/knobs.patch
+trap 'git apply -R experiments/1402/knobs.patch' EXIT
 git apply "$exp/knobs.patch"
 trap 'git apply -R "$exp/knobs.patch"
-  git apply -R --include="crates/gamut-avif/examples/*" experiments/1402/knobs.patch' EXIT
+  git apply -R experiments/1402/knobs.patch' EXIT
 cargo build --release --quiet -p gamut-avif --example experiment_1216
 mkdir -p "$work" "$exp/raw"
 arm=$work/arm
 cp target/release/examples/experiment_1216 "$arm"
 git apply -R "$exp/knobs.patch"
-git apply -R --include='crates/gamut-avif/examples/*' experiments/1402/knobs.patch
+git apply -R experiments/1402/knobs.patch
 trap - EXIT
 
 # The images: every other tuning photograph by name, and of those every other again for the slowest
@@ -132,6 +137,13 @@ python3 "$exp/choose.py" "$work/bd-rate.csv" >"$exp/raw/chosen.csv"
 column -t -s, "$work/bd-rate.csv"
 cat "$exp/raw/chosen.csv"
 
+# Afterwards: what the doubled multiplier does without variance delta-q.
+for lambda in 64 128; do
+  VAQ=off measured "$work/uniform-photo-Balanced-$lambda.csv" "$lambda" --set photo --dir "$images/tuning" \
+    --effort Balanced
+done
+summary uniform photo Balanced 128 >>"$work/bd-rate.csv"
+
 declare -A chosen
 while IFS=, read -r effort lambda; do chosen[$effort]=$lambda; done < <(tail -n +2 "$exp/raw/chosen.csv")
 
@@ -186,6 +198,7 @@ collect() { # SPLIT : every measured file of the split behind a `lambda` column,
   done
 }
 collect tuning >"$exp/raw/tuning.csv"
+collect uniform >"$exp/raw/uniform.csv"
 collect held-out >"$exp/raw/held-out.csv"
 
 # Time: serially, the arms in alternating order, round after round, over small crops, as in experiment
@@ -214,6 +227,10 @@ if [ ! -s "$work/time.csv" ]; then
 fi
 cp "$work/time.csv" "$exp/raw/time.csv"
 python3 "$exp/time.py" "$exp/raw/time.csv" >"$exp/raw/time-summary.csv"
+# A file of nothing but its header says nothing.
+for file in held-out time time-summary; do
+  [ "$(wc -l <"$exp/raw/$file.csv")" -gt 1 ] || rm "$exp/raw/$file.csv"
+done
 
 # The SHA names what was built, so a commit landing mid-run would make it name something else.
 [ "$(git rev-parse HEAD)" = "$head_start" ] || {
@@ -243,4 +260,4 @@ cat >"$exp/run.json" <<EOF
 EOF
 
 column -t -s, "$exp/raw/bd-rate.csv"
-column -t -s, "$exp/raw/time-summary.csv"
+[ ! -f "$exp/raw/time-summary.csv" ] || column -t -s, "$exp/raw/time-summary.csv"

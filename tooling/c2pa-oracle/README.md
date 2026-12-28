@@ -20,12 +20,12 @@ Being workspace-`exclude`d with no dependents, this crate is invisible to
 `cargo clippy --workspace` and `cargo test --workspace`, so CI calls the two tasks by name,
 mirroring `check-dng-real`/`test-dng-real`
 ([issue #541](https://github.com/visualcommons/gamut/issues/541)): `check-c2pa` runs on every pull
-request in `ci.yml`'s `lint` job, and `test-c2pa` runs post-merge on master in `extended.yml`'s
-`c2pa` job. A pull request that touches any of the eight `gamut-*` crates this one dev-depends on
-(`gamut-avif`, `gamut-heic`, `gamut-png`, `gamut-webp`, `gamut-tiff`, `gamut-dng`, `gamut-core`,
-`gamut-metadata`) is therefore compile-checked
-against this crate, but its differentials run only after merge: run `mise run test-c2pa` by hand
-before merging such a change.
+request in `ci.yml`'s `lint` job, and `test-c2pa` runs nightly on `master`, or when started by hand,
+in `extended.yml`'s `c2pa` job. A pull request that touches any of the eight `gamut-*` crates this
+one dev-depends on (`gamut-avif`, `gamut-heic`, `gamut-png`, `gamut-webp`, `gamut-tiff`,
+`gamut-dng`, `gamut-core`, `gamut-metadata`) is therefore compile-checked against this crate,
+but its differentials wait for the next nightly run after the merge: run `mise run test-c2pa` by
+hand before merging such a change.
 
 `examples/probe.rs` asserts nothing. It prints what c2pa-rs actually does with a gamut-written
 AVIF — the composed box's framing bytes, both directions' offsets and lengths, what each locator

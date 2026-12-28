@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# Post-merge gates wait for master to go quiet (issue #956).
+# When the slow workflows on master have something to do (issues #956, #1457).
 #
-# The test/coverage gate (`.github/workflows/coverage.yml`) and the incremental mutation survey
-# (`.github/workflows/mutants.yml`) run after merge, not per pull request: a ~2 h instrumented
-# test run on every PR held up ad-hoc merging, and a release PR re-verifies master anyway. They
-# do not start on every push either. A burst of merges would otherwise queue one ~2 h run per
-# commit, each verifying a tree that is already stale. They start once master has gone
-# QUIET_SECS without a push, and then verify only the head.
+# The test/coverage gate (`.github/workflows/coverage.yml`) runs after merge, not per pull request:
+# a ~2 h instrumented test run on every PR held up ad-hoc merging, and a release PR re-verifies
+# master anyway. It does not start on every push either. A burst of merges would otherwise queue
+# one ~2 h run per commit, each verifying a tree that is already stale. It starts once master has
+# gone QUIET_SECS without a push, and then verifies only the head. The Extended workflow
+# (`.github/workflows/extended.yml`) runs nightly, and skips a master it has already built.
 #
 # Subcommands, each writing `key=value` lines to $GITHUB_OUTPUT (stdout when unset):
 #
@@ -25,22 +25,17 @@
 #                                  closes the window before that cancellation lands.
 #                   MAX_WAIT_SECS  (scheduled and release-PR runs) give up waiting after this long
 #                                  and emit `run=true` anyway with a warning, so a busy day cannot
-#                                  cost the nightly mutation rotation its round. 0 or unset waits
-#                                  forever.
+#                                  cost master its nightly verification. 0 or unset waits forever.
 #
-#   mutants-base  Emit `base=<sha>`: the commit the incremental mutation survey diffs against.
-#                 This is the head of the newest push-triggered Mutants run in which every
-#                 incremental shard job concluded `success`, when that commit is an ancestor of
-#                 HEAD. Because pushes now supersede each other, a run's diff is no longer one
-#                 push. It is everything since master was last scored clean, so a superseded,
-#                 cancelled, pre-empted or red run leaves its diff to the next run rather than
-#                 leaving it unscored. A survivor therefore stays red on later runs until it is
-#                 fixed. With no such run (or one not in HEAD's history) it falls back to
-#                 FALLBACK_BEFORE (the push's `github.event.before`) and then to HEAD^, with a
-#                 warning.
+#   unbuilt       Has the nightly Extended run anything new to build? Emit `run=true` unless this is
+#                 a scheduled run and an earlier Extended run already finished at $GITHUB_SHA: every
+#                 job but the fuzz ones and the one asking concluded `success` or `failure`. Then
+#                 emit `run=false`, and exit 1 if any of them failed, so that a quiet night does not
+#                 turn a broken master green.
 #
 # Environment: GH_TOKEN (any token that can read Actions and the repository), GITHUB_REPOSITORY
-# (owner/name). Needs gh, jq and git.
+# (owner/name); `unbuilt` also reads GITHUB_EVENT_NAME and GITHUB_SHA. GitHub sets all but the
+# token. Needs gh and jq. The regression battery is `fixtures.sh`, beside this file.
 set -euo pipefail
 
 repo="${GITHUB_REPOSITORY:?GITHUB_REPOSITORY must be owner/name}"
@@ -105,42 +100,44 @@ cmd_wait() {
   } >> "$out"
 }
 
-cmd_mutants_base() {
-  local head base="" run_id run_sha shards
-  head=$(git rev-parse HEAD)
-  # Newest first. Only push-triggered runs carry the incremental job; scheduled ones run the
-  # rotation instead.
-  while read -r run_id run_sha; do
-    [ -n "$run_id" ] || continue
-    # Every incremental shard concluded success, and there was at least one. A run whose
-    # `wait` said `run=false`, or that was cancelled, has its shards `skipped` or `cancelled`.
-    shards=$(gh api "repos/$repo/actions/runs/$run_id/jobs?per_page=100" --jq '
-      [.jobs[] | select(.name | startswith("Incremental (push diff)")) | .conclusion]
-      | if length > 0 and all(. == "success") then "clean" else "no" end')
-    if [ "$shards" = clean ] && git merge-base --is-ancestor "$run_sha" "$head" 2>/dev/null; then
-      base="$run_sha"
-      echo "last clean incremental survey: run $run_id at $run_sha"
-      break
-    fi
-  done < <(gh api "repos/$repo/actions/workflows/mutants.yml/runs?branch=master&event=push&status=completed&per_page=50" \
-    --jq '.workflow_runs[] | "\(.id) \(.head_sha)"')
-
-  if [ -z "$base" ]; then
-    base="${FALLBACK_BEFORE:-}"
-    if [ -z "$base" ] || [ "$base" = 0000000000000000000000000000000000000000 ] ||
-      ! git cat-file -e "$base^{commit}" 2>/dev/null; then
-      base=$(git rev-parse HEAD^)
-    fi
-    echo "::warning::no clean incremental survey found in HEAD's history; diffing against $base"
+cmd_unbuilt() {
+  local sha="${GITHUB_SHA:?GITHUB_SHA must be a full commit id}" runs run_id jobs
+  if [ "${GITHUB_EVENT_NAME:?GITHUB_EVENT_NAME must be set}" != schedule ]; then
+    echo "started by hand, so everything runs"
+    echo "run=true" >> "$out"
+    return 0
   fi
-  echo "base=$base" >> "$out"
+  # Newest first. This run is still in progress, so it is not among them.
+  runs=$(gh api "repos/$repo/actions/workflows/extended.yml/runs?branch=master&head_sha=$sha&status=completed&per_page=100" \
+    --jq '.workflow_runs[].id')
+  for run_id in $runs; do
+    # A job that was skipped, cancelled or timed out left its work undone, so its run does not count.
+    jobs=$(gh api "repos/$repo/actions/runs/$run_id/jobs?per_page=100" --jq '
+      [.jobs[] | select(.name | (startswith("Fuzz ") or . == "Anything new on master") | not) | .conclusion]
+      | if length == 0 or any(. != "success" and . != "failure") then "unfinished"
+        elif all(. == "success") then "passed" else "failed" end')
+    case "$jobs" in
+      passed)
+        echo "nothing new: run $run_id already passed at $sha"
+        echo "run=false" >> "$out"
+        return 0
+        ;;
+      failed)
+        echo "::error::nothing new, and run $run_id failed at $sha; re-run its failed jobs or start this workflow by hand"
+        echo "run=false" >> "$out"
+        exit 1
+        ;;
+    esac
+  done
+  echo "no earlier run finished at $sha"
+  echo "run=true" >> "$out"
 }
 
 case "${1:-}" in
   wait) cmd_wait ;;
-  mutants-base) cmd_mutants_base ;;
+  unbuilt) cmd_unbuilt ;;
   *)
-    echo "usage: $0 wait|mutants-base" >&2
+    echo "usage: $0 wait|unbuilt" >&2
     exit 2
     ;;
 esac
