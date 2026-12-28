@@ -14,10 +14,8 @@ pub struct Tuning {
     pub edge_strength: i32,
     /// Whether the part of X and B that follows Y is searched for, or the format's default taken.
     pub chroma: bool,
-    /// The longest side of a transform, in blocks: 1, 2, 4 or 8.
+    /// The longest side of a transform, in blocks: 1, 2 or 4.
     pub longest: usize,
-    /// Whether the transforms that divide a block are tried too.
-    pub small: bool,
     /// What a bit costs when transforms are chosen, in squared steps of error.
     pub bit_price: f32,
     /// Whether coefficient orders are made for the image.
@@ -47,7 +45,6 @@ impl Tuning {
         edge_strength: 0,
         chroma: false,
         longest: 1,
-        small: false,
         bit_price: 0.12,
         orders: false,
         weighted: false,
@@ -69,6 +66,13 @@ impl Default for Tuning {
             chroma: true,
             longest: 4,
             orders: true,
+            weighted: true,
+            balance: Balance {
+                lf: 1.4,
+                ..Balance::USUAL
+            },
+            searches: 1,
+            divide_again: true,
             ..Self::PLAIN
         }
     }

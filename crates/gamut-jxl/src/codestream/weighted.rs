@@ -133,8 +133,8 @@ mod tests {
         assert_eq!(weight(62, 12), 4 + 12 * ((1 << 24) / 63));
         assert_eq!(weight(63, 12), 4 + ((12 * ((1 << 24) / 32)) >> 1));
         assert_eq!(weight(65, 12), 4 + ((12 * ((1 << 24) / 33)) >> 1));
-        // The most there can be does not overflow.
-        assert_eq!(weight(u32::MAX, 13), 4 + ((13 * ((1 << 24) / 64)) >> 26));
+        // The most there can be does not overflow, and leaves nothing of the share.
+        assert_eq!(weight(u32::MAX, 13), 4);
     }
 
     /// The largest samples a channel may hold, with a sign each way in turn.

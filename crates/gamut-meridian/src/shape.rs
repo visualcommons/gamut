@@ -2,40 +2,22 @@
 
 use crate::xyb::BLOCK;
 
-/// How a transform of one block divides it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Split {
-    /// Not at all: one DCT.
-    Whole,
-    /// Averages and differences of 2 × 2 pixels, then of 2 × 2 of the averages, and again.
-    Pairs,
-    /// Four DCTs of 4 × 4 pixels.
-    Quarters,
-    /// Two DCTs, one above the other, each 8 pixels wide and 4 high.
-    Above,
-    /// Two DCTs side by side, each 4 pixels wide and 8 high.
-    Beside,
-}
-
-/// A transform by its size in blocks, or, of one block, by how it divides it.
+/// A transform by its size in blocks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Shape {
-    /// The base-2 logarithms of the width and the height, 0 to 3.
+    /// The base-2 logarithms of the width and the height, 0 to 2.
     width: u8,
     height: u8,
-    split: Split,
 }
 
 /// How many sizes there are when a block and its transpose count as one, which is what the
-/// orders and contexts go by. The transforms that divide a block count as one more.
-pub const SIZES: usize = 9;
-/// How many quantisation tables there are: one for each size, and more for the divided blocks.
-pub const TABLES: usize = 11;
+/// quantisation tables, orders and contexts go by.
+pub const SIZES: usize = 6;
 
 impl Shape {
     pub const ONE: Self = Self::new(0, 0);
     /// Every shape.
-    pub const ALL: [Self; 16] = [
+    pub const ALL: [Self; 9] = [
         Self::ONE,
         Self::new(0, 1),
         Self::new(1, 0),
@@ -45,36 +27,11 @@ impl Shape {
         Self::new(1, 2),
         Self::new(2, 1),
         Self::new(2, 2),
-        Self::new(3, 3),
-        Self::new(2, 3),
-        Self::new(3, 2),
-        Self::split(Split::Pairs),
-        Self::split(Split::Quarters),
-        Self::split(Split::Above),
-        Self::split(Split::Beside),
     ];
 
     /// The shape of 2^`width` by 2^`height` blocks.
     pub const fn new(width: u8, height: u8) -> Self {
-        Self {
-            width,
-            height,
-            split: Split::Whole,
-        }
-    }
-
-    /// One block, divided.
-    pub const fn split(split: Split) -> Self {
-        Self {
-            width: 0,
-            height: 0,
-            split,
-        }
-    }
-
-    /// How it divides its block.
-    pub const fn division(self) -> Split {
-        self.split
+        Self { width, height }
     }
 
     /// The width in blocks.
@@ -115,13 +72,7 @@ impl Shape {
     /// The format's number for it.
     pub const fn code(self) -> i32 {
         match (self.width, self.height) {
-            (0, 0) => match self.split {
-                Split::Whole => 0,
-                Split::Pairs => 2,
-                Split::Quarters => 3,
-                Split::Above => 12,
-                Split::Beside => 13,
-            },
+            (0, 0) => 0,
             (1, 1) => 4,
             (0, 1) => 6,
             (1, 0) => 7,
@@ -129,36 +80,19 @@ impl Shape {
             (2, 0) => 9,
             (1, 2) => 10,
             (2, 1) => 11,
-            (3, 3) => 18,
-            (2, 3) => 19,
-            (3, 2) => 20,
             _ => 5,
         }
     }
 
-    /// The number of its size, below [`SIZES`]: 8 × 8, 16 × 16, 32 × 32, 16 × 8, 32 × 8, 32 × 16,
-    /// 64 × 64, 64 × 32, and 8 × 8 divided.
+    /// The number of its size, below [`SIZES`]: 8 × 8, 16 × 16, 32 × 32, 16 × 8, 32 × 8, 32 × 16.
     pub fn size(self) -> usize {
         match (self.long(), self.short()) {
-            (1, _) if self.split == Split::Whole => 0,
-            (1, _) => 8,
+            (1, _) => 0,
             (2, 2) => 1,
             (4, 4) => 2,
             (2, _) => 3,
             (4, 1) => 4,
-            (4, _) => 5,
-            (_, 8) => 6,
-            _ => 7,
-        }
-    }
-
-    /// The number of its quantisation table, below [`TABLES`].
-    pub fn table(self) -> usize {
-        match self.split {
-            Split::Whole => self.size(),
-            Split::Quarters => 8,
-            Split::Above | Split::Beside => 9,
-            Split::Pairs => 10,
+            _ => 5,
         }
     }
 
@@ -171,9 +105,9 @@ impl Shape {
 
     /// The number the format gives the size's coefficient order.
     pub fn order(self) -> usize {
+        // The number between is that of the transforms of 8 × 8 pixels that this encoder does not use.
         match self.size() {
             0 => 0,
-            8 => 1,
             size => size + 1,
         }
     }
@@ -249,15 +183,8 @@ mod tests {
     #[test]
     fn a_shape_and_its_transpose_share_a_size() {
         let codes = Shape::ALL.map(Shape::code);
-        assert_eq!(
-            codes,
-            [0, 6, 7, 4, 8, 9, 10, 11, 5, 18, 19, 20, 2, 3, 12, 13]
-        );
-        let sizes = Shape::ALL.map(Shape::size);
-        assert_eq!(sizes, [0, 3, 3, 1, 4, 4, 5, 5, 2, 6, 7, 7, 8, 8, 8, 8]);
-        let tables = Shape::ALL.map(Shape::table);
-        assert_eq!(tables, [0, 3, 3, 1, 4, 4, 5, 5, 2, 6, 7, 7, 10, 8, 9, 9]);
-        let orders = Shape::ALL.map(Shape::order);
-        assert_eq!(orders, [0, 4, 4, 2, 5, 5, 6, 6, 3, 7, 8, 8, 1, 1, 1, 1]);
+        assert_eq!(codes, [0, 6, 7, 4, 8, 9, 10, 11, 5]);
+        assert_eq!(Shape::ALL.map(Shape::size), [0, 3, 3, 1, 4, 4, 5, 5, 2]);
+        assert_eq!(Shape::ALL.map(Shape::order), [0, 4, 4, 2, 5, 5, 6, 6, 3]);
     }
 }

@@ -107,7 +107,6 @@ pub fn arm(name: &str) -> Option<Arm> {
                 tuning.edge_passes = passes.parse().ok()?;
                 tuning.edge_strength = strength.parse().ok()?;
             }
-            "small" => tuning.small = true,
             "weighted" => tuning.weighted = true,
             "lf" => tuning.balance.lf = value.parse().ok()?,
             "x" => tuning.balance.x = value.parse().ok()?,
