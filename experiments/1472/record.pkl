@@ -1,0 +1,49 @@
+amends "../schema/Experiment.pkl"
+
+issue = 1472
+title = "The finished stage M3 against libjxl"
+
+plan {
+  hypothesis = "With coefficients and transforms chosen at the entropy coder's prices, a finer LF image and a better predictor for it, the files are smaller than those of libjxl effort 7 at equal SSIMULACRA 2, by more than stage M2's 5.0%."
+  sources {
+    new {
+      reference = "Experiment 1461"
+      claim = "Stage M2 was 5.0% smaller by SSIMULACRA 2 and 18.6% by ColorVideoVDP, and 3.3% larger by Butteraugli"
+    }
+    new {
+      reference = "Experiments 1463, 1464, 1468 and 1470"
+      claim = "The steps since saved 2.1, 0.4, 2.7 and 0.7% by SSIMULACRA 2, each over the one before or its own baseline"
+    }
+  }
+  arms {
+    ["libjxl-e7"] = "libjxl at effort 7, the bar"
+    ["libjxl-e9"] = "libjxl at effort 9, for context"
+    ["meridian"] = "The finished stage M3, as the encoder ships it"
+  }
+  baseline = "libjxl-e7"
+  sets {
+    ["tuning"] = new { role = "tuning"; manifest = "experiments/1440/corpus.tsv"; images = 24 }
+  }
+  metrics {
+    ["ssimulacra2"] = new {
+      role = "primary"
+      definition = "BD-rate against the baseline by SSIMULACRA 2 at distances 0.5, 0.75, 1, 1.4 and 2, at 2048 pixels in 8-bit sRGB. Per image, then the mean, with a paired bootstrap 95% interval"
+    }
+    ["butteraugli"] = new { role = "guard"; definition = "The same by Butteraugli's 3-norm" }
+    ["cvvdp"] = new { role = "guard"; definition = "The same by ColorVideoVDP" }
+  }
+  bar {
+    "The stage passes if the 95% interval of the primary metric lies wholly below 0%"
+    "The guards are reported against the design's +1%, which binds at the end"
+    "No setting changes on this result, whatever it is"
+  }
+}
+
+run = import("run.pkl")
+
+outcome {
+  verdict = "adopted"
+  summary = "Stage M3 passes: at equal SSIMULACRA 2 its files are 10.7% smaller than those of libjxl effort 7 on the tuning photographs (95% interval −12.0 to −9.5%), where stage M2's were 5.0% smaller. Both guards hold now: Butteraugli is level (−0.1%), and by ColorVideoVDP the files are 18.1% smaller."
+  decided = "2026-12-27"
+  cpuHours = 0.9
+}

@@ -65,8 +65,8 @@ Huffman table side ([`build_optimal_table`], [`CanonicalCodes`]) behind `gamut-j
 tables and `gamut-dng`'s lossless JPEG, and the length-limited builder
 ([`build_length_limited_lengths`], [`canonical_codes`]) behind `gamut-webp`'s VP8L prefix codes.
 
-No ANS coder and no JPEG XL prefix code ship here, and neither is planned: `gamut-jxl` wraps the
-format's reference implementations rather than coding its entropy layer itself. An entropy coder
+The [`jxl`] module is the encoding half of JPEG XL's entropy layer, a bit writer and clustered rANS
+streams, behind `gamut-jxl`'s pure-Rust encoder. It has no prefix codes and no decoder. An entropy coder
 for `gamut-av2` would join behind its own module when that stub crate gains an encoder.
 
 The crate stays on 0.x for the foreseeable future, by design. It holds low-level primitives shaped

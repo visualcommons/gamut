@@ -1,0 +1,16 @@
+size,variant,arm,metric,images,mean_pct,ci95_lo,ci95_hi,median_pct,min_pct,max_pct,worst_image,cpu_ratio
+2048,srgb-8,meridian:best+search=0.02,ssimulacra2,24,-0.75,-0.98,-0.54,-0.57,-2.24,0.10,1080-crowd,1.27
+2048,srgb-8,meridian:best+search=0.02,butteraugli,24,-0.83,-1.05,-0.65,-0.67,-2.56,-0.29,1797-green-canal,1.27
+2048,srgb-8,meridian:best+search=0.02,cvvdp,24,-0.20,-0.36,-0.03,-0.18,-1.09,0.92,2137-matterhorn,1.27
+2048,srgb-8,meridian:best+search=0.03,ssimulacra2,24,-1.35,-1.70,-1.05,-1.16,-3.74,-0.32,1797-green-canal,1.27
+2048,srgb-8,meridian:best+search=0.03,butteraugli,24,-1.49,-1.81,-1.24,-1.37,-3.93,-0.68,1303-annatto,1.27
+2048,srgb-8,meridian:best+search=0.03,cvvdp,24,-0.12,-0.45,0.23,-0.23,-1.88,2.13,2137-matterhorn,1.27
+2048,srgb-8,meridian:best+search=0.04,ssimulacra2,24,-1.77,-2.22,-1.39,-1.59,-4.67,-0.49,2979-ferry-building,1.26
+2048,srgb-8,meridian:best+search=0.04,butteraugli,24,-2.09,-2.48,-1.75,-1.95,-4.90,-0.75,1303-annatto,1.26
+2048,srgb-8,meridian:best+search=0.04,cvvdp,24,0.15,-0.39,0.73,0.00,-2.87,3.72,2137-matterhorn,1.26
+2048,srgb-8,meridian:best+search=0.05,ssimulacra2,24,-2.06,-2.55,-1.64,-1.75,-5.34,-0.53,1797-green-canal,1.25
+2048,srgb-8,meridian:best+search=0.05,butteraugli,24,-2.50,-2.97,-2.05,-2.36,-5.34,-0.04,2037-sunset-tree,1.25
+2048,srgb-8,meridian:best+search=0.05,cvvdp,24,0.65,-0.15,1.48,0.47,-3.54,5.81,2137-matterhorn,1.25
+2048,srgb-8,meridian:best+search=0.07,ssimulacra2,24,-2.25,-2.77,-1.77,-2.10,-5.44,-0.26,2979-ferry-building,1.25
+2048,srgb-8,meridian:best+search=0.07,butteraugli,24,-2.75,-3.49,-1.93,-3.00,-5.83,2.90,2037-sunset-tree,1.25
+2048,srgb-8,meridian:best+search=0.07,cvvdp,24,2.23,0.89,3.64,1.87,-4.05,10.76,2137-matterhorn,1.25

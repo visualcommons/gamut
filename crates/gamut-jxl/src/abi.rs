@@ -359,6 +359,8 @@ mod tests {
     /// A request with the given distance and otherwise ABI-conveyable settings.
     fn request(distance: Option<Distance>) -> JxlEncodeRequest<'static> {
         JxlEncodeRequest::new(
+            PixelFormat::Rgb8,
+            Dimensions::new(1, 1).unwrap(),
             distance,
             None,
             Effort::Squirrel,
@@ -404,18 +406,30 @@ mod tests {
     #[test]
     fn conveyable_only_for_default_colour_orientation_and_coding_tool() {
         assert!(is_conveyable(&request(None)));
-        assert!(!is_conveyable(&JxlEncodeRequest::new(
-            None,
-            None,
-            Effort::Squirrel,
-            ModularMode::Auto,
-            FrameSettings::default(),
-            8,
+        for color in [
+            ColorSpec::LinearSrgb,
             ColorSpec::Pq,
-            None,
-            Orientation::Identity
-        )));
+            ColorSpec::Hlg,
+            ColorSpec::DisplayP3,
+            ColorSpec::AdobeRgb,
+        ] {
+            assert!(!is_conveyable(&JxlEncodeRequest::new(
+                PixelFormat::Rgb8,
+                Dimensions::new(1, 1).unwrap(),
+                None,
+                None,
+                Effort::Squirrel,
+                ModularMode::Auto,
+                FrameSettings::default(),
+                8,
+                color,
+                None,
+                Orientation::Identity
+            )));
+        }
         assert!(!is_conveyable(&JxlEncodeRequest::new(
+            PixelFormat::Rgb8,
+            Dimensions::new(1, 1).unwrap(),
             None,
             None,
             Effort::Squirrel,
@@ -428,6 +442,8 @@ mod tests {
         )));
         // An embedded ICC profile has no EncodeConfig field either.
         assert!(!is_conveyable(&JxlEncodeRequest::new(
+            PixelFormat::Rgb8,
+            Dimensions::new(1, 1).unwrap(),
             None,
             None,
             Effort::Squirrel,
@@ -442,6 +458,8 @@ mod tests {
         for modular in [ModularMode::Modular, ModularMode::VarDct] {
             assert!(
                 !is_conveyable(&JxlEncodeRequest::new(
+                    PixelFormat::Rgb8,
+                    Dimensions::new(1, 1).unwrap(),
                     Some(Distance::new(1.0).unwrap()),
                     None,
                     Effort::Squirrel,
@@ -487,6 +505,8 @@ mod tests {
         ] {
             assert!(
                 !is_conveyable(&JxlEncodeRequest::new(
+                    PixelFormat::Rgb8,
+                    Dimensions::new(1, 1).unwrap(),
                     Some(Distance::new(1.0).unwrap()),
                     None,
                     Effort::Squirrel,
@@ -509,6 +529,8 @@ mod tests {
         for alpha in [AlphaDistance::LOSSLESS, AlphaDistance::new(2.0).unwrap()] {
             assert!(
                 !is_conveyable(&JxlEncodeRequest::new(
+                    PixelFormat::Rgb8,
+                    Dimensions::new(1, 1).unwrap(),
                     Some(Distance::new(1.0).unwrap()),
                     Some(alpha),
                     Effort::Squirrel,
@@ -659,6 +681,8 @@ mod tests {
         let dims = Dimensions::new(2, 2).unwrap();
         let image = JxlImageRef::new(PixelFormat::Rgb8, dims, JxlSamples::U8(&RGB_2X2)).unwrap();
         let odd = JxlEncodeRequest::new(
+            PixelFormat::Rgb8,
+            Dimensions::new(1, 1).unwrap(),
             None,
             None,
             Effort::Squirrel,

@@ -430,7 +430,7 @@ exclude_re = [
     # `<impl Drop for Encoder>::drop`: its sole effect is `JxlEncoderDestroy`, freeing the libjxl
     # handle. Skipping it leaks the encoder but changes no produced byte and no Ok/Err outcome, so no
     # behavioural test can observe it (a leak checker is out of scope) — unobservable ⇒ unkillable.
-    '^crates/gamut-jxl/src/ffi\.rs:29:9: replace <impl Drop for Encoder>::drop with \(\)$',
+    '^crates/gamut-jxl/src/ffi\.rs:30:9: replace <impl Drop for Encoder>::drop with \(\)$',
     # `Encoder::check` maps a libjxl setup status to a `Result`, returning `Ok(())` on SUCCESS. gamut
     # validates every parameter it forwards *before* the FFI — dimensions > 0 (`Dimensions`), distance
     # ∈ (0,25] (`Distance`), effort ∈ 1..=10 (`Effort`), modular ∈ {-1,0,1} (`ModularMode`, and the
@@ -454,7 +454,7 @@ exclude_re = [
     # is unit-tested directly in `error.rs`. Even under the mutant a real mid-sequence libjxl failure
     # still surfaces: the ProcessOutput ERROR arm reads `JxlEncoderGetError` directly, bypassing
     # `check`.
-    '^crates/gamut-jxl/src/ffi\.rs:39:9: replace Encoder::check -> Result<\(\)> with Ok\(\(\)\)$',
+    '^crates/gamut-jxl/src/ffi\.rs:40:9: replace Encoder::check -> Result<\(\)> with Ok\(\(\)\)$',
     # (The former OUTPUT_CHUNK_INIT/MAX `64 * 1024` exclusions are retired: the drain-loop
     # reservation constants are plain literals now, so they generate no arithmetic mutants at all —
     # the values are encoder free choices, and the `* → /`-to-zero mutations used to be "caught"
@@ -463,7 +463,7 @@ exclude_re = [
     # mode is already lossless), so its body *is* `Self::default()` and the `-> Default::default()`
     # replacement is byte-identical — provably equivalent, unkillable. Same shape and justification
     # as the AvifEncoder::lossless / WebpEncoder::lossless entries above.
-    '^crates/gamut-jxl/src/encoder\.rs:183:9: replace JxlEncoder::lossless -> Self with Default::default\(\)$',
+    '^crates/gamut-jxl/src/encoder\.rs:184:9: replace JxlEncoder::lossless -> Self with Default::default\(\)$',
     # gamut-jxl `Distance::from_quality` — `if quality >= 30.0 { line } else { parabola }`, libjxl's
     # `JxlEncoderDistanceFromQuality` transcribed (issue #1242). `>=` and `>` disagree only at
     # quality == 30, where libjxl built the two pieces to meet: the line gives

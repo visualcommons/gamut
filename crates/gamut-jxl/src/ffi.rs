@@ -10,11 +10,12 @@
 
 use core::ffi::c_void;
 
+use gamut_color::RgbGamut;
 use gamut_core::{Error, Result};
 use gamut_jxl_sys::{encode as sys_enc, types as sys_ty};
 
 use crate::backend::{JxlImageRef, JxlSamples};
-use crate::config::{AlphaDistance, ColorSpec, Mode, ModularMode, validate_icc};
+use crate::config::{ADOBE_RGB_GAMMA, AlphaDistance, ColorSpec, Mode, ModularMode, validate_icc};
 use crate::encoder::{JxlEncoder, resolve_coded_bits};
 use crate::error::map_encoder_error;
 
@@ -56,8 +57,10 @@ const OUTPUT_CHUNK_INIT: usize = 65_536;
 /// enormous reservation.
 const OUTPUT_CHUNK_MAX: usize = 67_108_864;
 
-/// Encodes one frame described by `image`, using `cfg`'s mode/effort/container, appending the JPEG XL
-/// stream to `out` and returning the number of bytes appended.
+/// Encodes one frame described by `image`, using `cfg`'s mode, effort and colour, appending libjxl's
+/// output to `out` and returning the number of bytes appended. The output is a bare codestream, or
+/// libjxl's own container for an image that needs level 10; `cfg`'s container and metadata are the
+/// caller's to apply.
 ///
 /// [`JxlImageRef`] already guarantees the samples have the right length and storage width, so this
 /// does not re-validate them; it does defensively check that the frame's byte size does not overflow
@@ -74,13 +77,6 @@ pub(crate) fn encode(
     image: &JxlImageRef<'_>,
     out: &mut Vec<u8>,
 ) -> Result<usize> {
-    if cfg.exif().is_some_and(<[u8]>::is_empty) || cfg.xmp().is_some_and(<[u8]>::is_empty) {
-        return Err(Error::invalid_input(
-            env!("CARGO_PKG_NAME"),
-            "JXL: empty metadata payload",
-        ));
-    }
-
     // The coded bit depth: the pixel layout's width, unless overridden to a narrower depth (an
     // N-bit image carried in a 16-bit buffer). A zero or wider-than-the-buffer override cannot
     // mean anything coherent, so it is a typed error.
@@ -125,23 +121,8 @@ pub(crate) fn encode(
     }
     let enc = Encoder(handle);
 
-    // Container framing. Must be set before any output is produced. `FALSE` is not a promise of a
-    // bare codestream: libjxl still writes the container for an image that needs level 10. That is
-    // what `Container::Auto` means, and `JxlEncoder::dispatch_encode` has already refused such an
-    // image, and any metadata, under `Container::Codestream`.
-    let has_boxes = cfg.exif().is_some() || cfg.xmp().is_some();
-    let use_container = if has_boxes || cfg.container() == crate::Container::IsoBmff {
-        sys_ty::JxlBool::TRUE
-    } else {
-        sys_ty::JxlBool::FALSE
-    };
-    // SAFETY: `enc.0` is a valid, freshly created encoder; no output has been produced.
-    enc.check(unsafe { sys_enc::JxlEncoderUseContainer(enc.0, use_container) })?;
-
-    if has_boxes {
-        // SAFETY: `enc.0` is valid and no output has been produced yet.
-        enc.check(unsafe { sys_enc::JxlEncoderUseBoxes(enc.0) })?;
-    }
+    // No container is asked for: `crate::container` writes it, metadata included. libjxl still puts an
+    // image that needs level 10 in its own, which `JxlEncoder::builtin_encode` takes off again.
 
     // Basic info: initialise to defaults, then set only the fields we control.
     // Start from zeroed storage: all-zero is a valid bit pattern for every field of this POD
@@ -408,40 +389,10 @@ pub(crate) fn encode(
         sys_enc::JxlEncoderAddImageFrame(frame_settings, &format, buffer, byte_len)
     })?;
 
-    // Metadata boxes, appended after the frame. The `Exif` box format requires a 4-byte
-    // big-endian offset to the tiff header before the payload; gamut takes the raw EXIF data and
-    // prepends the standard zero offset itself. XMP goes verbatim into an `xml ` box. Neither is
-    // Brotli-compressed (`compress_box = FALSE`): the bytes must stay byte-exact for tests and
-    // external readers that do not implement `brob` unwrapping.
-    if let Some(exif) = cfg.exif() {
-        let mut payload = Vec::with_capacity(4 + exif.len());
-        payload.extend_from_slice(&[0, 0, 0, 0]);
-        payload.extend_from_slice(exif);
-        add_box(&enc, b"Exif", &payload)?;
-    }
-    if let Some(xmp) = cfg.xmp() {
-        add_box(&enc, b"xml ", xmp)?;
-    }
-
     // SAFETY: `enc.0` is valid; no further frames or boxes will be added.
     unsafe { sys_enc::JxlEncoderCloseInput(enc.0) };
 
     drain(&enc, out)
-}
-
-/// Adds one uncompressed metadata box of the given 4-byte type to the container output.
-fn add_box(enc: &Encoder, box_type: &[u8; 4], contents: &[u8]) -> Result<()> {
-    // SAFETY: `enc.0` is valid with `JxlEncoderUseBoxes` enabled; `box_type` points to exactly 4
-    // readable bytes and `contents` to `contents.len()` readable bytes, both copied internally.
-    enc.check(unsafe {
-        sys_enc::JxlEncoderAddBox(
-            enc.0,
-            box_type.as_ptr().cast::<core::ffi::c_char>(),
-            contents.as_ptr(),
-            contents.len(),
-            sys_ty::JxlBool::FALSE,
-        )
-    })
 }
 
 /// Losslessly transcodes a complete JPEG codestream into a JPEG XL container with JPEG
@@ -568,6 +519,25 @@ fn set_color(enc: &Encoder, spec: ColorSpec, gray: bool) -> Result<()> {
     } else {
         sys_ty::JxlBool::FALSE
     };
+    // A D65 encoding in relative colorimetric intent, for the ones libjxl has no SetTo* helper for.
+    // libjxl ignores the primaries of a gray image, and the coordinates and gamma unless the enums
+    // beside them say custom.
+    let d65 = |primaries, transfer_function| sys_ty::JxlColorEncoding {
+        color_space: if gray {
+            sys_ty::JxlColorSpace::GRAY
+        } else {
+            sys_ty::JxlColorSpace::RGB
+        },
+        white_point: sys_ty::JxlWhitePoint::D65,
+        white_point_xy: [0.0; 2],
+        primaries,
+        primaries_red_xy: [0.0; 2],
+        primaries_green_xy: [0.0; 2],
+        primaries_blue_xy: [0.0; 2],
+        transfer_function,
+        gamma: 0.0,
+        rendering_intent: sys_ty::JxlRenderingIntent::RELATIVE,
+    };
 
     let color = match spec {
         ColorSpec::Srgb | ColorSpec::LinearSrgb => {
@@ -585,28 +555,27 @@ fn set_color(enc: &Encoder, spec: ColorSpec, gray: bool) -> Result<()> {
                 color.assume_init()
             }
         }
-        ColorSpec::Pq | ColorSpec::Hlg => {
-            // BT.2100: D65 white point, BT.2100 primaries (ignored for gray), and the PQ or HLG
-            // transfer function. Built by hand — libjxl has no SetTo* helper for HDR encodings.
+        // BT.2100.
+        ColorSpec::Pq => d65(
+            sys_ty::JxlPrimaries::BT2100,
+            sys_ty::JxlTransferFunction::PQ,
+        ),
+        ColorSpec::Hlg => d65(
+            sys_ty::JxlPrimaries::BT2100,
+            sys_ty::JxlTransferFunction::HLG,
+        ),
+        ColorSpec::DisplayP3 => d65(sys_ty::JxlPrimaries::P3, sys_ty::JxlTransferFunction::SRGB),
+        ColorSpec::AdobeRgb => {
+            let [red, green, blue] = RgbGamut::AdobeRgb.chromaticities().primaries;
             sys_ty::JxlColorEncoding {
-                color_space: if gray {
-                    sys_ty::JxlColorSpace::GRAY
-                } else {
-                    sys_ty::JxlColorSpace::RGB
-                },
-                white_point: sys_ty::JxlWhitePoint::D65,
-                white_point_xy: [0.0; 2],
-                primaries: sys_ty::JxlPrimaries::BT2100,
-                primaries_red_xy: [0.0; 2],
-                primaries_green_xy: [0.0; 2],
-                primaries_blue_xy: [0.0; 2],
-                transfer_function: if spec == ColorSpec::Pq {
-                    sys_ty::JxlTransferFunction::PQ
-                } else {
-                    sys_ty::JxlTransferFunction::HLG
-                },
-                gamma: 0.0,
-                rendering_intent: sys_ty::JxlRenderingIntent::RELATIVE,
+                primaries_red_xy: red,
+                primaries_green_xy: green,
+                primaries_blue_xy: blue,
+                gamma: ADOBE_RGB_GAMMA,
+                ..d65(
+                    sys_ty::JxlPrimaries::CUSTOM,
+                    sys_ty::JxlTransferFunction::GAMMA,
+                )
             }
         }
     };

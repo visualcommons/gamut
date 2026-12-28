@@ -50,6 +50,7 @@ body:
         - gamut-jpeg
         - gamut-jxl
         - gamut-jxl-sys
+        - gamut-meridian
         - gamut-metadata
         - gamut-png
         - gamut-riff

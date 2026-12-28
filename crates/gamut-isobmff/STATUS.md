@@ -230,6 +230,9 @@ together in `src/segments.rs`. A sequence track's `moov` beside the still is the
 `parse` neither parses nor retains (#646), so this walk is the only place its bytes are accounted
 for, as a plain `Box` segment.
 
+`append_box` writes one complete box, in the 64-bit size form from 4 GiB (#1405). It serves
+`gamut-jxl`, whose container is a flat list of boxes; `BoxBuilder` stays private.
+
 `BoxReader` and `RawBox` remain re-exported from the crate root so a consumer can account for
 something the shared walk does not model: `RawBox::offset` is the absolute header offset within
 the reader's slice, and `BoxReader::position`/`remaining` bracket the cursor.
@@ -295,8 +298,8 @@ with `clap.width_n`.
   still-image encoder.
 - **`uri ` items** (23008-12 URI-typed metadata) — unused by AVIF/HEIC; `Exif` and `mime`
   (XMP/MPEG-7) items cover real metadata.
-- **64-bit writer emission and files at or beyond 4 GiB** — the parser accepts `largesize`, but the
-  normalising writer deliberately emits 32-bit sizes and rejects payload/file offsets that do not
+- **64-bit `to_bytes` emission and files at or beyond 4 GiB** — the parser accepts `largesize` and
+  `append_box` writes it, but the normalising writer deliberately emits 32-bit sizes and rejects payload/file offsets that do not
   fit `u32`.
 - **Non-`pict` handlers** — a `meta` that is not a HEIF image (e.g. ID3 metadata containers).
 

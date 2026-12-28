@@ -1,0 +1,75 @@
+/// What the record schema accepts and refuses. `mise run check-experiments` runs it.
+amends "pkl:test"
+
+import "Experiment.pkl"
+import "Run.pkl"
+
+local planned: Experiment = new {
+  issue = 1
+  title = "A title"
+  plan {
+    hypothesis = "It is smaller"
+    sources { new { reference = "Our experiment 1"; claim = "It might be" } }
+    arms { ["old"] = "As it is"; ["new"] = "As it could be" }
+    baseline = "old"
+    sets { ["photos"] = new { role = "held-out"; manifest = "corpus.tsv"; images = 3 } }
+    metrics { ["size"] = new { role = "primary"; definition = "Bytes" } }
+    bar { "size below 0%" }
+  }
+}
+
+local ran: Run = new {
+  planSha256 = planned.planSha256
+  gitSha = "0123456789abcdef0123456789abcdef01234567"
+  rustc = "rustc 1.0.0"
+  lockfiles { ["Cargo.lock"] = "00".repeat(32) }
+  corpora { ["corpus.tsv"] = "00".repeat(32) }
+  cpuModel = "A CPU"
+  cpuCount = 8
+  ramGiB = 32
+  loadStart { 0.0; 0.0; 0.0 }
+  loadEnd { 1.0; 1.0; 1.0 }
+}
+
+local decided: Experiment = (planned) {
+  run = ran
+  outcome {
+    verdict = "rejected"
+    summary = "It is not"
+    decided = "2026-12-27"
+    cpuHours = 1.5
+  }
+  heldOutUses { new { stage = "M1"; date = "2026-12-27"; purpose = "new against old" } }
+}
+
+local function text(it: Experiment): String = new PcfRenderer {}.renderDocument(it)
+
+/// Why [it] is refused.
+local function refusal(it: Experiment): String =
+  module.catch(() -> text(it))
+
+facts {
+  ["a plan stands alone, and a decided experiment has all its parts"] {
+    text(planned).contains("It is smaller")
+    text(decided).contains("rejected")
+  }
+  ["a plan changed after the run is refused"] {
+    refusal((decided) { plan { bar { "or a little above" } } }).contains("planSha256")
+    refusal((decided) { plan { seeds { ["bootstrap"] = 1 } } }).contains("planSha256")
+  }
+  ["a verdict needs a run"] {
+    refusal((decided) { run = null }).contains("run != null")
+  }
+  ["a verdict on a held-out set needs its use logged, once per stage"] {
+    refusal((decided) { heldOutUses = new {} }).contains("usesHeldOut")
+    refusal((decided) {
+      heldOutUses { new { stage = "M1"; date = "2026-12-28"; purpose = "again" } }
+    }).contains("isDistinctBy")
+  }
+  ["a plan needs a bar, a primary metric, a rival and a baseline among its arms"] {
+    refusal((planned) { plan { bar = new {} } }).contains("isEmpty")
+    refusal((planned) { plan { metrics { ["size"] { role = "guard" } } } }).contains("primary")
+    refusal((planned) { plan { arms = new { ["old"] = "Alone" } } }).contains("length >= 2")
+    refusal((planned) { plan { baseline = "older" } }).contains("containsKey")
+  }
+}

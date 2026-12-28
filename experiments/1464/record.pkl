@@ -1,0 +1,60 @@
+amends "../schema/Experiment.pkl"
+
+issue = 1464
+title = "Transforms chosen at the entropy coder's prices"
+
+plan {
+  hypothesis = "Pricing the coefficients of each candidate transform with the distributions of a first pass chooses better than the rough estimate of stage M2, and lowers the rate at equal quality."
+  sources {
+    new {
+      reference = "T. Wiegand, B. Girod, Lagrange multiplier selection in hybrid video coder control, ICIP 2001"
+      url = "https://doi.org/10.1109/ICIP.2001.959171"
+      claim = "Coding choices are made by the least error plus price times bits"
+    }
+    new {
+      reference = "Experiment 1454"
+      claim = "By the estimate, transforms of up to 32 x 32 save 7.9%, and the price of a bit hardly matters between 0.06 and 0.12"
+    }
+    new {
+      reference = "Experiment 1463"
+      claim = "The search for coefficients at 0.05 is on"
+    }
+    new {
+      reference = "A pilot on three of the tuning images (crowd, matterhorn, butterfly), before this plan"
+      claim = "0.2, 0.7 and 0.6% saved with a bit priced at 0.12, 0.08 and 0.05, for 1.7 times the time"
+    }
+  }
+  arms {
+    ["meridian:best+search=0.05"] = "By the estimate, with a bit priced at 0.12"
+    ["meridian:best+search=0.05+again"] = "At real prices, with a bit priced at 0.12"
+    ["meridian:best+search=0.05+again+price=0.08"] = "At real prices, with a bit priced at 0.08"
+    ["meridian:best+search=0.05+again+price=0.06"] = "At real prices, with a bit priced at 0.06"
+    ["meridian:best+search=0.05+again+price=0.05"] = "At real prices, with a bit priced at 0.05"
+  }
+  baseline = "meridian:best+search=0.05"
+  sets {
+    ["tuning"] = new { role = "tuning"; manifest = "experiments/1440/corpus.tsv"; images = 24 }
+  }
+  metrics {
+    ["ssimulacra2"] = new {
+      role = "primary"
+      definition = "BD-rate against the baseline by SSIMULACRA 2 at distances 0.5, 0.75, 1, 1.4 and 2, at 2048 pixels in 8-bit sRGB. Per image, then the mean, with a paired bootstrap 95% interval"
+    }
+    ["butteraugli"] = new { role = "guard"; definition = "The same by Butteraugli's 3-norm" }
+    ["cvvdp"] = new { role = "guard"; definition = "The same by ColorVideoVDP" }
+  }
+  bar {
+    "The 95% interval of the primary metric lies wholly below 0%"
+    "Neither guard's mean is above +1%"
+    "Of the arms that pass, the one with the lowest primary mean is adopted"
+  }
+}
+
+run = import("run.pkl")
+
+outcome {
+  verdict = "adopted"
+  summary = "Choosing the transforms again at the entropy coder's prices makes the files 0.4% smaller at equal SSIMULACRA 2 and 0.8% at equal Butteraugli, with a bit priced at 0.12 squared steps as before. ColorVideoVDP does not change (+0.05%). That is adopted."
+  decided = "2026-12-27"
+  cpuHours = 1.0
+}

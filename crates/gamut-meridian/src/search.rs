@@ -1,0 +1,343 @@
+//! Choosing the coefficients by error and bits together, at the prices of the entropy coder.
+//!
+//! Rounding to the nearest step gives the least error. A coefficient one step nearer to zero often
+//! takes fewer bits than its error is worth, most of all where it ends a long run of zeros.
+
+use gamut_bitstream::jxl::{Prices, Symbol};
+
+use crate::quant::{decoded, error, nearest};
+use crate::shape::Shape;
+use crate::tokens::{self, Orders, block_context, expected};
+
+/// How often the counts that the contexts depend on are taken from the last result.
+const PASSES: usize = 2;
+
+/// What a choice is judged by.
+pub struct Search<'a> {
+    pub prices: &'a Prices,
+    /// What the transforms are coded in.
+    pub orders: &'a Orders,
+    /// What a bit costs, in squared steps of error.
+    pub bit_price: f32,
+}
+
+/// The best way to code the coefficients so far, given whether the last is zero or not.
+#[derive(Debug, Clone, Copy)]
+struct Way {
+    cost: f32,
+    /// How many are not zero.
+    count: usize,
+}
+
+impl Search<'_> {
+    /// The number of steps for each of `exact`, the coefficients of channel `c` in steps.
+    /// `visible` is how many steps of visibility a step is.
+    pub fn round(&self, shape: Shape, c: usize, exact: &[f32], visible: &[f32]) -> Vec<i32> {
+        let order = &self.orders[shape.size()][c];
+        let nearest: Vec<i32> = exact.iter().map(|&v| nearest(v)).collect();
+        let expected = expected(shape, &nearest);
+        let mut tried = vec![nearest];
+        for _ in 0..PASSES {
+            let last = &tried[tried.len() - 1];
+            let block = block_context(shape, c);
+            tried.push(self.pass(shape, block, order, exact, visible, last, expected));
+        }
+        // Of equals the first.
+        cheapest(tried.into_iter().map(|steps| {
+            let cost = self.cost(shape, c, exact, visible, &steps, expected);
+            (cost, steps)
+        }))
+        .unwrap_or_default()
+    }
+
+    fn price(&self, context: usize, value: u32) -> f32 {
+        self.bit_price * self.prices.of(Symbol { context, value })
+    }
+
+    /// The error and the price of `steps`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn cost(
+        &self,
+        shape: Shape,
+        c: usize,
+        exact: &[f32],
+        visible: &[f32],
+        steps: &[i32],
+        expected: usize,
+    ) -> f32 {
+        let mut cost = shape.blocks() as f32 * error(shape, exact, steps, visible);
+        let order = &self.orders[shape.size()][c];
+        tokens::channel(
+            shape,
+            block_context(shape, c),
+            order,
+            steps,
+            expected,
+            &mut |symbol| {
+                cost += self.price(symbol.context, symbol.value);
+            },
+        );
+        cost
+    }
+
+    /// The cheapest steps, if the contexts were those that the counts of `last` give.
+    #[allow(clippy::too_many_arguments)]
+    fn pass(
+        &self,
+        shape: Shape,
+        block: usize,
+        order: &[usize],
+        exact: &[f32],
+        visible: &[f32],
+        last: &[i32],
+        expected: usize,
+    ) -> Vec<i32> {
+        let order = &order[shape.blocks()..];
+        let total = order.iter().filter(|&&i| last[i] != 0).count();
+        let mut left = total;
+        // The error of coding nothing from a place on.
+        let mut rest: f32 = order
+            .iter()
+            .map(|&i| missed(shape, exact[i], 0, visible[i]))
+            .sum();
+        let count_price = |count: usize| self.price(tokens::counted(block, expected), count as u32);
+
+        // The ways to end: the cost of each, and the place after the last coefficient. The first has none.
+        let mut ends = vec![(rest + count_price(0), 0)];
+        let start = Way {
+            cost: 0.0,
+            count: 0,
+        };
+        // The ways that end in zero, and in something else; at first only one can be.
+        let mut ways = if tokens::few(shape, total) {
+            [None, Some(start)]
+        } else {
+            [Some(start), None]
+        };
+        // For each place, for both kinds of value there, the value and the kind before.
+        let mut back: Vec<[(i32, bool); 2]> = Vec::new();
+        for (place, &i) in order.iter().enumerate() {
+            // Past the last coefficient that rounding keeps, nothing is worth adding.
+            if left == 0 {
+                break;
+            }
+            let nearest = nearest(exact[i]);
+            // Each value worth trying, with its error and what stands for it.
+            let nearer = (nearest != 0).then(|| nearest - nearest.signum());
+            let values = [Some(nearest), nearer].map(|value| {
+                let value = value?;
+                let error = missed(shape, exact[i], value, visible[i]);
+                Some((value, error, tokens::zigzag(value)))
+            });
+            // The ways so far, each with the kind it ends in and the context that gives.
+            let befores = [false, true].map(|previous| {
+                let way = ways[usize::from(previous)]?;
+                let context = tokens::coefficient(shape, block, place, left, previous);
+                Some((way, previous, context))
+            });
+            // For each kind of value here, the cheapest way to it, by value and by the kind before.
+            let step = |to: bool| {
+                let values = values.iter().flatten().filter(|v| (v.0 != 0) == to);
+                cheapest(values.flat_map(|&(value, error, symbol)| {
+                    befores
+                        .iter()
+                        .flatten()
+                        .map(move |&(way, previous, context)| {
+                            let cost = way.cost + error + self.price(context, symbol);
+                            let count = way.count + usize::from(to);
+                            (cost, (Way { cost, count }, (value, previous)))
+                        })
+                }))
+            };
+            let chosen = [step(false), step(true)];
+            back.push(chosen.map(|to| to.map_or((0, false), |(_, from)| from)));
+            ways = chosen.map(|to| to.map(|(way, _)| way));
+            left -= usize::from(last[i] != 0);
+            rest -= missed(shape, exact[i], 0, visible[i]);
+            if let Some(way) = ways[1] {
+                ends.push((way.cost + rest + count_price(way.count), place + 1));
+            }
+        }
+
+        let end = cheapest(ends.into_iter()).unwrap_or_default();
+        let mut steps = vec![0; exact.len()];
+        let mut kind = true;
+        for (&i, from) in order.iter().zip(&back).take(end).rev() {
+            let (value, previous) = from[usize::from(kind)];
+            steps[i] = value;
+            kind = previous;
+        }
+        steps
+    }
+}
+
+/// The first of those that cost the least.
+fn cheapest<T>(all: impl Iterator<Item = (f32, T)>) -> Option<T> {
+    all.min_by(|a, b| a.0.total_cmp(&b.0)).map(|(_, one)| one)
+}
+
+/// The error of coding `exact` as `steps`, over the area of the transform.
+fn missed(shape: Shape, exact: f32, steps: i32, visible: f32) -> f32 {
+    let missed = (exact - decoded(steps as f32)) * visible;
+    shape.blocks() as f32 * missed * missed
+}
+
+#[cfg(test)]
+mod tests {
+    use gamut_bitstream::jxl::Histogram;
+
+    use super::*;
+    use crate::tokens::{CONTEXTS, default_orders};
+
+    /// Pseudo-random numbers from 0 to 1.
+    struct Noise(u32);
+
+    impl Noise {
+        fn next(&mut self) -> f32 {
+            self.0 = self.0.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (self.0 >> 16) as f32 / 65536.0
+        }
+    }
+
+    /// Prices under which larger values are rarer, by a different measure in each context if `apart`.
+    fn prices(apart: bool) -> Prices {
+        let mut noise = Noise(7);
+        let kinds: Vec<Histogram> = (0..6)
+            .map(|_| {
+                let fall = if apart { 0.2 + 0.7 * noise.next() } else { 0.5 };
+                let mut histogram = Histogram::new();
+                for value in 0..16 {
+                    for _ in 0..(4000.0 * fall.powi(value)) as u32 {
+                        histogram.add(value as u32);
+                    }
+                }
+                histogram
+            })
+            .collect();
+        let histograms: Vec<Histogram> = (0..CONTEXTS).map(|i| kinds[i % 6].clone()).collect();
+        Prices::new(&histograms)
+    }
+
+    /// The least cost of all ways to take each coefficient at its nearest step or one nearer to zero, and
+    /// then none from some place on.
+    fn least(search: &Search<'_>, shape: Shape, exact: &[f32], visible: &[f32]) -> f32 {
+        let nearest: Vec<i32> = exact.iter().map(|v| v.round() as i32).collect();
+        let expected = expected(shape, &nearest);
+        let scan = shape.scan().into_iter();
+        let places: Vec<usize> = scan.filter(|&i| nearest[i] != 0).collect();
+        (0..1 << places.len())
+            .flat_map(|choice| (0..=places.len()).map(move |end| (choice, end)))
+            .map(|(choice, end)| {
+                let mut steps = nearest.clone();
+                for (bit, &i) in places.iter().enumerate() {
+                    if choice >> bit & 1 == 1 {
+                        steps[i] -= steps[i].signum();
+                    }
+                }
+                for &i in &places[end..] {
+                    steps[i] = 0;
+                }
+                search.cost(shape, 1, exact, visible, &steps, expected)
+            })
+            .fold(f32::INFINITY, f32::min)
+    }
+
+    /// How many of 60 searches find the best way of all, and how many millionths more all cost together.
+    fn found(shape: Shape, prices: &Prices) -> (usize, u32) {
+        let orders = default_orders();
+        let mut noise = Noise(1);
+        let mut best = 0;
+        let mut more = 0.0;
+        for _ in 0..60 {
+            let search = Search {
+                prices,
+                orders: &orders,
+                bit_price: 0.05 + 0.4 * noise.next(),
+            };
+            let mut exact = vec![0.0; shape.area()];
+            // Up to 8 that are not zero, within the first 30 places.
+            for _ in 0..8 {
+                let place = shape.blocks() + (noise.next() * 30.0) as usize;
+                exact[shape.scan()[place]] = 5.0 * noise.next() - 2.5;
+            }
+            let visible: Vec<f32> = exact.iter().map(|_| 0.5 + noise.next()).collect();
+            let steps = search.round(shape, 1, &exact, &visible);
+            let nearest: Vec<i32> = exact.iter().map(|v| v.round() as i32).collect();
+            let expected = expected(shape, &nearest);
+            let cost = search.cost(shape, 1, &exact, &visible, &steps, expected);
+            let ratio = cost / least(&search, shape, &exact, &visible);
+            best += usize::from(ratio < 1.0 + 1e-5);
+            more += ratio - 1.0;
+        }
+        (best, (1e6 * more).round() as u32)
+    }
+
+    /// The count's price is that of the way so far, and the contexts are those of the way before, so that
+    /// a few are missed even where the price of a value does not depend on its context.
+    #[test]
+    fn the_best_way_is_nearly_always_found() {
+        for (apart, shape, best, more) in [
+            (false, Shape::ONE, 55, 87_100),
+            (false, Shape::new(1, 0), 54, 55_000),
+            (true, Shape::ONE, 58, 21_400),
+            (true, Shape::new(1, 0), 55, 74_200),
+        ] {
+            let found = found(shape, &prices(apart));
+            assert!(
+                found.0 >= best && found.1 <= more,
+                "{apart} {shape:?}: {found:?}"
+            );
+        }
+    }
+
+    /// One coefficient, the third that is coded.
+    #[test]
+    fn a_cost_is_the_error_and_the_price_of_each_symbol() {
+        let (prices, orders) = (prices(true), default_orders());
+        let search = Search {
+            prices: &prices,
+            orders: &orders,
+            bit_price: 0.5,
+        };
+        let shape = Shape::new(1, 0);
+        let (mut exact, mut steps) = (vec![0.0; 128], vec![0; 128]);
+        let place = shape.scan()[2 + 2];
+        (exact[place], steps[place]) = (1.5, 1);
+        // 1.5 less what a decoder takes 1 for, twice as visible, over 2 blocks.
+        let error = 2.0 * (2.0f32 * (1.5 - 0.929_945_5)).powi(2);
+        // Y's block context for this size is 3. The count 1, where 4 were expected; and then 0, 0 and 1.
+        let price = |context, value| prices.of(Symbol { context, value });
+        let coefficient = |place, previous| tokens::coefficient(shape, 3, place, 1, previous);
+        let bits = price(4 * 15 + 3, 1)
+            + price(coefficient(0, true), 0)
+            + price(coefficient(1, false), 0)
+            + price(coefficient(2, false), 2);
+        let cost = search.cost(shape, 1, &exact, &[2.0; 128], &steps, 4);
+        assert!(
+            (cost - (error + 0.5 * bits)).abs() < 1e-4,
+            "{cost} {error} {bits}"
+        );
+    }
+
+    #[test]
+    fn the_first_of_the_cheapest_is_taken() {
+        let ways = [(2.0, 'a'), (1.0, 'b'), (1.0, 'c')];
+        assert_eq!(cheapest(ways.into_iter()), Some('b'));
+    }
+
+    #[test]
+    fn a_free_bit_changes_nothing() {
+        let (prices, orders) = (prices(true), default_orders());
+        let search = Search {
+            prices: &prices,
+            orders: &orders,
+            bit_price: 0.0,
+        };
+        let mut noise = Noise(3);
+        let exact: Vec<f32> = (0..64).map(|_| 8.0 * noise.next() - 4.0).collect();
+        let nearest: Vec<i32> = exact.iter().map(|v| v.round() as i32).collect();
+        // The place of the LF sample is not coded, and keeps what it has or is zero.
+        let steps = search.round(Shape::ONE, 0, &exact, &[1.0; 64]);
+        assert_eq!(steps[1..], nearest[1..]);
+    }
+}

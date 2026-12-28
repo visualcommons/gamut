@@ -32,8 +32,8 @@ on a hand-written golden bitstream.
   is a codestream backend in safe Rust, for every target. One Modular frame in 256 × 256 groups:
   YCoCg, the clamped-gradient predictor, a fixed context tree over the channel and two neighbour
   differences, clustered ANS distributions. It codes all eight layouts, every declared bit depth, the
-  four `ColorSpec`s and the eight orientations. It declines lossy requests, ICC profiles and any set
-  `FrameSettings`; the container features never reach a backend. The README states how its files
+  six `ColorSpec`s and the eight orientations. It declines lossy requests, ICC profiles and any set
+  `FrameSettings`. The README states how its files
   compare in size with libjxl's.
 - **Lossy (VarDCT / XYB).** `JxlEncoder::lossy(Distance)` → VarDCT in XYB by Butteraugli
   `SetFrameDistance`. `Distance` is a validated newtype over the half-open `(0.0, 25.0]`; `1.0` is
@@ -128,10 +128,22 @@ on a hand-written golden bitstream.
   triggers mirror the pinned libjxl's `VerifyLevelSettings`: more than 12 coded bits when lossless or
   with alpha, a side above 2^18, more than 2^28 pixels, an ICC profile above 2^22 bytes. The profile
   is counted as given, although libjxl drops one that a structured encoding can state from a lossy
-  image. Under `Auto` a pushed backend is still asked for a level-10 image, and its output stays bare,
-  without a level; wrapping it waits on container ownership (Deferred, below).
+  image. Under `Auto` a pushed backend's level-10 codestream is wrapped, with the level stated.
+- **Container ownership (issue #1405).** `JxlContainer` writes every container of a pixel encode, on
+  `gamut-isobmff`'s `append_box` and on every target: the signature box, `ftyp`, `jxll` for level 10,
+  `Exif`, `xml `, then one `jxlc`. libjxl still puts a level-10 image in a container of its own; the
+  codestream is taken out of that and wrapped again here. Metadata now comes before the codestream,
+  where gamut 1.0 had it after. `recompress_jpeg` stays on libjxl, which writes `jbrd` and its container;
+  `jumb`, `brob` and `jxli` boxes are not written.
+- **Parts for another encoder (issue #1439).** The `codestream` module, behind `encode-pure`, is what
+  `PureJxlEncoder` is written on: the image header with its XYB flag, the table of contents, and a
+  Modular sub-stream writer with a caller-supplied context tree. The entropy layer under it is
+  `gamut_bitstream::jxl`, whose types this module does not expose, since that crate is 0.x. It writes no
+  frame header and no ICC profile, and its trees test six properties and use three
+  predictors: zero, the clamped gradient, and the weighted one with its default parameters (issue #1470).
 - **Colour signalling.** A fieldless `ColorSpec` (`repr(u8)`, `#[non_exhaustive]`): sRGB (default),
-  linear sRGB, **PQ** and **HLG** (BT.2100/D65 structured encodings, HDR-coded `u16` samples); or a
+  linear sRGB, **PQ** and **HLG** (BT.2100/D65 structured encodings, HDR-coded `u16` samples),
+  **Display P3** and **Adobe RGB** (1998: custom primaries and a gamma of 563/256; issue #1438); or a
   verbatim embedded **ICC profile** through `with_icc_profile(&[u8])` (`SetICCProfile`, with a
   structural gray/RGB pre-check), which replaces the `ColorSpec` while set (issue #1080). Signalling only — the encoder never
   converts pixels. The decoder surfaces embedded ICC bytes via `JxlDecoder::embedded_icc_profile`.
@@ -212,9 +224,9 @@ on a hand-written golden bitstream.
   propagates whatever its error, a late `Unsupported` or `Status::UNSUPPORTED` included.
   `AbiJxlEncoder` / `AbiJxlDecoder` adapt a
   `gamut_codec_abi::Encoder` / `Decoder` (including a C vtable via `bridge::Foreign*`) onto the same
-  door under `JXL_CODEC_ID` (`"jxl "`). Container-dependent features — ISO BMFF output,
-  `with_exif`/`with_xmp`, and `recompress_jpeg` — are pinned to the built-in path by a **host-side
-  veto**: the registry is not consulted at all. Consequently the `encode`/`decode` features now mean
+  door under `JXL_CODEC_ID` (`"jxl "`). The host frames what a backend returns
+  (Container ownership, above) and refuses what is not a bare codestream; only `recompress_jpeg`
+  skips the registry. Consequently the `encode`/`decode` features now mean
   "**include the built-in tail**", not "enable the direction".
 - **WebAssembly.** Decode on every `wasm32` target; **encode on `wasm32-unknown-emscripten`**
   (emsdk-built libjxl, full differential suite in the extended-CI wasm lane).
@@ -248,12 +260,6 @@ unlocks it.
 - **Effort 11 ("tectonic plate").** Expert-gated behind `JxlEncoderAllowExpertOptions`; the `Effort`
   enum caps at 10 by design. It is `#[non_exhaustive]`, so appending the level later is additive,
   not semver-major.
-- **Container ownership (follow-up to issue #276).** ISO BMFF box writing and `jbrd` JPEG
-  reconstruction metadata are produced *by libjxl* today, which is why the container features are
-  vetoed away from pushed backends. Moving that box/`jbrd` writing into gamut-jxl proper — building
-  the `.jxl` container over *any* backend's codestream, most naturally on `gamut-isobmff` — would let
-  a pushed backend serve container output and metadata embedding too. Recorded, **not implemented**;
-  it is purely additive to the seam (the traits and the fallback contract do not change).
 - **A denser `encode-pure`.** It has no palette, LZ77 or weighted predictor, learns no context tree
   and has one speed, so text and graphics cost it most (README). Each is an encoder-side addition
   that leaves the API alone. An embedded ICC profile needs the codestream's ICC coding.
@@ -398,7 +404,8 @@ says so. The upstream issues' own open/closed state has not been re-read since 2
 - **Colour — signal pinned via oracle.** Every `ColorSpec` variant's structured encoding is read
   back field-by-field through `JxlDecoderGetColorAsEncodedProfile`; attached ICC bytes round-trip
   byte-exactly (and suppress the structured encoding); `JxlInfo::color_encoding` reports sRGB, linear
-  sRGB, Display P3, PQ and HLG, lossless and lossy, for streams whose encoding libjxl confirms; a
+  sRGB, Display P3, PQ and HLG, and the custom values of Adobe RGB, lossless and lossy, for streams
+  whose encoding libjxl confirms; a lossy Display P3 or Adobe RGB stream decodes in its own space; a
   lossy stream with an ICC profile is pinned to decode to sRGB; lossless stays bit-exact under every
   built-in spec; lossy XYB+PQ decodes back in the PQ domain at a sane PSNR.
 - **Orientation — all eight exercised.** gamut and the oracle decode every EXIF orientation
@@ -418,6 +425,11 @@ says so. The upstream issues' own open/closed state has not been re-read since 2
   16-bit `Auto` container decodes bit-exact in both decoders. A lossy image whose 4 MiB-plus profile
   libjxl drops stays bare under `Auto` and is refused under `Codestream`. The 2^28-pixel limit is tested on the
   predicate alone, since libjxl would have to encode an image that size.
+- **Container writer.** The same test compares each container with the one libjxl writes for the same
+  image, box by box, for level 5 and 10, with and without metadata, lossless and lossy;
+  `tests/pure.rs` repeats the read-back in a build without libjxl. Two laws in `src/invariants.rs`,
+  that what is written reads back and that a stream decodes the same bare and wrapped, are driven by
+  the fuzz targets `jxl_container_write` and `jxl_container_decode`, the first by a property too.
 - **Signatures / conversions.** Codestream vs. container signature bytes and the
   gray→RGB / RGBA→RGB / RGB→gray-rejection conversion contracts are pinned.
 - **Mutants:** zero unjustified survivors; the only `exclude_re` entries carry strong justifications

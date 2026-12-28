@@ -1,0 +1,366 @@
+//! Which transforms cover the image.
+//!
+//! Each square of 32 × 32 pixels is divided the cheapest way, by an estimate of the bits and of the
+//! error of every transform that fits. Every division into rectangles of one shape is tried, at 32
+//! pixels and again in each quarter.
+
+use crate::chroma::{Shares, Spectrum, factors};
+use crate::quant::{Quantizer, error, nearest};
+use crate::search::Search;
+use crate::shape::{SIZES, Shape};
+use crate::tokens::expected;
+use crate::tuning::Tuning;
+
+/// The side of the largest transform, in blocks.
+pub const SQUARE: usize = 4;
+
+/// The estimated bits of a coefficient of one step, its sign and the zeros before it included, and of
+/// each doubling.
+const BITS_FOR_ONE: f32 = 3.5;
+const BITS_FOR_DOUBLE: f32 = 1.5;
+/// The estimated bits of a transform with no coefficients: its kind and three counts.
+const BITS_FOR_TRANSFORM: f32 = 6.0;
+/// The estimated bits of a transform's kind alone.
+const BITS_FOR_KIND: f32 = 2.0;
+
+/// A transform in its place, relative to the square.
+#[derive(Debug, Clone)]
+pub struct Placed {
+    pub x: usize,
+    pub y: usize,
+    pub spectrum: Spectrum,
+}
+
+/// Judges transforms.
+pub struct Judge<'a> {
+    quantizer: &'a Quantizer,
+    /// How many steps of visibility a step is.
+    visible: [[Vec<f32>; 3]; SIZES],
+    /// The longest side allowed, in blocks.
+    longest: usize,
+    bit_price: f32,
+    /// The estimated bits of a coefficient of each number of steps; the last is for all from there on.
+    bits: Vec<f32>,
+    only: Option<i32>,
+    /// What to price the coefficients with, or `None` for an estimate.
+    search: Option<&'a Search<'a>>,
+}
+
+impl<'a> Judge<'a> {
+    pub fn new(quantizer: &'a Quantizer, tuning: &Tuning, search: Option<&'a Search<'a>>) -> Self {
+        Self {
+            quantizer,
+            visible: quantizer.visibilities(),
+            longest: tuning.longest,
+            bit_price: tuning.bit_price,
+            bits: core::iter::once(0.0)
+                .chain((1..1024).map(|size| BITS_FOR_ONE + BITS_FOR_DOUBLE * (size as f32).log2()))
+                .collect(),
+            only: tuning.only,
+            search,
+        }
+    }
+
+    /// The cost of a transform, in squared steps of error over its area.
+    fn cost(&self, spectrum: &Spectrum, shares: Shares) -> f32 {
+        if let Some(search) = self.search {
+            return self.priced(search, spectrum, shares);
+        }
+        let Spectrum {
+            shape,
+            hf,
+            coefficients,
+            ..
+        } = spectrum;
+        let (_, luma_decoded) = self.quantizer.luma(*shape, *hf, &coefficients[1]);
+        let shares = factors(shares);
+        let (mut missed, mut bits) = (0.0f32, 0.0f32);
+        for (c, values) in coefficients.iter().enumerate() {
+            let share = [shares[0], 0.0, shares[1]][c];
+            let mut exact = self.quantizer.in_steps(*shape, c, *hf, values);
+            if c != 1 {
+                let luma = self.quantizer.in_steps(*shape, c, *hf, &luma_decoded);
+                for (exact, luma) in exact.iter_mut().zip(luma) {
+                    *exact -= share * luma;
+                }
+            }
+            let steps: Vec<i32> = exact.iter().map(|&v| nearest(v)).collect();
+            missed += error(*shape, &exact, &steps, &self.visible[shape.size()][c]);
+            for line in shape.coded_lines() {
+                let sizes = steps[line].iter().map(|steps| steps.unsigned_abs());
+                bits += sizes
+                    .map(|size| self.bits[(size as usize).min(self.bits.len() - 1)])
+                    .sum::<f32>();
+            }
+        }
+        shape.blocks() as f32 * missed + self.bit_price * (bits + BITS_FOR_TRANSFORM)
+    }
+
+    /// The same, at the prices of the entropy coder.
+    fn priced(&self, search: &Search<'_>, spectrum: &Spectrum, shares: Shares) -> f32 {
+        let Spectrum {
+            shape,
+            hf,
+            coefficients: [x, y, b],
+        } = spectrum;
+        let (luma, taken) = self.quantizer.luma(*shape, *hf, y);
+        let [in_x, in_b] = factors(shares);
+        let rest = |chroma: &[f32], share: f32| -> Vec<f32> {
+            let pairs = chroma.iter().zip(&taken);
+            pairs.map(|(v, y)| v - share * y).collect()
+        };
+        let cost = |c: usize, coefficients: &[f32], steps: Option<&[i32]>| {
+            let exact = self.quantizer.in_steps(*shape, c, *hf, coefficients);
+            let nearest = || exact.iter().map(|&v| nearest(v)).collect();
+            let steps = steps.map_or_else(nearest, <[i32]>::to_vec);
+            let visible = &self.visible[shape.size()][c];
+            search.cost(*shape, c, &exact, visible, &steps, expected(*shape, &steps))
+        };
+        self.bit_price * BITS_FOR_KIND
+            + cost(0, &rest(x, in_x), None)
+            + cost(1, y, Some(&luma))
+            + cost(2, &rest(b, in_b), None)
+    }
+
+    /// The cheapest division of a `width` by `height` part of the image, of at most
+    /// [`SQUARE`] blocks a side, with its first block at `x` and `y` of the square. `transform` gives
+    /// the spectrum of a shape at a place.
+    pub fn divide(
+        &self,
+        (x, y): (usize, usize),
+        (width, height): (usize, usize),
+        side: usize,
+        shares: Shares,
+        transform: &impl Fn(Shape, usize, usize) -> Spectrum,
+    ) -> (f32, Vec<Placed>) {
+        // One shape all over.
+        let tiled = |shape: Shape| {
+            let mut cost = 0.0;
+            let mut placed = Vec::new();
+            for y in (y..y + side).step_by(shape.rows()) {
+                for x in (x..x + side).step_by(shape.columns()) {
+                    let spectrum = transform(shape, x, y);
+                    cost += self.cost(&spectrum, shares);
+                    placed.push(Placed { x, y, spectrum });
+                }
+            }
+            (cost, placed)
+        };
+        let mut best = if side == 1 {
+            return tiled(Shape::ONE);
+        } else {
+            let half = side / 2;
+            let mut all = (0.0, Vec::new());
+            for (x, y) in [(x, y), (x + half, y), (x, y + half), (x + half, y + half)] {
+                if x < width && y < height {
+                    let (cost, placed) =
+                        self.divide((x, y), (width, height), half, shares, transform);
+                    all.0 += cost;
+                    all.1.extend(placed);
+                }
+            }
+            all
+        };
+        // A part cut by the image's edge can only be divided further.
+        if side <= self.longest && x + side <= width && y + side <= height {
+            for shape in Shape::ALL.into_iter().filter(|shape| shape.long() == side) {
+                let tiled = tiled(shape);
+                let forced = self.only == Some(shape.code());
+                if forced || self.only.is_none() && tiled.0 < best.0 {
+                    best = tiled;
+                }
+            }
+        }
+        best
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gamut_bitstream::jxl::{Histogram, Prices};
+
+    use super::*;
+    use crate::dct::Dct;
+    use crate::quant::{Balance, decoded};
+    use crate::tokens::{CONTEXTS, default_orders};
+    use crate::xyb::BLOCK;
+
+    const SIDE: usize = SQUARE * BLOCK;
+
+    /// The shapes, with their places, that `tuning` divides a grey picture of Y into, `width` by
+    /// `height` blocks in size.
+    fn divided(
+        tuning: &Tuning,
+        (width, height): (usize, usize),
+        pixel: impl Fn(usize, usize) -> f32,
+    ) -> Vec<(usize, usize, usize, usize)> {
+        let quantizer = Quantizer::new(1.0, &[1.0], Balance::USUAL).0;
+        let dct = Dct::new();
+        let y: Vec<f32> = (0..SIDE * SIDE)
+            .map(|i| pixel(i % SIDE, i / SIDE))
+            .collect();
+        let transform = |shape: Shape, x: usize, row: usize| {
+            let luma = dct.forward(shape, &y, (row * SIDE + x) * BLOCK, SIDE);
+            Spectrum {
+                shape,
+                hf: 10,
+                // With the default shares, no X or B is left.
+                coefficients: [vec![0.0; shape.area()], luma.clone(), luma],
+            }
+        };
+        let judge = Judge::new(&quantizer, tuning, None);
+        let (_, placed) = judge.divide((0, 0), (width, height), SQUARE, [0; 2], &transform);
+        placed
+            .iter()
+            .map(|p| {
+                (
+                    p.x,
+                    p.y,
+                    p.spectrum.shape.columns(),
+                    p.spectrum.shape.rows(),
+                )
+            })
+            .collect()
+    }
+
+    fn up_to(longest: usize) -> Tuning {
+        Tuning {
+            longest,
+            ..Tuning::PLAIN
+        }
+    }
+
+    #[test]
+    fn a_cost_is_the_visible_error_and_the_price_of_the_bits() {
+        let quantizer = Quantizer::new(1.0, &[1.0], Balance::USUAL).0;
+        let shape = Shape::new(1, 0);
+        let judge = Judge::new(&quantizer, &Tuning::PLAIN, None);
+        let step = |c: usize, i: usize| 1.0 / (quantizer.steps(shape, c)[i] * 10.0);
+        let mut spectrum = Spectrum {
+            shape,
+            hf: 10,
+            coefficients: [0; 3].map(|_| vec![0.0; 128]),
+        };
+        let [x, y, b] = &mut spectrum.coefficients;
+        // The lowest frequencies do not count.
+        for plane in [&mut *x, y, b] {
+            plane[..2].fill(1000.0);
+        }
+        // 4, which the decoder takes for 4 - 0.145 / 4. All of it is in X and in B too.
+        y[17] = 4.25 * step(1, 17);
+        x[17] = 3.963_75 * step(1, 17);
+        b[17] = 3.963_75 * step(1, 17);
+        // None, and -2, taken for -2 + 0.145 / 2.
+        x[2] = 0.3 * step(0, 2);
+        b[40] = -2.1 * step(2, 40);
+        let missed = [(1, 17, 0.286_25), (0, 2, 0.3), (2, 40, 0.172_5f32)].map(|(c, i, steps)| {
+            let visible = quantizer.like_the_smallest(shape, c)[i] / quantizer.steps(shape, c)[i];
+            (steps * visible).powi(2)
+        });
+        // 3.5 bits and 1.5 for each doubling, for 4 and for 2, and 6 for the transform.
+        let expected = 2.0 * missed.iter().sum::<f32>() + 0.12 * (6.5 + 5.0 + 6.0);
+        // A share of 84 / 84 of Y in X, and the default 1 in B.
+        let cost = judge.cost(&spectrum, [84, 0]);
+        assert!((cost - expected).abs() < 1e-3, "{cost} {expected}");
+    }
+
+    /// The coder's prices for each channel's coefficients at the nearest step, chroma after its share of Y,
+    /// and 2 bits for the kind.
+    #[test]
+    fn a_priced_cost_is_that_of_the_three_channels() {
+        let quantizer = Quantizer::new(1.0, &[1.0], Balance::USUAL).0;
+        let shape = Shape::new(1, 0);
+        let mut histogram = Histogram::new();
+        for value in [0, 0, 0, 0, 1, 1, 2, 3] {
+            histogram.add(value);
+        }
+        let prices = Prices::new(&vec![histogram; CONTEXTS]);
+        let orders = default_orders();
+        let search = Search {
+            prices: &prices,
+            orders: &orders,
+            bit_price: 0.3,
+        };
+        let tuning = Tuning {
+            bit_price: 0.3,
+            ..Tuning::PLAIN
+        };
+        let judge = Judge::new(&quantizer, &tuning, Some(&search));
+        // Steps wanted for each channel, and what is coded for them.
+        let step = |c: usize, i: usize| 1.0 / (quantizer.steps(shape, c)[i] * 10.0);
+        let wanted = [(17, [1.2f32, 1.9, 0.0]), (40, [0.0, -1.1, 2.3])];
+        let mut coefficients = [0; 3].map(|_| vec![0.0; 128]);
+        let mut exact = [0; 3].map(|_| vec![0.0; 128]);
+        for (i, steps) in wanted {
+            let taken = decoded(steps[1].round()) * step(1, i);
+            // A share of 42 / 84 of Y in X, and the default 1 in B.
+            for (c, share) in [(0, 0.5), (1, 0.0), (2, 1.0)] {
+                exact[c][i] = steps[c];
+                coefficients[c][i] = steps[c] * step(c, i) + share * taken;
+            }
+        }
+        let mut expected = 0.3 * 2.0;
+        for (c, exact) in exact.iter().enumerate() {
+            let steps: Vec<i32> = exact.iter().map(|v| v.round() as i32).collect();
+            let visible = &quantizer.visibilities()[shape.size()][c];
+            // At most two, shared out among two blocks.
+            expected += search.cost(shape, c, exact, visible, &steps, 1);
+        }
+        let spectrum = Spectrum {
+            shape,
+            hf: 10,
+            coefficients,
+        };
+        let cost = judge.cost(&spectrum, [42, 0]);
+        assert!((cost - expected).abs() < 1e-3, "{cost} {expected}");
+    }
+
+    /// All transforms cost nothing here, and the first is as good as any.
+    #[test]
+    fn a_larger_transform_has_to_be_better() {
+        let free = Tuning {
+            bit_price: 0.0,
+            ..up_to(4)
+        };
+        assert_eq!(divided(&free, (4, 4), |_, _| 0.0).len(), 16);
+    }
+
+    #[test]
+    fn a_flat_square_is_one_transform_of_the_longest_allowed() {
+        let of = |longest| divided(&up_to(longest), (4, 4), |_, _| 0.5);
+        assert_eq!(of(4), [(0, 0, 4, 4)]);
+        assert_eq!(
+            of(2),
+            [(0, 0, 2, 2), (2, 0, 2, 2), (0, 2, 2, 2), (2, 2, 2, 2)]
+        );
+        assert_eq!(of(1).len(), 16);
+    }
+
+    /// Two columns and three rows of blocks: the last row's transforms cannot be higher than it.
+    #[test]
+    fn no_transform_crosses_the_edge() {
+        let placed = divided(&up_to(4), (2, 3), |_, _| 0.5);
+        assert_eq!(placed, [(0, 0, 2, 2), (0, 2, 1, 1), (1, 2, 1, 1)]);
+    }
+
+    /// A fine grain in the left half, and nothing in the right.
+    #[test]
+    fn a_busy_half_is_kept_apart_from_a_smooth_one() {
+        let grain = |x: usize, y: usize| {
+            let noise = (x * 37 + y * 101 + x * y * 13) % 17;
+            if x < SIDE / 2 {
+                0.5 + noise as f32 * 0.01
+            } else {
+                0.5
+            }
+        };
+        let placed = divided(&up_to(4), (4, 4), grain);
+        assert!(
+            placed
+                .iter()
+                .all(|(x, _, width, _)| x + width <= 2 || *x >= 2),
+            "{placed:?}"
+        );
+        assert!(placed.contains(&(2, 0, 2, 4)), "{placed:?}");
+    }
+}

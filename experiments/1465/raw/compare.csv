@@ -1,0 +1,10 @@
+size,variant,arm,metric,images,mean_pct,ci95_lo,ci95_hi,median_pct,min_pct,max_pct,worst_image,cpu_ratio
+2048,srgb-8,meridian:best+search=0.05+again+contexts=1,ssimulacra2,24,0.04,-0.03,0.10,0.03,-0.32,0.38,2037-sunset-tree,1.00
+2048,srgb-8,meridian:best+search=0.05+again+contexts=1,butteraugli,24,-0.05,-0.10,-0.01,-0.05,-0.31,0.26,1731-facade,1.00
+2048,srgb-8,meridian:best+search=0.05+again+contexts=1,cvvdp,24,0.02,-0.03,0.07,0.04,-0.21,0.31,1214-market-stall,1.00
+2048,srgb-8,meridian:best+search=0.05+again+contexts=2,ssimulacra2,24,0.23,0.14,0.33,0.23,-0.20,0.78,2037-sunset-tree,1.02
+2048,srgb-8,meridian:best+search=0.05+again+contexts=2,butteraugli,24,0.18,0.10,0.27,0.15,-0.16,0.66,2137-matterhorn,1.02
+2048,srgb-8,meridian:best+search=0.05+again+contexts=2,cvvdp,24,0.28,0.20,0.36,0.27,-0.11,0.68,1214-market-stall,1.02
+2048,srgb-8,meridian:best+search=0.05+again+contexts=4,ssimulacra2,24,0.40,0.28,0.53,0.36,-0.09,1.16,2037-sunset-tree,1.06
+2048,srgb-8,meridian:best+search=0.05+again+contexts=4,butteraugli,24,0.38,0.27,0.49,0.35,-0.04,1.05,2137-matterhorn,1.06
+2048,srgb-8,meridian:best+search=0.05+again+contexts=4,cvvdp,24,0.42,0.31,0.53,0.40,-0.13,1.12,2137-matterhorn,1.06

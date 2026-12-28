@@ -2,8 +2,8 @@
 //!
 //! The JXL seam is the bare `FF 0A` codestream (`JXL_CODEC_ID`). Backends are tried in push
 //! order; the built-in tails (the jxl-rs decoder, and on non-wasm targets the libjxl encoder)
-//! come last. Container-level features (ISOBMFF, Exif/XMP, jbrd) stay pinned to the built-in
-//! path by the host-side veto.
+//! come last. The host writes the ISOBMFF container and its metadata around a backend's codestream;
+//! only jbrd recompression stays pinned to the built-in path.
 
 use core::ffi::c_void;
 

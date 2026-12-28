@@ -1,0 +1,290 @@
+//! One VarDCT frame, from its header to its last section (ISO/IEC 18181-1, F and G).
+
+use gamut_bitstream::jxl::{BitWriter, EntropyCode, Histogram, Prices};
+use gamut_core::Result;
+use gamut_jxl::codestream::{Channel, ContextTree, Predictor, TreeProperty, table_of_contents};
+
+use crate::chroma::TILE;
+use crate::coded::{Area, Coded, Divided};
+use crate::orders;
+use crate::quant::Quantizer;
+use crate::search::Search;
+use crate::sharpen::sharpen;
+use crate::tokens::{self, CONTEXTS, Orders};
+use crate::tuning::Tuning;
+use crate::xyb::{BLOCK, Xyb};
+
+/// The side of a group, in blocks.
+const GROUP: usize = 32;
+/// The side of an LF group, in blocks.
+const LF_GROUP: usize = 256;
+
+/// The differences the LF image's contexts are split at. They are those of the lossless encoder of
+/// `gamut-jxl`; nothing here has been tuned.
+const LF_THRESHOLDS: [i32; 7] = [-25, -9, -2, 0, 2, 8, 24];
+/// The errors of the weighted predictor that they are split at instead, in eighths. They are libjxl's
+/// (`lib/jxl/modular/encoding/enc_encoding.cc`, the fixed tree for LF images).
+const LF_ERRORS: [i32; 33] = [
+    -500, -392, -255, -191, -127, -95, -63, -47, -31, -23, -15, -11, -7, -4, -3, -1, 0, 1, 3, 5, 7,
+    11, 15, 23, 31, 47, 63, 95, 127, 191, 255, 392, 500,
+];
+/// Codes `image` for a Butteraugli distance: the frame's header, its table of contents and its
+/// sections.
+pub fn encode(mut image: Xyb, distance: f32, tuning: &Tuning) -> Result<Vec<u8>> {
+    let finer: &[f32] = if tuning.uneven {
+        &[1.0, 2.0, 3.0, 4.0]
+    } else {
+        &[1.0]
+    };
+    let blocks = image.columns * image.rows;
+    let field: Vec<f32> = finer.iter().copied().cycle().take(blocks).collect();
+    let (quantizer, multiples) = Quantizer::new(distance, &field, tuning.balance);
+    if tuning.smoothing {
+        let stride = image.columns * BLOCK;
+        image.planes = image.planes.map(|plane| sharpen(&plane, stride));
+    }
+    let mut divided = Divided::new(&image, &quantizer, &multiples, tuning, None);
+    let mut blocks = divided.quantized(&quantizer, None);
+    let groups: Vec<Area> = blocks.areas(GROUP).collect();
+    let statistics = |blocks: &Coded| {
+        let orders = if tuning.orders {
+            orders::choose(&blocks.transforms)
+        } else {
+            tokens::default_orders()
+        };
+        let mut histograms = vec![Histogram::new(); CONTEXTS];
+        for group in &groups {
+            blocks.symbols(group, &orders, |s| histograms[s.context].add(s.value));
+        }
+        (orders, histograms)
+    };
+    let (mut orders, mut histograms) = statistics(&blocks);
+    for _ in 0..tuning.searches {
+        let prices = Prices::new(&histograms);
+        let search = |bit_price| Search {
+            prices: &prices,
+            orders: &orders,
+            bit_price,
+        };
+        if tuning.divide_again {
+            let first = search(tuning.bit_price);
+            divided = Divided::new(&image, &quantizer, &multiples, tuning, Some(&first));
+        }
+        blocks = divided.quantized(&quantizer, Some(&search(tuning.coefficient_price)));
+        (orders, histograms) = statistics(&blocks);
+    }
+
+    let mut sections = vec![BitWriter::default()];
+    // An image of one group is one section, with no padding inside.
+    let split = groups.len() > 1;
+    let next = |sections: &mut Vec<BitWriter>| {
+        if split {
+            sections.push(BitWriter::default());
+        }
+        sections.len() - 1
+    };
+    write_global(&mut sections[0], &quantizer);
+    for area in blocks.areas(LF_GROUP) {
+        let at = next(&mut sections);
+        write_lf_group(&mut sections[at], &blocks, &area, tuning)?;
+    }
+    let at = next(&mut sections);
+    let code = write_hf_global(&mut sections[at], groups.len(), &orders, &histograms);
+    for group in &groups {
+        let mut symbols = Vec::new();
+        blocks.symbols(group, &orders, |symbol| symbols.push(symbol));
+        let at = next(&mut sections);
+        // The one set of histograms takes no bits to choose.
+        code.write_symbols(&mut sections[at], &symbols);
+    }
+
+    let sections: Vec<Vec<u8>> = sections.into_iter().map(BitWriter::finish).collect();
+    let mut out = BitWriter::default();
+    write_header(&mut out, tuning);
+    // The sections are not permuted.
+    out.put(0, 1);
+    out.align();
+    out.put_bytes(&table_of_contents(sections.iter().map(Vec::len))?);
+    for section in &sections {
+        out.put_bytes(section);
+    }
+    Ok(out.finish())
+}
+
+/// The header of the only frame: VarDCT, the full image, replacing what is below it.
+fn write_header(w: &mut BitWriter, tuning: &Tuning) {
+    // Each field as its value and its size in bits.
+    for (value, bits) in [
+        (0, 1), // Not all default.
+        (0, 2), // A regular frame.
+        (0, 1), // VarDCT.
+        (0, 2), // No flags.
+        (0, 2), // No upsampling.
+        (tuning.balance.x, 3),
+        (tuning.balance.b, 3),
+        (0, 2),                           // One pass.
+        (0, 1),                           // The full image.
+        (0, 2),                           // It replaces what is below it.
+        (1, 1),                           // The last frame.
+        (0, 2),                           // Unnamed.
+        (0, 1),                           // The restoration filters are not all default:
+        (u32::from(tuning.smoothing), 1), // smoothing,
+    ] {
+        w.put(value, bits);
+    }
+    if tuning.smoothing {
+        // With the default kernel.
+        w.put(0, 1);
+    }
+    w.put(tuning.edge_passes, 2);
+    if tuning.edge_passes > 0 {
+        // The default strengths, channel weights and noise levels.
+        w.put(0, 3);
+    }
+    // No extensions of the filters.
+    w.put(0, 2);
+    // No extensions of this header.
+    w.put(0, 2);
+}
+
+/// The section of what the whole frame shares.
+fn write_global(w: &mut BitWriter, quantizer: &Quantizer) {
+    // The default LF steps.
+    w.put(1, 1);
+    quantizer.write(w);
+    // The default map of block contexts and chroma from luma, and no tree for the Modular sub-streams.
+    w.put(0b011, 3);
+}
+
+/// The section of one LF group: its LF image, and the transforms and quantisation of its blocks.
+fn write_lf_group(w: &mut BitWriter, blocks: &Coded, area: &Area, tuning: &Tuning) -> Result<()> {
+    let (width, height) = (area.xs.len(), area.ys.len());
+    // No finer steps than the global ones.
+    w.put(0, 2);
+    let lf = [1, 0, 2].map(|c| {
+        area.ys
+            .clone()
+            .flat_map(|y| &blocks.lf[y * blocks.columns..][area.xs.clone()])
+            .map(|samples| samples[c])
+            .collect::<Vec<_>>()
+    });
+    let tree = if tuning.weighted {
+        split_by(
+            TreeProperty::WeightedError,
+            &LF_ERRORS,
+            leaf(Predictor::Weighted),
+        )
+    } else {
+        let tree = split_by(
+            TreeProperty::NorthWestLessNorth,
+            &LF_THRESHOLDS,
+            leaf(Predictor::Gradient),
+        );
+        split_by(TreeProperty::WestLessNorthWest, &LF_THRESHOLDS, tree)
+    };
+    write_channels(w, lf.iter().map(|samples| (width, samples, tree.clone())))?;
+
+    // The number of transforms, of at most one to each block, less 1.
+    let count = blocks.within(area).count();
+    w.put(
+        count as u32 - 1,
+        (width * height).next_power_of_two().ilog2(),
+    );
+    let tiles = width.div_ceil(TILE);
+    let shares = blocks.shares_within(area);
+    let [in_x, in_b] = [0, 1].map(|c| shares.iter().map(|s| s[c]).collect::<Vec<_>>());
+    let transforms = blocks.kinds_and_quantisers(area);
+    let sharpness = vec![tuning.edge_strength; width * height];
+    // A kind is a name, and not an amount: it goes by the one before it.
+    let mut seen = transforms[..count].to_vec();
+    seen.sort_unstable();
+    seen.dedup();
+    // One threshold fewer than there are kinds.
+    seen.pop();
+    let kinds = if tuning.weighted {
+        ContextTree::split(
+            TreeProperty::Row,
+            0,
+            leaf(Predictor::Zero),
+            split_by(TreeProperty::West, &seen, leaf(Predictor::Zero)),
+        )
+    } else {
+        leaf(Predictor::Gradient)
+    };
+    let gradient = || leaf(Predictor::Gradient);
+    write_channels(
+        w,
+        [
+            (tiles, &in_x, gradient()),
+            (tiles, &in_b, gradient()),
+            (count, &transforms, kinds),
+            (width, &sharpness, gradient()),
+        ],
+    )
+}
+
+/// One context.
+const fn leaf(predictor: Predictor) -> ContextTree {
+    ContextTree::Leaf(predictor)
+}
+
+/// The tree that divides `property` at each of `thresholds`, from the least up, and goes on to `below`
+/// in every part.
+fn split_by(property: TreeProperty, thresholds: &[i32], below: ContextTree) -> ContextTree {
+    // What is not above one threshold was not above any before it.
+    thresholds.iter().rev().fold(below.clone(), |above, &at| {
+        ContextTree::split(property, at, above, below.clone())
+    })
+}
+
+/// Writes planes, each given by its width, its samples and the tree for its contexts, as a Modular
+/// sub-stream.
+fn write_channels<'a>(
+    w: &mut BitWriter,
+    planes: impl IntoIterator<Item = (usize, &'a Vec<i32>, ContextTree)>,
+) -> Result<()> {
+    let mut channels = Vec::new();
+    let mut trees = Vec::new();
+    for (width, samples, tree) in planes {
+        channels.push(Channel::new(width, samples)?);
+        trees.push(tree);
+    }
+    let last = trees.pop().unwrap_or(leaf(Predictor::Zero));
+    let numbered: Vec<_> = (0i32..).zip(trees).collect();
+    let tree = numbered.into_iter().rfold(last, |above, (channel, own)| {
+        ContextTree::split(TreeProperty::Channel, channel, above, own)
+    });
+    let stream = tree.encode(&channels);
+    w.put_bits(stream.bytes(), stream.bit_len());
+    Ok(())
+}
+
+/// The section of what the high frequencies share: their steps, orders and distributions.
+fn write_hf_global(
+    w: &mut BitWriter,
+    groups: usize,
+    orders: &Orders,
+    histograms: &[Histogram],
+) -> EntropyCode {
+    // The default tables and one set of histograms.
+    w.put(1, 1);
+    w.put(0, groups.next_power_of_two().ilog2());
+    orders::write(w, orders);
+    EntropyCode::write(w, histograms)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The 30 bits, from the lowest: 8 zeros, the scales 3 and 2, 5 zeros, the last-frame flag and
+    /// 10 zeros.
+    #[test]
+    fn the_header_is_30_bits() {
+        let mut w = BitWriter::default();
+        write_header(&mut w, &Tuning::PLAIN);
+        w.put(1, 1);
+        let expected = 3u32 << 8 | 2 << 11 | 1 << 19 | 1 << 30;
+        assert_eq!(w.finish(), expected.to_le_bytes());
+    }
+}

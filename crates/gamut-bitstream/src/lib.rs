@@ -38,8 +38,8 @@
 //!   at a caller-chosen maximum.
 //! - [`canonical_codes`] — the canonical code of every symbol from its code length.
 //!
-//! No ANS coder or JPEG XL prefix code ships here, and neither is planned: `gamut-jxl` wraps the
-//! format's reference implementations rather than coding its entropy layer itself.
+//! And [`jxl`], the entropy layer of JPEG XL in the encoding direction: its bit writer and its
+//! clustered rANS streams (ISO/IEC 18181-1, C). JPEG XL's prefix codes are not here.
 #![forbid(unsafe_code)]
 
 // Compiles README.md's code blocks as doctests; exists only while rustdoc collects them.
@@ -50,6 +50,7 @@ struct ReadmeDoctests;
 mod bitreader;
 mod bitwriter;
 mod huffman;
+pub mod jxl;
 mod leb128;
 mod lsb_reader;
 mod samplepack;

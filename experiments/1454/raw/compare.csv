@@ -1,0 +1,13 @@
+size,variant,arm,metric,images,mean_pct,ci95_lo,ci95_hi,median_pct,min_pct,max_pct,worst_image,cpu_ratio
+2048,srgb-8,meridian:edge=3/4+chroma=search+longest=2,ssimulacra2,24,-7.23,-8.64,-5.88,-6.62,-15.71,-1.72,2137-matterhorn,1.96
+2048,srgb-8,meridian:edge=3/4+chroma=search+longest=2,butteraugli,24,-8.06,-10.28,-6.04,-5.83,-23.27,-0.96,2137-matterhorn,1.96
+2048,srgb-8,meridian:edge=3/4+chroma=search+longest=2,cvvdp,24,-11.27,-13.97,-8.72,-9.87,-25.22,-1.48,1797-green-canal,1.96
+2048,srgb-8,meridian:edge=3/4+chroma=search+longest=4,ssimulacra2,24,-7.92,-9.84,-6.07,-7.66,-18.53,-0.16,2137-matterhorn,3.00
+2048,srgb-8,meridian:edge=3/4+chroma=search+longest=4,butteraugli,24,-9.38,-12.45,-6.49,-5.90,-28.02,-0.09,2137-matterhorn,3.00
+2048,srgb-8,meridian:edge=3/4+chroma=search+longest=4,cvvdp,24,-15.50,-19.21,-11.80,-15.06,-33.41,-1.13,1971-autumn-creek,3.00
+2048,srgb-8,meridian:edge=3/4+chroma=search+longest=4+price=0.03,ssimulacra2,24,-6.23,-8.43,-4.11,-4.63,-17.92,3.72,2979-ferry-building,3.11
+2048,srgb-8,meridian:edge=3/4+chroma=search+longest=4+price=0.03,butteraugli,24,-9.25,-12.39,-6.28,-6.46,-26.85,2.36,2979-ferry-building,3.11
+2048,srgb-8,meridian:edge=3/4+chroma=search+longest=4+price=0.03,cvvdp,24,-12.01,-16.08,-8.15,-8.99,-31.17,1.17,1797-green-canal,3.11
+2048,srgb-8,meridian:edge=3/4+chroma=search+longest=4+price=0.06,ssimulacra2,24,-7.85,-9.70,-6.12,-6.36,-18.67,-1.70,2137-matterhorn,3.03
+2048,srgb-8,meridian:edge=3/4+chroma=search+longest=4+price=0.06,butteraugli,24,-10.13,-13.01,-7.42,-6.79,-27.63,-1.90,1342-polar-bear,3.03
+2048,srgb-8,meridian:edge=3/4+chroma=search+longest=4+price=0.06,cvvdp,24,-14.40,-18.08,-10.82,-12.08,-32.97,-0.85,1797-green-canal,3.03

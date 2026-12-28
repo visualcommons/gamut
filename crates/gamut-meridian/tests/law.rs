@@ -1,0 +1,127 @@
+//! The law of `gamut_meridian::invariants` on images made by a pinned generator. The fuzz target
+//! `jxl_meridian_encode` searches for a counterexample to the same function.
+#![cfg(all(
+    feature = "test-support",
+    any(not(target_arch = "wasm32"), target_os = "emscripten")
+))]
+
+#[path = "../../gamut-jxl/tests/common/mod.rs"]
+mod common;
+
+use common::DecodedSamples;
+use gamut_jxl::ColorSpec;
+use gamut_meridian::MeridianEncoder;
+use gamut_meridian::invariants::{Raster, a_stream_decodes_near_its_image};
+use gamut_meridian::tuning::{Balance, Tuning};
+use proptest::prelude::{Just, ProptestConfig, Strategy, prop_assert_eq, prop_oneof, proptest};
+use proptest::test_runner::RngSeed;
+
+/// The workspace property-test configuration (`docs/testing.md`): a pinned seed, bounded shrinking,
+/// and no failure persistence.
+fn config() -> ProptestConfig {
+    ProptestConfig {
+        cases: 256,
+        max_shrink_iters: 2048,
+        max_shrink_time: 10_000,
+        rng_seed: RngSeed::Fixed(0x6761_6D75_745F_6D65),
+        failure_persistence: None,
+        ..ProptestConfig::default()
+    }
+}
+
+/// Decodes `stream` with libjxl.
+fn libjxl(stream: &[u8]) -> Raster {
+    let decoded = common::decode(stream);
+    let (sixteen_bit, samples) = match decoded.samples {
+        DecodedSamples::U8(samples) => (false, samples.into_iter().map(u16::from).collect()),
+        DecodedSamples::U16(samples) => (true, samples),
+    };
+    Raster {
+        width: decoded.width,
+        height: decoded.height,
+        channels: decoded.num_channels as usize,
+        sixteen_bit,
+        samples,
+    }
+}
+
+/// Noise of any strength between any two levels, with white mixed in: nothing like a photograph.
+fn image() -> impl Strategy<Value = Raster> {
+    (1u32..40, 1u32..40, proptest::bool::ANY, 0u16..=255).prop_flat_map(
+        |(width, height, sixteen_bit, top)| {
+            let scale = if sixteen_bit { 257 } else { 1 };
+            let sample = prop_oneof![8 => 0..=top, 1 => Just(255)];
+            proptest::collection::vec(sample, width as usize * height as usize * 3).prop_map(
+                move |samples| Raster {
+                    width,
+                    height,
+                    channels: 3,
+                    sixteen_bit,
+                    samples: samples.into_iter().map(|s| s * scale).collect(),
+                },
+            )
+        },
+    )
+}
+
+/// Any set of choices, among them those that lost their experiment.
+fn tuning() -> impl Strategy<Value = Tuning> {
+    (
+        proptest::bool::ANY,
+        0u32..=3,
+        0i32..=7,
+        proptest::bool::ANY,
+        proptest::bool::ANY,
+        prop_oneof![Just(1usize), Just(2), Just(4)],
+        proptest::bool::ANY,
+        0usize..=1,
+        proptest::bool::ANY,
+        (0.5f32..2.0, 0u32..=7, 0u32..=7).prop_map(|(lf, x, b)| Balance { lf, x, b }),
+        proptest::bool::ANY,
+    )
+        .prop_map(
+            |(
+                smoothing,
+                edge_passes,
+                edge_strength,
+                uneven,
+                chroma,
+                longest,
+                orders,
+                searches,
+                divide_again,
+                balance,
+                weighted,
+            )| {
+                Tuning {
+                    smoothing,
+                    edge_passes,
+                    edge_strength,
+                    uneven,
+                    chroma,
+                    longest,
+                    orders,
+                    searches,
+                    divide_again,
+                    balance,
+                    weighted,
+                    ..Tuning::PLAIN
+                }
+            },
+        )
+}
+
+proptest! {
+    #![proptest_config(config())]
+
+    #[test]
+    fn a_stream_of_noise_decodes_near_it(
+        image in image(),
+        color in prop_oneof![Just(ColorSpec::Srgb), Just(ColorSpec::DisplayP3), Just(ColorSpec::AdobeRgb)],
+        distance in 0.5f32..=2.0,
+        tuning in tuning(),
+    ) {
+        let meridian = MeridianEncoder::with_tuning(tuning);
+        prop_assert_eq!(a_stream_decodes_near_its_image(meridian, &image, color, distance, libjxl), Ok(()));
+    }
+}

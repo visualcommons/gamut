@@ -1,0 +1,63 @@
+amends "../schema/Experiment.pkl"
+
+issue = 1477
+title = "The held-out check of the finished encoder, in every colour space"
+
+plan {
+  hypothesis = "On photographs that chose nothing, Meridian's files are smaller than those of libjxl effort 7 at equal SSIMULACRA 2 in sRGB, Display P3 and Adobe RGB."
+  sources {
+    new {
+      reference = "Experiment 1474"
+      claim = "Stage M3, whose files differ from these by about 0.02%, was 10.9% smaller in 8-bit sRGB at 2048 pixels, but 1.6% larger by Butteraugli"
+    }
+    new {
+      reference = "Experiment 1475"
+      claim = "On the tuning photographs the filter made files 0.4% larger by SSIMULACRA 2, 1.0% larger by ColorVideoVDP and 0.7% smaller by Butteraugli, and decoding 2.3 times slower"
+    }
+    new {
+      reference = "Experiment 1447"
+      claim = "Which photographs reach into the wider spaces, and that other encoders' BD-rates hardly change there"
+    }
+  }
+  arms {
+    ["libjxl-e7"] = "libjxl 0.13.0, effort 7"
+    ["meridian"] = "The encoder after stage M5"
+    ["meridian:best+edge=0/1"] = "The same without the edge-preserving filter, the one technique that experiment 1475 leaves in doubt. Here so that keeping or dropping it needs no second look"
+  }
+  baseline = "libjxl-e7"
+  sets {
+    ["srgb"] = new { role = "held-out"; manifest = "experiments/1440/corpus.tsv"; images = 16 }
+    ["display-p3"] = new { role = "held-out"; manifest = "experiments/1447/wide-gamut.tsv"; images = 10 }
+    ["adobe-rgb"] = new { role = "held-out"; manifest = "experiments/1447/wide-gamut.tsv"; images = 7 }
+  }
+  metrics {
+    ["ssimulacra2"] = new {
+      role = "primary"
+      definition = "BD-rate against the baseline by SSIMULACRA 2 at distances 0.5, 0.75, 1, 1.4 and 2. Per image, then the mean, with a paired bootstrap 95% interval. 8-bit sRGB at 2048 pixels and at full size, and the wider spaces at 8 and 16 bits at 2048 pixels, each apart"
+    }
+    ["butteraugli"] = new { role = "guard"; definition = "The same by Butteraugli's 3-norm" }
+    ["cvvdp"] = new { role = "guard"; definition = "The same by ColorVideoVDP" }
+  }
+  bar {
+    "Judged for `meridian`, the encoder as it ships. The arm without the filter is reported beside it and does not decide"
+    "The 95% interval of the primary metric lies wholly below 0% in each colour space, size and depth"
+    "The means of both guards are at most +1% in each"
+  }
+}
+
+run = import("run.pkl")
+
+outcome {
+  verdict = "rejected"
+  summary = "It fails by the Butteraugli guard alone. By SSIMULACRA 2 Meridian's files are 11 to 15% smaller than those of libjxl effort 7 in every colour space, depth and size, and by ColorVideoVDP 17 to 22%. But the mean by Butteraugli may be 1% larger at most, and at 2048 pixels it is 1.6% larger in sRGB, 1.3 to 1.5% in Display P3 and 2.8 to 3.5% in Adobe RGB. At full size it passes, 0.1% smaller."
+  decided = "2026-12-28"
+  cpuHours = 2.4
+}
+
+heldOutUses {
+  new {
+    stage = "M5"
+    date = "2026-12-27"
+    purpose = "The finished encoder against libjxl effort 7 in every colour space and at full size, with its settings fixed, and beside it the same without the edge-preserving filter"
+  }
+}

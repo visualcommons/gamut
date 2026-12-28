@@ -24,7 +24,7 @@
 //! Brotli, photon-noise, group-order, resampling, Modular-tuning and coding-tool settings,
 //! [`JxlEncoder::with_alpha_distance`] to code alpha at its own [`AlphaDistance`],
 //! [`JxlEncoder::with_container`] to fix the framing [`Container::Auto`] otherwise picks,
-//! [`JxlEncoder::with_color`] for sRGB/linear/PQ/HLG signalling or
+//! [`JxlEncoder::with_color`] for sRGB/linear/PQ/HLG/Display P3/Adobe RGB signalling or
 //! [`JxlEncoder::with_icc_profile`] for an embedded profile, [`JxlEncoder::with_orientation`], and
 //! [`JxlEncoder::with_exif`] / [`JxlEncoder::with_xmp`] for container metadata boxes), then encode
 //! any of the eight supported
@@ -100,18 +100,17 @@
 //! silently masked by retrying a later backend. A backend lock poisoned by a panic is an error.
 //! `Send` is bound where a backend is inserted, not on the traits.
 //!
-//! ## Container-feature veto
+//! ## Framing
 //!
-//! Container-dependent encoder features are pinned to the built-in path, and the veto is applied
-//! **host-side** — a backend is not even asked. When [`Container::IsoBmff`] output,
-//! [`JxlEncoder::with_exif`] / [`JxlEncoder::with_xmp`] embedding, or
-//! [`JxlEncoder::recompress_jpeg`] is requested, the registry is skipped entirely: the seam is the
-//! bare codestream, so a backend has no way to express container framing.
+//! The seam is the bare codestream, and this crate writes the ISO BMFF container around it, the same
+//! way for libjxl's as for a backend's: [`Container::IsoBmff`], [`JxlEncoder::with_exif`] and
+//! [`JxlEncoder::with_xmp`] work with any backend, in a build without libjxl too. Under the default
+//! [`Container::Auto`] an image past [codestream level
+//! 5](Container#which-images-need-the-container) is wrapped as well, since only the container can
+//! state its level. [`JxlContainer`] is that writer, for a codestream from elsewhere.
 //!
-//! Under the default [`Container::Auto`], an image that needs the container only for its
-//! [codestream level](Container#which-images-need-the-container) is not vetoed: backends are asked
-//! first, and one that accepts supplies the output as a bare codestream. Only the built-in encoder
-//! adds the container.
+//! [`JxlEncoder::recompress_jpeg`] alone never reaches a backend. libjxl re-packs the JPEG, and writes
+//! the `jbrd` reconstruction data and the container that holds it.
 //!
 //! ## What the `encode` / `decode` features mean
 //!
@@ -148,14 +147,6 @@
 //! caller chose explicitly through [`JxlEncoder::with_color`] or [`JxlEncoder::with_icc_profile`].
 //! The dependency direction stays `gamut-jxl → gamut-metadata`.
 //!
-//! ## Deferred: container ownership
-//!
-//! Container-dependent features — ISO BMFF output, `Exif`/`xml ` boxes, and `jbrd` JPEG
-//! recompression — are written *by libjxl* today, so they are pinned to the built-in path by a
-//! host-side veto and never reach a backend. Moving that box/`jbrd` writing into gamut-jxl proper,
-//! so a pushed backend's codestream can be wrapped in a gamut-written container, is a recorded
-//! follow-up (see `STATUS.md`), not part of this crate today.
-//!
 //! # Safety and portability
 //!
 //! The crate is `#![deny(unsafe_code)]`; all `unsafe` is confined to the single `ffi` module that
@@ -179,9 +170,12 @@ struct ReadmeDoctests;
 
 mod abi;
 mod backend;
+#[cfg(feature = "encode-pure")]
+pub mod codestream;
 #[cfg(feature = "decode")]
 mod color;
 mod config;
+mod container;
 #[cfg(feature = "decode")]
 mod convert;
 mod decoder;
@@ -219,6 +213,7 @@ pub use config::{
     FrameSettings, GroupOrder, ModularGroupSize, ModularMode, ModularPredictor, ProgressiveDc,
     Resampling, Toggle,
 };
+pub use container::{CodestreamLevel, JxlContainer};
 pub use decoder::JxlDecoder;
 #[cfg(feature = "decode")]
 pub use decoder::{JxlInfo, JxlPartialImage, JxlPartialReport, JxlRender};
@@ -239,12 +234,9 @@ pub use gamut_jxl_sys::LIBJXL_VERSION;
 pub use gamut_metadata::{EncodedMetadata, Metadata, MetadataSink, TypedMetadata};
 #[cfg(feature = "encode-pure")]
 pub use pure::PureJxlEncoder;
-/// The executable law of [`PureJxlEncoder`], shared by its property test and the out-of-tree fuzz
-/// tier (`test-support`). Not part of the stable API; see `docs/testing.md`.
-#[cfg(all(
-    feature = "encode-pure",
-    feature = "decode",
-    any(test, feature = "test-support")
-))]
+/// The executable laws of the container writer and of `PureJxlEncoder`, shared by their property
+/// tests and the out-of-tree fuzz tier (`test-support`). Not part of the stable API; see
+/// `docs/testing.md`.
+#[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub mod invariants;

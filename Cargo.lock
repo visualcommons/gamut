@@ -1099,9 +1099,11 @@ name = "gamut-jxl"
 version = "1.0.0"
 dependencies = [
  "brotli-decompressor",
+ "gamut-bitstream",
  "gamut-codec-abi",
  "gamut-color",
  "gamut-core",
+ "gamut-isobmff",
  "gamut-jxl-sys",
  "gamut-metadata",
  "jxl",
@@ -1114,6 +1116,18 @@ version = "0.3.0"
 dependencies = [
  "cmake",
  "jpegxl-src 0.13.0",
+]
+
+[[package]]
+name = "gamut-meridian"
+version = "0.1.0"
+dependencies = [
+ "gamut-bitstream",
+ "gamut-color",
+ "gamut-core",
+ "gamut-jxl",
+ "gamut-jxl-sys",
+ "proptest",
 ]
 
 [[package]]

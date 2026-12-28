@@ -1,0 +1,54 @@
+amends "../schema/Experiment.pkl"
+
+issue = 1465
+title = "Block contexts made for the image"
+
+plan {
+  hypothesis = "A map of block contexts by size, channel and LF level, merged to the 16 that lose the least, describes the coefficients better than the default map and makes files smaller. The picture barely changes."
+  sources {
+    new {
+      reference = "ISO/IEC 18181-1, I.2.2"
+      claim = "A frame can state its own map, with up to 16 block contexts"
+    }
+    new {
+      reference = "libjxl v0.13.0, lib/jxl/enc_heuristics.cc"
+      url = "https://github.com/libjxl/libjxl/blob/v0.13.0/lib/jxl/enc_heuristics.cc"
+      claim = "The reference encoder merges the rarest pairs of size and quantiser"
+    }
+    new {
+      reference = "A pilot on three of the tuning images (crowd, matterhorn, butterfly), before this plan"
+      claim = "With 4 ranges the files were 0.7% larger: the entropy fell by 1%, and the larger tables and context map took as much"
+    }
+  }
+  arms {
+    ["meridian:best+search=0.05+again"] = "The default map"
+    ["meridian:best+search=0.05+again+contexts=1"] = "A map by size alone"
+    ["meridian:best+search=0.05+again+contexts=2"] = "By size and 2 ranges of LF"
+    ["meridian:best+search=0.05+again+contexts=4"] = "By size and 4 ranges of LF"
+  }
+  baseline = "meridian:best+search=0.05+again"
+  sets {
+    ["tuning"] = new { role = "tuning"; manifest = "experiments/1440/corpus.tsv"; images = 24 }
+  }
+  metrics {
+    ["ssimulacra2"] = new {
+      role = "primary"
+      definition = "BD-rate against the baseline by SSIMULACRA 2 at distances 0.5, 0.75, 1, 1.4 and 2, at 2048 pixels in 8-bit sRGB. Per image, then the mean, with a paired bootstrap 95% interval"
+    }
+    ["butteraugli"] = new { role = "guard"; definition = "The same by Butteraugli's 3-norm" }
+    ["cvvdp"] = new { role = "guard"; definition = "The same by ColorVideoVDP" }
+  }
+  bar {
+    "The 95% interval of the primary metric lies wholly below 0%"
+    "Neither guard's mean is above +1%"
+  }
+}
+
+run = import("run.pkl")
+
+outcome {
+  verdict = "rejected"
+  summary = "A context map made for each image makes the files larger, by 0.2% with two ranges of the LF image and 0.4% with four. With one range nothing changes (+0.04%). The format's default map stays, and the code that made the others is removed."
+  decided = "2026-12-27"
+  cpuHours = 0.8
+}

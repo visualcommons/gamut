@@ -1,0 +1,56 @@
+amends "../schema/Experiment.pkl"
+
+issue = 1470
+title = "A better predictor for the LF image and the list of transforms"
+
+plan {
+  hypothesis = "The weighted predictor, with contexts by its own error, codes the LF image in fewer bytes than the clamped gradient. The kinds of the transforms take fewer when each goes by the one before it. The picture is unchanged, so every metric gains the same."
+  sources {
+    new {
+      reference = "ISO/IEC 18181-1, H.4 and H.5"
+      claim = "The predictors a Modular sub-stream can use, and the properties its tree can test"
+    }
+    new {
+      reference = "libjxl v0.13.0, lib/jxl/modular/encoding/enc_encoding.cc"
+      url = "https://github.com/libjxl/libjxl/blob/v0.13.0/lib/jxl/modular/encoding/enc_encoding.cc"
+      claim = "The fixed tree for LF images uses this predictor and splits by its error at the 33 thresholds in use here"
+    }
+    new {
+      reference = "An estimate from the LF images of three tuning images, before this plan"
+      claim = "4 to 9% less for the LF image, and a third less for the list of transforms"
+    }
+    new {
+      reference = "A pilot on the same three (crowd, matterhorn, butterfly), before this plan"
+      claim = "1.5% saved by SSIMULACRA 2, from 0.9 to 2.8% by image"
+    }
+  }
+  arms {
+    ["meridian:best+search=0.05+again"] = "The clamped gradient for both"
+    ["meridian:best+search=0.05+again+weighted"] = "The weighted predictor for the LF image, and the kind before for the list"
+  }
+  baseline = "meridian:best+search=0.05+again"
+  sets {
+    ["tuning"] = new { role = "tuning"; manifest = "experiments/1440/corpus.tsv"; images = 24 }
+  }
+  metrics {
+    ["ssimulacra2"] = new {
+      role = "primary"
+      definition = "BD-rate against the baseline by SSIMULACRA 2 at distances 0.5, 0.75, 1, 1.4 and 2, at 2048 pixels in 8-bit sRGB. Per image, then the mean, with a paired bootstrap 95% interval"
+    }
+    ["butteraugli"] = new { role = "guard"; definition = "The same by Butteraugli's 3-norm" }
+    ["cvvdp"] = new { role = "guard"; definition = "The same by ColorVideoVDP" }
+  }
+  bar {
+    "The 95% interval of the primary metric lies wholly below 0%"
+    "Neither guard's mean is above +1%"
+  }
+}
+
+run = import("run.pkl")
+
+outcome {
+  verdict = "adopted"
+  summary = "The weighted predictor for the LF image, with each transform's kind coded after the one before it, makes the files 0.7% smaller by all three metrics, and the encoder takes no longer. That is adopted."
+  decided = "2026-12-27"
+  cpuHours = 0.4
+}

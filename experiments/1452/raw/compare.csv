@@ -1,0 +1,13 @@
+size,variant,arm,metric,images,mean_pct,ci95_lo,ci95_hi,median_pct,min_pct,max_pct,worst_image,cpu_ratio
+2048,srgb-8,meridian:edge=3/4+masking=-0.1,ssimulacra2,24,2.82,2.40,3.29,2.69,1.39,6.78,2137-matterhorn,1.05
+2048,srgb-8,meridian:edge=3/4+masking=-0.1,butteraugli,24,3.38,2.72,4.07,3.15,0.40,7.81,2137-matterhorn,1.05
+2048,srgb-8,meridian:edge=3/4+masking=-0.1,cvvdp,24,3.20,2.40,4.09,2.81,0.00,9.69,2137-matterhorn,1.05
+2048,srgb-8,meridian:edge=3/4+masking=0.1,ssimulacra2,24,0.74,0.23,1.26,0.62,-1.48,3.84,1731-facade,1.03
+2048,srgb-8,meridian:edge=3/4+masking=0.1,butteraugli,24,0.33,-0.12,0.80,0.28,-2.29,2.91,1731-facade,1.03
+2048,srgb-8,meridian:edge=3/4+masking=0.1,cvvdp,24,0.56,0.17,0.94,0.76,-1.29,2.32,1731-facade,1.03
+2048,srgb-8,meridian:edge=3/4+masking=0.2,ssimulacra2,24,1.58,0.65,2.60,1.12,-2.19,8.82,1731-facade,1.01
+2048,srgb-8,meridian:edge=3/4+masking=0.2,butteraugli,24,1.06,0.28,1.98,0.77,-2.95,8.92,1731-facade,1.01
+2048,srgb-8,meridian:edge=3/4+masking=0.2,cvvdp,24,1.14,0.07,2.15,1.55,-7.10,7.21,1731-facade,1.01
+2048,srgb-8,meridian:edge=3/4+masking=libjxl,ssimulacra2,24,3.52,2.19,5.05,3.35,-2.07,15.93,2037-sunset-tree,1.04
+2048,srgb-8,meridian:edge=3/4+masking=libjxl,butteraugli,24,2.68,1.53,3.69,2.68,-6.37,6.64,1080-crowd,1.04
+2048,srgb-8,meridian:edge=3/4+masking=libjxl,cvvdp,24,3.69,1.71,5.58,4.06,-8.99,11.91,1214-market-stall,1.04

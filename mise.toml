@@ -26,6 +26,7 @@ jq                            = "1.8.2"
 "github:getkono/countersign"  = "0.1.0-rc.3" # signed human audits of settled code (check-audits); config in .countersign/
 actionlint                    = "1.7.12"  # GitHub Actions workflow linter (lint-workflows)
 shellcheck                    = "0.12.0"  # actionlint runs it over every `run:` block when it is on PATH
+pkl                           = "0.33.2"  # evaluates the experiment records (check-experiments)
 
 # Native build deps for the cross-check tests (build vendored dav1d/libavif from third_party/)
 cmake                         = "4.5.2"
@@ -238,6 +239,19 @@ run = "git submodule update --init --checkout third_party/mozjpeg"
 description = "Fetch the hash-pinned photo corpus of the AVIF quality experiments (~27 MB; needed by `mise run experiment 1216`)"
 run = "./experiments/1216/fetch.sh"
 
+# The photographs the photographic JPEG XL encoder is tuned and reported on beside those of #1216
+# (issue #1440): 24 tuning and 16 held-out raw files from raw.pixls.us (CC0), pinned by URL and
+# SHA-256, and developed here by a pinned darktable into linear Rec. 2020 masters whose samples are
+# pinned too. Everything lands under target/.
+[tasks.fetch-meridian-corpus]
+description = "Fetch the hash-pinned raw photographs of experiment #1440 (~0.9 GB; needed by develop-meridian-corpus)"
+run = "./experiments/1440/fetch.sh"
+
+[tasks.develop-meridian-corpus]
+description = "Develop the raw photographs of experiment #1440 into wide-gamut masters with a pinned darktable (x86_64 Linux; ~190 MB download, ~5 GB of masters)"
+depends = ["fetch-meridian-corpus"]
+run = "./experiments/1440/develop.sh"
+
 # What experiment 1036 makes its screen-content images from: 22 screen captures and 8 photographs, all
 # CC0, and one font. experiments/1036/screen.tsv pins each by URL and SHA-256, under target/ as above.
 [tasks.fetch-screen-corpus]
@@ -365,6 +379,16 @@ description = "Lint the shared RD toolkit with Clippy and run its tests, includi
 run = """
 cargo clippy --manifest-path tooling/rd-harness/Cargo.toml --all-targets -- -D warnings
 cargo test --manifest-path tooling/rd-harness/Cargo.toml
+"""
+
+# The measurement lab of the photographic JPEG XL encoder (issue #1440). Workspace-excluded, and
+# nothing depends on it, so this is its only gate. No CI job runs it: it builds libjxl and a metric
+# library for a crate that ships nothing, like check-jpeg-gap below. It needs no submodule.
+[tasks.check-meridian-lab]
+description = "Lint and test the measurement lab of the photographic JPEG XL encoder (builds libjxl)"
+run = """
+cargo clippy --locked --manifest-path tooling/meridian-lab/Cargo.toml --all-targets -- -D warnings
+cargo test --locked --manifest-path tooling/meridian-lab/Cargo.toml
 """
 
 # The JPEG quality-gap measurement and its mozjpeg oracle (issue #1414). Workspace-excluded, and
@@ -522,6 +546,8 @@ run = "cargo bench --workspace --benches -- --test"
 # `run.sh` regenerates that directory's `raw/*.csv` (one row per input x variant x sample) and
 # `run.json` (git SHA, rustc, lockfile hashes, corpus SHA-256s, CPU, load average) from scratch.
 # `RESULTS.md` beside them states the claim, the verdict and the table, and is read from that data.
+# From #1440 on a `record.pkl` holds the plan and the verdict, and `run.pkl` replaces `run.json`
+# (docs/benchmarking.md).
 # Like `bench`, the measurement arms link the crate's oracle dev-dependencies, so they need the
 # submodules and a C toolchain. #1202 is the exception: its arms are CI jobs, so its `run.sh` takes
 # arguments and .github/workflows/experiment-1202.yml calls it.
@@ -655,6 +681,16 @@ run = """
 command -v shellcheck >/dev/null || { echo "shellcheck not found: run 'mise install' (actionlint skips run: blocks without it)"; exit 1; }
 actionlint -color
 shellcheck tooling/ci-apt/run.sh tooling/ci-quiet/run.sh
+"""
+
+# The experiment records (issue #1440): the schema's own tests, then every record.pkl against it. A
+# record whose plan changed after its run, or whose verdict lacks a run, does not evaluate. The
+# scripts go to shellcheck here, since actionlint does not reach them. Builds nothing.
+[tasks.check-experiments]
+description = "Evaluate every experiment record against experiments/schema/ and run the schema's tests"
+run = """
+shellcheck tooling/check-experiments/*.sh experiments/14[4-9]?/*.sh tooling/meridian-lab/*.sh
+./tooling/check-experiments/run.sh
 """
 
 # The guard's own regression battery: single-edit fixtures over the repository AGENTS.md, each
