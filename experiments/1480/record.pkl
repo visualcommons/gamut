@@ -1,0 +1,41 @@
+amends "../schema/Experiment.pkl"
+
+issue = 1480
+title = "Whether constants that were fitted together on squares hold on whole photographs"
+
+plan {
+  hypothesis = "Quantisation tables, prices and error weights fitted together, with a learned tree and a better LF image, make Meridian's files smaller at equal score on whole photographs, and not only on the squares of 512 pixels they were fitted on."
+  sources {
+    new {
+      reference = "Issue 1479"
+      claim = "On squares of the tuning photographs the fitted encoder was about 9% smaller at equal score than the one before"
+    }
+    new {
+      reference = "Experiment 1475"
+      claim = "Meridian at Gate 2 was 10.7% smaller than libjxl effort 7 by SSIMULACRA 2, and jixel's slow speed 8.8% smaller than Meridian"
+    }
+  }
+  arms {
+    ["meridian:gate2"] = "The constants and choices at Gate 2, on today's code. It shares what cannot be switched off since: free division, 64-pixel transforms left out, and refined clusters of contexts, so it is a little better than Gate 2's encoder was"
+    ["meridian"] = "The encoder as it is, with the fitted constants"
+    ["libjxl-e7"] = "libjxl 0.13.0, effort 7"
+    ["jixel-slow"] = "jixel 0.6.0, slow"
+  }
+  baseline = "meridian:gate2"
+  sets {
+    ["tuning"] = new { role = "tuning"; manifest = "experiments/1440/corpus.tsv"; images = 24 }
+  }
+  metrics {
+    ["ssimulacra2"] = new {
+      role = "primary"
+      definition = "BD-rate against the baseline by SSIMULACRA 2 at distances 0.5, 0.75, 1, 1.4 and 2, at 2048 pixels in 8-bit sRGB. Per image, then the mean, with a paired bootstrap 95% interval"
+    }
+    ["butteraugli"] = new { role = "guard"; definition = "The same by Butteraugli's 3-norm" }
+    ["cvvdp"] = new { role = "guard"; definition = "The same by ColorVideoVDP" }
+  }
+  bar {
+    "Judged for `meridian`. The other arms are reported beside it and do not decide"
+    "The 95% interval of the primary metric lies wholly below 0%"
+    "The means of both guards are at most +1%"
+  }
+}
