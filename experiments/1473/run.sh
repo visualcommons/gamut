@@ -15,7 +15,7 @@ patches=$PWD/experiments/1473
 tree=$PWD/target/experiments/1473/tree
 rm -rf "$tree"
 mkdir -p "$tree"
-git archive HEAD | tar -x -C "$tree"
+git ls-files -z crates tooling Cargo.toml Cargo.lock README.md LICENSE-\* rust-toolchain.toml | tar -c --null -T - | tar -x -C "$tree"
 git apply --directory="${tree#"$PWD/"}" "$patches/feedback.patch"
 git clone -q https://github.com/visualcommons/iqa-rs "$tree/target/iqa"
 git -C "$tree/target/iqa" checkout -q d6e23d99ac176e46248e497919f29788c957ee35

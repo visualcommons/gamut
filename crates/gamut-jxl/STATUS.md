@@ -139,7 +139,8 @@ on a hand-written golden bitstream.
   `PureJxlEncoder` is written on: the image header with its XYB flag, the table of contents, and a
   Modular sub-stream writer with a caller-supplied context tree. The entropy layer under it is
   `gamut_bitstream::jxl`, whose types this module does not expose, since that crate is 0.x. It writes no
-  frame header and no ICC profile, and its trees test three properties and use one predictor.
+  frame header and no ICC profile, and its trees test six properties and use three
+  predictors: zero, the clamped gradient, and the weighted one with its default parameters (issue #1470).
 - **Colour signalling.** A fieldless `ColorSpec` (`repr(u8)`, `#[non_exhaustive]`): sRGB (default),
   linear sRGB, **PQ** and **HLG** (BT.2100/D65 structured encodings, HDR-coded `u16` samples),
   **Display P3** and **Adobe RGB** (1998: custom primaries and a gamma of 563/256; issue #1438); or a

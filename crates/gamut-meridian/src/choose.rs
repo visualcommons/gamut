@@ -180,9 +180,12 @@ impl<'a> Judge<'a> {
 
 #[cfg(test)]
 mod tests {
+    use gamut_bitstream::jxl::{Histogram, Prices};
+
     use super::*;
     use crate::dct::Dct;
     use crate::quant::Balance;
+    use crate::tokens::{CONTEXTS, default_orders};
     use crate::xyb::BLOCK;
 
     const SIDE: usize = SQUARE * BLOCK;
@@ -261,6 +264,57 @@ mod tests {
         let expected = 2.0 * missed.iter().sum::<f32>() + 0.12 * (6.5 + 5.0 + 6.0);
         // A share of 84 / 84 of Y in X, and the default 1 in B.
         let cost = judge.cost(&spectrum, [84, 0]);
+        assert!((cost - expected).abs() < 1e-3, "{cost} {expected}");
+    }
+
+    /// The coder's prices for each channel's coefficients at the nearest step, chroma after its share of Y,
+    /// and 2 bits for the kind.
+    #[test]
+    fn a_priced_cost_is_that_of_the_three_channels() {
+        let quantizer = Quantizer::new(1.0, &[1.0], Balance::USUAL).0;
+        let shape = Shape::new(1, 0);
+        let mut histogram = Histogram::new();
+        for value in [0, 0, 0, 0, 1, 1, 2, 3] {
+            histogram.add(value);
+        }
+        let prices = Prices::new(&vec![histogram; CONTEXTS]);
+        let orders = default_orders();
+        let search = Search {
+            prices: &prices,
+            orders: &orders,
+            bit_price: 0.3,
+        };
+        let tuning = Tuning {
+            bit_price: 0.3,
+            ..Tuning::PLAIN
+        };
+        let judge = Judge::new(&quantizer, &tuning, Some(&search));
+        // Steps wanted for each channel, and what is coded for them.
+        let step = |c: usize, i: usize| 1.0 / (quantizer.steps(shape, c)[i] * 10.0);
+        let wanted = [(17, [1.2f32, 1.9, 0.0]), (40, [0.0, -1.1, 2.3])];
+        let mut coefficients = [0; 3].map(|_| vec![0.0; 128]);
+        let mut exact = [0; 3].map(|_| vec![0.0; 128]);
+        for (i, steps) in wanted {
+            let taken = decoded(steps[1].round()) * step(1, i);
+            // A share of 42 / 84 of Y in X, and the default 1 in B.
+            for (c, share) in [(0, 0.5), (1, 0.0), (2, 1.0)] {
+                exact[c][i] = steps[c];
+                coefficients[c][i] = steps[c] * step(c, i) + share * taken;
+            }
+        }
+        let mut expected = 0.3 * 2.0;
+        for (c, exact) in exact.iter().enumerate() {
+            let steps: Vec<i32> = exact.iter().map(|v| v.round() as i32).collect();
+            let visible = &quantizer.visibilities()[shape.size()][c];
+            // At most two, shared out among two blocks.
+            expected += search.cost(shape, c, exact, visible, &steps, 1);
+        }
+        let spectrum = Spectrum {
+            shape,
+            hf: 10,
+            coefficients,
+        };
+        let cost = judge.cost(&spectrum, [42, 0]);
         assert!((cost - expected).abs() < 1e-3, "{cost} {expected}");
     }
 
