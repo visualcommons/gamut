@@ -2974,3 +2974,24 @@ fn ignoring_transformations_presents_the_coded_orientation() {
     let as_coded16: ImageBuf<Rgba16> = ignoring.decode_image(&bytes).unwrap();
     assert_eq!((as_coded16.width(), as_coded16.height()), (4, 2));
 }
+
+#[test]
+fn the_decoders_derived_item_cap_refuses_a_grid() {
+    let bytes = file(
+        1,
+        vec![
+            grid_item(1, 1, 2, 4, 2, &[2, 3]),
+            mono_tile(2, 10),
+            mono_tile(3, 40),
+        ],
+    );
+    let decoder = AvifDecoder::new().with_backend(Mock::default());
+    let capped = |derived| {
+        decoder
+            .clone()
+            .with_item_limits(2, derived)
+            .decode_planar(&bytes)
+    };
+    assert!(capped(1).is_ok());
+    assert_eq!(limit_refusal(capped(0)), DERIVED_REFUSAL);
+}

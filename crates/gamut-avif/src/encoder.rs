@@ -478,7 +478,8 @@ impl AvifEncoder {
     /// **Ignored by [`AvifMode::Lossless`]**, which always keeps 4:4:4, and by the identity
     /// matrix, which §6.4.2 forces to 4:4:4 whatever is set here — see [`AvifConfig::chroma`].
     /// [`ChromaSubsampling::Cs400`] is rejected at encode time on the YCbCr path; under the
-    /// identity matrix it is ignored along with every other value.
+    /// identity matrix it is ignored along with every other value. A [`Gray8`] input has no chroma
+    /// and ignores this too.
     #[must_use]
     pub fn with_chroma(mut self, chroma: ChromaSubsampling) -> Self {
         self.config.chroma = chroma;
@@ -528,8 +529,8 @@ impl AvifEncoder {
     /// Selects the signal range the coded samples occupy, signalled in `colr` and the AV1 sequence
     /// header. Defaults to [`ColorRange::Full`], the AVIF ecosystem's default.
     ///
-    /// Ignored by [`AvifMode::Lossless`] (and by an identity-matrix encode generally): AV1's
-    /// §5.5.2 sRGB shortcut infers full range for BT.709/sRGB/identity and codes no bit for it.
+    /// Ignored by [`AvifMode::Lossless`], by an identity-matrix encode and by a [`Gray8`] one. All
+    /// three store the samples without scaling them, so they are always full range.
     ///
     /// Named for the [`AvifConfig::range`] field it sets, as `gamut-av1`'s
     /// [`Av1Color::with_range`] is (this was `with_color_range` before #1233).
@@ -848,7 +849,8 @@ impl AvifEncoder {
     /// `matrix` and `range` transform: an 8-bit YCbCr round trip is not bit-exact and studio range
     /// discards codes, so lossless pins identity/full and ignores both (see
     /// [`AvifEncoder::with_matrix`]). `primaries` and `transfer` touch no sample, so both modes
-    /// carry whatever the caller selected.
+    /// carry whatever the caller selected. An identity matrix copies the samples without scaling
+    /// them, so it is full range in either mode: signalling anything else would misdescribe them.
     fn colour(&self) -> Av1Color {
         let tagged = Av1Color::new(
             self.config.primaries,
@@ -858,6 +860,9 @@ impl AvifEncoder {
         );
         match self.config.mode {
             AvifMode::Lossless => tagged,
+            _ if self.config.matrix == MatrixCoefficients::Identity => {
+                tagged.with_matrix(MatrixCoefficients::Identity)
+            }
             _ => tagged
                 .with_matrix(self.config.matrix)
                 .with_range(self.config.range),
@@ -1412,6 +1417,11 @@ impl AvifEncoder {
     /// because substituting a different encoder would change the output bytes unpredictably. An
     /// encoder with no backends is byte-for-byte the encoder this crate shipped before backends
     /// existed.
+    ///
+    /// Only colour goes to a backend. A [`Gray8`] image, and the alpha of an [`Rgba8`] or [`Rgba16`]
+    /// one, are always coded by the built-in encoder. The returned stream is checked against the
+    /// requested size, depth, colour and chroma. Its quality is not, so honouring that, lossless
+    /// included, is up to the backend.
     ///
     /// `Send` is required here, where the backend is inserted, not by the trait: the encoder is
     /// `Send` and shares its backends across clones.

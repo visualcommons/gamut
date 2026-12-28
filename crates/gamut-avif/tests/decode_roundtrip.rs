@@ -7,7 +7,9 @@
 //! installed. Building these tests therefore needs cmake/meson/ninja/nasm and the checked-out
 //! submodules (`git submodule update --init --recursive`).
 
-use gamut_avif::AvifEncoder;
+use gamut_avif::{AvifEncoder, AvifMode};
+use gamut_color::ColorRange;
+use gamut_color::cicp::{ColorPrimaries, MatrixCoefficients};
 use gamut_core::{Dimensions, EncodeImage, ImageRef, Orientation, Rgb8};
 
 /// Source RGB pattern (structure + variation to exercise nonzero coefficients).
@@ -329,5 +331,35 @@ fn every_chroma_format_roundtrips_via_libavif() {
                 assert_eq!(d, r, "{chroma:?} {w}x{h}: plane {p} mismatch");
             }
         }
+    }
+}
+
+#[test]
+fn the_mode_and_quality_setters_code_as_their_constructors_do() {
+    let rgb = source_rgb(48, 40);
+    let image = ImageRef::<Rgb8>::new(&rgb, Dimensions::new(48, 40).unwrap()).unwrap();
+    let file = |encoder: AvifEncoder| encoder.encode_to_vec(image).unwrap();
+    let lossy = file(AvifEncoder::lossy(80));
+    let lower = file(AvifEncoder::lossy(80).with_quality(50));
+    assert_eq!(lower, file(AvifEncoder::lossy(50)));
+    assert_ne!(lower, lossy);
+    let lossless = file(AvifEncoder::lossy(80).with_mode(AvifMode::Lossless));
+    assert_eq!(lossless, file(AvifEncoder::lossless()));
+    assert_ne!(lossless, lossy);
+}
+
+#[test]
+fn the_identity_matrix_is_full_range_whatever_was_asked_for() {
+    // It copies the samples unscaled. Labelling them limited range made a decoder stretch them: a
+    // flat 64 came back as 56.
+    let rgb = [64u8; 16 * 16 * 3];
+    let image = ImageRef::<Rgb8>::new(&rgb, Dimensions::new(16, 16).unwrap()).unwrap();
+    for primaries in [ColorPrimaries::Bt709, ColorPrimaries::DisplayP3] {
+        let encoder = AvifEncoder::lossy(100)
+            .with_matrix(MatrixCoefficients::Identity)
+            .with_primaries(primaries);
+        let full = encoder.encode_to_vec(image).unwrap();
+        let limited = encoder.with_range(ColorRange::Limited);
+        assert_eq!(limited.encode_to_vec(image).unwrap(), full, "{primaries:?}");
     }
 }
