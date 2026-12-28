@@ -412,6 +412,13 @@ mod tests {
             by(TreeProperty::West, 100),
             by(TreeProperty::WeightedError, 0),
             by(TreeProperty::WeightedError, -40),
+            // The errors alone, with nothing predicted by the mean.
+            ContextTree::split(
+                TreeProperty::WeightedError,
+                0,
+                leaf(Predictor::Gradient),
+                leaf(Predictor::Zero),
+            ),
             // All at once, with no weighted leaf for one side of the errors.
             ContextTree::split(
                 TreeProperty::WeightedError,

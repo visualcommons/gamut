@@ -522,6 +522,17 @@ mod tests {
         assert_eq!(seen, [true; 3 + 1 + 3 + 1 + 3]);
     }
 
+    /// It takes several times as long as the gradient, and no decoder shows whether it ran.
+    #[test]
+    fn the_weighted_predictor_runs_only_where_it_is_used() {
+        let is_weighted =
+            |tree: &ContextTree| ContextTable::new(&FlatTree::new(tree), 0).is_weighted();
+        assert!(!is_weighted(&LEAF));
+        assert!(is_weighted(&ContextTree::Leaf(Predictor::Weighted)));
+        let by_error = ContextTree::split(TreeProperty::WeightedError, 0, LEAF, LEAF);
+        assert!(is_weighted(&by_error));
+    }
+
     #[test]
     fn a_channel_is_whole_rows_of_samples_in_range() {
         const LIMIT: i32 = 1 << 29;
