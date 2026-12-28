@@ -1,0 +1,35 @@
+--- a/third_party/shim/butteraugli_shim.cc
++++ b/third_party/shim/butteraugli_shim.cc
+@@ -17,6 +17,9 @@
+ #include "butteraugli_shim.h"
+ 
+ #include <cmath>
++#include <cstdio>
++#include <cstdlib>
++#include <vector>
+ #include <new>
+ 
+ #include "lib/jxl/color_encoding_internal.h"
+@@ -84,6 +87,22 @@
+   jxl::ImageF diffmap;
+   jxl::ButteraugliDistance(orig, dist, params, jxl::GetJxlCms(), &diffmap,
+                            /*pool=*/nullptr);
++  if (const char* path = std::getenv("BUTTERAUGLI_MAP")) {
++    const size_t bw = (width + 7) / 8, bh = (height + 7) / 8;
++    std::vector<float> sum(bw * bh), n(bw * bh);
++    for (size_t y = 0; y < height; y++) {
++      const float* row = diffmap.ConstRow(y);
++      for (size_t x = 0; x < width; x++) {
++        const size_t b = y / 8 * bw + x / 8;
++        sum[b] += row[x] * row[x] * row[x];
++        n[b] += 1;
++      }
++    }
++    for (size_t b = 0; b < sum.size(); b++) sum[b] = std::cbrt(sum[b] / n[b]);
++    FILE* f = std::fopen(path, "wb");
++    std::fwrite(sum.data(), 4, sum.size(), f);
++    std::fclose(f);
++  }
+   double score = jxl::ComputeDistanceP(diffmap, params, pnorm);
+   if (std::isnan(score) || std::isinf(score)) return result;
+ 

@@ -5,6 +5,8 @@
 #
 #   tooling/meridian-lab/experiment.sh ISSUE BASELINE ARM...
 #
+# EXPERIMENT_LAB is another copy of this directory to measure with, for an experiment that patches it.
+#
 # Writes raw/rd.csv, raw/compare.csv and run.pkl of experiments/ISSUE. EXPERIMENT_JOBS (default 1)
 # encodes run at once, at ~1.5 GB each. The `cpu_ms` is a timing only with 1 and an idle machine.
 set -euo pipefail
@@ -15,6 +17,7 @@ shift
 exp=experiments/$issue
 work=$PWD/target/experiments/$issue
 write_run=tooling/check-experiments/write-run.sh
+lab_dir=${EXPERIMENT_LAB:-$PWD/tooling/meridian-lab}
 
 git diff --quiet HEAD -- crates tooling experiments/schema experiments/1440/{corpus.tsv,fetch.sh,develop.sh} \
   "$exp"/{run.sh,record.pkl} || {
@@ -24,9 +27,9 @@ git diff --quiet HEAD -- crates tooling experiments/schema experiments/1440/{cor
 "$write_run" start "$issue"
 experiments/1440/fetch.sh
 experiments/1440/develop.sh
-cargo build --release --locked --quiet --manifest-path tooling/meridian-lab/Cargo.toml
+cargo build --release --locked --quiet --manifest-path "$lab_dir/Cargo.toml"
 
-export lab=$PWD/tooling/meridian-lab/target/release/meridian-lab parts=$work/parts
+export lab=$lab_dir/target/release/meridian-lab parts=$work/parts
 export masters=$PWD/target/experiments/1440/corpus/masters/${EXPERIMENT_SET:-tuning}
 rm -rf "$parts"
 mkdir -p "$parts" "$exp/raw"

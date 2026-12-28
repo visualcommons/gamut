@@ -1,0 +1,39 @@
+amends "../schema/Experiment.pkl"
+
+issue = 1474
+title = "Stage M3 on the held-out photographs"
+
+plan {
+  hypothesis = "What stage M3 gains over libjxl effort 7 on the tuning photographs is not an accident of the photographs that chose its settings: on the held-out ones its files are also smaller at equal SSIMULACRA 2."
+  sources {
+    new {
+      reference = "Experiment 1472"
+      claim = "The same comparison on the 24 tuning photographs"
+    }
+    new {
+      reference = "Experiment 1462"
+      claim = "Stage M2 on the held-out photographs was 5.0% smaller by SSIMULACRA 2, and 4.7% larger by Butteraugli"
+    }
+  }
+  arms {
+    ["libjxl-e7"] = "libjxl at effort 7"
+    ["meridian"] = "The finished stage M3, as the encoder ships it"
+  }
+  baseline = "libjxl-e7"
+  sets {
+    ["held-out"] = new { role = "held-out"; manifest = "experiments/1440/corpus.tsv"; images = 16 }
+  }
+  metrics {
+    ["ssimulacra2"] = new {
+      role = "primary"
+      definition = "BD-rate against the baseline by SSIMULACRA 2 at distances 0.5, 0.75, 1, 1.4 and 2, at 2048 pixels in 8-bit sRGB. Per image, then the mean, with a paired bootstrap 95% interval"
+    }
+    ["butteraugli"] = new { role = "guard"; definition = "The same by Butteraugli's 3-norm" }
+    ["cvvdp"] = new { role = "guard"; definition = "The same by ColorVideoVDP" }
+  }
+  bar {
+    "The stage passes if the 95% interval of the primary metric lies wholly below 0%"
+    "The guards are reported against the design's +1%, which binds at the end"
+    "No setting changes on this result, whatever it is"
+  }
+}

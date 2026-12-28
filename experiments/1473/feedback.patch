@@ -1,0 +1,143 @@
+diff --git a/crates/gamut-meridian/src/frame.rs b/crates/gamut-meridian/src/frame.rs
+index 8ab678c8..4fcbd4e2 100644
+--- a/crates/gamut-meridian/src/frame.rs
++++ b/crates/gamut-meridian/src/frame.rs
+@@ -38,6 +38,9 @@ pub fn encode(mut image: Xyb, distance: f32, tuning: &Tuning) -> Result<Vec<u8>>
+     };
+     let blocks = image.columns * image.rows;
+     let field: Vec<f32> = finer.iter().copied().cycle().take(blocks).collect();
++    let given = crate::FIELD.lock().unwrap().clone();
++    let field = if given.is_empty() { field } else { given };
++    assert_eq!(field.len(), blocks);
+     let (quantizer, multiples) = Quantizer::new(distance, &field, tuning.balance);
+     if tuning.smoothing {
+         let stride = image.columns * BLOCK;
+diff --git a/crates/gamut-meridian/src/lib.rs b/crates/gamut-meridian/src/lib.rs
+index 1333dde5..5f9493ab 100644
+--- a/crates/gamut-meridian/src/lib.rs
++++ b/crates/gamut-meridian/src/lib.rs
+@@ -51,6 +51,9 @@ use gamut_jxl::codestream::ImageHeader;
+ use gamut_jxl::{FrameSettings, JxlCodestreamEncoder, JxlEncodeRequest, JxlImageRef, ModularMode};
+ 
+ use crate::tuning::Tuning;
++
++/// How much finer than the usual each block is quantised, or nothing for all alike.
++pub static FIELD: std::sync::Mutex<Vec<f32>> = std::sync::Mutex::new(Vec::new());
+ use crate::xyb::Xyb;
+ 
+ /// The Butteraugli distances this encoder codes.
+diff --git a/tooling/meridian-lab/Cargo.lock b/tooling/meridian-lab/Cargo.lock
+index 91d83940..7f0f0ea8 100644
+--- a/tooling/meridian-lab/Cargo.lock
++++ b/tooling/meridian-lab/Cargo.lock
+@@ -333,7 +333,6 @@ dependencies = [
+ [[package]]
+ name = "iqa"
+ version = "1.2.1"
+-source = "git+https://github.com/visualcommons/iqa-rs?rev=d6e23d99ac176e46248e497919f29788c957ee35#d6e23d99ac176e46248e497919f29788c957ee35"
+ dependencies = [
+  "cc",
+  "thiserror",
+diff --git a/tooling/meridian-lab/Cargo.toml b/tooling/meridian-lab/Cargo.toml
+index 0b67298c..50729bc4 100644
+--- a/tooling/meridian-lab/Cargo.toml
++++ b/tooling/meridian-lab/Cargo.toml
+@@ -35,7 +35,7 @@ jixel = "=0.6.0"
+ # SSIMULACRA 2, Butteraugli and CVVDP on wide-gamut input; for `score` alone. 2.0 is not on
+ # crates.io, so it is pinned by commit. `psnr-hvs-m` and `iw-ssim` stay off: parts of them carry
+ # terms this repository cannot take.
+-iqa = { git = "https://github.com/visualcommons/iqa-rs", rev = "d6e23d99ac176e46248e497919f29788c957ee35", default-features = false, features = ["ssimulacra2", "butteraugli", "cvvdp", "vendored-lcms2"] }
++iqa = { path = "../../target/iqa", default-features = false, features = ["ssimulacra2", "butteraugli", "cvvdp", "vendored-lcms2"] }
+ 
+ # The encoders and metrics dominate every run, tests included.
+ [profile.dev]
+diff --git a/tooling/meridian-lab/src/arms.rs b/tooling/meridian-lab/src/arms.rs
+index 9a01639d..6763aa3d 100644
+--- a/tooling/meridian-lab/src/arms.rs
++++ b/tooling/meridian-lab/src/arms.rs
+@@ -107,6 +107,8 @@ pub fn arm(name: &str) -> Option<Arm> {
+                 tuning.edge_passes = passes.parse().ok()?;
+                 tuning.edge_strength = strength.parse().ok()?;
+             }
++            // `ROUNDS/POWER`, which `main` reads from the name.
++            "feedback" => {}
+             "weighted" => tuning.weighted = true,
+             "lf" => tuning.balance.lf = value.parse().ok()?,
+             "x" => tuning.balance.x = value.parse().ok()?,
+diff --git a/tooling/meridian-lab/src/main.rs b/tooling/meridian-lab/src/main.rs
+index bb33b222..43a256a5 100644
+--- a/tooling/meridian-lab/src/main.rs
++++ b/tooling/meridian-lab/src/main.rs
+@@ -45,6 +45,45 @@ use picture::{Light, Master, Samples, little_endian};
+ use reach::{HUES, Reach};
+ use space::Space;
+ 
++/// Where `score` leaves Butteraugli's error in each block, as the mean of its cubes.
++fn map() -> PathBuf {
++    std::env::temp_dir().join(format!("butteraugli-map-{}", std::process::id()))
++}
++
++/// How much finer each block has to be for Butteraugli to see the same error in all, as far as
++/// `rounds` of encoding, decoding and looking get. Each multiplies the fineness by the error over its
++/// geometric mean, to the power of `power`.
++fn feedback(
++    rounds: usize,
++    power: f32,
++    (width, height): (usize, usize),
++    mut look: impl FnMut(),
++) -> Vec<f32> {
++    let blocks = width.div_ceil(8) * height.div_ceil(8);
++    let level = |values: &mut Vec<f32>| {
++        let mean = (values.iter().map(|v| v.ln()).sum::<f32>() / blocks as f32).exp();
++        values.iter_mut().for_each(|v| *v /= mean);
++    };
++    let mut field = vec![1.0f32; blocks];
++    for _ in 0..rounds {
++        *gamut_meridian::FIELD.lock().unwrap() = field.clone();
++        look();
++        let bytes = std::fs::read(map()).expect("the map");
++        let (values, _) = bytes.as_chunks::<4>();
++        let mut seen: Vec<f32> = values
++            .iter()
++            .map(|b| f32::from_le_bytes(*b).max(1e-3))
++            .collect();
++        assert_eq!(seen.len(), blocks);
++        level(&mut seen);
++        for (field, seen) in field.iter_mut().zip(&seen) {
++            *field = (*field * seen.powf(power)).clamp(0.4, 3.0);
++        }
++        level(&mut field);
++    }
++    field
++}
++
+ /// A running `score`.
+ struct Scorer {
+     child: Child,
+@@ -56,6 +95,7 @@ impl Scorer {
+     fn start() -> Self {
+         let arm = std::env::current_exe().expect("the arm's own path");
+         let mut child = Command::new(arm.with_file_name("score"))
++            .env("BUTTERAUGLI_MAP", map())
+             .stdin(Stdio::piped())
+             .stdout(Stdio::piped())
+             .spawn()
+@@ -270,7 +310,18 @@ fn measure(path: &Path, selection: &Selection, scorer: &mut Scorer) -> Result<St
+         let reference = little_endian(&source.to_sixteen());
+         for arm in selection.arms.iter().filter(|a| a.codes(variant.space)) {
+             for distance in DISTANCES {
++                gamut_meridian::FIELD.lock().unwrap().clear();
+                 let start = thread_cpu_ms();
++                if let Some((_, wanted)) = arm.name.split_once("+feedback=") {
++                    let (rounds, power) = wanted.split_once('/').expect("ROUNDS/POWER");
++                    let (rounds, power) = (rounds.parse().unwrap(), power.parse().unwrap());
++                    let field = feedback(rounds, power, dims, || {
++                        let stream = arm.encode(&source, dims, variant.space, distance);
++                        let shown = libjxl::decode(&stream, dims, variant.space);
++                        scorer.score(dims, variant.space, &reference, &shown);
++                    });
++                    *gamut_meridian::FIELD.lock().unwrap() = field;
++                }
+                 let stream = arm.encode(&source, dims, variant.space, distance);
+                 let cpu_ms = thread_cpu_ms() - start;
+                 let shown = libjxl::decode(&stream, dims, variant.space);

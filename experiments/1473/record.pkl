@@ -1,0 +1,46 @@
+amends "../schema/Experiment.pkl"
+
+issue = 1473
+title = "Feedback from Butteraugli on the quantisation of each block"
+
+plan {
+  hypothesis = "Quantising the blocks finer in which Butteraugli sees more error, and the others coarser, spends the bits where an eye sees them, and so helps by SSIMULACRA 2 and ColorVideoVDP too."
+  sources {
+    new {
+      reference = "libjxl v0.13.0, lib/jxl/enc_adaptive_quantization.cc"
+      url = "https://github.com/libjxl/libjxl/blob/v0.13.0/lib/jxl/enc_adaptive_quantization.cc"
+      claim = "The reference encoder repeats such a loop from effort 8 on"
+    }
+    new {
+      reference = "Experiment 1452"
+      claim = "No model of masking by contrast beat quantising all blocks alike"
+    }
+    new {
+      reference = "Pilots on three and six of the tuning images, before this plan"
+      claim = "Butteraugli gained 1 to 2.6%. SSIMULACRA 2 and ColorVideoVDP did not gain at powers of 0.1 and 0.2, and lost 1.5 and 3.5% at 0.3 and 8 and 13% at 0.6"
+    }
+  }
+  arms {
+    ["meridian:best"] = "All blocks alike"
+    ["meridian:best+feedback=2/0.1"] = "Two rounds, each multiplying a block's fineness by its error over the mean to the power of 0.1"
+    ["meridian:best+feedback=1/0.2"] = "One round to the power of 0.2"
+    ["meridian:best+feedback=2/0.3"] = "Two rounds to the power of 0.3"
+  }
+  baseline = "meridian:best"
+  sets {
+    ["tuning"] = new { role = "tuning"; manifest = "experiments/1440/corpus.tsv"; images = 24 }
+  }
+  metrics {
+    ["ssimulacra2"] = new {
+      role = "primary"
+      definition = "BD-rate against the baseline by SSIMULACRA 2 at distances 0.5, 0.75, 1, 1.4 and 2, at 2048 pixels in 8-bit sRGB. Per image, then the mean, with a paired bootstrap 95% interval"
+    }
+    ["butteraugli"] = new { role = "guard"; definition = "The same by Butteraugli's 3-norm" }
+    ["cvvdp"] = new { role = "guard"; definition = "The same by ColorVideoVDP" }
+  }
+  bar {
+    "The 95% interval of the primary metric lies wholly below 0%"
+    "ColorVideoVDP, which does not drive the feedback either, does not get worse in the mean"
+    "A gain by Butteraugli alone does not count: it drives the feedback"
+  }
+}
