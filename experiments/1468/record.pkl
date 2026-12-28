@@ -1,0 +1,49 @@
+amends "../schema/Experiment.pkl"
+
+issue = 1468
+title = "The balance of LF, X and B"
+
+plan {
+  hypothesis = "A finer LF image, paid for with coarser high frequencies, gives better quality at the same size by SSIMULACRA 2. Coarser X or B gives back what that costs by Butteraugli."
+  sources {
+    new {
+      reference = "libjxl v0.13.0, lib/jxl/enc_adaptive_quantization.cc and enc_frame.cc"
+      url = "https://github.com/libjxl/libjxl/blob/v0.13.0/lib/jxl/enc_adaptive_quantization.cc"
+      claim = "The balance in use so far is libjxl's own at these distances"
+    }
+    new {
+      reference = "A pilot on three of the tuning images (crowd, matterhorn, butterfly), before this plan"
+      claim = "LF 1.4 times finer saved 3.3% by SSIMULACRA 2 and lost 0.9% by Butteraugli. X or B one class coarser saved 1.3 and 0.9% by Butteraugli, and lost by ColorVideoVDP"
+    }
+    new {
+      reference = "Experiment 1464"
+      claim = "Both searches of this stage are on"
+    }
+  }
+  arms {
+    ["meridian:best+search=0.05+again"] = "libjxl's balance: X's class 3, and B's 2"
+    ["meridian:best+search=0.05+again+lf=1.2"] = "LF 1.2 times finer"
+    ["meridian:best+search=0.05+again+lf=1.4"] = "LF 1.4 times finer"
+    ["meridian:best+search=0.05+again+lf=1.8"] = "LF 1.8 times finer"
+    ["meridian:best+search=0.05+again+lf=1.4+x=2"] = "LF 1.4 times finer, and X a class of 1.25 coarser"
+    ["meridian:best+search=0.05+again+lf=1.4+b=1"] = "LF 1.4 times finer, and B a class of 1.25 coarser"
+    ["meridian:best+search=0.05+again+lf=1.8+x=2+b=1"] = "LF 1.8 times finer, and both coarser"
+  }
+  baseline = "meridian:best+search=0.05+again"
+  sets {
+    ["tuning"] = new { role = "tuning"; manifest = "experiments/1440/corpus.tsv"; images = 24 }
+  }
+  metrics {
+    ["ssimulacra2"] = new {
+      role = "primary"
+      definition = "BD-rate against the baseline by SSIMULACRA 2 at distances 0.5, 0.75, 1, 1.4 and 2, at 2048 pixels in 8-bit sRGB. Per image, then the mean, with a paired bootstrap 95% interval"
+    }
+    ["butteraugli"] = new { role = "guard"; definition = "The same by Butteraugli's 3-norm" }
+    ["cvvdp"] = new { role = "guard"; definition = "The same by ColorVideoVDP" }
+  }
+  bar {
+    "The 95% interval of the primary metric lies wholly below 0%"
+    "Neither guard's mean is above +1%"
+    "Of the arms that pass, the one with the lowest primary mean is adopted"
+  }
+}
