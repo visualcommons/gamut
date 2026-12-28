@@ -204,6 +204,16 @@ Every crate is versioned **independently** under [SemVer](https://semver.org), f
 changes alone, so versions drift apart across the workspace; the umbrella `gamut` crate's version
 serves as the headline project version.
 
+A **stable** crate (1.0 or later) has a new major version at most once every six months. The exceptions
+are a security fix and a fix for wrong output, which don't wait. Breaking changes are collected and
+released together, so you migrate once. Until then, a new API arrives beside the old one, and the old
+one is deprecated. The six months count from the first release after 28 December 2026.
+
+Each planned major version comes out as a release candidate first (`5.0.0-rc.1`) and stays one for at
+least two weeks. Cargo picks a release candidate only if you ask for it by its full version. That is the
+best time to try it and [tell us](https://github.com/visualcommons/gamut/issues/new/choose) what broke,
+because we can still change it.
+
 The lifecycle runs off commit history. Commits are
 [Conventional Commits](https://www.conventionalcommits.org), enforced by the git hooks and on every
 pull request. Pull requests gate on fast static checks; the full test suite and the 80% coverage
