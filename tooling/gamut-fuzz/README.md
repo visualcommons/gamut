@@ -35,7 +35,7 @@ test had thought to try. 512 cases found it; this tier searches for the ones 512
 A coverage-guided engine is neither — it is time-bounded rather than iteration-bounded, and under
 `cargo llvm-cov` instrumentation it would explore an unrecorded, load-dependent number of inputs.
 That would be strictly *weaker* than the exhaustive truncation and single-byte-overwrite sweeps
-already in `gamut-ifd/tests/robustness.rs`, while making the blocking mutation job
+already in `gamut-ifd/tests/robustness.rs`, while making every mutation survey
 non-deterministic.
 
 So it sits where the DNG sample corpus sits: an excluded `tooling/` crate, invoked explicitly.
@@ -338,15 +338,16 @@ is `fail-fast: false` and one target's crash says nothing about another's.
 
 The fuzz job runs **nightly**, on `extended.yml`'s `schedule:` trigger, at `-max_total_time=3600`
 per target, and on manual dispatch; it does **not** run per push
-([#594](https://github.com/visualcommons/gamut/issues/594)). Every other Extended job keeps the
-opposite cadence — per push to the default branch, skipped on the schedule — because rebuilding an
-unchanged tree finds nothing new, whereas a fuzzer searching an unchanged tree for longer does.
+([#594](https://github.com/visualcommons/gamut/issues/594)). The other Extended jobs run nightly
+too, but skip a night on which the default branch has not moved since they last ran
+([#1457](https://github.com/visualcommons/gamut/issues/1457)): rebuilding an unchanged tree finds
+nothing new, whereas a fuzzer searching an unchanged tree for longer does.
 
-- **Exploration, not regression.** A per-push run and a scheduled run are different jobs: the
-  first catches a defect the push introduced, the second searches deeper for one that was already
-  there. This tier is the second. Its regression value lives in the named deterministic tests a
-  crash is promoted into, which run on every pull request; the price of dropping the per-push run
-  is that a defect a push introduces into a target's reach is found up to a day later.
+- **Exploration, not regression.** Catching a defect a change introduced and searching deeper for
+  one that was already there are different jobs, and this tier is the second. Its regression value
+  lives in the named deterministic tests a crash is promoted into, which run after every merge; the
+  price of having no per-push run is that a defect a push introduces into a target's reach is found
+  up to a day later.
 - **The persisted corpus is what makes depth pay.** Before
   [#603](https://github.com/visualcommons/gamut/issues/603) each run started from the committed
   seeds, so frequency was the only dial and every run was the same shallow search. Now each night

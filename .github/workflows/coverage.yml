@@ -7,7 +7,7 @@ name: Coverage
 # Not run per pull request (issue #956). The job takes ~2 h, and gamut-av1's oracle sweeps are
 # ~90 min of that. As a PR check it held every merge for that long, and again for every master
 # merge-in. PRs now gate on ci.yml's fast lanes (format and metadata, Clippy, doctests, rustdoc).
-# Tests run here, after the merge, the same way the incremental mutation survey does (#964):
+# Tests run here, after the merge:
 #
 #   * push to master — once master has been quiet for an hour (`tooling/ci-quiet/run.sh wait`),
 #     at the head it settled on. A newer push cancels the older run's wait through the `quiet`

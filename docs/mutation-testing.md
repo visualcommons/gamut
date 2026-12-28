@@ -12,7 +12,7 @@ once it has run.
 mise run mutants -- --help                 # selection, budget and guard flags
 mise run mutants -- --crate gamut-png      # one package
 mise run mutants-crate gamut-png           # same thing, shorter
-mise run mutants-diff                      # only what this branch changed (what CI runs on master)
+mise run mutants-diff                      # only what this branch changed
 mise run mutants -- --shard 1/16           # one shard of the whole workspace
 ```
 
@@ -99,8 +99,8 @@ memory, where the OOM killer picks a victim that may be cargo-mutants itself.
 A run that prints no `MISSED` line is not necessarily a clean run.
 
 **Exit code 3 is a timeout, not a survivor.** A mutant that makes the suite hang is scored
-neither caught nor missed; the runner reports it as `TIMEOUT` and exits 3, and the `--in-diff`
-gate fails on it just as it does on a survivor. Read the counts before triaging: a shard that
+neither caught nor missed; the runner reports it as `TIMEOUT` and exits 3, and an `--in-diff`
+survey fails on it just as it does on a survivor. Read the counts before triaging: a shard that
 hits its own cap silently stops, so every mutant it never reached is unreported rather than
 caught. For what to do about one, see `AGENTS.md` — a hang is a survivor for policy purposes,
 and the loop that cannot make progress under mutation is usually a loop that should have been
@@ -241,32 +241,24 @@ caller of the file before calling a survivor real.
 
 ## CI
 
-[`.github/workflows/mutants.yml`](../.github/workflows/mutants.yml) has two surveys, both through
-`mise run mutants`. The workflow owns their schedule, shard counts, rotation and timeouts; what
-follows is what each one promises.
+Nothing starts a survey on its own, and none blocks a merge or a release (issue #1457). `mise run
+mutants-diff` scores a branch locally, and
+[`.github/workflows/mutants.yml`](../.github/workflows/mutants.yml) runs one of two surveys when
+started by hand, both through `mise run mutants`. The workflow owns their shard counts, rotation
+and timeouts; what follows is what each one promises.
 
-- **incremental** — after pushes to master, `--in-diff`, sharded. A surviving mutant in changed
-  code fails the check and turns that master commit red. A `quiet` job first waits until master
-  has gone quiet (`tooling/ci-quiet/run.sh wait`, issue #956), and a newer push cancels an older
-  run's wait, so a burst of merges is surveyed once at its end. It passes `GAMUT_MUTANTS_BASE`
-  from `tooling/ci-quiet/run.sh mutants-base`: the head of the newest push run whose every
-  incremental shard came back clean. A run therefore scores everything since master was last
-  scored clean — including a superseded push, or a diff a red or pre-empted run left behind, so a
-  survivor stays red until it is fixed. Without such a run in HEAD's history it falls back to
-  `github.event.before`, then `HEAD^`.
-- **full** — nightly and manual (`workflow_dispatch`), whole workspace as a rotation,
-  informational (`continue-on-error`). An unsharded pass runs for days, longer than a
-  GitHub-hosted job may, so each run scores the next few round-robin shards in parallel, and
-  consecutive rounds cover every mutant once. A `rotation` job decides the round once per run,
+- **incremental** — when a `base` commit or `origin/<branch>` is given: `--in-diff` against it,
+  sharded. A surviving mutant in changed code fails the run. On `master` that base is a commit
+  already on it, such as the last one surveyed clean.
+- **full** — when no `base` is given: whole workspace as a rotation, informational
+  (`continue-on-error`). An unsharded pass runs for days, longer than a
+  GitHub-hosted job may, so each run scores one round of round-robin shards in parallel, and
+  consecutive rounds cover every mutant once. The `round` input names the round, by default
+  today's. A `rotation` job decides it once per run,
   before the slots fan out, so a run that straddles 00:00 UTC still scores one round's shards. The
   survey step times out before its job does, leaving the job alive to upload the partial
   `mutants.out`. Runs do not cancel each other, since a newer round does not re-cover an older
-  one's shards. It waits for the same quiet, but only up to a cap, so a busy day cannot cost a
-  round.
-
-Neither runs on pull requests (issue #964): a blocking pass per pull request held up the review
-loop. So CI does not mutation-gate a pull request: `mise run mutants-diff` scores a branch locally
-before it merges, and the master push run is where a survivor that slipped through surfaces.
+  one's shards.
 
 Round-robin sharding rather than contiguous slices, because mutants from one file land in one
 slice and a file with slow tests would then load a single shard while the others idle. Sharding

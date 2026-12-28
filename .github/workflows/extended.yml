@@ -2,28 +2,57 @@ name: Extended
 
 # Extended, dependency-heavier portability checks that back the README's cross-compile claims.
 # Deliberately NOT run on pull_request: they compile the whole shipped library surface across
-# several targets. They run post-merge on master and can be started by hand on any branch
+# several targets. They run nightly on master and can be started by hand on any branch
 # (Actions → Extended → Run workflow), so contributors gate locally with
 # `mise run check-cross <triple>` before merging. The MSRV check is not here: it runs on every
 # pull request, in ci.yml.
 #
-# Two cadences share this workflow (#594). Every job except `fuzz` runs per push to master and is
-# skipped on the nightly schedule, because rebuilding an unchanged tree finds nothing new. `fuzz`
-# is the reverse: it is an exploration job, not a regression gate, so it runs nightly at a deep
-# budget over its cached corpus and is skipped per push. Manual dispatch runs every job.
+# Nothing here runs per push (#1457): on a day of several merges these jobs held the runners that
+# pull request checks were waiting for. The price is that a break is found up to a day after its
+# merge. On a night when master has not moved since these jobs last ran, the `changed` job skips
+# them, because rebuilding an unchanged tree finds nothing new. `fuzz` runs every night regardless:
+# it is an exploration job, not a regression gate, and searching an unchanged tree for longer does
+# find new things (#594). Manual dispatch runs every job.
 on:
-  push:
-    branches: [master]
   schedule:
     # Nightly, off the top of the hour that every scheduled workflow on GitHub crowds onto.
     # Scheduled runs use the default branch, so the corpus cache they save is the one they restore.
     - cron: "17 3 * * *"
   workflow_dispatch:
 
+# One run per branch at a time. A running one is never cancelled; of those waiting, GitHub keeps
+# only the newest.
+concurrency:
+  group: extended-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
+  # `run=true` unless this is a scheduled run and an earlier run already finished every job below
+  # except `fuzz` at this commit. Fails instead of skipping quietly when that earlier run was red.
+  # `tooling/ci-quiet/run.sh` knows this job, and the fuzz jobs, by name.
+  changed:
+    name: Anything new on master
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      run: ${{ steps.unbuilt.outputs.run }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: tooling/ci-quiet
+      - name: Look for a finished run at this commit
+        id: unbuilt
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: tooling/ci-quiet/run.sh unbuilt
+
   cross:
     name: Cross-compile (${{ matrix.target }})
-    if: github.event_name != 'schedule'
+    needs: changed
+    if: needs.changed.outputs.run == 'true'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -68,7 +97,8 @@ jobs:
   # emscripten target; wasm32-unknown-unknown stays decode-only (no C/C++ toolchain targets it).
   wasm-encoder:
     name: JXL encoder on wasm32-unknown-emscripten
-    if: github.event_name != 'schedule'
+    needs: changed
+    if: needs.changed.outputs.run == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -102,8 +132,7 @@ jobs:
   # lane rather than part of the coverage gate. Gate locally with `mise run test-dng-real`.
   fuzz:
     name: Fuzz ${{ matrix.target }}
-    # Nightly and manual only (#594): see the CADENCE note on the fuzz step below.
-    if: github.event_name != 'push'
+    # Every night, whether or not master moved (#594): see the CADENCE note on the fuzz step below.
     runs-on: ubuntu-latest
     strategy:
       # One target's crash says nothing about another's, so a failure must not cancel the rest.
@@ -253,7 +282,8 @@ jobs:
 
   benches:
     name: Benches still run
-    if: github.event_name != 'schedule'
+    needs: changed
+    if: needs.changed.outputs.run == 'true'
     runs-on: ubuntu-latest
     env:
       MISE_TASK_RUN_AUTO_INSTALL: false
@@ -305,7 +335,8 @@ jobs:
   # here the check must run, never skip. No Rust, no submodules: the PDF is committed in-tree.
   iim-names:
     name: IIM 4.2 DataSet names match the standard
-    if: github.event_name != 'schedule'
+    needs: changed
+    if: needs.changed.outputs.run == 'true'
     runs-on: ubuntu-latest
     env:
       MISE_TASK_RUN_AUTO_INSTALL: false
@@ -325,7 +356,8 @@ jobs:
 
   real-dng:
     name: Real camera DNG conformance
-    if: github.event_name != 'schedule'
+    needs: changed
+    if: needs.changed.outputs.run == 'true'
     runs-on: ubuntu-latest
     env:
       MISE_TASK_RUN_AUTO_INSTALL: false
@@ -371,7 +403,8 @@ jobs:
   # `gamut` binary skips that build.
   c2pa:
     name: C2PA differential oracle
-    if: github.event_name != 'schedule'
+    needs: changed
+    if: needs.changed.outputs.run == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -401,7 +434,8 @@ jobs:
   # window, so no display server is needed.
   icc-sandbox:
     name: ICC sandbox tests
-    if: github.event_name != 'schedule'
+    needs: changed
+    if: needs.changed.outputs.run == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
