@@ -6,10 +6,11 @@ mod common;
 
 use common::DecodedSamples;
 use gamut_core::{
-    DecodeImage, Dimensions, EncodeImage, ErrorKind, ImageBuf, ImageRef, Rgb8, Rgb16,
+    DecodeImage, Dimensions, EncodeImage, ErrorKind, ImageBuf, ImageRef, Result, Rgb8, Rgb16,
 };
 use gamut_jxl::{
-    BitDepth, ColorSpec, Container, Distance, Effort, JxlDecoder, JxlEncoder, ModularMode,
+    BitDepth, ColorSpec, Container, Distance, Effort, JxlCodestreamEncoder, JxlDecoder,
+    JxlEncodeRequest, JxlEncoder, JxlImageRef, ModularMode,
 };
 use gamut_meridian::MeridianEncoder;
 
@@ -150,13 +151,30 @@ fn a_file_carries_its_metadata_and_colour_space() {
     assert!(error(&samples, decoded.as_samples(), 65535.0) < 3.0);
 }
 
-/// Without libjxl's encoder behind it, a request that is declined is an error.
+/// A backend that takes whatever the one before it declines, and gives back a stream like no other.
+struct Next;
+
+impl Next {
+    const STREAM: &[u8] = &[0xFF, 0x0A, b'n', b'e', b'x', b't'];
+}
+
+impl JxlCodestreamEncoder for Next {
+    fn supports(&mut self, _: &JxlEncodeRequest<'_>) -> bool {
+        true
+    }
+
+    fn encode(&mut self, _: &JxlEncodeRequest<'_>, _: &JxlImageRef<'_>) -> Result<Vec<u8>> {
+        Ok(Self::STREAM.to_vec())
+    }
+}
+
+/// A request that is declined goes to the next backend, whatever encoders `gamut-jxl` has built in.
 #[test]
 fn what_is_out_of_scope_is_declined() {
     let samples = [0u8; 3];
     let image = ImageRef::<Rgb8>::new(&samples, Dimensions::new(1, 1).unwrap()).unwrap();
     let declined = |encoder: JxlEncoder| {
-        encoder.encode_to_vec(image).unwrap_err().kind() == ErrorKind::Unsupported
+        encoder.with_backend(Next).encode_to_vec(image).unwrap() == Next::STREAM
     };
     for distance in [0.49, 2.01] {
         assert!(declined(encoder(distance)), "{distance}");
@@ -166,8 +184,7 @@ fn what_is_out_of_scope_is_declined() {
     ));
     assert!(declined(encoder(1.0).with_color(ColorSpec::Pq)));
     assert!(declined(encoder(1.0).with_modular(ModularMode::Modular)));
-    let fast = encoder(1.0).with_effort(Effort::Lightning);
-    assert!(fast.encode_to_vec(image).is_ok());
+    assert!(!declined(encoder(1.0).with_effort(Effort::Lightning)));
 }
 
 #[test]
