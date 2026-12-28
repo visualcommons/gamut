@@ -3,22 +3,16 @@ name: Mutants
 # Mutation testing with cargo-mutants (https://mutants.rs). cargo-mutants is installed from
 # the pinned `mise.toml` entry via mise, so CI and local use the same binary.
 #
-# Not run per pull request (issue #964): a blocking four-shard mutation pass on every PR held
-# up the review loop, so mutation testing moved after the merge. Two jobs:
-#   * incremental — runs after pushes to master, once master has been quiet for an hour
-#     (`tooling/ci-quiet/run.sh wait`, issue #956; coverage.yml waits the same way), mutating only
-#     the code changed since master was last scored clean (`--in-diff` against
-#     `tooling/ci-quiet/run.sh mutants-base`). A newer push cancels an older run's wait, so a
-#     burst of merges is surveyed once, at its end, over the burst's whole diff. A surviving
-#     mutant fails the check, which turns that master commit red: it can no longer block the
-#     merge that already happened, but it is a visible failure, not a buried report, and it
-#     stays in the next run's diff until a run comes back clean.
-#   * full — nightly (schedule) and manual (workflow_dispatch) whole-workspace survey, run as a
-#     rotation: each run scores 8 of the workspace's 128 round-robin shards, so 16 consecutive
-#     nights cover every mutant once. One unsharded pass is ~24k mutants and runs for days,
-#     which no GitHub-hosted job (360-minute limit) can finish. Informational only
-#     (continue-on-error) and uploads a report per shard; existing code still has gaps, so it
-#     must not read as a failure. Flip to blocking once the baseline is clean.
+# Started by hand only (Actions → Mutants → Run workflow, issue #1457): no push, pull request or
+# schedule starts it, and it blocks no merge and no release. Surveys after every merge held the
+# runners pull request checks were waiting for, up to six hours a shard. One run does one survey:
+#   * incremental — when `base` is given: mutates only the code changed since that commit
+#     (`--in-diff`). A surviving mutant fails the run.
+#   * full — when `base` is empty: one round of the whole-workspace rotation. Each round scores 8
+#     of the workspace's 128 round-robin shards, so 16 consecutive rounds cover every mutant
+#     once. One unsharded pass is ~24k mutants and runs for days, which no GitHub-hosted job
+#     (360-minute limit) can finish. Informational only (continue-on-error) and uploads a report
+#     per shard; existing code still has gaps, so it must not read as a failure.
 #
 # Both jobs invoke `mise run mutants`, never `cargo mutants` directly. That runner
 # (tooling/mutants/run.sh) derives every parallelism dial from GAMUT_MUTANTS_BUDGET_GB and
@@ -29,62 +23,26 @@ name: Mutants
 # exhausting a 16 GB runner and getting the step SIGKILLed with no diagnostic.
 
 on:
-  push:
-    branches: [master]
-  schedule:
-    # Nightly full survey, 06:00 UTC. GitHub runs schedules on the default branch only.
-    - cron: "0 6 * * *"
   workflow_dispatch:
     inputs:
+      base:
+        description: >-
+          Survey only the code changed since this commit or `origin/<branch>`. Empty surveys a
+          round of the whole workspace instead.
+        required: false
+        default: ""
       round:
         description: >-
-          Rotation round to survey (a non-negative integer; shards round*8..round*8+7 of 128,
-          modulo 128). Empty means today's: days since the Unix epoch, as the nightly run uses.
+          With no base: the rotation round to survey (a non-negative integer; shards
+          round*8..round*8+7 of 128, modulo 128). Empty means today's: days since the Unix epoch.
         required: false
         default: ""
 
 env:
   CARGO_TERM_COLOR: always
 
-concurrency:
-  # Nothing cancels a running survey. A push run diffs against the last clean survey rather than
-  # its own push, so a superseded push is re-covered by the next run; superseding happens only
-  # in the `quiet` job below, before anything is built. A full survey scores only its own round's
-  # shards of the rotation, so a newer one does not re-cover an older one: each gets a group of
-  # its own, keyed on its run id.
-  group: mutants-${{ github.workflow }}-${{ github.event_name == 'push' && github.sha || github.run_id }}
-  cancel-in-progress: false
-
 jobs:
-  # Wait until master has gone an hour without a push (issue #956). Push runs share one group
-  # and a newer push cancels this wait, so only the run for the head a burst settles on goes on
-  # to the survey. Scheduled and manual runs get a group of their own so a push cannot cost the
-  # rotation its round; they wait at most four hours, then run anyway.
-  quiet:
-    name: Wait for master to go quiet
-    runs-on: ubuntu-latest
-    concurrency:
-      group: mutants-quiet-${{ github.event_name == 'push' && 'push' || github.run_id }}
-      cancel-in-progress: ${{ github.event_name == 'push' }}
-    timeout-minutes: 300
-    permissions:
-      contents: read
-    outputs:
-      run: ${{ steps.wait.outputs.run }}
-      sha: ${{ steps.wait.outputs.sha }}
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          sparse-checkout: tooling/ci-quiet
-      - name: Wait for an hour without a push to master
-        id: wait
-        env:
-          GH_TOKEN: ${{ github.token }}
-          EXPECT_SHA: ${{ github.event_name == 'push' && github.sha || '' }}
-          MAX_WAIT_SECS: ${{ github.event_name == 'push' && '0' || '14400' }}
-        run: tooling/ci-quiet/run.sh wait
-
-  # Mutate only the code changed by the push to master. Fails on a surviving mutant.
+  # Mutate only the code changed since `base`. Fails on a surviving mutant.
   incremental:
     # Sharded because the runners are preemptible. A single pass over a large diff's mutants runs
     # 80-plus minutes, and runs of that length were being killed partway through — "the runner has
@@ -93,11 +51,12 @@ jobs:
     # natively, so four shards of roughly twenty minutes each finish inside the window instead of
     # racing it. Same total compute, and a lost shard costs a quarter of the job rather than all
     # of it.
-    name: Incremental (push diff)
-    needs: quiet
-    if: github.event_name == 'push' && needs.quiet.outputs.run == 'true'
+    name: Incremental
+    if: inputs.base != ''
     runs-on: ubuntu-latest
     env:
+      # What `mise run mutants-diff` diffs against; the runner takes the merge base with it itself.
+      GAMUT_MUTANTS_BASE: ${{ inputs.base }}
       # 14 GiB of the runner's 16: the runner needs the rest, and the runner script derives
       # MUTANTS_JOBS, CARGO_BUILD_JOBS, CMAKE_BUILD_PARALLEL_LEVEL and RUST_TEST_THREADS from
       # this one number. On a four-core runner it yields CARGO_BUILD_JOBS=2, the value ci.yml's
@@ -125,7 +84,7 @@ jobs:
           # in gamut-av1/avif/webp need them to build a green baseline. `aom`/`dav1d` are
           # `update = none` and arrive via the explicit fetch step below, not this checkout.
           submodules: recursive
-          # Full history so the base (the last clean survey's commit) is present to diff against.
+          # Full history so the base is present to diff against.
           fetch-depth: 0
       - name: Install native build deps (vendored dav1d/libavif oracles; nasm is vendored)
         run: tooling/ci-apt/run.sh meson ninja-build cmake pkg-config
@@ -143,30 +102,14 @@ jobs:
       # them, so it pulls them explicitly. Every other submodule still arrives with the checkout.
       - name: Fetch the AV1 oracle submodules
         run: mise run fetch-av1-oracles
-      # The base is the head of the newest push run whose every incremental shard came back clean,
-      # so the run scores everything master gained since it was last scored clean: this push, any
-      # push whose run was superseded during `quiet`, and any diff a red or pre-empted run left.
-      # Not `github.event.before` (one push only, which would leave a superseded push unscored)
-      # and not origin/master (on a push that *is* HEAD, and diffs to nothing). Without such a
-      # run in HEAD's history it falls back to `event.before`, then HEAD^ (the whole of a squash
-      # merge). The runner script takes the merge base with it itself; this step resolves it,
-      # hands it over as GAMUT_MUTANTS_BASE, and summarises the diff for a human reading the log.
-      - name: Resolve the survey's base and summarise the changed files
-        env:
-          GH_TOKEN: ${{ github.token }}
-          FALLBACK_BEFORE: ${{ github.event.before }}
+      - name: Summarise the changed files
         run: |
-          out=$(mktemp)
-          GITHUB_OUTPUT="$out" tooling/ci-quiet/run.sh mutants-base
-          base=$(sed -n 's/^base=//p' "$out")
-          echo "GAMUT_MUTANTS_BASE=$base" >> "$GITHUB_ENV"
-          echo "Changed files cargo-mutants will consider (vs $base):"
-          git --no-pager diff --stat "$base...HEAD"
+          echo "Changed files cargo-mutants will consider (vs $GAMUT_MUTANTS_BASE):"
+          git --no-pager diff --stat "$GAMUT_MUTANTS_BASE...HEAD"
       - name: Run cargo-mutants on the diff
         # Sharding is round-robin rather than the default contiguous slices; the runner passes
         # that, since mutants from one file land in one slice and a file whose tests are slow
         # would then load a single shard while the others idle.
-        # GAMUT_MUTANTS_BASE comes from the step above, through GITHUB_ENV.
         # First-class runner flags, not a `--` passthrough: mise strips that separator on some
         # versions (it did here, and the shards failed with "unknown option --no-shuffle"), so
         # CI must not depend on it surviving. `--no-shuffle` is gone because it is already
@@ -188,10 +131,7 @@ jobs:
   # scoring some shards twice and skipping others. One job decides it; every slot reads it.
   rotation:
     name: Pick the rotation round
-    needs: quiet
-    if: >-
-      (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') &&
-      needs.quiet.outputs.run == 'true'
+    if: inputs.base == ''
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -211,14 +151,14 @@ jobs:
           echo "round $round"
           echo "round=$round" >> "$GITHUB_OUTPUT"
 
-  # Whole-workspace survey as a rotation. Nightly and manual, never per push; informational only.
+  # Whole-workspace survey as a rotation; informational only.
   full:
     # Why a rotation and not one pass: the whole workspace is ~24k mutants, and every mutant is
     # an all-features build and test that includes the vendored C/C++ oracles; run.sh's own
     # guard says an unsharded pass "runs for days". A GitHub-hosted job is killed at 360
-    # minutes, so a single `--all-at-once` job would time out and turn the run red every night.
-    # Instead each run takes SLOTS shards of SHARDS, in parallel, and the next night takes the
-    # next SLOTS: shard = (round * SLOTS + slot) mod SHARDS, round = days since the epoch.
+    # minutes, so a single `--all-at-once` job would time out.
+    # Instead each run takes SLOTS shards of SHARDS, in parallel, and the next round takes the
+    # next SLOTS: shard = (round * SLOTS + slot) mod SHARDS, round = days since the epoch by default.
     # SHARDS is a multiple of SLOTS, so SHARDS / SLOTS = 16 consecutive rounds score every
     # shard exactly once. 128 puts ~190 mutants in a shard. No shard of this split has been
     # timed on a runner yet; the step timeout below bounds one that overruns, so it ends
@@ -232,11 +172,11 @@ jobs:
       # Each slot is an independent sample of the rotation; one failing must not cancel the rest.
       fail-fast: false
       matrix:
-        # Must list exactly 0..SLOTS-1 (GAMUT_NIGHTLY_SLOTS below).
+        # Must list exactly 0..SLOTS-1 (GAMUT_ROTATION_SLOTS below).
         slot: [0, 1, 2, 3, 4, 5, 6, 7]
     env:
-      GAMUT_NIGHTLY_SHARDS: 128
-      GAMUT_NIGHTLY_SLOTS: 8
+      GAMUT_ROTATION_SHARDS: 128
+      GAMUT_ROTATION_SLOTS: 8
       # 14 GiB of the runner's 16: the runner needs the rest, and the runner script derives
       # MUTANTS_JOBS, CARGO_BUILD_JOBS, CMAKE_BUILD_PARALLEL_LEVEL and RUST_TEST_THREADS from
       # this one number. On a four-core runner it yields CARGO_BUILD_JOBS=2, the value ci.yml's
@@ -277,9 +217,9 @@ jobs:
           SLOT: ${{ matrix.slot }}
         run: |
           round=$ROUND
-          k=$(( (round * GAMUT_NIGHTLY_SLOTS + SLOT) % GAMUT_NIGHTLY_SHARDS ))
-          echo "round $round, slot $SLOT: shard $k/$GAMUT_NIGHTLY_SHARDS"
-          echo "GAMUT_NIGHTLY_SHARD=$k/$GAMUT_NIGHTLY_SHARDS" >> "$GITHUB_ENV"
+          k=$(( (round * GAMUT_ROTATION_SLOTS + SLOT) % GAMUT_ROTATION_SHARDS ))
+          echo "round $round, slot $SLOT: shard $k/$GAMUT_ROTATION_SHARDS"
+          echo "GAMUT_ROTATION_SHARD=$k/$GAMUT_ROTATION_SHARDS" >> "$GITHUB_ENV"
       - name: Run cargo-mutants over one shard of the whole workspace
         # Informational: surviving mutants in existing code don't fail the run, and neither does
         # a shard that overruns this timeout. The step timeout, unlike the job's, leaves the job
@@ -287,9 +227,9 @@ jobs:
         # job's 330.
         continue-on-error: true
         timeout-minutes: 300
-        # GAMUT_NIGHTLY_SHARD comes from the step above, through GITHUB_ENV. A `--shard` is the
+        # GAMUT_ROTATION_SHARD comes from the step above, through GITHUB_ENV. A `--shard` is the
         # bound the runner's whole-workspace guard asks for, so no `--all-at-once` waiver.
-        run: mise run mutants --shard "$GAMUT_NIGHTLY_SHARD" --verbose
+        run: mise run mutants --shard "$GAMUT_ROTATION_SHARD" --verbose
       - name: sccache stats
         if: always()
         run: sccache --show-stats
