@@ -181,3 +181,124 @@ fn missed(shape: Shape, exact: f32, steps: i32, visible: f32) -> f32 {
     let missed = (exact - decoded(steps as f32)) * visible;
     shape.blocks() as f32 * missed * missed
 }
+
+#[cfg(test)]
+mod tests {
+    use gamut_bitstream::jxl::Histogram;
+
+    use super::*;
+    use crate::tokens::{CONTEXTS, default_orders};
+
+    /// Pseudo-random numbers from 0 to 1.
+    struct Noise(u32);
+
+    impl Noise {
+        fn next(&mut self) -> f32 {
+            self.0 = self.0.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (self.0 >> 16) as f32 / 65536.0
+        }
+    }
+
+    /// Prices under which larger values are rarer, by a different measure in each context if `apart`.
+    fn prices(apart: bool) -> Prices {
+        let mut noise = Noise(7);
+        let kinds: Vec<Histogram> = (0..6)
+            .map(|_| {
+                let fall = if apart { 0.2 + 0.7 * noise.next() } else { 0.5 };
+                let mut histogram = Histogram::new();
+                for value in 0..16 {
+                    for _ in 0..(4000.0 * fall.powi(value)) as u32 {
+                        histogram.add(value as u32);
+                    }
+                }
+                histogram
+            })
+            .collect();
+        let histograms: Vec<Histogram> = (0..CONTEXTS).map(|i| kinds[i % 6].clone()).collect();
+        Prices::new(&histograms)
+    }
+
+    /// The least cost of all ways to take each coefficient at its nearest step or one nearer to zero.
+    fn least(search: &Search<'_>, shape: Shape, exact: &[f32], visible: &[f32]) -> f32 {
+        let nearest: Vec<i32> = exact.iter().map(|v| v.round() as i32).collect();
+        let expected = expected(shape, &nearest);
+        let places: Vec<usize> = (0..exact.len()).filter(|&i| nearest[i] != 0).collect();
+        (0..1 << places.len())
+            .map(|choice| {
+                let mut steps = nearest.clone();
+                for (bit, &i) in places.iter().enumerate() {
+                    if choice >> bit & 1 == 1 {
+                        steps[i] -= steps[i].signum();
+                    }
+                }
+                search.cost(shape, 1, exact, visible, &steps, expected)
+            })
+            .fold(f32::INFINITY, f32::min)
+    }
+
+    /// How many of 60 searches find the best way of all, and how much more the others cost at most.
+    fn found(shape: Shape, prices: &Prices) -> (usize, f32) {
+        let orders = default_orders();
+        let mut noise = Noise(1);
+        let mut best = 0;
+        let mut worst = 1.0f32;
+        for _ in 0..60 {
+            let search = Search {
+                prices,
+                orders: &orders,
+                bit_price: 0.02 + 0.1 * noise.next(),
+            };
+            let mut exact = vec![0.0; shape.area()];
+            // Up to 8 that are not zero, within the first 30 places.
+            for _ in 0..8 {
+                let place = shape.blocks() + (noise.next() * 30.0) as usize;
+                exact[shape.scan()[place]] = 5.0 * noise.next() - 2.5;
+            }
+            let visible: Vec<f32> = exact.iter().map(|_| 0.5 + noise.next()).collect();
+            let steps = search.round(shape, 1, &exact, &visible);
+            let nearest: Vec<i32> = exact.iter().map(|v| v.round() as i32).collect();
+            let expected = expected(shape, &nearest);
+            let cost = search.cost(shape, 1, &exact, &visible, &steps, expected);
+            let ratio = cost / least(&search, shape, &exact, &visible);
+            best += usize::from(ratio < 1.0 + 1e-5);
+            worst = worst.max(ratio);
+        }
+        (best, worst)
+    }
+
+    /// Where a price does not depend on what came before, nothing is approximate but the price of the
+    /// count.
+    #[test]
+    fn the_best_way_is_found_at_the_same_prices_everywhere() {
+        let prices = prices(false);
+        for shape in [Shape::ONE, Shape::new(1, 0)] {
+            let found = found(shape, &prices);
+            assert!(found.0 >= 58 && found.1 < 1.0135, "{shape:?}: {found:?}");
+        }
+    }
+
+    #[test]
+    fn nearly_the_best_way_is_found_where_prices_go_by_context() {
+        let prices = prices(true);
+        for shape in [Shape::ONE, Shape::new(1, 0)] {
+            let found = found(shape, &prices);
+            assert!(found.0 >= 58 && found.1 < 1.0135, "{shape:?}: {found:?}");
+        }
+    }
+
+    #[test]
+    fn a_free_bit_changes_nothing() {
+        let (prices, orders) = (prices(true), default_orders());
+        let search = Search {
+            prices: &prices,
+            orders: &orders,
+            bit_price: 0.0,
+        };
+        let mut noise = Noise(3);
+        let exact: Vec<f32> = (0..64).map(|_| 8.0 * noise.next() - 4.0).collect();
+        let nearest: Vec<i32> = exact.iter().map(|v| v.round() as i32).collect();
+        // The place of the LF sample is not coded, and keeps what it has or is zero.
+        let steps = search.round(Shape::ONE, 0, &exact, &[1.0; 64]);
+        assert_eq!(steps[1..], nearest[1..]);
+    }
+}

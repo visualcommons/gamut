@@ -528,6 +528,59 @@ mod tests {
         }
     }
 
+    /// The first 8 of the lines given, by hand from libjxl's loops.
+    #[test]
+    fn the_parts_of_a_block_have_interleaved_tables() {
+        let line = |split, c, line: usize| -> Vec<f64> {
+            weights(Shape::split(split), c)[line * 8..][..8].to_vec()
+        };
+        // The differences of whole quarters, and then of smaller squares.
+        let pairs = |at| line(Split::Pairs, 1, at);
+        assert_eq!(
+            pairs(0)[1..],
+            [960.0, 320.0, 320.0, 140.0, 140.0, 140.0, 140.0]
+        );
+        assert_eq!(pairs(1)[..3], [960.0, 640.0, 320.0]);
+        assert_eq!(pairs(2)[..5], [320.0, 320.0, 180.0, 180.0, 140.0]);
+        assert_eq!(pairs(7)[3..5], [140.0, 120.0]);
+        // Two of the same frequency beside each other, and below each other.
+        let quarters = [0, 1, 6, 7].map(|at| line(Split::Quarters, 2, at));
+        assert_eq!(quarters[0], quarters[1]);
+        assert_eq!(quarters[2], quarters[3]);
+        assert!(
+            quarters
+                .iter()
+                .all(|line| line[..2] == [line[0]; 2] && line[2] < line[1])
+        );
+        // Lines of 8 frequencies, each twice.
+        let above = [0, 1, 2].map(|at| line(Split::Above, 1, at));
+        assert_eq!(above[0], above[1]);
+        assert!(above[0].is_sorted_by(|a, b| a > b) && above[2][0] < above[0][0]);
+        assert_eq!(line(Split::Beside, 1, 4), line(Split::Above, 1, 4));
+    }
+
+    /// The frequencies of a part count from its own size, and its error by its own area.
+    #[test]
+    fn a_part_of_a_block_reaches_as_far_as_it_covers() {
+        let of = |split, line: usize, at: usize| reach(Shape::split(split), line * 8 + at);
+        assert_eq!(of(Split::Quarters, 1, 1), ([1.0, 1.0], 1.0));
+        assert_eq!(of(Split::Quarters, 0, 2), ([0.0, 2.0], 0.25));
+        assert_eq!(of(Split::Quarters, 5, 1), ([4.0, 0.0], 0.25));
+        assert_eq!(of(Split::Above, 1, 0), ([1.0, 0.0], 1.0));
+        assert_eq!(of(Split::Beside, 1, 1), ([0.0, 1.0], 0.5));
+        assert_eq!(of(Split::Above, 2, 0), ([2.0, 0.0], 0.5));
+        assert_eq!(of(Split::Pairs, 0, 1), ([0.0, 1.0], 1.0));
+        assert_eq!(of(Split::Pairs, 3, 1), ([2.0, 0.0], 0.25));
+        assert_eq!(of(Split::Pairs, 7, 4), ([4.0, 4.0], 0.0625));
+        // 16 pixels high: line 3 of 16 along the longer side.
+        assert_eq!(reach(Shape::new(0, 1), 2 * 16 + 3), ([2.0, 1.5], 1.0));
+        // A quarter of the area counts for half the steps.
+        let q = Quantizer::new(1.0, &[1.0], Balance::USUAL).0;
+        let whole = q.like_the_smallest(Shape::ONE, 1)[2];
+        let part = q.like_the_smallest(Shape::split(Split::Quarters), 1)[2];
+        assert!((part / whole - 0.5).abs() < 1e-5, "{part} {whole}");
+    }
+
     #[test]
     fn a_smaller_distance_takes_smaller_steps() {
         let [near, one, far] =
