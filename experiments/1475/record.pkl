@@ -52,3 +52,12 @@ plan {
     "Meridian takes at most 10 times the CPU time of libjxl effort 7"
   }
 }
+
+run = import("run.pkl")
+
+outcome {
+  verdict = "rejected"
+  summary = "One technique does not earn its place: the edge-preserving filter. Without it files are 0.4% smaller by SSIMULACRA 2 (0.1 to 0.6%) and 1.0% smaller by ColorVideoVDP, and larger only by Butteraugli, by 0.7%. In stage M2 it saved 2.3%; with what came later it no longer does. It costs the encoder nothing, but it is why a file takes 1.66 times as long to decode as effort 7's, against 0.73 times without it."
+  decided = "2026-12-27"
+  cpuHours = 2.3
+}

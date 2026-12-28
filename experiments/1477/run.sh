@@ -42,13 +42,13 @@ awk -F, 'NR == 1 { for (i = 1; i <= NF; i++) if ($i == "adobe_halfway_pct") c = 
 export lab=$PWD/tooling/meridian-lab/target/release/meridian-lab work
 measure() {
   "$lab" measure --dir "$work/$1" --images <(echo "$2") --size "$3" --variant "$4" --arm "$5" \
-    >"$work/parts/$2,$3,$4,$5.csv"
+    >"$work/parts/$2,$3,$4,${5//\//-}.csv"
 }
 export -f measure
 # The encodes of a set, a size and a variant, the smallest images first.
 cells() {
   find -L "$work/$1" -name '*.tif' -printf '%s %f\n' | sort -n | while read -r _ image; do
-    for arm in libjxl-e7 meridian; do
+    for arm in libjxl-e7 meridian meridian:best+edge=0/1; do
       echo "$1 ${image%.tif} $2 $3 $arm"
     done
   done
@@ -61,8 +61,8 @@ run() { xargs -P "$1" -L 1 bash -euc 'measure "$@"' measure; }
     cells adobe 2048 "adobe-$bits"
   done
 } | run "${EXPERIMENT_JOBS:-1}"
-cells srgb full srgb-8 | head -n -2 | run "${FULL_JOBS:-1}"
-cells srgb full srgb-8 | tail -n 2 | run 1
+cells srgb full srgb-8 | head -n -3 | run "${FULL_JOBS:-1}"
+cells srgb full srgb-8 | tail -n 3 | run 1
 
 {
   head -qn 1 "$work"/parts/*.csv | sort -u

@@ -11,6 +11,10 @@ plan {
       claim = "Stage M3, whose files differ from these by about 0.02%, was 10.9% smaller in 8-bit sRGB at 2048 pixels, but 1.6% larger by Butteraugli"
     }
     new {
+      reference = "Experiment 1475"
+      claim = "On the tuning photographs the filter made files 0.4% larger by SSIMULACRA 2, 1.0% larger by ColorVideoVDP and 0.7% smaller by Butteraugli, and decoding 2.3 times slower"
+    }
+    new {
       reference = "Experiment 1447"
       claim = "Which photographs reach into the wider spaces, and that other encoders' BD-rates hardly change there"
     }
@@ -18,6 +22,7 @@ plan {
   arms {
     ["libjxl-e7"] = "libjxl 0.13.0, effort 7"
     ["meridian"] = "The encoder after stage M5"
+    ["meridian:best+edge=0/1"] = "The same without the edge-preserving filter, the one technique that experiment 1475 leaves in doubt. Here so that keeping or dropping it needs no second look"
   }
   baseline = "libjxl-e7"
   sets {
@@ -34,6 +39,7 @@ plan {
     ["cvvdp"] = new { role = "guard"; definition = "The same by ColorVideoVDP" }
   }
   bar {
+    "Judged for `meridian`, the encoder as it ships. The arm without the filter is reported beside it and does not decide"
     "The 95% interval of the primary metric lies wholly below 0% in each colour space, size and depth"
     "The means of both guards are at most +1% in each"
   }
