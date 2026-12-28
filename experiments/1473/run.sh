@@ -16,11 +16,11 @@ tree=$PWD/target/experiments/1473/tree
 rm -rf "$tree"
 mkdir -p "$tree"
 git archive HEAD | tar -x -C "$tree"
-patch -s -p1 -d "$tree" <"$patches/feedback.patch"
+git apply --directory="${tree#"$PWD/"}" "$patches/feedback.patch"
 git clone -q https://github.com/visualcommons/iqa-rs "$tree/target/iqa"
 git -C "$tree/target/iqa" checkout -q d6e23d99ac176e46248e497919f29788c957ee35
 git -C "$tree/target/iqa" submodule --quiet update --init
-patch -s -p1 -d "$tree/target/iqa" <"$patches/butteraugli-map.patch"
+git -C "$tree/target/iqa" apply "$patches/butteraugli-map.patch"
 export EXPERIMENT_LAB=$tree/tooling/meridian-lab
 
 exec tooling/meridian-lab/experiment.sh 1473 \

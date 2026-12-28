@@ -1,0 +1,7 @@
+size,variant,arm,metric,images,mean_pct,ci95_lo,ci95_hi,median_pct,min_pct,max_pct,worst_image,cpu_ratio
+2048,srgb-8,libjxl-e9,ssimulacra2,24,-3.14,-3.91,-2.49,-2.63,-9.02,-1.25,1303-annatto,5.07
+2048,srgb-8,libjxl-e9,butteraugli,24,-3.08,-3.62,-2.58,-2.99,-5.89,-1.23,2037-sunset-tree,5.07
+2048,srgb-8,libjxl-e9,cvvdp,24,-2.03,-3.07,-1.21,-1.60,-10.16,0.41,1303-annatto,5.07
+2048,srgb-8,meridian,ssimulacra2,24,-10.67,-11.97,-9.47,-10.40,-20.28,-4.46,1797-green-canal,3.71
+2048,srgb-8,meridian,butteraugli,24,-0.11,-1.43,1.20,-0.66,-6.15,6.05,2979-ferry-building,3.71
+2048,srgb-8,meridian,cvvdp,24,-18.13,-21.50,-15.45,-15.76,-40.57,-11.44,1776-driftwood,3.71

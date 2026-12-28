@@ -38,3 +38,12 @@ plan {
     "No setting changes on this result, whatever it is"
   }
 }
+
+run = import("run.pkl")
+
+outcome {
+  verdict = "adopted"
+  summary = "Stage M3 passes: at equal SSIMULACRA 2 its files are 10.7% smaller than those of libjxl effort 7 on the tuning photographs (95% interval −12.0 to −9.5%), where stage M2's were 5.0% smaller. Both guards hold now: Butteraugli is level (−0.1%), and by ColorVideoVDP the files are 18.1% smaller."
+  decided = "2026-12-27"
+  cpuHours = 0.9
+}
