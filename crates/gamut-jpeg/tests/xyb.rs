@@ -561,3 +561,21 @@ fn decode_srgb_agrees_with_jpegli_on_jpeglis_xyb_streams() {
         }
     }
 }
+
+#[test]
+fn rd_optimization_shrinks_an_xyb_stream() {
+    use gamut_jpeg::RdOptimization;
+    let pixels: Vec<u8> = (0..64u32 * 64 * 3)
+        .map(|i| ((i * 7) % 61 + (i / 192) * 3) as u8)
+        .collect();
+    let image = ImageRef::<Rgb8>::new(&pixels, Dimensions::new(64, 64).unwrap()).unwrap();
+    let size = |rd| {
+        JpegEncoder::new()
+            .with_color_mode(JpegColorMode::Xyb)
+            .with_rd_optimization(rd)
+            .encode_to_vec(image)
+            .unwrap()
+            .len()
+    };
+    assert!(size(RdOptimization::Trellis) < size(RdOptimization::None));
+}
