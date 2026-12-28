@@ -5,7 +5,7 @@ name: Release
 #
 #   * workflow_run -> `release-pr`. When CI passes on a push to master, and that commit is
 #     still master's head, release-plz opens or refreshes the release PR, as the release app.
-#     Coverage, Extended and Mutants report on master and hold nothing (issue #1354).
+#     Coverage and Extended report on master and hold nothing (issue #1354).
 #     CI has no full test run, so whoever merges the release PR checks its Coverage run first.
 #   * push to master -> `release`. When the pushed commit is the merge of a release PR, its crates
 #     are published. Every other push, a pull request's merge included, publishes nothing.

@@ -120,8 +120,8 @@ pub(crate) struct Reconstruction {
 /// The divisor of `q²` that gives the rate–distortion multiplier `λ` (see
 /// [`FrameEncoder::rd_cost`]).
 ///
-/// Half of it saves bits at `Effort::Balanced` and costs them at the two faster presets
-/// (`experiments/1217/RESULTS.md`).
+/// One value serves every [`crate::Effort`]: beside variance delta-q, no preset does better by
+/// SSIMULACRA 2 with another by a margin that counts (`experiments/1403/RESULTS.md`).
 pub(super) const LAMBDA_DIV: u64 = 1024;
 
 /// Where a transform block sits, and what its coefficient contexts and transform-type CDF need.

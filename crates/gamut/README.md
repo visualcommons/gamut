@@ -82,6 +82,16 @@ AvifEncoder::new().encode_image(ImageRef::<Rgb8>::new(&rgb, dims)?, &mut out)?;
 # Ok::<(), gamut::core::Error>(())
 ```
 
+## Use cases
+
+The programs in [`examples/`](https://github.com/visualcommons/gamut/tree/master/crates/gamut/examples)
+are whole jobs people do with gamut, such as serving one upload in three formats or removing a photo's
+location before publishing it. Each one runs on every pull request, with exactly the features it declares.
+If your use case is there, an upgrade that breaks it is a bug or a breaking release, never a surprise. It
+does not cover your own files, so keep a small test on those.
+
+Yours is not there? [Share it](https://github.com/visualcommons/gamut/issues/new?template=use_case.yml).
+
 ## Status
 
 Every format feature above gates an implemented crate except `vvc` and `av2`, whose crates are

@@ -52,10 +52,10 @@ fi
 # 2. Every proptest configuration pins its seed and disables failure persistence.
 #
 # The highest-value rule here, and the reason this check exists at all. `docs/testing.md` calls
-# determinism non-negotiable and puts it *in code*: the `--in-diff` mutation job is blocking, so a
-# property whose pass/fail depends on OS entropy makes cargo-mutants report CAUGHT or MISSED for
-# the same mutant on different runs -- and the equivalence proofs in `.cargo/mutants.toml` are only
-# meaningful against a deterministic suite.
+# determinism non-negotiable and puts it *in code*: a mutation survey must give the same verdict on
+# every run, but a property whose pass/fail depends on OS entropy makes cargo-mutants report CAUGHT
+# or MISSED for the same mutant on different runs -- and the equivalence proofs in
+# `.cargo/mutants.toml` are only meaningful against a deterministic suite.
 #
 # `failure_persistence` is the half most likely to be forgotten. cargo-mutants reuses one tree copy
 # across mutants, restoring only the file it mutated, so a `proptest-regressions` file written by

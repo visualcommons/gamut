@@ -1,0 +1,71 @@
+name: Use case
+description: A whole job you do with gamut, which you would like us to keep working.
+labels: ["use-case"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        We keep a small set of programs in `crates/gamut/examples/` and run them on every pull request.
+        Tell us what you build, and yours may become one of them.
+
+        - It should combine at least two parts of gamut, or show a choice that is easy to get wrong. A
+          smaller example goes into the documentation instead.
+        - It should need only `gamut` and the standard library, about 100 lines and a few seconds.
+        - We keep at most 12, so a new one may replace or merge with an old one.
+        - We don't promise to add every use case, and you owe us no upkeep. We close each issue by
+          saying where your use case went.
+
+        If something is broken, please file a bug report instead.
+
+  - type: textarea
+    id: goal
+    attributes:
+      label: What are you building?
+      description: The job from start to end, in a sentence or two. What goes in, and what comes out?
+    validations:
+      required: true
+
+  - type: textarea
+    id: code
+    attributes:
+      label: Code
+      description: The gamut calls you make, or the ones you wish you could make. It does not have to be complete.
+      render: rust
+    validations:
+      required: true
+
+  - type: textarea
+    id: outcome
+    attributes:
+      label: What must be true of the result?
+      description: >-
+        What would make you say it broke? For example "the colour profile is still there" or "the file is
+        smaller than the original".
+    validations:
+      required: true
+
+  - type: input
+    id: setup
+    attributes:
+      label: Features and version
+      placeholder: gamut 0.4.0 with avif, png, metadata
+    validations:
+      required: true
+
+  - type: textarea
+    id: surprise
+    attributes:
+      label: Did anything surprise you?
+      description: A confusing name, a missing conversion, an option that did nothing. This helps us most.
+    validations:
+      required: false
+
+  - type: textarea
+    id: sample
+    attributes:
+      label: Sample file
+      description: >-
+        Only if the job depends on a particular file. By attaching one you confirm that it is yours to
+        release under CC0 and that it shows nothing private.
+    validations:
+      required: false

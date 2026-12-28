@@ -70,6 +70,17 @@ use crate::policy::EncodePolicy;
 /// whole reconstruction, on one thread whatever [`Av1EncodeConfig::threads`] says, and measured it
 /// is about 6–8% of the tile-coding time (see `choose_filters` in `tile.rs`).
 ///
+/// **Against libaom and libavif.** By encode time the comparable libaom setting is `cpu-used` 0, its
+/// slowest, for every preset: [`Fastest`](Self::Fastest) takes about as long, and the others 2 to 9
+/// times as long. libavif passes `speed` 0 to 9 to libaom as the same `cpu-used` (10 as 9), and codes
+/// a still in the all-intra mode measured here, so its comparable `speed` is 0 too. Each variant
+/// states its ratio. They are geometric means of CPU time over three 576×576 photographs at four
+/// quantizers, 8-bit 4:2:0, both encoders coding the same planes at the same `base_q_idx` in one tile
+/// on one thread, against an all-intra SIMD build of libaom at its default tune. The finer the
+/// quantizer, the better a preset compares: `Fastest` goes from 0.6 to 1.7 times. libavif's own default
+/// is `tune=iq`, which was not timed. `experiments/1257/RESULTS.md` in the repository has the method,
+/// the sizes and the quality, and `mise run experiment 1257` repeats it.
+///
 /// The discriminant is the preset's [`level`](Self::level), a permanent identifier for C callers.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 #[repr(u8)]
@@ -77,14 +88,26 @@ use crate::policy::EncodePolicy;
 pub enum Effort {
     /// Level 0 — the minimum search: non-directional luma modes, `DC_PRED` chroma, `DCT_DCT`,
     /// square partitions no smaller than 8×8 by choice, and no palette.
+    ///
+    /// Compares with libaom `cpu-used` 0 / libavif `speed` 0: 0.9 to 1.0 times its encode time
+    /// (experiment #1257, [above](Self)).
     Fastest = 0,
     /// Level 1 — [`Balanced`](Self::Balanced) without filter-intra or coefficient-level selection, with
     /// a thinned CfL alpha ladder and a transform-type search narrowed to two types.
+    ///
+    /// Compares with libaom `cpu-used` 0 / libavif `speed` 0, the nearest there is: 2.1 to 2.3 times
+    /// its encode time (experiment #1257, [above](Self)).
     Fast = 1,
     /// Level 2 — directional modes without the fine angle refinement. The default.
+    ///
+    /// Compares with libaom `cpu-used` 0 / libavif `speed` 0, the nearest there is: 3.0 to 3.4 times
+    /// its encode time (experiment #1257, [above](Self)).
     #[default]
     Balanced = 2,
     /// Level 3 — the full search.
+    ///
+    /// Compares with libaom `cpu-used` 0 / libavif `speed` 0, the nearest there is: 9.0 to 9.4 times
+    /// its encode time (experiment #1257, [above](Self)).
     Thorough = 3,
 }
 

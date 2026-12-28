@@ -364,7 +364,7 @@ mod tests {
 
     /// The workspace property-test configuration (`docs/testing.md`).
     ///
-    /// The seed is **pinned**: the `--in-diff` mutation gate is blocking, so a test whose
+    /// The seed is **pinned**: every mutation survey must give the same verdict, but a test whose
     /// pass/fail depends on OS entropy would make cargo-mutants report CAUGHT or MISSED for the
     /// same mutant on different runs — and the equivalence proofs in `.cargo/mutants.toml` are
     /// only meaningful against a deterministic suite. The shrink bounds are finite because

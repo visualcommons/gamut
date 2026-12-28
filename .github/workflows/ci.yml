@@ -331,6 +331,10 @@ jobs:
         # Includes every crate README's code blocks: each `lib.rs` pulls its README in under
         # `#[cfg(doctest)]`, so a README example that stops compiling fails here.
         run: mise run test-doc
+      - name: Use cases
+        # The one step on a pull request that builds the umbrella as a dependent does, with a few
+        # features instead of all of them, and runs the result. Keep it under three minutes.
+        run: mise run test-use-cases
       - name: Rustdoc (warnings as errors)
         # Broken intra-doc links are rustdoc warnings, which nothing else reads (issue #549).
         run: mise run doc

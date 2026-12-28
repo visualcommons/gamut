@@ -25,6 +25,12 @@
 #[doc = include_str!("../README.md")]
 struct ReadmeDoctests;
 
+// The same for the workspace README, whose example needs these three formats. It is outside this
+// package, which is safe because a published crate is never built with `doctest`.
+#[cfg(all(doctest, feature = "avif", feature = "png", feature = "webp"))]
+#[doc = include_str!("../../../README.md")]
+struct WorkspaceReadmeDoctests;
+
 /// `cmm` alone names the transform's inputs: `gamut::icc` comes with it, not only with
 /// `metadata`. Built under `cargo test -p gamut --no-default-features --features cmm --doc`.
 ///

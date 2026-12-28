@@ -187,9 +187,9 @@ mod tests {
         premultiply,
     };
 
-    /// The workspace property-test configuration (`docs/testing.md`): the seed is pinned so the
-    /// blocking mutation gate is reproducible, shrinking is bounded, and failure persistence is
-    /// off because cargo-mutants reuses one tree across mutants.
+    /// The workspace property-test configuration (`docs/testing.md`): the seed is pinned so a
+    /// mutation survey gives the same verdict on every run, shrinking is bounded, and failure
+    /// persistence is off because cargo-mutants reuses one tree across mutants.
     fn config() -> Config {
         Config {
             cases: 512,
