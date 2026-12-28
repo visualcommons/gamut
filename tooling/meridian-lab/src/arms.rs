@@ -145,6 +145,7 @@ pub fn arm(name: &str) -> Option<Arm> {
             "again" => tuning.divide_again = true,
             "shrunk" => tuning.loss.shrunk = value.parse().ok()?,
             "zeroed" => tuning.loss.zeroed = value.parse().ok()?,
+            "lf-price" => tuning.lf_price = value.parse().ok()?,
             "thorough" => tuning.thorough = true,
             "rough-lf" => tuning.rough_lf = true,
             "learned" => tuning.learned = true,

@@ -48,6 +48,8 @@ pub struct Tuning {
     pub loss: Loss,
     /// Whether transforms are judged, the second time, by the coefficients that a search finds.
     pub thorough: bool,
+    /// What a bit costs in the LF image, in squared steps of error.
+    pub lf_price: f32,
     /// Whether neighbouring blocks are quantised up to 4 times finer than usual, in turn, for tests.
     pub uneven: bool,
     /// The format's number for the one transform to use wherever it fits, for tests.
@@ -80,6 +82,7 @@ impl Tuning {
             zeroed: 0.0,
         },
         thorough: false,
+        lf_price: 0.0,
         uneven: false,
         only: None,
     };

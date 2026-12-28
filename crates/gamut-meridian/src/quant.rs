@@ -3,6 +3,7 @@
 //! The tables and the numbers a decoder uses are from libjxl v0.13.0: `lib/jxl/quant_weights.cc` and
 //! `lib/jxl/quantizer.h`.
 
+use core::f32::consts::LN_2;
 use core::f64::consts::SQRT_2;
 
 use gamut_bitstream::jxl::BitWriter;
@@ -393,17 +394,56 @@ impl Quantizer {
         self.lf_weights[c] * self.global_scale as f32 / SCALE_ONE * self.lf as f32
     }
 
-    /// Quantises one sample of the LF image, X, Y and B. X and B are coded as what is left of them after
-    /// their `shares` of Y.
-    pub fn lf(&self, [x, y, b]: [f32; 3], shares: [f32; 2]) -> [i32; 3] {
-        let quantized = |c: usize, value: f32| (value * self.lf_steps(c)).round() as i32;
-        let y = quantized(1, y);
-        let taken = y as f32 / self.lf_steps(1);
-        [
-            quantized(0, x - shares[0] * taken),
-            y,
-            quantized(2, b - shares[1] * taken),
-        ]
+    /// Quantises the LF image, whose samples of X, Y and B are `means`, `columns` to a row. X and B are
+    /// coded as what is left of them after their `shares` of Y.
+    ///
+    /// Of the two steps a sample lies between, it gets the one that costs less: its squared error, and
+    /// `bit_price` for each bit. The bits are those of a Laplace distribution around the clamped gradient
+    /// of the neighbours, as wide as their own residuals were.
+    pub fn lf(
+        &self,
+        means: &[[f32; 3]],
+        columns: usize,
+        shares: [f32; 2],
+        bit_price: f32,
+    ) -> Vec<[i32; 3]> {
+        let mut coded = vec![[0; 3]; means.len()];
+        for c in [1, 0, 2] {
+            let share = [shares[0], 0.0, shares[1]][c] / self.lf_steps(1);
+            let mut residuals = vec![0u32; means.len()];
+            for (i, mean) in means.iter().enumerate() {
+                let exact = (mean[c] - share * coded[i][1] as f32) * self.lf_steps(c);
+                let (west, north) = (i % columns > 0, i >= columns);
+                let around = [
+                    west.then(|| i - 1),
+                    north.then(|| i - columns),
+                    (west && north).then(|| i - columns - 1),
+                ];
+                let [west, north, north_west] = around.map(|at| at.map(|at| coded[at][c]));
+                let predicted = match (west, north, north_west) {
+                    (Some(w), Some(n), Some(nw)) => (w + n - nw).clamp(w.min(n), w.max(n)),
+                    _ => west.or(north).unwrap_or(0),
+                };
+                let known = around.iter().flatten().map(|at| residuals[*at] as f32);
+                let width =
+                    0.5 + known.sum::<f32>() / around.iter().flatten().count().max(1) as f32;
+                let cost = |steps: i32| {
+                    let missed = exact - steps as f32;
+                    let bits = steps.abs_diff(predicted) as f32 / (width * LN_2);
+                    missed * missed + bit_price * bits
+                };
+                let (nearest, below) = (nearest(exact), exact.floor() as i32);
+                let other = if nearest == below { below + 1 } else { below };
+                let steps = if cost(other) < cost(nearest) {
+                    other
+                } else {
+                    nearest
+                };
+                coded[i][c] = steps;
+                residuals[i] = steps.abs_diff(predicted);
+            }
+        }
+        coded
     }
 
     /// Steps per unit of each coefficient of channel `c`, in a transform of multiple 1.
@@ -697,6 +737,6 @@ mod tests {
         let q = Quantizer::new(1.0, &[1.0], Balance::USUAL).0;
         let [x_steps, y_steps, b_steps] = [0, 1, 2].map(|c| q.lf_steps(c));
         let sample = [-2.0 / x_steps, 3.2 / y_steps, 3.0 / y_steps + 5.0 / b_steps];
-        assert_eq!(q.lf(sample, [0.0, 1.0]), [-2, 3, 5]);
+        assert_eq!(q.lf(&[sample], 1, [0.0, 1.0], 0.0), [[-2, 3, 5]]);
     }
 }

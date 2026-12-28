@@ -57,7 +57,7 @@ pub fn encode(mut image: Xyb, distance: f32, tuning: &Tuning) -> Result<Vec<u8>>
         image.planes = image.planes.map(|plane| sharpen(&plane, stride));
     }
     let mut divided = Divided::new(&image, &quantizer, &multiples, &block_prices, tuning, None);
-    let mut blocks = divided.quantized(&quantizer, None, 0, tuning.fit_lf);
+    let mut blocks = divided.quantized(&quantizer, None, 0, tuning.fit_lf, 0.0);
     let groups: Vec<Area> = blocks.areas(GROUP).collect();
     let statistics = |blocks: &Coded| {
         let orders = if tuning.orders {
@@ -96,6 +96,7 @@ pub fn encode(mut image: Xyb, distance: f32, tuning: &Tuning) -> Result<Vec<u8>>
             Some(&search(tuning.coefficient_price)),
             tuning.trials,
             tuning.fit_lf,
+            tuning.lf_price,
         );
         (orders, histograms) = statistics(&blocks);
     }

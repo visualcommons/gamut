@@ -166,6 +166,7 @@ impl Divided {
         search: Option<&Search<'_>>,
         trials: u32,
         fit_lf: bool,
+        lf_price: f32,
     ) -> Coded {
         let dct = Dct::new();
         let visible = quantizer.visibilities();
@@ -237,13 +238,11 @@ impl Divided {
             Shares::default()
         };
         let factors = chroma::factors(lf_shares);
-        let lf = lf_means
-            .into_iter()
-            .map(|means| quantizer.lf(means, factors));
+        let lf = quantizer.lf(&lf_means, self.columns, factors, lf_price);
         Coded {
             columns: self.columns,
             rows: self.rows,
-            lf: lf.collect(),
+            lf,
             lf_shares,
             transforms,
             shares: self.shares.clone(),
