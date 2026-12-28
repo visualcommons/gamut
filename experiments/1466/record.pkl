@@ -44,3 +44,12 @@ plan {
     "Of the arms that pass, the one with the best primary mean"
   }
 }
+
+run = import("run.pkl")
+
+outcome {
+  verdict = "rejected"
+  summary = "Neither 64 × 64 nor the transforms that divide a block make the files smaller at equal SSIMULACRA 2: −0.1% and 0.0%, and both intervals include zero. With 64 × 64 ColorVideoVDP gets 1.5% worse, over the bar. The largest transform stays 32 × 32 and the smallest 8 × 8, and the code of the others is removed; the commit that `run.pkl` names has it."
+  decided = "2026-12-27"
+  cpuHours = 0.9
+}
