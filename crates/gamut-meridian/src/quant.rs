@@ -723,6 +723,45 @@ mod tests {
         assert_eq!(to_half(2047.6 / 1024.0), 0x4000);
     }
 
+    /// Each band is the default's times 2 to the power of its gain, as a decoder takes the table and by
+    /// the exact one, whether the next is lower or higher.
+    #[test]
+    fn a_gain_moves_its_own_band() {
+        let gains = [0.5, -0.7, 1.3, 0.0, -0.2, 0.9];
+        for bands in BANDS[0] {
+            let at = |bands: &[f64], i: usize| weight(bands, i as f64 / 5.0);
+            let taken = decoded_bands(&coded_bands(bands, &gains));
+            let exact = weighted_bands(bands, &gains);
+            for (i, gain) in gains.into_iter().enumerate() {
+                let expected = at(bands, i) * f64::from(gain).exp2();
+                assert!((at(&exact, i) / expected - 1.0).abs() < 1e-6, "{i}");
+                // Each of the numbers up to here is rounded to 11 bits.
+                let error = (at(&taken, i) / expected - 1.0).abs();
+                assert!(error < (i + 1) as f64 / 2048.0, "{i}: {error}");
+            }
+        }
+    }
+
+    /// 1 more bit for what shrinks, and 2 on top for what is gone.
+    #[test]
+    fn an_error_counts_by_what_it_does_to_the_coefficient() {
+        let factors = Factors::from(Loss {
+            shrunk: 1.0,
+            zeroed: 2.0,
+        });
+        // 2 is taken for 2 - 0.145 / 2, and 3 for 3 - 0.145 / 3.
+        for (steps, expected) in [
+            (2, 2.0 * 0.4725f32.powi(2)),
+            (3, 0.551_667f32.powi(2)),
+            (0, 8.0 * 2.4f32.powi(2)),
+        ] {
+            for sign in [1, -1] {
+                let missed = factors.missed(2.4 * sign as f32, steps * sign, 3.0);
+                assert!((missed / (9.0 * expected) - 1.0).abs() < 1e-4, "{steps}");
+            }
+        }
+    }
+
     /// A flag and 17 modes of 3 bits, and for a table that is written the number of its bands in 4 bits
     /// and 16 for each band: 6 bands of 3 channels in the one of 8 by 8.
     #[test]
@@ -878,6 +917,21 @@ mod tests {
         for v in &q.in_steps(Shape::ONE, 2, 10, &rest)[..4] {
             assert!((v - 7.0).abs() < 1e-4, "{v}");
         }
+    }
+
+    /// By hand. The last sample lies at 7.6 steps, and its neighbours at 4, 6 and 7, so 9 is predicted, and
+    /// clamped 7. They were 4, 2 and 3 from their own predictions, so a step takes 1 / (3.5 ln 2) bits, or
+    /// 0.41. Going to 7 adds 0.2 to the squared error, so it pays from a price of 0.485.
+    #[test]
+    fn a_step_of_the_lf_image_goes_to_the_prediction_if_that_pays() {
+        let q = Quantizer::new(1.0, &[1.0], Balance::USUAL).0;
+        let means = [4.1, 6.1, 7.1, 7.6].map(|steps| [0.0, steps / q.lf_steps(1), 0.0]);
+        let last = |price: f32| -> Vec<i32> {
+            let coded = q.lf(&means, 2, [0.0; 2], price);
+            coded.iter().map(|sample| sample[1]).collect()
+        };
+        assert_eq!(last(0.45), [4, 6, 7, 8]);
+        assert_eq!(last(0.52), [4, 6, 7, 7]);
     }
 
     #[test]

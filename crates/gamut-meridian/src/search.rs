@@ -288,6 +288,26 @@ mod tests {
         (best, (1e6 * more).round() as u32)
     }
 
+    #[test]
+    fn a_factor_on_the_price_is_one_on_every_bit() {
+        let (prices, orders) = (prices(true), default_orders());
+        let search = Search {
+            prices: &prices,
+            orders: &orders,
+            bit_price: 0.3,
+            loss: Loss {
+                shrunk: 0.0,
+                zeroed: 0.0,
+            }
+            .into(),
+        };
+        let bits = prices.of(Symbol {
+            context: 0,
+            value: 1,
+        });
+        assert!((search.at_price(3.0).price(0, 1) - 0.9 * bits).abs() < 1e-5);
+    }
+
     /// The count's price is that of the way so far, and the contexts are those of the way before, so that
     /// a few are missed even where the price of a value does not depend on its context.
     #[test]

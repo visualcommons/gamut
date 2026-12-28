@@ -228,6 +228,51 @@ mod tests {
         assert!(x(ColorSpec::AdobeRgb) > x(ColorSpec::Srgb));
     }
 
+    /// Four by two blocks, each a chessboard of single pixels in Y and a weaker one in B less Y, but for a
+    /// plain first block.
+    #[test]
+    fn a_block_is_told_by_its_contrasts_and_its_mean() {
+        let (columns, rows) = (4, 2);
+        let at = |i: usize| (i % 32 / BLOCK, i / 32 / BLOCK, (i % 32 + i / 32) % 2);
+        let mean = |x: usize, y: usize| 0.1 * x as f32 + 0.3 * y as f32;
+        let wave = |i: usize, strength: f32| match at(i) {
+            (0, 0, _) => 0.0,
+            (_, _, 0) => strength,
+            _ => -strength,
+        };
+        let luma: Vec<f32> = (0..32 * 16)
+            .map(|i| mean(at(i).0, at(i).1) + wave(i, 0.1))
+            .collect();
+        let blue = luma.iter().enumerate();
+        let blue = blue.map(|(i, y)| y + 0.2 + wave(i, 0.05)).collect();
+        let xyb = Xyb {
+            columns,
+            rows,
+            planes: [vec![0.0; 32 * 16], luma, blue],
+        };
+        let level = |strength: f32| (strength + 1.0 / 400.0).log2();
+        let mut expected: Vec<[f32; TRAITS]> = Vec::new();
+        for y in 0..rows {
+            for x in 0..columns {
+                let of = |strength: f32, plain: bool| level(if plain { 0.0 } else { strength });
+                let plain = (x, y) == (0, 0);
+                // The plain block is a neighbour of those next to it, slantwise too.
+                expected.push([of(0.1, plain), of(0.1, x < 2), mean(x, y), of(0.05, plain)]);
+            }
+        }
+        for (t, name) in ["contrast", "least", "mean", "chroma"].iter().enumerate() {
+            let all = expected.iter().map(|traits| traits[t]).sum::<f32>() / 8.0;
+            for (i, (found, expected)) in xyb.traits().iter().zip(&expected).enumerate() {
+                let expected = expected[t] - all;
+                assert!(
+                    (found[t] - expected).abs() < 1e-3,
+                    "{name} of {i}: {} {expected}",
+                    found[t]
+                );
+            }
+        }
+    }
+
     #[test]
     fn the_last_column_and_row_fill_the_blocks() {
         let samples: Vec<u8> = (0..9 * 2 * 3).map(|v| v * 4).collect();
