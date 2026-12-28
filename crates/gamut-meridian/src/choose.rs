@@ -184,7 +184,7 @@ mod tests {
 
     use super::*;
     use crate::dct::Dct;
-    use crate::quant::Balance;
+    use crate::quant::{Balance, decoded};
     use crate::tokens::{CONTEXTS, default_orders};
     use crate::xyb::BLOCK;
 

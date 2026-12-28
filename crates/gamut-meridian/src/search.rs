@@ -122,20 +122,28 @@ impl Search<'_> {
                 break;
             }
             let nearest = nearest(exact[i]);
-            let nearer = nearest - nearest.signum();
+            // Each value worth trying, with its error and what stands for it.
+            let nearer = (nearest != 0).then(|| nearest - nearest.signum());
+            let values = [Some(nearest), nearer].map(|value| {
+                let value = value?;
+                let error = missed(shape, exact[i], value, visible[i]);
+                Some((value, error, tokens::zigzag(value)))
+            });
+            // The ways so far, each with the kind it ends in and the context that gives.
+            let befores = [false, true].map(|previous| {
+                let way = ways[usize::from(previous)]?;
+                let context = tokens::coefficient(shape, block, place, left, previous);
+                Some((way, previous, context))
+            });
             // For each kind of value here, the cheapest way to it, by value and by the kind before.
             let step = |to: bool| {
-                let befores = ways.iter().zip([false, true]);
-                let all = befores.filter_map(|(way, previous)| Some(((*way)?, previous)));
-                cheapest(all.flat_map(|(way, previous)| {
-                    let context = tokens::coefficient(shape, block, place, left, previous);
-                    let values = [nearest, nearer].into_iter();
-                    values
-                        .filter(|value| (*value != 0) == to)
-                        .map(move |value| {
-                            let cost = way.cost
-                                + missed(shape, exact[i], value, visible[i])
-                                + self.price(context, tokens::zigzag(value));
+                let values = values.iter().flatten().filter(|v| (v.0 != 0) == to);
+                cheapest(values.flat_map(|&(value, error, symbol)| {
+                    befores
+                        .iter()
+                        .flatten()
+                        .map(move |&(way, previous, context)| {
+                            let cost = way.cost + error + self.price(context, symbol);
                             let count = way.count + usize::from(to);
                             (cost, (Way { cost, count }, (value, previous)))
                         })
