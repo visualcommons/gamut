@@ -5,7 +5,7 @@
 //! pixels and again in each quarter.
 
 use crate::chroma::{Shares, Spectrum, factors};
-use crate::quant::{Quantizer, error, nearest};
+use crate::quant::{Factors, Quantizer, error, nearest};
 use crate::search::Search;
 use crate::shape::{SIZES, Shape};
 use crate::tokens::expected;
@@ -42,6 +42,10 @@ pub struct Judge<'a> {
     /// The estimated bits of a coefficient of each number of steps; the last is for all from there on.
     bits: Vec<f32>,
     only: Option<i32>,
+    /// How errors count.
+    loss: Factors,
+    /// Whether the coefficients are searched for to judge a transform, rather than rounded.
+    thorough: bool,
     /// What to price the coefficients with, or `None` for an estimate.
     search: Option<&'a Search<'a>>,
 }
@@ -57,6 +61,8 @@ impl<'a> Judge<'a> {
                 .chain((1..1024).map(|size| BITS_FOR_ONE + BITS_FOR_DOUBLE * (size as f32).log2()))
                 .collect(),
             only: tuning.only,
+            loss: tuning.loss.into(),
+            thorough: tuning.thorough,
             search,
         }
     }
@@ -85,7 +91,13 @@ impl<'a> Judge<'a> {
                 }
             }
             let steps: Vec<i32> = exact.iter().map(|&v| nearest(v)).collect();
-            missed += error(*shape, &exact, &steps, &self.visible[shape.size()][c]);
+            missed += error(
+                *shape,
+                &exact,
+                &steps,
+                &self.visible[shape.size()][c],
+                self.loss,
+            );
             for line in shape.coded_lines() {
                 let sizes = steps[line].iter().map(|steps| steps.unsigned_abs());
                 bits += sizes
@@ -106,6 +118,9 @@ impl<'a> Judge<'a> {
             coefficients: [x, y, b],
         } = spectrum;
         let search = search.at_price(*price);
+        if self.thorough {
+            return self.searched(&search, spectrum, shares);
+        }
         let (luma, taken) = self.quantizer.luma(*shape, *hf, y);
         let [in_x, in_b] = factors(shares);
         let rest = |chroma: &[f32], share: f32| -> Vec<f32> {
@@ -123,6 +138,29 @@ impl<'a> Judge<'a> {
             + cost(0, &rest(x, in_x), None)
             + cost(1, y, Some(&luma))
             + cost(2, &rest(b, in_b), None)
+    }
+
+    /// The same, of the coefficients that a search finds.
+    fn searched(&self, search: &Search<'_>, spectrum: &Spectrum, shares: Shares) -> f32 {
+        let Spectrum {
+            shape,
+            hf,
+            price,
+            coefficients: [x, y, b],
+        } = spectrum;
+        let round = |c: usize, coefficients: &[f32]| {
+            let exact = self.quantizer.in_steps(*shape, c, *hf, coefficients);
+            search.round(*shape, c, &exact, &self.visible[shape.size()][c])
+        };
+        let (luma, steps) = round(1, y);
+        let taken = self.quantizer.taken(*shape, *hf, &steps);
+        let [in_x, in_b] = factors(shares);
+        let chroma = |c: usize, chroma: &[f32], share: f32| {
+            let pairs = chroma.iter().zip(&taken);
+            let rest: Vec<f32> = pairs.map(|(v, y)| v - share * y).collect();
+            round(c, &rest).0
+        };
+        self.bit_price * price * BITS_FOR_KIND + luma + chroma(0, x, in_x) + chroma(2, b, in_b)
     }
 
     /// The cheapest division of a `width` by `height` part of the image, of at most
@@ -184,7 +222,7 @@ mod tests {
 
     use super::*;
     use crate::dct::Dct;
-    use crate::quant::{Balance, decoded};
+    use crate::quant::{Balance, Loss, decoded};
     use crate::tokens::{CONTEXTS, default_orders};
     use crate::xyb::BLOCK;
 
@@ -285,6 +323,11 @@ mod tests {
             prices: &prices,
             orders: &orders,
             bit_price: 0.3,
+            loss: Loss {
+                shrunk: 0.0,
+                zeroed: 0.0,
+            }
+            .into(),
         };
         let tuning = Tuning {
             bit_price: 0.3,

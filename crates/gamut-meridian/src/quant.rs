@@ -475,13 +475,50 @@ pub fn nearest(steps: f32) -> i32 {
     (steps + 0.5f32.copysign(steps)) as i32
 }
 
-/// The sum of the squared errors of taking `exact` as `steps`, each times how `visible` it is, at the
-/// coded places of `shape`. Eight are summed side by side, always in the same order.
-pub fn error(shape: Shape, exact: &[f32], steps: &[i32], visible: &[f32]) -> f32 {
-    let missed = |exact: f32, steps: i32, visible: f32| {
-        let missed = (exact - decoded(steps as f32)) * visible;
-        missed * missed
-    };
+/// How much more some errors count than others, each a base-2 logarithm. A coefficient that shrinks takes
+/// texture away; one that grows by as much adds some, which is seen less.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Loss {
+    /// An error that makes a coefficient smaller.
+    pub shrunk: f32,
+    /// An error that leaves nothing of it, on top of that.
+    pub zeroed: f32,
+}
+
+/// The factors that a [`Loss`] stands for.
+#[derive(Debug, Clone, Copy)]
+pub struct Factors {
+    shrunk: f32,
+    zeroed: f32,
+}
+
+impl From<Loss> for Factors {
+    fn from(loss: Loss) -> Self {
+        Self {
+            shrunk: loss.shrunk.exp2(),
+            zeroed: (loss.shrunk + loss.zeroed).exp2(),
+        }
+    }
+}
+
+impl Factors {
+    /// The squared error of taking `exact` as `steps`, times how `visible` it is.
+    pub fn missed(self, exact: f32, steps: i32, visible: f32) -> f32 {
+        let taken = decoded(steps as f32);
+        let missed = (exact - taken) * visible;
+        let shrunk = if taken.abs() < exact.abs() {
+            self.shrunk
+        } else {
+            1.0
+        };
+        missed * missed * if steps == 0 { self.zeroed } else { shrunk }
+    }
+}
+
+/// The sum of the squared errors of taking `exact` as `steps`, each times how `visible` it is and what
+/// `factors` say, at the coded places of `shape`. Eight are summed side by side, always in the same order.
+pub fn error(shape: Shape, exact: &[f32], steps: &[i32], visible: &[f32], factors: Factors) -> f32 {
+    let missed = |exact, steps, visible| factors.missed(exact, steps, visible);
     let mut sums = [0.0f32; 8];
     for line in shape.coded_lines() {
         let (exact, exact_rest) = exact[line.clone()].as_chunks::<8>();
@@ -616,7 +653,11 @@ mod tests {
                 .coded()
                 .map(|i| ((exact[i] - decoded(steps[i] as f32)) * visible[i]).powi(2))
                 .sum();
-            let sum = error(shape, &exact, &steps, &visible);
+            let none = Loss {
+                shrunk: 0.0,
+                zeroed: 0.0,
+            };
+            let sum = error(shape, &exact, &steps, &visible, none.into());
             assert!(
                 (sum / expected - 1.0).abs() < 1e-5,
                 "{shape:?}: {sum} {expected}"

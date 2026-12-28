@@ -141,6 +141,9 @@ pub fn arm(name: &str) -> Option<Arm> {
                 tuning.coefficient_price = value.parse().ok()?;
             }
             "again" => tuning.divide_again = true,
+            "shrunk" => tuning.loss.shrunk = value.parse().ok()?,
+            "zeroed" => tuning.loss.zeroed = value.parse().ok()?,
+            "thorough" => tuning.thorough = true,
             "rough-lf" => tuning.rough_lf = true,
             "learned" => tuning.learned = true,
             "fit-lf" => tuning.fit_lf = true,

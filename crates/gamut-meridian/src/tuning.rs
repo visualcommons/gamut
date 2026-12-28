@@ -1,7 +1,7 @@
 //! The choices the experiments of `DESIGN.md` compare. Not part of the API: a caller has no use for a
 //! choice that lost.
 
-pub use crate::quant::Balance;
+pub use crate::quant::{Balance, Loss};
 
 /// One set of choices.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -43,6 +43,10 @@ pub struct Tuning {
     pub learned: bool,
     /// Whether the decoder is told not to smooth the LF image.
     pub rough_lf: bool,
+    /// How errors count against each other.
+    pub loss: Loss,
+    /// Whether transforms are judged, the second time, by the coefficients that a search finds.
+    pub thorough: bool,
     /// Whether neighbouring blocks are quantised up to 4 times finer than usual, in turn, for tests.
     pub uneven: bool,
     /// The format's number for the one transform to use wherever it fits, for tests.
@@ -70,6 +74,11 @@ impl Tuning {
         fit_lf: false,
         learned: false,
         rough_lf: false,
+        loss: Loss {
+            shrunk: 0.0,
+            zeroed: 0.0,
+        },
+        thorough: false,
         uneven: false,
         only: None,
     };
