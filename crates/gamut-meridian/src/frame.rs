@@ -4,7 +4,7 @@ use gamut_bitstream::jxl::{BitWriter, EntropyCode, Histogram, Prices};
 use gamut_core::Result;
 use gamut_jxl::codestream::{Channel, ContextTree, Predictor, TreeProperty, table_of_contents};
 
-use crate::chroma::TILE;
+use crate::chroma::{Shares, TILE};
 use crate::coded::{Area, Coded, Divided};
 use crate::orders;
 use crate::quant::Quantizer;
@@ -52,7 +52,7 @@ pub fn encode(mut image: Xyb, distance: f32, tuning: &Tuning) -> Result<Vec<u8>>
         image.planes = image.planes.map(|plane| sharpen(&plane, stride));
     }
     let mut divided = Divided::new(&image, &quantizer, &multiples, &block_prices, tuning, None);
-    let mut blocks = divided.quantized(&quantizer, None, 0);
+    let mut blocks = divided.quantized(&quantizer, None, 0, tuning.fit_lf);
     let groups: Vec<Area> = blocks.areas(GROUP).collect();
     let statistics = |blocks: &Coded| {
         let orders = if tuning.orders {
@@ -89,6 +89,7 @@ pub fn encode(mut image: Xyb, distance: f32, tuning: &Tuning) -> Result<Vec<u8>>
             &quantizer,
             Some(&search(tuning.coefficient_price)),
             tuning.trials,
+            tuning.fit_lf,
         );
         (orders, histograms) = statistics(&blocks);
     }
@@ -102,7 +103,7 @@ pub fn encode(mut image: Xyb, distance: f32, tuning: &Tuning) -> Result<Vec<u8>>
         }
         sections.len() - 1
     };
-    write_global(&mut sections[0], &quantizer);
+    write_global(&mut sections[0], &quantizer, blocks.lf_shares);
     for area in blocks.areas(LF_GROUP) {
         let at = next(&mut sections);
         write_lf_group(&mut sections[at], &blocks, &area, tuning)?;
@@ -173,10 +174,24 @@ fn write_header(w: &mut BitWriter, tuning: &Tuning) {
 }
 
 /// The section of what the whole frame shares.
-fn write_global(w: &mut BitWriter, quantizer: &Quantizer) {
+fn write_global(w: &mut BitWriter, quantizer: &Quantizer, lf_shares: Shares) {
     quantizer.write(w);
-    // The default map of block contexts and chroma from luma, and no tree for the Modular sub-streams.
-    w.put(0b011, 3);
+    // The default map of block contexts.
+    w.put(1, 1);
+    // Chroma from luma: the default, or the default in all but the LF image.
+    let default = lf_shares == Shares::default();
+    w.put(u32::from(default), 1);
+    if !default {
+        // The unit 1/84, and then shares of 0 in X and 1 in B, as 16-bit floats.
+        w.put(0, 2);
+        w.put(0, 16);
+        w.put(0x3C00, 16);
+        for share in lf_shares {
+            w.put((share + 128) as u32, 8);
+        }
+    }
+    // No tree for the Modular sub-streams.
+    w.put(0, 1);
 }
 
 /// The section of one LF group: its LF image, and the transforms and quantisation of its blocks.
@@ -205,7 +220,11 @@ fn write_lf_group(w: &mut BitWriter, blocks: &Coded, area: &Area, tuning: &Tunin
         );
         split_by(TreeProperty::WestLessNorthWest, &LF_THRESHOLDS, tree)
     };
-    write_channels(w, lf.iter().map(|samples| (width, samples, tree.clone())))?;
+    write_channels(
+        w,
+        tuning.learned,
+        lf.iter().map(|samples| (width, samples, tree.clone())),
+    )?;
 
     // The number of transforms, of at most one to each block, less 1.
     let count = blocks.within(area).count();
@@ -237,6 +256,7 @@ fn write_lf_group(w: &mut BitWriter, blocks: &Coded, area: &Area, tuning: &Tunin
     let gradient = || leaf(Predictor::Gradient);
     write_channels(
         w,
+        tuning.learned,
         [
             (tiles, &in_x, gradient()),
             (tiles, &in_b, gradient()),
@@ -264,6 +284,7 @@ fn split_by(property: TreeProperty, thresholds: &[i32], below: ContextTree) -> C
 /// sub-stream.
 fn write_channels<'a>(
     w: &mut BitWriter,
+    learned: bool,
     planes: impl IntoIterator<Item = (usize, &'a Vec<i32>, ContextTree)>,
 ) -> Result<()> {
     let mut channels = Vec::new();
@@ -277,6 +298,11 @@ fn write_channels<'a>(
     let tree = numbered.into_iter().rfold(last, |above, (channel, own)| {
         ContextTree::split(TreeProperty::Channel, channel, above, own)
     });
+    let tree = if learned {
+        ContextTree::learned(&channels)
+    } else {
+        tree
+    };
     let stream = tree.encode(&channels);
     w.put_bits(stream.bytes(), stream.bit_len());
     Ok(())

@@ -10,6 +10,7 @@
 //! [`BitString`] is what a part that ends inside a byte is returned as.
 
 mod header;
+mod learn;
 mod modular;
 mod weighted;
 

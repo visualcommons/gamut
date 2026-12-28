@@ -389,18 +389,20 @@ impl Quantizer {
     }
 
     /// Steps per unit of the LF image of channel `c`.
-    fn lf_steps(&self, c: usize) -> f32 {
+    pub fn lf_steps(&self, c: usize) -> f32 {
         self.lf_weights[c] * self.global_scale as f32 / SCALE_ONE * self.lf as f32
     }
 
-    /// Quantises one sample of the LF image, X, Y and B. B is coded as what is left of it after Y.
-    pub fn lf(&self, [x, y, b]: [f32; 3]) -> [i32; 3] {
+    /// Quantises one sample of the LF image, X, Y and B. X and B are coded as what is left of them after
+    /// their `shares` of Y.
+    pub fn lf(&self, [x, y, b]: [f32; 3], shares: [f32; 2]) -> [i32; 3] {
         let quantized = |c: usize, value: f32| (value * self.lf_steps(c)).round() as i32;
         let y = quantized(1, y);
+        let taken = y as f32 / self.lf_steps(1);
         [
-            quantized(0, x),
+            quantized(0, x - shares[0] * taken),
             y,
-            quantized(2, b - y as f32 / self.lf_steps(1)),
+            quantized(2, b - shares[1] * taken),
         ]
     }
 
@@ -654,6 +656,6 @@ mod tests {
         let q = Quantizer::new(1.0, &[1.0], Balance::USUAL).0;
         let [x_steps, y_steps, b_steps] = [0, 1, 2].map(|c| q.lf_steps(c));
         let sample = [-2.0 / x_steps, 3.2 / y_steps, 3.0 / y_steps + 5.0 / b_steps];
-        assert_eq!(q.lf(sample), [-2, 3, 5]);
+        assert_eq!(q.lf(sample, [0.0, 1.0]), [-2, 3, 5]);
     }
 }

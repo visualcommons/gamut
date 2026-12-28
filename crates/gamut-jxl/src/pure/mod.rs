@@ -484,4 +484,93 @@ mod tests {
         assert_eq!(thresholds(2048, 1), [-9, -1, 0, 8]);
         assert_eq!(thresholds(2048, 16), [-2304, -256, 0, 2048]);
     }
+
+    /// Each predictor above a threshold and each property at one, on planes that follow each other: a
+    /// decoder that has another prediction or property anywhere shows another image.
+    #[cfg(feature = "decode")]
+    #[test]
+    fn every_predictor_and_property_is_the_decoders() {
+        use TreeProperty::*;
+        let samples: Vec<i32> = (0..40 * 30)
+            .flat_map(|at| {
+                let (x, y) = (at % 40, at / 40);
+                let a = 60 + 2 * x + y + at * at % 23;
+                [a, a / 2 + at % 7, 200 - a + at * 5 % 11]
+            })
+            .collect();
+        let predictors = [
+            Predictor::Zero,
+            Predictor::West,
+            Predictor::North,
+            Predictor::WestAndNorth,
+            Predictor::Select,
+            Predictor::Gradient,
+            Predictor::Weighted,
+            Predictor::NorthEast,
+            Predictor::NorthWest,
+            Predictor::WestWest,
+            Predictor::WestAndNorthWest,
+            Predictor::NorthAndNorthWest,
+            Predictor::NorthAndNorthEast,
+            Predictor::Six,
+        ];
+        for predictor in predictors {
+            let tree = ContextTree::Leaf(predictor);
+            assert!(decoded(&tree, 40, &samples) == samples, "{predictor:?}");
+        }
+        let properties = [
+            (Row, 7),
+            (Column, 11),
+            (NorthMagnitude, 90),
+            (WestMagnitude, 90),
+            (North, 90),
+            (West, 90),
+            (WestLessGradient, 1),
+            (Gradient, 90),
+            (WestLessNorthWest, 1),
+            (NorthWestLessNorth, -1),
+            (NorthLessNorthEast, -1),
+            (NorthLessNorthNorth, 1),
+            (WestLessWestWest, 1),
+            (WeightedError, 8),
+            (LastMagnitude, 80),
+            (Last, 80),
+            (LastErrorMagnitude, 5),
+            (LastError, 1),
+            (SecondLastMagnitude, 100),
+            (SecondLast, 100),
+            (SecondLastErrorMagnitude, 5),
+            (SecondLastError, 1),
+        ];
+        for (property, threshold) in properties {
+            let above = ContextTree::Leaf(Predictor::North);
+            let below = ContextTree::Leaf(Predictor::Zero);
+            let tree = ContextTree::split(property, threshold, above, below);
+            assert!(decoded(&tree, 40, &samples) == samples, "{property:?}");
+        }
+    }
+
+    /// A tree made for an image decodes, and is smaller than the best of one context.
+    #[cfg(feature = "decode")]
+    #[test]
+    fn a_learned_tree_decodes_and_saves_bytes() {
+        use crate::codestream::Channel;
+
+        // Noise only on the right, and a second plane that follows the first.
+        let samples: Vec<i32> = (0..64 * 64)
+            .flat_map(|at| {
+                let (x, y) = (at % 64, at / 64);
+                let noise = if x < 32 { 0 } else { at * at % 41 };
+                [60 + x + noise, 90 + x + 2 * noise, y]
+            })
+            .collect();
+        let planes =
+            [0, 1, 2].map(|c| -> Vec<i32> { samples.iter().skip(c).step_by(3).copied().collect() });
+        let channels = planes.each_ref().map(|p| Channel::new(64, p).unwrap());
+        let tree = ContextTree::learned(&channels);
+        assert!(decoded(&tree, 64, &samples) == samples);
+        let gradient = ContextTree::Leaf(Predictor::Gradient);
+        let [learned, plain] = [&tree, &gradient].map(|tree| tree.encode(&channels).bit_len());
+        assert!(2 * learned < plain, "{learned} {plain}");
+    }
 }

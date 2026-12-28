@@ -57,6 +57,8 @@ pub struct Coded {
     pub rows: usize,
     /// The LF image: X, Y and B of each block, row by row.
     pub lf: Vec<[i32; 3]>,
+    /// What X and B of the LF image take from Y.
+    pub lf_shares: Shares,
     /// The transforms, in the order of their first blocks, row by row.
     pub transforms: Vec<Transform>,
     /// What each tile takes from Y, row by row.
@@ -163,10 +165,11 @@ impl Divided {
         quantizer: &Quantizer,
         search: Option<&Search<'_>>,
         trials: u32,
+        fit_lf: bool,
     ) -> Coded {
         let dct = Dct::new();
         let visible = quantizer.visibilities();
-        let mut lf = vec![[0; 3]; self.columns * self.rows];
+        let mut lf_means = vec![[0.0; 3]; self.columns * self.rows];
         let mut transforms = Vec::new();
         for (Placed { x, y, spectrum }, shares) in &self.placed {
             let Spectrum {
@@ -180,7 +183,7 @@ impl Divided {
             let [in_x, in_y, in_b] = &means;
             for (i, ((x_mean, y_mean), b_mean)) in in_x.iter().zip(in_y).zip(in_b).enumerate() {
                 let (dx, dy) = (i % shape.columns(), i / shape.columns());
-                lf[(y + dy) * self.columns + x + dx] = quantizer.lf([*x_mean, *y_mean, *b_mean]);
+                lf_means[(y + dy) * self.columns + x + dx] = [*x_mean, *y_mean, *b_mean];
             }
             // The cost and the steps of the three channels at a multiple of the global scale.
             let code = |tried: u32| {
@@ -228,10 +231,20 @@ impl Divided {
                 coefficients,
             });
         }
+        let lf_shares = if fit_lf {
+            chroma::fit_lf(quantizer, &lf_means, self.columns)
+        } else {
+            Shares::default()
+        };
+        let factors = chroma::factors(lf_shares);
+        let lf = lf_means
+            .into_iter()
+            .map(|means| quantizer.lf(means, factors));
         Coded {
             columns: self.columns,
             rows: self.rows,
-            lf,
+            lf: lf.collect(),
+            lf_shares,
             transforms,
             shares: self.shares.clone(),
         }
@@ -299,6 +312,7 @@ mod tests {
         let coded = Coded {
             columns,
             rows,
+            lf_shares: Shares::default(),
             lf: Vec::new(),
             transforms: (0..columns * rows).map(transform).collect(),
             shares: (0..9).map(|i| [i, -i]).collect(),

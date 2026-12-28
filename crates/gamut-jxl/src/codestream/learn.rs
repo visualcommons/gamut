@@ -1,0 +1,216 @@
+//! Making a decision tree for the planes it is to code.
+//!
+//! Greedy, from the root down. The samples in a context are parted in two by the property and threshold
+//! that leave the fewest bits, each side with its own predictor. Bits are the entropy of the tokens of
+//! the residuals, and the bits below them.
+
+use super::modular::{Channel, ContextTree, PROPERTIES, Place, Predictor, TreeProperty, places};
+
+/// What a decision and one more context cost, in bits: it has to save more. Contexts whose statistics are
+/// alike share a distribution, so this is less than a distribution of its own takes.
+const BITS_FOR_SPLIT: f32 = 24.0;
+/// The most decisions one after the other. Decoders of level 5 take 64.
+const DEEPEST: usize = 40;
+/// The most values a property is told apart by.
+const BUCKETS: usize = 32;
+/// How many predictors are tried where samples are parted, of those that do best before it.
+const TRIED: usize = 4;
+/// More than the tokens of numbers of 32 bits: see [`token`].
+const TOKENS: usize = 128;
+
+/// The token of a residual, and the number of bits below it: as in the streams that
+/// `gamut_bitstream::jxl` writes, with 16 literal tokens and four for each power of two after them.
+fn token(residual: i32) -> (u8, u8) {
+    let value = ((residual << 1) ^ (residual >> 31)) as u32;
+    if value < 16 {
+        return (value as u8, 0);
+    }
+    let log = value.ilog2();
+    let raw = log - 2;
+    ((4 * log + (value >> raw) - 4) as u8, raw as u8)
+}
+
+/// How often each token occurs, and the bits below them.
+#[derive(Clone)]
+struct Counts {
+    tokens: [u32; TOKENS],
+    total: u32,
+    raw: u32,
+}
+
+impl Counts {
+    const NONE: Self = Self {
+        tokens: [0; TOKENS],
+        total: 0,
+        raw: 0,
+    };
+
+    fn add(&mut self, (token, raw): (u8, u8)) {
+        self.tokens[usize::from(token)] += 1;
+        self.total += 1;
+        self.raw += u32::from(raw);
+    }
+}
+
+/// The samples of one channel, by what a tree goes by.
+struct Samples {
+    /// The bucket of each property of each sample.
+    buckets: Vec<[u8; PROPERTIES]>,
+    /// The largest value in each bucket but the last.
+    thresholds: [Vec<i32>; PROPERTIES],
+    /// What each predictor leaves of each sample.
+    left: Vec<[(u8, u8); Predictor::ALL.len()]>,
+    /// `n * log2(n)` for every count there can be.
+    scaled_logs: Vec<f32>,
+}
+
+impl Samples {
+    fn new(channels: &[Channel<'_>], index: usize) -> Self {
+        let (mut values, mut left) = (Vec::new(), Vec::new());
+        places(channels, index, |place: Place| {
+            values.push(place.properties);
+            let residuals = place.predictions.map(|p| place.sample.wrapping_sub(p));
+            left.push(residuals.map(token));
+        });
+        let thresholds: [Vec<i32>; PROPERTIES] = core::array::from_fn(|property| {
+            let mut sorted: Vec<i32> = values.iter().map(|v| v[property]).collect();
+            sorted.sort_unstable();
+            let at = |bucket: usize| sorted[(sorted.len() - 1) * bucket / BUCKETS];
+            let mut thresholds: Vec<i32> = (1..BUCKETS).map(at).collect();
+            thresholds.dedup();
+            // Nothing is above the largest value.
+            let largest = sorted[sorted.len() - 1];
+            thresholds.retain(|threshold| *threshold < largest);
+            thresholds
+        });
+        let buckets = values
+            .iter()
+            .map(|values| {
+                core::array::from_fn(|p| {
+                    thresholds[p].partition_point(|threshold| *threshold < values[p]) as u8
+                })
+            })
+            .collect();
+        let logs = (0..=values.len()).map(|n| n as f32 * (n.max(1) as f32).log2());
+        Self {
+            buckets,
+            thresholds,
+            left,
+            scaled_logs: logs.collect(),
+        }
+    }
+
+    /// The bits of `counts` less `without`, of which it has all.
+    fn bits(&self, counts: &Counts, without: &Counts) -> f32 {
+        let log = |n: u32| self.scaled_logs[n as usize];
+        let tokens = counts.tokens.iter().zip(&without.tokens);
+        let apart: f32 = tokens
+            .filter(|(a, _)| **a > 0)
+            .map(|(a, b)| log(a - b))
+            .sum();
+        log(counts.total - without.total) - apart + (counts.raw - without.raw) as f32
+    }
+
+    /// The bits of the samples `at` with each predictor, the least first.
+    fn predictors(&self, at: &[u32]) -> Vec<(f32, usize)> {
+        let mut all: Vec<(f32, usize)> = (0..Predictor::ALL.len())
+            .map(|p| {
+                let mut counts = Counts::NONE;
+                for i in at {
+                    counts.add(self.left[*i as usize][p]);
+                }
+                (self.bits(&counts, &Counts::NONE), p)
+            })
+            .collect();
+        all.sort_by(|a, b| a.0.total_cmp(&b.0));
+        all
+    }
+
+    /// The property and bucket at which the samples `at` are best parted, by any of `predictors`, and the
+    /// bits of the two sides.
+    fn best_split(&self, at: &[u32], predictors: &[(f32, usize)]) -> Option<(f32, usize, usize)> {
+        let mut best: Option<(f32, usize, usize)> = None;
+        for (property, thresholds) in self.thresholds.iter().enumerate() {
+            // The least bits up to each bucket, and after it.
+            let mut sides = vec![[f32::INFINITY; 2]; thresholds.len()];
+            for (_, predictor) in predictors {
+                let mut counts = vec![Counts::NONE; thresholds.len() + 1];
+                for i in at {
+                    let i = *i as usize;
+                    counts[usize::from(self.buckets[i][property])].add(self.left[i][*predictor]);
+                }
+                let mut all = Counts::NONE;
+                for bucket in &counts {
+                    all.merge(bucket);
+                }
+                let mut below = Counts::NONE;
+                for (sides, bucket) in sides.iter_mut().zip(&counts) {
+                    if bucket.total > 0 {
+                        below.merge(bucket);
+                    }
+                    if bucket.total == 0 || below.total == all.total {
+                        continue;
+                    }
+                    sides[0] = sides[0].min(self.bits(&below, &Counts::NONE));
+                    sides[1] = sides[1].min(self.bits(&all, &below));
+                }
+            }
+            for (bucket, [below, above]) in sides.into_iter().enumerate() {
+                let bits = below + above;
+                if bits.is_finite() && best.is_none_or(|(least, ..)| bits < least) {
+                    best = Some((bits, property, bucket));
+                }
+            }
+        }
+        best
+    }
+
+    /// The tree for the samples `at`.
+    fn tree(&self, at: &mut [u32], depth: usize) -> ContextTree {
+        let predictors = self.predictors(at);
+        let (bits, predictor) = predictors[0];
+        let split = if depth < DEEPEST && bits > BITS_FOR_SPLIT {
+            self.best_split(at, &predictors[..TRIED])
+        } else {
+            None
+        };
+        match split {
+            Some((parted, property, bucket)) if parted + BITS_FOR_SPLIT < bits => {
+                let is_below = |i: &u32| usize::from(self.buckets[*i as usize][property]) <= bucket;
+                at.sort_by_key(|i| !is_below(i));
+                let count = at.partition_point(is_below);
+                let (below, above) = at.split_at_mut(count);
+                ContextTree::split(
+                    TreeProperty::EACH[property],
+                    self.thresholds[property][bucket],
+                    self.tree(above, depth + 1),
+                    self.tree(below, depth + 1),
+                )
+            }
+            _ => ContextTree::Leaf(Predictor::ALL[predictor]),
+        }
+    }
+}
+
+impl Counts {
+    fn merge(&mut self, other: &Self) {
+        for (sum, count) in self.tokens.iter_mut().zip(&other.tokens) {
+            *sum += count;
+        }
+        self.total += other.total;
+        self.raw += other.raw;
+    }
+}
+
+/// A tree for `channels`, each of which has its own part of it.
+pub(super) fn tree(channels: &[Channel<'_>]) -> ContextTree {
+    let mut trees = (0..channels.len()).map(|index| {
+        let samples = Samples::new(channels, index);
+        let mut at: Vec<u32> = (0..samples.left.len() as u32).collect();
+        samples.tree(&mut at, channels.len())
+    });
+    let first = trees.next().unwrap_or(ContextTree::Leaf(Predictor::Zero));
+    (0i32..).zip(trees).fold(first, |below, (index, own)| {
+        ContextTree::split(TreeProperty::Channel, index, own, below)
+    })
+}

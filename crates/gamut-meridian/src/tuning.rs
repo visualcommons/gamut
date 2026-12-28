@@ -37,6 +37,10 @@ pub struct Tuning {
     pub busy_steps: f32,
     /// How many finer and coarser steps are tried for each transform, on each side of the usual.
     pub trials: u32,
+    /// Whether the share of Y in X and B of the LF image is fitted too.
+    pub fit_lf: bool,
+    /// Whether the contexts of the LF image and of what goes with the transforms are made for the image.
+    pub learned: bool,
     /// Whether neighbouring blocks are quantised up to 4 times finer than usual, in turn, for tests.
     pub uneven: bool,
     /// The format's number for the one transform to use wherever it fits, for tests.
@@ -61,6 +65,8 @@ impl Tuning {
         busy_price: 0.0,
         busy_steps: 0.0,
         trials: 0,
+        fit_lf: false,
+        learned: false,
         uneven: false,
         only: None,
     };

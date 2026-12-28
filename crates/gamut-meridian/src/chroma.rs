@@ -56,6 +56,33 @@ pub fn fit(quantizer: &Quantizer, spectra: &[Spectrum]) -> Shares {
     })
 }
 
+/// The best shares for the LF image: `means` has its samples row by row, `columns` to a row. They are
+/// fitted to the differences between neighbours, since that is about what is coded.
+pub fn fit_lf(quantizer: &Quantizer, means: &[[f32; 3]], columns: usize) -> Shares {
+    let beside = means
+        .chunks(columns)
+        .flat_map(|row| row.iter().zip(&row[1..]));
+    let below = means.iter().zip(&means[columns..]);
+    let steps: Vec<[f32; 3]> = beside
+        .chain(below)
+        .map(|(a, b)| [0, 1, 2].map(|c| b[c] - a[c]))
+        .collect();
+    [0, 1].map(|c| {
+        let channel = [0, 2][c];
+        let scale = quantizer.lf_steps(channel);
+        let pairs: Vec<(f32, f32)> = steps
+            .iter()
+            .map(|step| {
+                (
+                    step[1] * scale / DENOMINATOR,
+                    (step[channel] - DEFAULT[c] * step[1]) * scale,
+                )
+            })
+            .collect();
+        search(&pairs)
+    })
+}
+
 /// The share that leaves the least sum of squares.
 fn least_squares(pairs: &[(f32, f32)]) -> i32 {
     let (mut yy, mut yc) = (0.0f32, 0.0f32);
