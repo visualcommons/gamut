@@ -1,0 +1,41 @@
+amends "../schema/Experiment.pkl"
+
+issue = 1453
+title = "How to fit chroma from luma"
+
+plan {
+  hypothesis = "Taking a fitted share of Y from X and B in each tile of 64 x 64 pixels lowers the rate against the format's fixed share. A search for the lowest estimated size does better than least squares, whose result a few large coefficients decide."
+  sources {
+    new {
+      reference = "libjxl v0.13.0, lib/jxl/enc_chroma_from_luma.cc"
+      url = "https://github.com/libjxl/libjxl/blob/v0.13.0/lib/jxl/enc_chroma_from_luma.cc"
+      claim = "It fits each tile, by least squares at its fast efforts and by an iterative search with a capped cost at others"
+    }
+    new {
+      reference = "Experiments 1450 to 1452"
+      claim = "The edge-preserving filter is on, and Gaborish and masking are off"
+    }
+  }
+  arms {
+    ["meridian:edge=3/4"] = "The format's default share everywhere"
+    ["meridian:edge=3/4+chroma=squares"] = "Least squares for each tile"
+    ["meridian:edge=3/4+chroma=search"] = "A search about that for the least sum of ln(1 + |steps|)"
+  }
+  baseline = "meridian:edge=3/4"
+  sets {
+    ["tuning"] = new { role = "tuning"; manifest = "experiments/1440/corpus.tsv"; images = 24 }
+  }
+  metrics {
+    ["ssimulacra2"] = new {
+      role = "primary"
+      definition = "BD-rate against the baseline by SSIMULACRA 2 at distances 0.5, 0.75, 1, 1.4 and 2, at 2048 pixels in 8-bit sRGB. Per image, then the mean, with a paired bootstrap 95% interval"
+    }
+    ["butteraugli"] = new { role = "guard"; definition = "The same by Butteraugli's 3-norm" }
+    ["cvvdp"] = new { role = "guard"; definition = "The same by ColorVideoVDP" }
+  }
+  bar {
+    "The 95% interval of the primary metric lies wholly below 0%"
+    "Neither guard's mean is above +1%"
+    "Of the arms that pass, the one with the lowest primary mean is adopted"
+  }
+}

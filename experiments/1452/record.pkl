@@ -45,3 +45,12 @@ plan {
     "Of the arms that pass, the one with the lowest primary mean is adopted"
   }
 }
+
+run = import("run.pkl")
+
+outcome {
+  verdict = "rejected"
+  summary = "No model beats flat quantisation by SSIMULACRA 2: libjxl's makes the files 3.5% larger, and a power of contrast 0.7 to 2.8%, whether busy blocks get coarser or finer. Every block keeps the same quantiser."
+  decided = "2026-12-27"
+  cpuHours = 0.4
+}
