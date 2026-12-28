@@ -23,7 +23,7 @@ jq                            = "1.8.2"
 "cargo:cargo-mutants"         = "27.1.0"
 "cargo:cargo-fuzz"            = "0.13.2"
 "cargo:cbindgen"              = "0.29.4"  # gamut-ffi C header generation (gen-ffi-header / check-ffi-header)
-"github:getkono/countersign"  = "0.1.0-rc.2" # signed human audits of settled code (check-audits); config in .countersign/
+"github:getkono/countersign"  = "0.1.0-rc.3" # signed human audits of settled code (check-audits); config in .countersign/
 actionlint                    = "1.7.12"  # GitHub Actions workflow linter (lint-workflows)
 shellcheck                    = "0.12.0"  # actionlint runs it over every `run:` block when it is on PATH
 
