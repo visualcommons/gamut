@@ -113,7 +113,7 @@ cargo add gamut -F png,avif,webp
 Every codec speaks the same `EncodeImage`/`DecodeImage` traits over typed pixel buffers, so one
 decoded image feeds any encoder — here a PNG transcoded to lossy AVIF and lossless WebP:
 
-```rust
+```rust,no_run
 use gamut::avif::AvifEncoder;
 use gamut::core::{DecodeImage, EncodeImage, ImageBuf, Rgba8};
 use gamut::png::PngDecoder;
@@ -136,7 +136,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 ```
 
 The umbrella has no default features, so a bare dependency compiles only `gamut-core`; the
-feature-to-crate map is in [its README](crates/gamut/README.md#features). The `primitives` feature
+feature-to-crate map is in [its README](crates/gamut/README.md#features), and complete programs are in
+[`crates/gamut/examples`](crates/gamut/examples). The `primitives` feature
 additionally re-exports the shared building blocks (`gamut::color` / `gamut::dsp` /
 `gamut::bitstream`) for tooling, and `all` enables everything.
 
@@ -206,7 +207,7 @@ serves as the headline project version.
 
 The lifecycle runs off commit history. Commits are
 [Conventional Commits](https://www.conventionalcommits.org), enforced by the git hooks and on every
-pull request. Pull requests gate on fast static checks; the full test suite and the 80% coverage
+pull request. Pull requests gate on fast static checks and the [use cases](crates/gamut/README.md#use-cases); the full test suite and the 80% coverage
 gate run on `master` after merge. Once `master`'s latest commit has passed CI,
 [release-plz](https://release-plz.dev) opens or refreshes a release pull request with each changed
 crate's version bump and `CHANGELOG.md`. CI holds no full test run, so check that Coverage passed on
