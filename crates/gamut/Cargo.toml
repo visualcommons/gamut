@@ -166,3 +166,29 @@ required-features = ["jpeg", "metadata", "primitives", "tonemap", "webp"]
 [[test]]
 name = "xyb_icc"
 required-features = ["jpeg", "metadata", "primitives"]
+
+# The use cases (`mise run test-use-cases`; README.md, "Use cases"). This list is the only one: the
+# task runs each program with exactly the features named here, as a dependent would build it.
+[[example]]
+name = "archive_master"
+required-features = ["jxl-encode-pure", "metadata", "tiff"]
+
+[[example]]
+name = "hdr_to_sdr"
+required-features = ["avif", "png", "tonemap"]
+
+[[example]]
+name = "strip_location"
+required-features = ["jpeg", "metadata"]
+
+[[example]]
+name = "untrusted_upload"
+required-features = ["avif", "jpeg", "png", "webp"]
+
+[[example]]
+name = "web_delivery"
+required-features = ["avif", "jpeg", "metadata", "png", "webp"]
+
+[[example]]
+name = "wide_gamut_to_srgb"
+required-features = ["cmm", "jpeg", "png"]

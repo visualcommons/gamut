@@ -237,6 +237,7 @@ Dev tooling (hk, convco, cargo-llvm-cov, CMake/Ninja/Meson, …) is provisioned 
 
 ```bash
 mise run test          # correctness
+mise run test-use-cases # whole jobs through the umbrella, each with only the features it declares
 mise run fmt-check     # formatting (nightly rustfmt, auto-installed)
 mise run lint          # lint (Clippy, warnings as errors)
 mise run coverage      # coverage (minimum 80%)
