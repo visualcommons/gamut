@@ -8,6 +8,7 @@
 ///   pre-commit  auto-fix formatting on the staged snapshot, then re-stage (seconds;
 ///               no compile -- clippy waits for pre-push, the full lint/test for CI)
 ///   commit-msg  enforce Conventional Commits AT COMMIT TIME (policy in .convco)
+///   post-commit say which audited files the commit changed (never fails, changes nothing)
 ///   pre-push    fast static gate (format + type-check-only lint, no native libjxl
 ///               build); heavy checks live in CI
 amends "package://github.com/jdx/hk/releases/download/v2.19.0/hk@2.19.0#/Config.pkl"
@@ -75,6 +76,17 @@ hooks {
         steps {
             ["convco"] = new Step {
                 check = "convco check --from-stdin --strip < {{commit_msg_file}}"
+            }
+        }
+    }
+
+    // Tell whoever committed, person or agent, that they changed code a person has audited
+    // (`.countersign/config.toml`), while undoing it is still cheap. Says nothing otherwise. A missing
+    // binary must not fail a commit that has already been made.
+    ["post-commit"] {
+        steps {
+            ["audited-code"] = new Step {
+                check = "countersign notice || true"
             }
         }
     }

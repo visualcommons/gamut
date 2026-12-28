@@ -38,8 +38,7 @@ The list is the one place edges are written; each crate's oracle is kept in the 
   `serde` (optional, `serde` feature).
 - **gamut-color** — shared primitive: coded-plane formats, CICP code points, planar buffers and
   `f64` colour science. ← core, dsp, `serde` (optional, `serde` feature).
-- **gamut-bitstream** — shared primitive: bit readers/writers and entropy coders, JPEG XL's rANS
-  encoder among them. ← core.
+- **gamut-bitstream** — shared primitive: bit readers/writers and entropy coders. ← core.
 - **gamut-dsp** — shared primitive: per-spec transform kernels, the reference decoders' chroma
   upsampling kernels, and integer arithmetic (rounding, pixel-range clamps). ← nothing.
 - **gamut-tonemap** — tone-mapping math for HDR→SDR pipelines, between `gamut-color`'s transfer
@@ -346,6 +345,16 @@ repo — nothing here sets file modes — so do not work around it by editing bu
   backend — its registry holds `dyn <Trait> + Send` and `with_backend` takes
   `impl <Trait> + Send + 'static` — keeping single-threaded backends usable. Stub codecs
   `gamut-av2`/`gamut-vvc` adopt this convention when implemented.
+
+## Audited code
+
+`.countersign/config.toml` lists code a person has read and signed. Changing it is allowed and never
+blocks a merge, but every change costs a person another review before the next release. After a commit
+that does so, the `post-commit` hook names the files. If you did not mean to change them, undo that
+part: identical content needs no new review. If you did, carry on, and explain nothing.
+
+Only a person audits. Agents never run `countersign init`, sign or waive, and never edit
+`.countersign/signers` or `.countersign/records/`.
 
 ## Issue triage and ordering
 
