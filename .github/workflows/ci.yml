@@ -9,8 +9,7 @@ on:
   push:
     branches: [master]
   pull_request:
-  # How release.yml starts these checks on the release PR: a pull request pushed with the default
-  # token does not start them itself (issue #826). Also works by hand on any branch.
+  # By hand, on any branch.
   workflow_dispatch:
 
 # Supersede in-flight runs for the same ref. Deliberately never on master, where a rapid second
@@ -54,8 +53,9 @@ jobs:
       - uses: jdx/mise-action@v5
         with:
           # convco for the commit check, jq for the feature-table check, actionlint + shellcheck
-          # for the workflow lint, pkl for the experiment records. No cmake/ninja/meson: nothing here builds native code.
-          install_args: cargo:convco jq actionlint shellcheck pkl
+          # for the workflow lint, countersign for the audit report, pkl for the experiment records. No
+          # cmake/ninja/meson: nothing here builds native code.
+          install_args: cargo:convco jq actionlint shellcheck pkl github:getkono/countersign
       - name: Clear pre-installed Rust toolchain
         # Same rustup `bin/cargo-fmt` reinstall-conflict guard as the heavy jobs below.
         run: rustup toolchain uninstall stable || true
@@ -154,6 +154,10 @@ jobs:
         # Static: a stubbed `gh` and jq, sub-second. What stands between an ordinary push and
         # crates.io is tooling/release-gate/run.sh, and nothing else exercises its refusals.
         run: mise run check-release-gate
+      - name: Human audits
+        # Static: lists code in `.countersign/config.toml`'s scopes that changed since a person signed
+        # it. Reports only, so it never holds a merge.
+        run: mise run check-audits --report
       - name: Check PR commit messages
         # Only PRs have a base..head range; validate just the PR's own commits so the pre-existing
         # non-conventional history on master doesn't fail the check. A dispatched run (the release
