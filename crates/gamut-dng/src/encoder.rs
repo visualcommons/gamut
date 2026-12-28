@@ -195,7 +195,8 @@ impl DngEncoder {
     /// If the raw image carries a **non-optional** opcode introduced by a newer DNG version, the
     /// written tag is automatically raised to that opcode's version: a writer must not declare a
     /// backward version below the DNG version of any non-optional opcode present (DNG 1.7.1
-    /// Compatibility Issue 7, p. 124).
+    /// Compatibility Issue 7, p. 124). It is raised in the same way for what else a reader cannot do
+    /// without: to 1.4.0.0 for Deflate, 1.6.0.0 for the spectral illuminant and 1.7.0.0 for JPEG XL.
     #[must_use]
     pub fn with_backward_version(mut self, version: [u8; 4]) -> Self {
         self.backward_version = version;

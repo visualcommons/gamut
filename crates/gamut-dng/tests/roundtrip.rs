@@ -761,8 +761,16 @@ fn opcode_lists_roundtrip_and_validate() {
         flags: Opcode::FLAG_OPTIONAL | Opcode::FLAG_PREVIEW_SKIP,
         parameters: vec![0xDE, 0xAD],
     });
+    let mut list2 = OpcodeList::new();
+    list2.push(Opcode {
+        id: 0xC000_0003,
+        spec_version: [1, 3, 0, 0],
+        flags: Opcode::FLAG_OPTIONAL,
+        parameters: vec![5, 6],
+    });
     let raw = common::sample_raw(16, 12, 16)
         .with_opcode_list1(list1.clone())
+        .with_opcode_list2(list2.clone())
         .with_opcode_list3(list3.clone());
     let mut dng = Vec::new();
     DngEncoder::new()
@@ -771,7 +779,7 @@ fn opcode_lists_roundtrip_and_validate() {
 
     let decoded = DngDecoder::new().decode(&dng).expect("decode");
     assert_eq!(decoded.raw.opcode_list1(), &list1);
-    assert!(decoded.raw.opcode_list2().is_empty());
+    assert_eq!(decoded.raw.opcode_list2(), &list2);
     assert_eq!(decoded.raw.opcode_list3(), &list3);
     assert_eq!(decoded.raw, raw);
 
