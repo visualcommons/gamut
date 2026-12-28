@@ -18,6 +18,8 @@ pub struct Tuning {
     pub bit_price: f32,
     /// Whether coefficient orders are made for the image.
     pub orders: bool,
+    /// Whether block contexts are made for the image.
+    pub contexts: bool,
     /// How often the coefficients are searched for at the prices of the last result, 0 for rounding.
     pub searches: usize,
     /// What a bit costs in that search, in squared steps of error.
@@ -40,6 +42,7 @@ impl Tuning {
         longest: 1,
         bit_price: 0.12,
         orders: false,
+        contexts: false,
         searches: 0,
         coefficient_price: 0.05,
         divide_again: false,

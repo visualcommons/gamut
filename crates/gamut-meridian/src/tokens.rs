@@ -4,6 +4,7 @@
 
 use gamut_bitstream::jxl::Symbol;
 
+use crate::contexts::BlockContexts;
 use crate::shape::{SIZES, Shape};
 
 /// One transform, quantised.
@@ -15,6 +16,8 @@ pub struct Transform {
     pub shape: Shape,
     /// The multiple of the global scale its quantisers have.
     pub hf: u32,
+    /// Its first block's sample in Y's LF image.
+    pub lf: i32,
     /// The coefficients of X, Y and B, in the format's layout. The lowest frequencies are not used.
     pub coefficients: [Vec<i32>; 3],
 }
@@ -31,14 +34,32 @@ pub fn default_orders() -> Orders {
     orders
 }
 
-/// How many block contexts the default map has.
-const BLOCK_CONTEXTS: usize = 15;
 /// The contexts of a block's number of non-zero coefficients, for each block context.
 const COUNT_CONTEXTS: usize = 37;
 /// The contexts of a coefficient, for each block context.
 const COEFFICIENT_CONTEXTS: usize = 458;
-/// All contexts.
-pub const CONTEXTS: usize = BLOCK_CONTEXTS * (COUNT_CONTEXTS + COEFFICIENT_CONTEXTS);
+/// All contexts of a block context.
+pub const PER_BLOCK_CONTEXT: usize = COUNT_CONTEXTS + COEFFICIENT_CONTEXTS;
+
+/// What the transforms of a frame are coded with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Model {
+    pub orders: Orders,
+    pub contexts: BlockContexts,
+}
+
+impl Model {
+    /// The format's defaults.
+    pub fn default_model() -> Self {
+        Self {
+            orders: default_orders(),
+            contexts: BlockContexts::default_map(),
+        }
+    }
+}
+
+/// A block context, and how many there are.
+pub type Block = (usize, usize);
 
 /// The channels in coding order.
 const CHANNELS: [usize; 3] = [1, 0, 2];
@@ -72,29 +93,30 @@ pub const fn zigzag(value: i32) -> u32 {
     ((value << 1) ^ (value >> 31)) as u32
 }
 
-/// The context of channel `c` in a transform of `shape`, in the default map.
-pub fn block_context(shape: Shape, c: usize) -> usize {
-    const LUMA: [usize; SIZES] = [0, 2, 2, 3, 3, 4];
-    const CHROMA: [usize; SIZES] = [7, 9, 9, 10, 11, 12];
-    let contexts = if c == 1 { LUMA } else { CHROMA };
-    contexts[shape.size()]
+/// The count that is expected of `steps` where its neighbours are not known: that they are alike.
+pub fn expected(shape: Shape, steps: &[i32]) -> usize {
+    let count = shape.coded().filter(|&i| steps[i] != 0).count();
+    count.div_ceil(shape.blocks())
 }
 
 /// The context of the count of coefficients that are not zero, where `predicted` is expected.
-pub fn counted(block: usize, predicted: usize) -> usize {
-    count_context(predicted) * BLOCK_CONTEXTS + block
+pub fn counted((block, blocks): Block, predicted: usize) -> usize {
+    count_context(predicted) * blocks + block
 }
 
 /// The context of the coefficient at `place` of the order, from 0 for the first that is coded, where
 /// `left` are not zero from there on. `previous` is whether the one before was not zero.
-pub fn coefficient(shape: Shape, block: usize, place: usize, left: usize, previous: bool) -> usize {
+pub fn coefficient(
+    shape: Shape,
+    (block, contexts): Block,
+    place: usize,
+    left: usize,
+    previous: bool,
+) -> usize {
     // Both are shared out among the blocks.
     let blocks = shape.blocks();
     let pair = remaining(left.div_ceil(blocks)) + usize::from(PLACE[place / blocks]);
-    BLOCK_CONTEXTS * COUNT_CONTEXTS
-        + block * COEFFICIENT_CONTEXTS
-        + 2 * pair
-        + usize::from(previous)
+    contexts * COUNT_CONTEXTS + block * COEFFICIENT_CONTEXTS + 2 * pair + usize::from(previous)
 }
 
 /// What stands for the coefficient before the first: whether few of `count` are not zero.
@@ -102,16 +124,15 @@ pub const fn few(shape: Shape, count: usize) -> bool {
     count <= 4 * shape.blocks()
 }
 
-/// The symbols of channel `c` of one transform. Gives its count of coefficients that are not zero.
+/// The symbols of one channel of a transform. Gives its count of coefficients that are not zero.
 pub fn channel(
     shape: Shape,
-    c: usize,
+    block: Block,
     order: &[usize],
     coefficients: &[i32],
     predicted: usize,
     emit: &mut impl FnMut(Symbol),
 ) -> usize {
-    let block = block_context(shape, c);
     let coefficients = order[shape.blocks()..].iter().map(|&i| coefficients[i]);
     let count = coefficients.clone().filter(|&v| v != 0).count();
     emit(Symbol {
@@ -140,7 +161,7 @@ pub fn group<'a>(
     transforms: impl Iterator<Item = &'a Transform>,
     (x, y): (usize, usize),
     columns: usize,
-    orders: &Orders,
+    Model { orders, contexts }: &Model,
     mut emit: impl FnMut(Symbol),
 ) {
     // The counts of the blocks so far, each its transform's shared out among its blocks.
@@ -162,7 +183,8 @@ pub fn group<'a>(
             };
             let order = &orders[shape.size()][c];
             let coefficients = &transform.coefficients[c];
-            count[c] = channel(shape, c, order, coefficients, predicted, &mut emit);
+            let block = (contexts.of(shape, c, transform.lf), contexts.count());
+            count[c] = channel(shape, block, order, coefficients, predicted, &mut emit);
         }
         for row in counts[y * columns..].chunks_mut(columns).take(shape.rows()) {
             row[x..x + shape.columns()].fill(count.map(shared));
@@ -185,8 +207,8 @@ mod tests {
     /// Every symbol of `transforms` in a group of `columns`, as its context and value.
     fn symbols(transforms: &[Transform], columns: usize) -> Vec<(usize, u32)> {
         let mut symbols = Vec::new();
-        let orders = default_orders();
-        group(transforms.iter(), (0, 0), columns, &orders, |s| {
+        let model = Model::default_model();
+        group(transforms.iter(), (0, 0), columns, &model, |s| {
             symbols.push((s.context, s.value));
         });
         symbols
@@ -203,6 +225,7 @@ mod tests {
             y: 0,
             shape,
             hf: 1,
+            lf: 0,
             coefficients: all,
         }
     }
@@ -292,7 +315,7 @@ mod tests {
             }
         }
         // The last context of the last block context is the last of all.
-        assert_eq!(15 * 37 + 14 * 458 + 2 * (206 + 22) + 1 + 1, CONTEXTS);
+        assert_eq!(15 * 37 + 14 * 458 + 2 * (206 + 22) + 1 + 1, 15 * PER_BLOCK_CONTEXT);
     }
 
     /// A transform of 2 blocks counts pairs of places as one, and lends both blocks half its count.

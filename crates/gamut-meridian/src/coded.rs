@@ -10,7 +10,7 @@ use crate::dct::Dct;
 use crate::quant::Quantizer;
 use crate::search::Search;
 use crate::shape::Shape;
-use crate::tokens::{self, Orders, Transform};
+use crate::tokens::{self, Model, Transform};
 use crate::tuning::Tuning;
 use crate::xyb::{BLOCK, Xyb};
 
@@ -62,14 +62,15 @@ pub struct Coded {
 
 impl Divided {
     /// Divides `image`, with each block's multiple of the global scale, by an estimate of the bits or at
-    /// the prices of `search`.
+    /// the prices of a search and with the LF image of a first pass.
     pub fn new(
         image: &Xyb,
         quantizer: &Quantizer,
         multiples: &[u32],
         tuning: &Tuning,
-        search: Option<&Search<'_>>,
+        first: Option<(&Search<'_>, &[[i32; 3]])>,
     ) -> Self {
+        let (search, levels) = first.unzip();
         let dct = Dct::new();
         let judge = Judge::new(quantizer, tuning, search);
         let (columns, rows) = (image.columns, image.rows);
@@ -81,6 +82,7 @@ impl Divided {
                 .flat_map(|y| &multiples[y * columns + x..][..shape.columns()]);
             Spectrum {
                 shape,
+                lf: levels.map_or(0, |levels| levels[y * columns + x][1]),
                 hf: blocks.copied().max().unwrap_or(1),
                 coefficients: [0, 1, 2]
                     .map(|c| dct.forward(shape, &image.planes[c], start, stride)),
@@ -160,6 +162,7 @@ impl Divided {
                 shape,
                 hf,
                 coefficients,
+                ..
             } = spectrum;
             let (shape, hf) = (*shape, *hf);
             let means = [0, 1, 2].map(|c| dct.means(shape, &coefficients[c]));
@@ -168,8 +171,9 @@ impl Divided {
                 let (dx, dy) = (i % shape.columns(), i / shape.columns());
                 lf[(y + dy) * self.columns + x + dx] = quantizer.lf([*x_mean, *y_mean, *b_mean]);
             }
+            let level = lf[y * self.columns + x][1];
             let round = |c: usize, exact: Vec<f32>| match search {
-                Some(search) => search.round(shape, c, &exact, &visible[shape.size()][c]),
+                Some(search) => search.round(shape, c, level, &exact, &visible[shape.size()][c]),
                 None => exact.into_iter().map(|v| v.round() as i32).collect(),
             };
             let luma = round(1, quantizer.in_steps(shape, 1, hf, &coefficients[1]));
@@ -187,6 +191,7 @@ impl Divided {
                 y: *y,
                 shape,
                 hf,
+                lf: level,
                 coefficients: [chroma(0, shares[0]), luma, chroma(2, shares[1])],
             });
         }
@@ -237,9 +242,9 @@ impl Coded {
     }
 
     /// The symbols of the coefficients of `area`.
-    pub fn symbols(&self, area: &Area, orders: &Orders, emit: impl FnMut(Symbol)) {
+    pub fn symbols(&self, area: &Area, model: &Model, emit: impl FnMut(Symbol)) {
         let first = (area.xs.start, area.ys.start);
-        tokens::group(self.within(area), first, area.xs.len(), orders, emit);
+        tokens::group(self.within(area), first, area.xs.len(), model, emit);
     }
 }
 
@@ -256,6 +261,7 @@ mod tests {
             y: i / columns,
             shape: Shape::ONE,
             hf: i as u32 + 1,
+            lf: 0,
             coefficients: Default::default(),
         };
         let coded = Coded {

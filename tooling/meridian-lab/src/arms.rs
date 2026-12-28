@@ -107,6 +107,7 @@ pub fn arm(name: &str) -> Option<Arm> {
                 tuning.edge_passes = passes.parse().ok()?;
                 tuning.edge_strength = strength.parse().ok()?;
             }
+            "contexts" => tuning.contexts = true,
             "orders" => tuning.orders = true,
             "longest" => tuning.longest = value.parse().ok()?,
             "search" => {

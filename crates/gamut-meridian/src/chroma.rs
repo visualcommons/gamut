@@ -24,6 +24,8 @@ pub struct Spectrum {
     pub shape: Shape,
     /// The multiple of the global scale its quantisers have.
     pub hf: u32,
+    /// What Y's LF image is known to be at its first block, or 0.
+    pub lf: i32,
     /// X, Y and B.
     pub coefficients: [Vec<f32>; 3],
 }
@@ -116,6 +118,7 @@ mod tests {
                 Spectrum {
                     shape,
                     hf: 10,
+                    lf: 0,
                     coefficients: [of(x), y, of(b)],
                 }
             })
@@ -163,6 +166,7 @@ mod tests {
         let spectrum = Spectrum {
             shape: Shape::ONE,
             hf: 10,
+            lf: 0,
             coefficients: [x, y, taken],
         };
         assert_eq!(fit(&quantizer, &[spectrum]), [20, 0]);

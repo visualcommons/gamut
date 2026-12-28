@@ -75,9 +75,22 @@ fn tuning() -> impl Strategy<Value = Tuning> {
         prop_oneof![Just(1usize), Just(2), Just(4)],
         proptest::bool::ANY,
         0usize..=1,
+        proptest::bool::ANY,
+        proptest::bool::ANY,
     )
         .prop_map(
-            |(smoothing, edge_passes, edge_strength, uneven, chroma, longest, orders, searches)| {
+            |(
+                smoothing,
+                edge_passes,
+                edge_strength,
+                uneven,
+                chroma,
+                longest,
+                orders,
+                searches,
+                divide_again,
+                contexts,
+            )| {
                 Tuning {
                     smoothing,
                     edge_passes,
@@ -87,6 +100,8 @@ fn tuning() -> impl Strategy<Value = Tuning> {
                     longest,
                     orders,
                     searches,
+                    divide_again,
+                    contexts,
                     ..Tuning::PLAIN
                 }
             },

@@ -2,17 +2,21 @@
 
 use gamut_bitstream::jxl::{BitWriter, EntropyCode, Histogram, Symbol};
 
+use crate::contexts::BlockContexts;
 use crate::shape::{SIZES, Shape};
-use crate::tokens::{self, CONTEXTS, Orders, Transform};
+use crate::tokens::{self, Model, Orders, Transform};
 
 /// The contexts of the numbers that state an order.
 const ORDER_CONTEXTS: usize = 8;
 
 /// The orders to code `transforms` in: for each size, one with the coefficients that are most often
 /// not zero first, if that is estimated to save more than it takes to state.
-pub fn choose(transforms: &[Transform]) -> Orders {
+pub fn choose(transforms: &[Transform], contexts: &BlockContexts) -> Orders {
     let defaults = tokens::default_orders();
-    let mut orders = defaults.clone();
+    let mut model = Model {
+        orders: defaults.clone(),
+        contexts: contexts.clone(),
+    };
     for shape in one_of_each_size() {
         let size = shape.size();
         let mine: Vec<&Transform> = transforms
@@ -27,14 +31,14 @@ pub fn choose(transforms: &[Transform]) -> Orders {
         for (order, default) in order.iter().zip(&defaults[size]) {
             state(shape, order, default, |symbol| symbols.push(symbol));
         }
-        let before = coefficient_bits(&mine, &orders);
-        let default = core::mem::replace(&mut orders[size], order);
-        let after = coefficient_bits(&mine, &orders) + estimate(&symbols, ORDER_CONTEXTS);
+        let before = coefficient_bits(&mine, &model);
+        let default = core::mem::replace(&mut model.orders[size], order);
+        let after = coefficient_bits(&mine, &model) + estimate(&symbols, ORDER_CONTEXTS);
         if after >= before {
-            orders[size] = default;
+            model.orders[size] = default;
         }
     }
-    orders
+    model.orders
 }
 
 /// One shape for each size, in the order of the format's numbers for their orders.
@@ -113,15 +117,15 @@ fn state(shape: Shape, order: &[usize], default: &[usize], mut emit: impl FnMut(
 
 /// An estimate of the bits the coefficients of `transforms` take in `orders`. Predictions from
 /// neighbours are left out: an order does not change the counts.
-fn coefficient_bits(transforms: &[&Transform], orders: &Orders) -> f32 {
+fn coefficient_bits(transforms: &[&Transform], model: &Model) -> f32 {
     let mut symbols = Vec::new();
     for transform in transforms {
         let first = (transform.x, transform.y);
         let columns = transform.shape.columns();
         let one = core::iter::once(*transform);
-        tokens::group(one, first, columns, orders, |symbol| symbols.push(symbol));
+        tokens::group(one, first, columns, model, |symbol| symbols.push(symbol));
     }
-    estimate(&symbols, CONTEXTS)
+    estimate(&symbols, model.contexts.contexts())
 }
 
 /// The entropy of `symbols`, each context by itself: values up to 15 as they are, and larger ones by
@@ -213,6 +217,7 @@ mod tests {
                 y: 0,
                 shape: Shape::ONE,
                 hf: 1,
+                lf: 0,
                 coefficients,
             }
         };
@@ -220,13 +225,16 @@ mod tests {
         let transforms: Vec<_> = (0..200)
             .map(|i| transform(i, if i % 4 == 0 { &[63, 1] } else { &[63] }))
             .collect();
-        let orders = choose(&transforms);
+        let orders = choose(&transforms, &BlockContexts::default_map());
         assert_eq!(orders[0][1][..4], [0, 63, 1, 8]);
         // Nothing to gain in the channels that are empty, nor for the sizes that are not there.
         assert_eq!(orders[0][0], Shape::ONE.scan());
         assert_eq!(orders[1..], tokens::default_orders()[1..]);
         // With a single transform the order costs more than it saves.
-        assert_eq!(choose(&transforms[..1]), tokens::default_orders());
+        assert_eq!(
+            choose(&transforms[..1], &BlockContexts::default_map()),
+            tokens::default_orders()
+        );
     }
 
     #[test]
