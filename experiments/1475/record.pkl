@@ -1,0 +1,54 @@
+amends "../schema/Experiment.pkl"
+
+issue = 1475
+title = "What each of Meridian's techniques saves and what it costs"
+
+plan {
+  hypothesis = "Each technique that is on makes the files smaller at equal SSIMULACRA 2, and all together stay within 10 times the time of libjxl's effort 7."
+  sources {
+    new {
+      reference = "Experiments 1451, 1453 to 1455, 1463, 1464, 1468 and 1470"
+      claim = "Each technique helped when it was added. Later ones may have taken over what an earlier one gained"
+    }
+    new {
+      reference = "Experiment 1447"
+      claim = "jixel 0.6.0 at its slow speed was 20.7% smaller than libjxl effort 7 by SSIMULACRA 2 on nine photographs"
+    }
+  }
+  arms {
+    ["meridian"] = "The encoder as it is"
+    ["meridian:best+edge=0/1"] = "Without the decoder's edge-preserving filter"
+    ["meridian:best+no-chroma"] = "Without predicting chroma from luma"
+    ["meridian:best+longest=1"] = "Transforms of 8 x 8 only"
+    ["meridian:best+longest=2"] = "Transforms of up to 16 x 16"
+    ["meridian:best+no-orders"] = "Coefficients in the format's own orders"
+    ["meridian:best+no-search"] = "Coefficients rounded, and nothing chosen at the coder's prices"
+    ["meridian:best+no-again"] = "Transforms not chosen again at the coder's prices"
+    ["meridian:best+lf=1"] = "The LF image quantised as libjxl does"
+    ["meridian:best+no-weighted"] = "The LF image predicted by the clamped gradient"
+    ["libjxl-e5"] = "libjxl 0.13.0, effort 5"
+    ["libjxl-e7"] = "libjxl 0.13.0, effort 7, which it is to beat"
+    ["libjxl-e9"] = "libjxl 0.13.0, effort 9"
+    ["jixel-slow"] = "jixel 0.6.0, slow"
+  }
+  baseline = "meridian"
+  sets {
+    ["tuning"] = new { role = "tuning"; manifest = "experiments/1440/corpus.tsv"; images = 24 }
+  }
+  metrics {
+    ["ssimulacra2"] = new {
+      role = "primary"
+      definition = "BD-rate against the baseline by SSIMULACRA 2 at distances 0.5, 0.75, 1, 1.4 and 2, at 2048 pixels in 8-bit sRGB. Per image, then the mean, with a paired bootstrap 95% interval"
+    }
+    ["butteraugli"] = new { role = "guard"; definition = "The same by Butteraugli's 3-norm" }
+    ["cvvdp"] = new { role = "guard"; definition = "The same by ColorVideoVDP" }
+    ["cpu"] = new {
+      role = "guard"
+      definition = "CPU time of coding, and of decoding with libjxl, at distance 1 on one thread of an idle machine: the least of 3, on every third image, as a mean of ratios to effort 7"
+    }
+  }
+  bar {
+    "Without each technique the 95% interval of the primary metric lies wholly above 0%"
+    "Meridian takes at most 10 times the CPU time of libjxl effort 7"
+  }
+}
