@@ -50,3 +50,12 @@ plan {
     "Of the arms that pass, the one with the lowest primary mean is adopted"
   }
 }
+
+run = import("run.pkl")
+
+outcome {
+  verdict = "adopted"
+  summary = "Choosing among transforms of up to 32 × 32 pixels makes the files 7.9% smaller at equal SSIMULACRA 2, 9.4% at equal Butteraugli and 15.5% at equal ColorVideoVDP, with a bit priced at 0.12 squared steps. That is adopted."
+  decided = "2026-12-27"
+  cpuHours = 0.6
+}
