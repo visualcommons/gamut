@@ -32,4 +32,6 @@ largest from `jixel`'s distance 1.4, and its cause is not known (#1484).
 
 The 24 tuning photographs of #1440 at 2048 pixels in 8-bit sRGB, coded by one thread at distances 0.5, 0.75,
 1, 1.4 and 2 and decoded by libjxl. The interval is a paired bootstrap over images. `EXPERIMENT_JOBS=8 mise
-run experiment 1480`, about 0.8 CPU-hours. For the second table, `meridian-lab compare --anchor jixel-slow` on `raw/rd.csv`.
+run experiment 1480`, about 0.8 CPU-hours. For the second table, `meridian-lab compare --anchor jixel-slow` on `raw/rd.csv`. It was run again after a fix to the
+prices of contexts that no transform had used yet. No photograph changed by more than 0.4% in size, and no
+number in these tables did.

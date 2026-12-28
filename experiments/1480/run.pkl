@@ -2,7 +2,7 @@
 amends "../schema/Run.pkl"
 
 planSha256 = "1a66def86b1acb979fca297ddd3d7d8e0c247fd2d9f2452a5c63eba181ab2d8c"
-gitSha = "56832942b065b9c0f20d5e6bec0e1b49c97a3683"
+gitSha = "8a185dacb5770670c82aa25fd724f467387e9caa"
 rustc = ##"rustc 1.100.1 (20ddd0171 2026-11-25); binary: rustc; commit-hash: 20ddd01716a87c0fcf06ae4752d85a4abc15bcdf; commit-date: 2026-11-25; host: x86_64-unknown-linux-gnu; release: 1.100.1; LLVM version: 23.1.5"##
 lockfiles {
   [##"tooling/meridian-lab/Cargo.lock"##] = "da44268a067953cdb1fee4498e1310eca02274a8a5e90d9886c9ca7329c08b18"
@@ -16,5 +16,5 @@ tools {
 cpuModel = ##"AMD Ryzen 9 7900X 12-Core Processor"##
 cpuCount = 24
 ramGiB = 31
-loadStart { 23.16; 33.64; 32.85 }
-loadEnd { 21.27; 26.05; 29.54 }
+loadStart { 10.78; 10.68; 7.35 }
+loadEnd { 10.78; 10.90; 9.28 }
