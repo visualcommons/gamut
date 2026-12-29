@@ -258,6 +258,9 @@ impl ContextTree {
     /// A tree made for `channels`: a context is split, by any property and at any threshold, for as long as
     /// that saves bits, and each has the predictor that leaves the least to code in it.
     ///
+    /// The search is bounded: a property is told apart by at most 32 values, and no more than 40 decisions
+    /// follow one another.
+    ///
     /// Time and memory grow with the samples: about 200 bytes for each, and one pass for each level of
     /// the tree and each property.
     #[must_use]
