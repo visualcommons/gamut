@@ -158,10 +158,10 @@ fn every_transform_gives_the_picture_back() {
     let image = ImageRef::<Rgb8>::new(&samples, Dimensions::new(136, 104).unwrap()).unwrap();
     let source: Vec<u16> = samples.iter().map(|&v| u16::from(v)).collect();
     let mut losses = Vec::new();
-    // All sizes from 8 to 32 pixels a side.
-    for kind in [0, 4, 5, 6, 7, 8, 9, 10, 11] {
+    // All sizes from 8 to 64 pixels a side.
+    for kind in [0, 4, 5, 6, 7, 8, 9, 10, 11, 18, 19, 20] {
         let meridian = MeridianEncoder::with_tuning(Tuning {
-            longest: 4,
+            longest: 8,
             only: Some(kind),
             ..Tuning::PLAIN
         });

@@ -49,21 +49,21 @@ fn libjxl(stream: &[u8]) -> Raster {
 
 /// Noise of any strength between any two levels, with white mixed in: nothing like a photograph.
 fn image() -> impl Strategy<Value = Raster> {
-    (1u32..40, 1u32..40, proptest::bool::ANY, 0u16..=255).prop_flat_map(
-        |(width, height, sixteen_bit, top)| {
-            let scale = if sixteen_bit { 257 } else { 1 };
-            let sample = prop_oneof![8 => 0..=top, 1 => Just(255)];
-            proptest::collection::vec(sample, width as usize * height as usize * 3).prop_map(
-                move |samples| Raster {
-                    width,
-                    height,
-                    channels: 3,
-                    sixteen_bit,
-                    samples: samples.into_iter().map(|s| s * scale).collect(),
-                },
-            )
-        },
-    )
+    // Few of them hold a transform of 64 pixels: they take the longest.
+    let size = prop_oneof![9 => (1u32..40, 1u32..40), 1 => (57u32..80, 57u32..80)];
+    (size, proptest::bool::ANY, 0u16..=255).prop_flat_map(|((width, height), sixteen_bit, top)| {
+        let scale = if sixteen_bit { 257 } else { 1 };
+        let sample = prop_oneof![8 => 0..=top, 1 => Just(255)];
+        proptest::collection::vec(sample, width as usize * height as usize * 3).prop_map(
+            move |samples| Raster {
+                width,
+                height,
+                channels: 3,
+                sixteen_bit,
+                samples: samples.into_iter().map(|s| s * scale).collect(),
+            },
+        )
+    })
 }
 
 /// Any balance: the format's own tables, or up to twice as fine or as coarse at each band.
@@ -95,8 +95,18 @@ fn balance() -> impl Strategy<Value = Balance> {
         })
 }
 
-/// Any set of choices, among them those that lost their experiment.
+/// The encoder as it ships, or any set of choices, among them those that lost their experiment, on top of all
+/// that ships or of none of it.
 fn tuning() -> impl Strategy<Value = Tuning> {
+    prop_oneof![
+        1 => Just(Tuning::default()),
+        2 => choices(Tuning::default()),
+        2 => choices(Tuning::PLAIN),
+    ]
+}
+
+/// Any choices, with the rest from `base`.
+fn choices(base: Tuning) -> impl Strategy<Value = Tuning> {
     (
         proptest::bool::ANY,
         0u32..=3,
@@ -111,7 +121,7 @@ fn tuning() -> impl Strategy<Value = Tuning> {
         proptest::bool::ANY,
     )
         .prop_map(
-            |(
+            move |(
                 smoothing,
                 edge_passes,
                 edge_strength,
@@ -136,7 +146,7 @@ fn tuning() -> impl Strategy<Value = Tuning> {
                     divide_again,
                     balance,
                     weighted,
-                    ..Tuning::PLAIN
+                    ..base
                 }
             },
         )
