@@ -309,8 +309,9 @@ impl PngEncoder {
     /// encoder emits — the IDAT image data and compressed ancillary payloads (`iCCP`, `zTXt`).
     ///
     /// Defaults to [`DeflateEncoder::DEFAULT_DEFLATE_PASSES`]; `0` keeps the lazy seed parse only,
-    /// and `zopfli`'s default budget is 15. Ignored at every other [`Level`] and by any pushed
-    /// [`ZlibDeflater`] backend that accepts a stream.
+    /// and `zopfli`'s default budget is 15. At any other [`Level`] it applies to those ancillary payloads
+    /// alone, which are always compressed at [`Level::Best`]. A pushed [`ZlibDeflater`] backend
+    /// that accepts a stream ignores it.
     #[must_use]
     pub fn with_deflate_passes(mut self, passes: u8) -> Self {
         self.deflate_passes = passes;
@@ -383,6 +384,10 @@ impl PngEncoder {
     /// 8 and 16 bits per sample; a 16-bit pixel counts as invisible when its whole alpha sample is
     /// zero, and all sixteen bits of each colour sample are cleared. No effect on an image with no
     /// fully transparent pixel, or on a layout with no alpha channel.
+    ///
+    /// This is a size optimisation, not a way to remove hidden content: when rewriting would not
+    /// make the file smaller, the samples are kept as given. Clear them yourself before encoding if
+    /// they must not be published. An indexed input is written as given too.
     #[must_use]
     pub fn with_transparent_cleanup(mut self, enabled: bool) -> Self {
         self.clean_transparent = enabled;
@@ -458,10 +463,11 @@ impl PngEncoder {
     ///
     /// §11.3.2.6 fixes the matrix coefficients: "RGB is currently the only supported color model
     /// in PNG, and as such Matrix Coefficients shall be set to 0." [`Cicp::new`] builds code
-    /// points with that 0. Code points with any other matrix — as a non-conforming file may carry
-    /// them — are **not written**: the chunk is omitted and [`MetadataNotice::NonRgbCicp`] is
-    /// reported through [`metadata_notices`](Self::metadata_notices). Calling this again replaces
-    /// both the code points and their notice.
+    /// points with that 0, and a [`gamut_core::Cicp`] converts with `try_into`. Code points with any
+    /// other matrix — as a non-conforming file may carry them — are **not written**: the chunk is
+    /// omitted and [`MetadataNotice::NonRgbCicp`] is reported through
+    /// [`metadata_notices`](Self::metadata_notices). Calling this again replaces both the code
+    /// points and their notice.
     ///
     /// cICP is the **highest-precedence** colour chunk (§4.3 Table 1, priority 1), so a reader
     /// that understands it ignores any `iCCP`, `sRGB`, `gAMA` and `cHRM` in the same file. Those

@@ -169,9 +169,9 @@ exclude_re = [
     # gamut-dng version computation — `if v > *version { *version = v }` (and the analogous
     # `if backward_version > required` pick in encode): at equality both branches produce the
     # same version value, so `>=` cannot change the written tag: equivalent.
-    '^crates/gamut-dng/src/encoder\.rs:730:14: replace > with >= in backward_version_for$',
-    '^crates/gamut-dng/src/encoder\.rs:762:14: replace > with >= in required_dng_version$',
-    '^crates/gamut-dng/src/encoder\.rs:480:33: replace > with >= in DngEncoder::encode$',
+    '^crates/gamut-dng/src/encoder\.rs:731:14: replace > with >= in backward_version_for$',
+    '^crates/gamut-dng/src/encoder\.rs:763:14: replace > with >= in required_dng_version$',
+    '^crates/gamut-dng/src/encoder\.rs:481:33: replace > with >= in DngEncoder::encode$',
     # gamut-av1 quant::dequant — `sign = if dq < 0 { -1 } else { 1 }`. The sign multiplies
     # `(|dq| & 0xFF_FFFF) / dq_denom`, which is 0 exactly when `dq == 0`, the only value where
     # `<` and `<=` disagree. `±0 == 0`, so the reconstruction is identical: equivalent.
@@ -463,7 +463,7 @@ exclude_re = [
     # mode is already lossless), so its body *is* `Self::default()` and the `-> Default::default()`
     # replacement is byte-identical — provably equivalent, unkillable. Same shape and justification
     # as the AvifEncoder::lossless / WebpEncoder::lossless entries above.
-    '^crates/gamut-jxl/src/encoder\.rs:184:9: replace JxlEncoder::lossless -> Self with Default::default\(\)$',
+    '^crates/gamut-jxl/src/encoder\.rs:185:9: replace JxlEncoder::lossless -> Self with Default::default\(\)$',
     # gamut-jxl `Distance::from_quality` — `if quality >= 30.0 { line } else { parabola }`, libjxl's
     # `JxlEncoderDistanceFromQuality` transcribed (issue #1242). `>=` and `>` disagree only at
     # quality == 30, where libjxl built the two pieces to meet: the line gives

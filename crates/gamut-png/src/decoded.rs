@@ -99,6 +99,9 @@ pub struct Chromaticities {
 }
 
 /// Coding-independent code points (cICP, §11.3.2.6) identifying the video-signal colour space.
+///
+/// The chunk's own shape. [`gamut_core::Cicp`], which every other format uses, converts to it with
+/// [`TryFrom`] and back with [`From`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Cicp {

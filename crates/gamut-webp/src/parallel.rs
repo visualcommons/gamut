@@ -26,6 +26,13 @@ trait Spawn {
     ) -> std::io::Result<ScopedJoinHandle<'scope, T>>;
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many threads the current one has asked the platform for: the only trace a thread budget
+    /// leaves, since it never changes the bytes.
+    pub(crate) static SPAWNS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+}
+
 /// The platform's threads, via [`std::thread::Builder::spawn_scoped`].
 struct OsThreads;
 
@@ -35,6 +42,8 @@ impl Spawn for OsThreads {
         scope: &'scope Scope<'scope, '_>,
         job: impl FnOnce() -> T + Send + 'scope,
     ) -> std::io::Result<ScopedJoinHandle<'scope, T>> {
+        #[cfg(test)]
+        SPAWNS.set(SPAWNS.get() + 1);
         std::thread::Builder::new().spawn_scoped(scope, job)
     }
 }

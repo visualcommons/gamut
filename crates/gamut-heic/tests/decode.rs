@@ -2238,3 +2238,25 @@ fn a_ten_bit_item_reaches_rgba8_when_narrowing() {
         assert!(i32::from(*n).abs_diff((i32::from(*w) * 255 + 32767) / 65535) <= 1);
     }
 }
+
+#[test]
+fn the_derived_item_cap_refuses_a_grid() {
+    let bytes = file(
+        1,
+        vec![
+            grid_item(1, 1, 2, 4, 2, &[2, 3]),
+            mono_tile(2, 10),
+            mono_tile(3, 20),
+        ],
+    );
+    let decoder = HeifDecoder::new().with_backend(Mock::default());
+    let capped = |derived| {
+        decoder
+            .clone()
+            .with_item_limits(2, derived)
+            .decode_planar(&bytes)
+    };
+    assert!(capped(1).is_ok());
+    let error = capped(0).unwrap_err();
+    assert_eq!(error.static_message(), Some(gamut_heif::DERIVED_ITEM_LIMIT));
+}

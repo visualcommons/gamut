@@ -309,6 +309,9 @@ impl TiffEncoder {
     /// at `subsampling` (default 4:2:0). 4:4:4, 4:2:2 and 4:2:0 are written; 4:4:0 is refused at
     /// the encode, because `YCbCrSubSampling` may not subsample more vertically than horizontally
     /// (TIFF 6.0 §21).
+    ///
+    /// Ignored where nothing is subsampled: with another compression, on a page that is not RGB, and
+    /// with [`with_separate_planes`](Self::with_separate_planes), which codes each component whole.
     #[must_use]
     pub fn with_jpeg_subsampling(mut self, subsampling: ChromaSubsampling) -> Self {
         self.jpeg_subsampling = subsampling;
@@ -344,7 +347,9 @@ impl TiffEncoder {
     ///
     /// Both dimensions must be positive multiples of 16. Tiling supports every byte-oriented
     /// compression at 8 and 16 bits; horizontal differencing on encode is currently enabled with
-    /// Deflate.
+    /// Deflate, and is refused with any other.
+    ///
+    /// [`encode_pages`](Self::encode_pages) ignores this and writes strips.
     #[must_use]
     pub fn with_tiling(mut self, tile_width: u32, tile_height: u32) -> Self {
         self.tiling = Some((tile_width, tile_height));

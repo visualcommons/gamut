@@ -15,7 +15,7 @@ use gamut_core::{Error, Result};
 use gamut_jxl_sys::{encode as sys_enc, types as sys_ty};
 
 use crate::backend::{JxlImageRef, JxlSamples};
-use crate::config::{ADOBE_RGB_GAMMA, AlphaDistance, ColorSpec, Mode, ModularMode, validate_icc};
+use crate::config::{ADOBE_RGB_GAMMA, AlphaDistance, ColorSpec, Mode, ModularMode};
 use crate::encoder::{JxlEncoder, resolve_coded_bits};
 use crate::error::map_encoder_error;
 
@@ -157,7 +157,7 @@ pub(crate) fn encode(
     // colour to match the channel count. Must follow SetBasicInfo.
     let gray = image.color_channels() == 1;
     match cfg.icc_profile() {
-        Some(icc) => set_icc(&enc, icc, gray)?,
+        Some(icc) => set_icc(&enc, icc)?,
         None => set_color(&enc, cfg.color(), gray)?,
     }
 
@@ -503,10 +503,9 @@ pub(crate) fn recompress(cfg: &JxlEncoder, jpeg: &[u8], out: &mut Vec<u8>) -> Re
     drain(&enc, out)
 }
 
-/// Signals the frame's colour encoding to libjxl as the verbatim ICC profile bytes, after checking
-/// the profile's colour family against the image. Must be called after `JxlEncoderSetBasicInfo`.
-fn set_icc(enc: &Encoder, icc: &[u8], gray: bool) -> Result<()> {
-    validate_icc(icc, gray)?;
+/// Signals the frame's colour encoding to libjxl as the verbatim ICC profile bytes, whose colour
+/// family the host has checked against the image. Must be called after `JxlEncoderSetBasicInfo`.
+fn set_icc(enc: &Encoder, icc: &[u8]) -> Result<()> {
     // SAFETY: `enc.0` is valid; `icc` points to `icc.len()` readable bytes, copied internally.
     enc.check(unsafe { sys_enc::JxlEncoderSetICCProfile(enc.0, icc.as_ptr(), icc.len()) })
 }

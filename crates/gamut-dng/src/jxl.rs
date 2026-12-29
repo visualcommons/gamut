@@ -256,6 +256,18 @@ mod tests {
         }
     }
 
+    #[test]
+    fn the_effort_reaches_libjxl() {
+        let samples: Vec<u16> = (0..64u32 * 64)
+            .map(|i| ((i % 64) * 731 + (i / 64) * 1093 + (i * 2711 % 97)) as u16)
+            .collect();
+        let encode = |effort| {
+            let settings = JxlSettings::lossless().with_effort(effort);
+            encode_chunk(&samples, 64, 64, 1, settings).unwrap()
+        };
+        assert_ne!(encode(Effort::Lightning), encode(Effort::Squirrel));
+    }
+
     /// A stray alpha channel invalidates a raw chunk on its own, even when the colour channel
     /// count matches `SamplesPerPixel` (the spec allows exactly 1 or 3 planes, no alpha).
     #[test]

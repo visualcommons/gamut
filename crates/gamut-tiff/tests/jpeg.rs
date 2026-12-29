@@ -353,3 +353,36 @@ fn a_padded_last_strip_is_cropped() {
     let got: ImageBuf<Rgb8> = TiffDecoder::new().decode_image(&tiff).unwrap();
     assert_eq!(got.as_samples(), spec::read(&tiff).unwrap().data);
 }
+
+#[test]
+fn the_configured_subsampling_is_the_one_written() {
+    let source = smooth(16, 16, 3);
+    let encode = |subsampling, separate| {
+        TiffEncoder::new()
+            .with_compression(Compression::Jpeg)
+            .with_jpeg_subsampling(subsampling)
+            .with_separate_planes(separate)
+            .encode_to_vec(image::<Rgb8>(&source, 16, 16))
+    };
+    for (subsampling, want) in [
+        (ChromaSubsampling::Cs444, [1, 1]),
+        (ChromaSubsampling::Cs422, [2, 1]),
+        (ChromaSubsampling::Cs420, [2, 2]),
+    ] {
+        let tiff = encode(subsampling, false).unwrap();
+        let page = gamut_ifd::read(&tiff).unwrap().ifds.remove(0);
+        assert_eq!(
+            page.get_u32_vec(tags::YCBCR_SUBSAMPLING)
+                .unwrap_or(vec![2, 2]),
+            want,
+            "{subsampling:?}"
+        );
+    }
+    let refused = encode(ChromaSubsampling::Cs440, false).unwrap_err();
+    assert_eq!(refused.kind(), ErrorKind::Unsupported);
+    // Planes are coded whole, so there is nothing for the option to change or refuse.
+    assert_eq!(
+        encode(ChromaSubsampling::Cs440, true).unwrap(),
+        encode(ChromaSubsampling::Cs444, true).unwrap()
+    );
+}

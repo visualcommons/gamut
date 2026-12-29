@@ -2,8 +2,8 @@
 //! the built-in `vp8`/`vp8l` tails, codestream-discriminant routing, `Clone` sharing, and the
 //! `gamut-codec-abi` adapters in both directions.
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 use gamut_codec_abi as abi;
 use gamut_color::{ChromaSubsampling, ChromaUpsampling, ColorRange, Planar8};
@@ -12,9 +12,9 @@ use gamut_core::{
 };
 use gamut_riff::{RiffReader, WebpChunkId};
 use gamut_webp::{
-    AbiWebpDecoder, AbiWebpEncoder, DecodedWebp, Vp8Planes, WebpCodestream, WebpCodestreamDecoder,
-    WebpCodestreamEncoder, WebpDecoder, WebpEncodeRequest, WebpEncoder, WebpRasterRef,
-    WebpStreamInfo,
+    AbiWebpDecoder, AbiWebpEncoder, DecodedWebp, Effort, Vp8Planes, WebpCodestream,
+    WebpCodestreamDecoder, WebpCodestreamEncoder, WebpDecoder, WebpEncodeRequest, WebpEncoder,
+    WebpRasterRef, WebpStreamInfo,
 };
 
 #[track_caller]
@@ -1186,4 +1186,56 @@ fn abi_adapters_plug_into_the_registries_end_to_end() {
         encode_rgb(&enc2, &rgb(8, 8), dims(8, 8)).expect("encode"),
         encode_rgb(&WebpEncoder::lossless(), &rgb(8, 8), dims(8, 8)).expect("baseline")
     );
+}
+
+/// Notes the effort of each job it is offered, and declines.
+#[derive(Clone, Default)]
+struct EffortNoting(Arc<Mutex<Vec<Effort>>>);
+
+impl WebpCodestreamEncoder for EffortNoting {
+    fn supports(&mut self, req: &WebpEncodeRequest) -> bool {
+        self.0.lock().unwrap().push(req.effort());
+        false
+    }
+
+    fn encode(&mut self, _: &WebpEncodeRequest, _: &WebpRasterRef<'_>) -> Result<Vec<u8>> {
+        unreachable!("declined in supports")
+    }
+}
+
+/// The efforts of the jobs `encoder` offers its backends for one flat image.
+fn offered(encoder: WebpEncoder) -> Vec<Effort> {
+    let noting = EffortNoting::default();
+    let pixels = [90u8; 16 * 16 * 3];
+    let image = ImageRef::<Rgb8>::new(&pixels, Dimensions::new(16, 16).unwrap()).unwrap();
+    encoder
+        .with_backend(noting.clone())
+        .encode_to_vec(image)
+        .unwrap();
+    noting.0.lock().unwrap().clone()
+}
+
+#[test]
+fn a_backend_is_told_the_effort() {
+    for encoder in [WebpEncoder::lossy(60), WebpEncoder::lossless()] {
+        let slow = encoder.with_effort(Effort::Slowest);
+        assert_eq!(offered(slow), [Effort::Slowest]);
+    }
+}
+
+#[test]
+fn a_vp8_setting_a_backend_cannot_be_told_keeps_the_encode_built_in() {
+    let lossy = || WebpEncoder::lossy(60);
+    assert_eq!(offered(lossy()).len(), 1);
+    for tuned in [
+        lossy().with_sns_strength(80),
+        lossy().with_filter_strength(10),
+        lossy().with_filter_sharpness(3),
+        lossy().with_segments(1),
+        lossy().with_autofilter(true),
+    ] {
+        assert!(offered(tuned.clone()).is_empty(), "{:?}", tuned.config());
+    }
+    // A lossless encode ignores those settings, so there is nothing to keep.
+    assert_eq!(offered(WebpEncoder::lossless().with_segments(1)).len(), 1);
 }

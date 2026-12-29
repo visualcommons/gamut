@@ -133,6 +133,9 @@ jobs:
   fuzz:
     name: Fuzz ${{ matrix.target }}
     # Every night, whether or not master moved (#594): see the CADENCE note on the fuzz step below.
+    # gamut-meridian is an experiment that is not published. Its failure still shows on its own job,
+    # but does not turn the run red, so that a red run always means a published crate (#1491).
+    continue-on-error: ${{ matrix.target == 'jxl_meridian_encode' }}
     runs-on: ubuntu-latest
     strategy:
       # One target's crash says nothing about another's, so a failure must not cancel the rest.

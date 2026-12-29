@@ -7,7 +7,11 @@
 
 mod common;
 
+use std::collections::HashSet;
+use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex};
+use std::thread::{self, ThreadId};
+use std::time::Duration;
 
 use gamut_codec_abi::{Decoder, EncodeConfig, Encoder, ImageDesc, Status, StreamConfig};
 use gamut_core::{
@@ -1159,4 +1163,41 @@ fn abi_configs_describe_the_job() {
     assert_eq!(deflater.config().codec_id, ZLIB_CODEC_ID);
     assert_eq!(deflater.config().quality, 100);
     assert_eq!(deflater.with_quality(3).config().quality, 3);
+}
+
+/// Notes which threads compress, and holds the first one up until a second can arrive.
+struct ThreadNoting(Arc<Mutex<HashSet<ThreadId>>>);
+
+impl ZlibDeflater for ThreadNoting {
+    fn supports(&mut self, _info: &IdatInfo) -> bool {
+        let first = {
+            let mut seen = self.0.lock().expect("threads");
+            seen.insert(thread::current().id());
+            seen.len() == 1
+        };
+        if first {
+            thread::sleep(Duration::from_millis(20));
+        }
+        false
+    }
+
+    fn deflate(&mut self, _info: &IdatInfo, _raw: &[u8]) -> Result<Vec<u8>> {
+        unreachable!("declined in supports")
+    }
+}
+
+#[test]
+fn the_filter_trials_run_on_as_many_threads_as_configured() {
+    let pixels: Vec<u8> = (0..64u32 * 64).map(|i| (i * 7 % 251) as u8).collect();
+    let image = ImageRef::<Gray8>::new(&pixels, Dimensions::new(64, 64).unwrap()).unwrap();
+    for threads in [1, 2] {
+        let seen = Arc::new(Mutex::new(HashSet::new()));
+        PngEncoder::new()
+            .with_filter(FilterStrategy::BruteForce)
+            .with_threads(NonZeroUsize::new(threads).unwrap())
+            .with_backend(ThreadNoting(Arc::clone(&seen)))
+            .encode_to_vec(image)
+            .unwrap();
+        assert_eq!(seen.lock().unwrap().len(), threads);
+    }
 }

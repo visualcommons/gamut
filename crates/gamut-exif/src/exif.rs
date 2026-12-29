@@ -240,6 +240,29 @@ impl Exif {
         self.thumbnail = None;
     }
 
+    /// Removes the Exif sub-IFD, if any, so nothing of it is written.
+    ///
+    /// The Interoperability sub-IFD stays; if there is one, the written file still has an Exif
+    /// directory to hold its pointer. Remove it with [`clear_interop_ifd`](Self::clear_interop_ifd).
+    pub fn clear_exif_ifd(&mut self) {
+        self.exif = None;
+    }
+
+    /// Removes the GPS sub-IFD, if any, so the written file has no location and no `GPSInfo`
+    /// pointer.
+    ///
+    /// This does not reach a location kept elsewhere: the thumbnail, the `MakerNote` and an XMP
+    /// packet can each hold one. To publish a file without private data, copy the tags you want to
+    /// keep into a new [`Exif`] instead.
+    pub fn clear_gps_ifd(&mut self) {
+        self.gps = None;
+    }
+
+    /// Removes the Interoperability sub-IFD, if any, so nothing of it is written.
+    pub fn clear_interop_ifd(&mut self) {
+        self.interop = None;
+    }
+
     /// Replaces the Exif sub-IFD.
     pub fn set_exif_ifd(&mut self, ifd: Ifd) {
         self.exif = Some(ifd);
@@ -740,6 +763,49 @@ mod tests {
         exif.clear_thumbnail();
         assert!(exif.thumbnail().is_none());
         assert!(exif.thumbnail_bytes().is_none());
+    }
+
+    /// Clearing a sub-IFD leaves no trace of it in the written file: neither the directory nor the
+    /// pointer to it. Replacing one with an empty directory still writes the pointer.
+    #[test]
+    fn a_cleared_sub_ifd_leaves_no_pointer() {
+        let mut full = Exif::new(ByteOrder::LittleEndian);
+        full.set_tag(ExifTag::PhotographicSensitivity, Value::Short(vec![400]));
+        full.set_tag(ExifTag::GpsVersionId, Value::Byte(vec![2, 3, 0, 0]));
+        full.set_tag(
+            ExifTag::InteroperabilityIndex,
+            Value::Ascii("R98".to_owned()),
+        );
+        let reread = |exif: &Exif| Exif::parse(&exif.to_bytes().unwrap()).unwrap();
+        let present = |exif: &Exif| {
+            [
+                exif.exif_ifd().is_some(),
+                exif.gps_ifd().is_some(),
+                exif.interop_ifd().is_some(),
+            ]
+        };
+        assert_eq!(present(&reread(&full)), [true, true, true]);
+
+        let mut no_gps = full.clone();
+        no_gps.clear_gps_ifd();
+        assert_eq!(present(&reread(&no_gps)), [true, false, true]);
+
+        let mut emptied = full.clone();
+        emptied.set_gps_ifd(Ifd::new());
+        assert_eq!(present(&reread(&emptied)), [true, true, true]);
+
+        let mut no_interop = full.clone();
+        no_interop.clear_interop_ifd();
+        assert_eq!(present(&reread(&no_interop)), [true, true, false]);
+
+        // The Interoperability directory needs an Exif directory to hang from.
+        let mut no_exif = full;
+        no_exif.clear_exif_ifd();
+        let written = reread(&no_exif);
+        assert_eq!(present(&written), [true, true, true]);
+        assert_eq!(written.iso(), None);
+        no_exif.clear_interop_ifd();
+        assert_eq!(present(&reread(&no_exif)), [false, true, false]);
     }
 
     #[test]

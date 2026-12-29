@@ -214,7 +214,8 @@ impl JpegEncoder {
 
     /// Sets the JFIF pixel density written to the APP0 segment: the [`DensityUnit`] and the
     /// horizontal/vertical densities. Each density is clamped to be non-zero, as T.871 §10.1
-    /// requires.
+    /// requires. A density other than the default, square pixels, replaces the one a
+    /// [backend](Self::with_backend) wrote.
     #[must_use]
     pub fn with_density(mut self, unit: DensityUnit, x_density: u16, y_density: u16) -> Self {
         self.density_unit = unit;
