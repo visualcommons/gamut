@@ -128,6 +128,57 @@ impl Xyb {
     }
 }
 
+/// The contrast, in units of Y, below which a block counts as plain.
+const PLAIN: f32 = 1.0 / 400.0;
+/// What a block is described by: see [`Xyb::traits`].
+pub const TRAITS: usize = 4;
+
+impl Xyb {
+    /// Numbers that say how visible errors are in each block, each less its mean over the image: the
+    /// base-2 logarithm of the contrast of Y, that of the least contrast among the block and its
+    /// neighbours, the mean of Y, and the logarithm of the contrast of B less Y.
+    pub fn traits(&self) -> Vec<[f32; TRAITS]> {
+        let stride = self.columns * BLOCK;
+        // The mean and the contrast of the samples that `value` gives.
+        let measure = |x: usize, y: usize, value: &dyn Fn(usize) -> f32| {
+            let at = |i: usize| value((y * BLOCK + i / BLOCK) * stride + x * BLOCK + i % BLOCK);
+            let area = (BLOCK * BLOCK) as f32;
+            let mean = (0..BLOCK * BLOCK).map(at).sum::<f32>() / area;
+            let squares = (0..BLOCK * BLOCK).map(|i| (at(i) - mean) * (at(i) - mean));
+            (mean, ((squares.sum::<f32>() / area).sqrt() + PLAIN).log2())
+        };
+        let [_, luma, blue] = &self.planes;
+        let places = (0..self.rows).flat_map(|y| (0..self.columns).map(move |x| (x, y)));
+        let mut traits: Vec<[f32; TRAITS]> = places
+            .clone()
+            .map(|(x, y)| {
+                let (mean, contrast) = measure(x, y, &|i| luma[i]);
+                let (_, chroma) = measure(x, y, &|i| blue[i] - luma[i]);
+                [contrast, contrast, mean, chroma]
+            })
+            .collect();
+        let least: Vec<f32> = places
+            .map(|(x, y)| {
+                let rows = y.saturating_sub(1)..(y + 2).min(self.rows);
+                let columns = x.saturating_sub(1)..(x + 2).min(self.columns);
+                rows.flat_map(|y| columns.clone().map(move |x| y * self.columns + x))
+                    .map(|i| traits[i][0])
+                    .fold(f32::INFINITY, f32::min)
+            })
+            .collect();
+        for (traits, least) in traits.iter_mut().zip(least) {
+            traits[1] = least;
+        }
+        for t in 0..TRAITS {
+            let mean = traits.iter().map(|traits| traits[t]).sum::<f32>() / traits.len() as f32;
+            for traits in &mut traits {
+                traits[t] -= mean;
+            }
+        }
+        traits
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use gamut_core::{Dimensions, PixelFormat};
@@ -175,6 +226,51 @@ mod tests {
         let x = |color| converted(1, 1, &[255, 0, 0], color).planes[0][0];
         assert!(x(ColorSpec::DisplayP3) > x(ColorSpec::Srgb));
         assert!(x(ColorSpec::AdobeRgb) > x(ColorSpec::Srgb));
+    }
+
+    /// Four by two blocks, each a chessboard of single pixels in Y and a weaker one in B less Y, but for a
+    /// plain first block.
+    #[test]
+    fn a_block_is_told_by_its_contrasts_and_its_mean() {
+        let (columns, rows) = (4, 2);
+        let at = |i: usize| (i % 32 / BLOCK, i / 32 / BLOCK, (i % 32 + i / 32) % 2);
+        let mean = |x: usize, y: usize| 0.1 * x as f32 + 0.3 * y as f32;
+        let wave = |i: usize, strength: f32| match at(i) {
+            (0, 0, _) => 0.0,
+            (_, _, 0) => strength,
+            _ => -strength,
+        };
+        let luma: Vec<f32> = (0..32 * 16)
+            .map(|i| mean(at(i).0, at(i).1) + wave(i, 0.1))
+            .collect();
+        let blue = luma.iter().enumerate();
+        let blue = blue.map(|(i, y)| y + 0.2 + wave(i, 0.05)).collect();
+        let xyb = Xyb {
+            columns,
+            rows,
+            planes: [vec![0.0; 32 * 16], luma, blue],
+        };
+        let level = |strength: f32| (strength + 1.0 / 400.0).log2();
+        let mut expected: Vec<[f32; TRAITS]> = Vec::new();
+        for y in 0..rows {
+            for x in 0..columns {
+                let of = |strength: f32, plain: bool| level(if plain { 0.0 } else { strength });
+                let plain = (x, y) == (0, 0);
+                // The plain block is a neighbour of those next to it, slantwise too.
+                expected.push([of(0.1, plain), of(0.1, x < 2), mean(x, y), of(0.05, plain)]);
+            }
+        }
+        for (t, name) in ["contrast", "least", "mean", "chroma"].iter().enumerate() {
+            let all = expected.iter().map(|traits| traits[t]).sum::<f32>() / 8.0;
+            for (i, (found, expected)) in xyb.traits().iter().zip(&expected).enumerate() {
+                let expected = expected[t] - all;
+                assert!(
+                    (found[t] - expected).abs() < 1e-3,
+                    "{name} of {i}: {} {expected}",
+                    found[t]
+                );
+            }
+        }
     }
 
     #[test]

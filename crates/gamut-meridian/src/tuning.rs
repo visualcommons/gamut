@@ -1,7 +1,7 @@
 //! The choices the experiments of `DESIGN.md` compare. Not part of the API: a caller has no use for a
 //! choice that lost.
 
-pub use crate::quant::Balance;
+pub use crate::quant::{Balance, Loss};
 
 /// One set of choices.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -14,7 +14,7 @@ pub struct Tuning {
     pub edge_strength: i32,
     /// Whether the part of X and B that follows Y is searched for, or the format's default taken.
     pub chroma: bool,
-    /// The longest side of a transform, in blocks: 1, 2 or 4.
+    /// The longest side of a transform, in blocks: 1, 2, 4 or 8.
     pub longest: usize,
     /// What a bit costs when transforms are chosen, in squared steps of error.
     pub bit_price: f32,
@@ -31,6 +31,25 @@ pub struct Tuning {
     pub coefficient_price: f32,
     /// Whether the transforms are then chosen again too.
     pub divide_again: bool,
+    /// How much more a bit costs in a block for each unit of each of its traits
+    /// (`Xyb::traits`), as a base-2 logarithm.
+    pub trait_prices: [f32; 4],
+    /// How much coarser such a block is quantised, in the same way.
+    pub trait_steps: [f32; 4],
+    /// How many finer and coarser steps are tried for each transform, on each side of the usual.
+    pub trials: u32,
+    /// Whether the share of Y in X and B of the LF image is fitted too.
+    pub fit_lf: bool,
+    /// Whether the contexts of the LF image and of what goes with the transforms are made for the image.
+    pub learned: bool,
+    /// Whether the decoder is told not to smooth the LF image.
+    pub rough_lf: bool,
+    /// How errors count against each other.
+    pub loss: Loss,
+    /// Whether transforms are judged, the second time, by the coefficients that a search finds.
+    pub thorough: bool,
+    /// What a bit costs in the LF image, in squared steps of error.
+    pub lf_price: f32,
     /// Whether neighbouring blocks are quantised up to 4 times finer than usual, in turn, for tests.
     pub uneven: bool,
     /// The format's number for the one transform to use wherever it fits, for tests.
@@ -52,27 +71,49 @@ impl Tuning {
         searches: 0,
         coefficient_price: 0.05,
         divide_again: false,
+        trait_prices: [0.0; 4],
+        trait_steps: [0.0; 4],
+        trials: 0,
+        fit_lf: false,
+        learned: false,
+        rough_lf: false,
+        loss: Loss {
+            shrunk: 0.0,
+            zeroed: 0.0,
+        },
+        thorough: false,
+        lf_price: 0.0,
         uneven: false,
         only: None,
     };
 }
 
 impl Default for Tuning {
-    /// What the experiments on the tuning photographs chose.
+    /// What the experiments on the tuning photographs chose, and then a joint search over all constants.
     fn default() -> Self {
         Self {
-            edge_passes: 3,
-            edge_strength: 4,
+            edge_passes: 1,
+            edge_strength: 7,
             chroma: true,
-            longest: 4,
+            longest: 8,
+            bit_price: 0.074,
             orders: true,
             weighted: true,
-            balance: Balance {
-                lf: 1.4,
-                ..Balance::USUAL
-            },
+            balance: Balance::FITTED,
             searches: 1,
+            coefficient_price: 0.065,
             divide_again: true,
+            trait_prices: [0.0, 0.111, 0.0, 0.0],
+            trait_steps: [0.023, 0.003, 0.0, -0.008],
+            fit_lf: true,
+            learned: true,
+            rough_lf: true,
+            loss: Loss {
+                shrunk: -0.263,
+                zeroed: -0.074,
+            },
+            thorough: true,
+            lf_price: 0.148,
             ..Self::PLAIN
         }
     }

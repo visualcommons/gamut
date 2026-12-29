@@ -1,0 +1,59 @@
+amends "../schema/Experiment.pkl"
+
+issue = 1483
+title = "Whether the fitted constants hold on the held-out photographs"
+
+plan {
+  hypothesis = "On photographs that chose nothing, the files of Meridian with fitted constants are smaller than those of libjxl effort 7 at equal score in sRGB, Display P3 and Adobe RGB, by all three metrics."
+  sources {
+    new {
+      reference = "Experiment 1477"
+      claim = "Before the fit they were 10.9 to 15.0% smaller by SSIMULACRA 2, but 1.3 to 2.8% larger by Butteraugli at 2048 pixels, which is more than the bar allows"
+    }
+    new {
+      reference = "Issue 1479"
+      claim = "On the tuning photographs in sRGB the fit made files about 7% smaller by SSIMULACRA 2 and 8% by Butteraugli"
+    }
+  }
+  arms {
+    ["libjxl-e7"] = "libjxl 0.13.0, effort 7"
+    ["meridian"] = "The encoder after stage M6"
+    ["jixel-slow"] = "jixel 0.6.0, slow, as context in 8-bit sRGB at 2048 pixels only"
+  }
+  baseline = "libjxl-e7"
+  sets {
+    ["srgb"] = new { role = "held-out"; manifest = "experiments/1440/corpus.tsv"; images = 16 }
+    ["display-p3"] = new { role = "held-out"; manifest = "experiments/1447/wide-gamut.tsv"; images = 10 }
+    ["adobe-rgb"] = new { role = "held-out"; manifest = "experiments/1447/wide-gamut.tsv"; images = 7 }
+  }
+  metrics {
+    ["ssimulacra2"] = new {
+      role = "primary"
+      definition = "BD-rate against the baseline by SSIMULACRA 2 at distances 0.5, 0.75, 1, 1.4 and 2. Per image, then the mean, with a paired bootstrap 95% interval. 8-bit sRGB at 2048 pixels and at full size, and the wider spaces at 8 and 16 bits at 2048 pixels, each apart"
+    }
+    ["butteraugli"] = new { role = "guard"; definition = "The same by Butteraugli's 3-norm" }
+    ["cvvdp"] = new { role = "guard"; definition = "The same by ColorVideoVDP" }
+  }
+  bar {
+    "Judged for `meridian`. `jixel-slow` is reported beside it and does not decide"
+    "The 95% interval of the primary metric lies wholly below 0% in each colour space, size and depth"
+    "The means of both guards are at most +1% in each"
+  }
+}
+
+run = import("run.pkl")
+
+outcome {
+  verdict = "adopted"
+  summary = "On photographs that chose nothing, Meridian's files are smaller than those of libjxl effort 7 by all three metrics in every colour space, depth and size: 18 to 23% by SSIMULACRA 2, 6 to 9% by Butteraugli and 21 to 27% by ColorVideoVDP. In 8-bit sRGB they are still 2.1% larger than jixel's by SSIMULACRA 2 and 2.8% by Butteraugli."
+  decided = "2026-12-29"
+  cpuHours = 2.5
+}
+
+heldOutUses {
+  new {
+    stage = "M6"
+    date = "2026-12-29"
+    purpose = "The encoder with fitted constants against libjxl effort 7 in every colour space and at full size, with its settings fixed, and beside it jixel in 8-bit sRGB"
+  }
+}

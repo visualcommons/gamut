@@ -7,19 +7,19 @@ use crate::xyb::BLOCK;
 /// A transform by its size in blocks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Shape {
-    /// The base-2 logarithms of the width and the height, 0 to 2.
+    /// The base-2 logarithms of the width and the height, 0 to 3.
     width: u8,
     height: u8,
 }
 
 /// How many sizes there are when a block and its transpose count as one, which is what the
 /// quantisation tables, orders and contexts go by.
-pub const SIZES: usize = 6;
+pub const SIZES: usize = 8;
 
 impl Shape {
     pub const ONE: Self = Self::new(0, 0);
     /// Every shape.
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 12] = [
         Self::ONE,
         Self::new(0, 1),
         Self::new(1, 0),
@@ -29,6 +29,9 @@ impl Shape {
         Self::new(1, 2),
         Self::new(2, 1),
         Self::new(2, 2),
+        Self::new(2, 3),
+        Self::new(3, 2),
+        Self::new(3, 3),
     ];
 
     /// The shape of 2^`width` by 2^`height` blocks.
@@ -82,11 +85,15 @@ impl Shape {
             (2, 0) => 9,
             (1, 2) => 10,
             (2, 1) => 11,
-            _ => 5,
+            (2, 2) => 5,
+            (2, _) => 19,
+            (_, 2) => 20,
+            _ => 18,
         }
     }
 
-    /// The number of its size, below [`SIZES`]: 8 × 8, 16 × 16, 32 × 32, 16 × 8, 32 × 8, 32 × 16.
+    /// The number of its size, below [`SIZES`]: 8 × 8, 16 × 16, 32 × 32, 16 × 8, 32 × 8, 32 × 16,
+    /// 64 × 64, 64 × 32.
     pub fn size(self) -> usize {
         match (self.long(), self.short()) {
             (1, _) => 0,
@@ -94,7 +101,9 @@ impl Shape {
             (4, 4) => 2,
             (2, _) => 3,
             (4, 1) => 4,
-            _ => 5,
+            (4, _) => 5,
+            (_, 8) => 6,
+            _ => 7,
         }
     }
 
@@ -193,8 +202,10 @@ mod tests {
     #[test]
     fn a_shape_and_its_transpose_share_a_size() {
         let codes = Shape::ALL.map(Shape::code);
-        assert_eq!(codes, [0, 6, 7, 4, 8, 9, 10, 11, 5]);
-        assert_eq!(Shape::ALL.map(Shape::size), [0, 3, 3, 1, 4, 4, 5, 5, 2]);
-        assert_eq!(Shape::ALL.map(Shape::order), [0, 4, 4, 2, 5, 5, 6, 6, 3]);
+        assert_eq!(codes, [0, 6, 7, 4, 8, 9, 10, 11, 5, 19, 20, 18]);
+        let sizes = [0, 3, 3, 1, 4, 4, 5, 5, 2, 7, 7, 6];
+        assert_eq!(Shape::ALL.map(Shape::size), sizes);
+        let orders = [0, 4, 4, 2, 5, 5, 6, 6, 3, 8, 8, 7];
+        assert_eq!(Shape::ALL.map(Shape::order), orders);
     }
 }

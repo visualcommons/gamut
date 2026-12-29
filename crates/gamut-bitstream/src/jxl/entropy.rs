@@ -126,9 +126,77 @@ const MAX_CLUSTERS: usize = 256;
 /// Groups `histograms` into clusters that share a distribution. Returns each context's cluster and
 /// each cluster's counts.
 ///
+/// Contexts that were placed early met other clusters than there are in the end, so each is then moved to
+/// the one that codes it in the fewest bits, for as long as that saves some.
+fn cluster(histograms: &[Histogram]) -> (Vec<usize>, Vec<Histogram>) {
+    let (mut map, mut clusters) = greedy(histograms);
+    let bits = |clusters: &[Histogram]| clusters.iter().map(Histogram::cost).sum::<f64>();
+    let mut least = bits(&clusters);
+    for _ in 0..REFINEMENTS {
+        let (moved, parted) = refined(histograms, &clusters);
+        let now = bits(&parted);
+        if now >= least {
+            break;
+        }
+        (map, clusters, least) = (moved, parted, now);
+    }
+    (map, clusters)
+}
+
+/// The most times that contexts are moved between clusters.
+const REFINEMENTS: usize = 8;
+
+/// Moves every context to the one of `clusters` whose distribution codes it in the fewest bits, and leaves
+/// out those that none is left in.
+fn refined(histograms: &[Histogram], clusters: &[Histogram]) -> (Vec<usize>, Vec<Histogram>) {
+    // The bits of each token. One that a cluster does not have is priced as if seen a quarter of a time.
+    let prices: Vec<[f64; ALPHABET]> = clusters
+        .iter()
+        .map(|cluster| {
+            let total = cluster.total().max(1) as f64;
+            cluster.0.map(|n| (total / (n as f64).max(0.25)).log2())
+        })
+        .collect();
+    let mut moved = vec![Histogram::new(); clusters.len()];
+    let nearest: Vec<usize> = histograms
+        .iter()
+        .map(|histogram| {
+            let used: Vec<(usize, u64)> = (0..).zip(histogram.0).filter(|(_, n)| *n > 0).collect();
+            let bits = |prices: &[f64; ALPHABET]| -> f64 {
+                used.iter()
+                    .map(|(token, n)| *n as f64 * prices[*token])
+                    .sum()
+            };
+            let all = prices.iter().map(bits).enumerate();
+            let best = all.min_by(|(_, a), (_, b)| a.total_cmp(b));
+            best.map_or(0, |(cluster, _)| cluster)
+        })
+        .collect();
+    for (histogram, cluster) in histograms.iter().zip(&nearest) {
+        moved[*cluster] = moved[*cluster].merged(histogram);
+    }
+    // Contexts without any counts are all in the first cluster, which may have no others.
+    let mut kept = vec![false; clusters.len()];
+    for cluster in &nearest {
+        kept[*cluster] = true;
+    }
+    let mut numbers = vec![0; clusters.len()];
+    let mut next = 0;
+    for (number, kept) in numbers.iter_mut().zip(&kept) {
+        *number = next;
+        next += usize::from(*kept);
+    }
+    let map = nearest
+        .into_iter()
+        .map(|cluster| numbers[cluster])
+        .collect();
+    let left = moved.into_iter().zip(kept).filter(|(_, kept)| *kept);
+    (map, left.map(|(histogram, _)| histogram).collect())
+}
+
 /// Greedy, from the fullest context down: a context joins the cluster it adds the fewest bits to,
 /// unless a distribution of its own costs fewer still and there are not yet [`MAX_CLUSTERS`].
-fn cluster(histograms: &[Histogram]) -> (Vec<usize>, Vec<Histogram>) {
+fn greedy(histograms: &[Histogram]) -> (Vec<usize>, Vec<Histogram>) {
     let mut order: Vec<usize> = (0..histograms.len()).collect();
     order.sort_by_key(|&context| core::cmp::Reverse(histograms[context].total()));
     let mut clusters: Vec<(Histogram, f64)> = Vec::new();
@@ -262,16 +330,38 @@ impl EntropyCode {
 pub struct Prices {
     /// Each context's cluster.
     map: Vec<usize>,
-    /// The bits of each token in each cluster.
+    /// The bits of each token in each cluster, and last in a context that has seen nothing.
     tokens: Vec<[f32; ALPHABET]>,
+}
+
+/// The bits of a zero where nothing is known.
+const UNKNOWN_ZERO: f32 = 0.5;
+
+/// The bits of a token where nothing is known: few for a zero, and else 2 and 2 for each doubling, less
+/// those written raw. All of them together are a code that could be.
+fn unknown(token: usize) -> f32 {
+    match token {
+        0 => UNKNOWN_ZERO,
+        1..16 => (2 + 2 * (token + 1).ilog2()) as f32,
+        // Four to each doubling, which adds a raw bit too.
+        _ => (8 + (token - 16) / 4) as f32,
+    }
 }
 
 impl Prices {
     /// The prices under the distributions that [`EntropyCode::write`] chooses for `histograms`, one per
     /// context. A token that a cluster has not seen is priced as if seen half a time.
+    ///
+    /// A context without any counts shares the first distribution, whatever that is, so its prices would
+    /// say nothing of what it would cost to use. It is priced by a general code instead.
     #[must_use]
     pub fn new(histograms: &[Histogram]) -> Self {
-        let (map, clusters) = cluster(histograms);
+        let (mut map, clusters) = cluster(histograms);
+        for (cluster, histogram) in map.iter_mut().zip(histograms) {
+            if histogram.total() == 0 {
+                *cluster = clusters.len();
+            }
+        }
         let tokens = clusters
             .iter()
             .map(|counts| {
@@ -280,6 +370,7 @@ impl Prices {
                     .0
                     .map(|count| (total / (count as f32).max(0.5)).log2())
             })
+            .chain([core::array::from_fn(unknown)])
             .collect();
         Self { map, tokens }
     }
@@ -294,7 +385,7 @@ impl Prices {
 
 #[cfg(test)]
 mod tests {
-    use super::{Histogram, Prices, Symbol, Token, cluster, write_context_map};
+    use super::{Histogram, Prices, Symbol, Token, cluster, refined, write_context_map};
     use crate::jxl::BitWriter;
 
     #[test]
@@ -373,6 +464,38 @@ mod tests {
         // Half a time in 512, and in 800.
         assert_eq!(of(1, 0), 10.0);
         assert!((of(0, 5) - 10.644).abs() < 1e-3);
+    }
+
+    #[test]
+    fn a_context_that_saw_nothing_has_prices_of_its_own() {
+        // The fullest context has only zeros, and is the first distribution.
+        let prices = Prices::new(&[histogram(&[(0, 5000)]), Histogram::new()]);
+        let of = |context, value| prices.of(Symbol { context, value });
+        assert_eq!(of(0, 0), 0.0);
+        assert!(of(0, 1) > 13.0);
+        let unknown = [0, 1, 2, 3, 6, 7, 14, 15, 16, 31, 32, 63, 64].map(|value| of(1, value));
+        assert_eq!(
+            unknown,
+            [
+                0.5, 4.0, 4.0, 6.0, 6.0, 8.0, 8.0, 10.0, 10.0, 10.0, 12.0, 12.0, 14.0
+            ]
+        );
+    }
+
+    /// Clusters whose contexts are not where they cost the least: moving them takes fewer bits.
+    #[test]
+    fn contexts_move_to_the_distribution_that_codes_them_best() {
+        let low = histogram(&[(0, 90), (1, 10)]);
+        let high = histogram(&[(0, 10), (1, 90)]);
+        // Each cluster is one kind and a little of the other. The last has nothing nearest to it.
+        let clusters = [
+            histogram(&[(0, 100), (1, 40)]),
+            histogram(&[(0, 90), (1, 90), (2, 60)]),
+            histogram(&[(0, 20), (1, 100)]),
+        ];
+        let (map, moved) = refined(&[high.clone(), low.clone(), high.clone()], &clusters);
+        assert_eq!(map, [1, 0, 1]);
+        assert_eq!(moved, [low, high.merged(&high)]);
     }
 
     #[test]

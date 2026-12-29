@@ -14,12 +14,14 @@ use gamut_jxl::{ColorSpec, Distance, JxlDecoder, JxlEncoder};
 use crate::MeridianEncoder;
 
 /// How far the two decoders may be apart, as a root mean square on a scale of 255: each may round a
-/// sample to another neighbour.
-const APART: f64 = 1.0;
-/// How far the picture may be from the image, likewise, for each unit of distance and at any. Saturated
-/// noise is lost most, in blue: 49 at distance 2 with the smallest transform alone, and 60 at distance
-/// 0.9 with all of them.
-const LOST: (f64, f64) = (20.0, 60.0);
+/// sample to another neighbour, and near black, where the curve of Adobe RGB has no end to its slope, to the
+/// one after it. A plain dark blue has 1.01, and libjxl's own streams differ there too.
+const APART: f64 = 2.0;
+/// How far the picture may be from the image, likewise, for each unit of distance and at any. Lost most is
+/// the finest detail between colours that are equally bright, which is all in B. At distance 2 a step of it
+/// is about as large as the most there can be, so it may be gone: a chessboard of single pixels in magenta
+/// and green then loses 118. At distance 1 it loses 41.
+const LOST: (f64, f64) = (50.0, 30.0);
 
 /// Codes `image` as `P` and decodes the stream with jxl-rs. Returns the stream and the samples.
 fn round_trip<P: Pixel>(

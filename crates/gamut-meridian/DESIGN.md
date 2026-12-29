@@ -38,7 +38,7 @@ encoder. Code derived from libjxl keeps its BSD notice and cites the file and th
 3. **Adaptive quantisation.** A weight for each block (6.3.3, 6.4.5).
 4. **Transform choice.** A segmentation into blocks that do not cross a 256 × 256 group (6.1, 6.3.2).
 5. **Chroma from luma.** Two multipliers for each 64 × 64 area (6.3.1, 6.4.6).
-6. **Quantisation** of the high-frequency coefficients, with the format's default tables (6.4.1).
+6. **Quantisation** of the high-frequency coefficients (6.4.1).
 7. **LF image.** The 1:8 image, as a Modular sub-stream (6.2). The high-frequency metadata is another (6.3).
 8. **HF tokens.** A count of non-zero coefficients for each block and then the coefficients, in contexts from
    the block, the position and what is left (6.4.3, 6.4.4).
@@ -55,6 +55,7 @@ The decoder's edge-preserving filter (7.2.2) is steered by the weights of step 3
 | M3 | Rate-distortion search | Beats effort 7, on the tuning set |
 | M4 | Perceptual feedback on the quantisation field | It passes on metrics it was **not** driven by |
 | M5 | Speed, then the practicality review | Gate 2 |
+| M6 | Every constant adjustable, and fitted by search | It is smaller than M5 on whole photographs, and the gap to `jixel` is known part by part |
 
 libjxl's effort 7 already has all of M2 as well as error diffusion and patches; effort 8 adds iterations on
 Butteraugli ([effort levels][effort]). M2 was expected only to catch up. It passed effort 7 by SSIMULACRA 2 and
@@ -83,8 +84,70 @@ run. Each is a hypothesis; a rejected one is archived like the others. Sizes are
 | 12 | M3 | Is another balance of the LF image, X and B better? | libjxl's | An LF image 1.4 times finer: 2.7% smaller (1468) |
 | 13 | M3 | Does the weighted predictor suit the LF image better? | The clamped gradient | Yes: 0.7% smaller (1470) |
 | 11 | M4 | Does feedback from one metric improve the metrics that did not drive it? | M3 | No: 1.4% smaller by Butteraugli, which drives it, and nothing by the others (1473) |
-| 14 | M5 | Does each technique still earn its place? | Without each | All but the edge-preserving filter (1475) |
+| 14 | M5 | Does each technique still earn its place? | Without each | All but the edge-preserving filter, as it was then (1475) |
 | 15 | M5 | Does the finished encoder pass on held-out photographs? | libjxl effort 7 | Not by Butteraugli, by the other two everywhere (1477) |
+| 16 | M6 | Do constants fitted together on squares hold on whole photographs? | Those of Gate 2 | Yes: 6.9% smaller (1480) |
+| 17 | M6 | Do they hold on the held-out photographs? | libjxl effort 7 | Yes, by all three metrics: 18 to 23% smaller (1483) |
+
+## A second look, after Gate 2
+
+At Gate 2 Meridian passed libjxl and was well behind `jixel`. The maintainer's verdict was that this is no
+limit of the format: it had not been approached correctly. Three questions followed.
+
+**Could the code do every optimisation?** No. These were built in, so that no experiment could reach past
+them:
+
+| Limit | What takes its place |
+| --- | --- |
+| Only the format's default quantisation tables and LF factors could be written | A gain at each band of each table and for each LF channel (`Balance`) |
+| How visible an error is was libjxl's 8 × 8 table, so it changed with the steps | Weights of its own, for each band and for each size of transform |
+| Squared error only, though a lost coefficient is seen more than a gained one | `Loss`: errors that shrink a coefficient, or leave nothing of it, count more |
+| The LF image, 15 to 30% of a file, had libjxl's fixed tree and plain rounding | `ContextTree::learned`, and a choice of steps by error and bits |
+| A square of 32 pixels was tiled with one shape, or quartered | Any division that halving leads to, from 64 pixels down |
+| Transforms were judged by plain rounding, and coded by a search | Both by the search |
+| A context stayed in the cluster it was first put in | Contexts move for as long as that saves bits |
+
+Still built in: one set of histograms for the whole image, the default map of block contexts, one split of
+integers into tokens, no transforms smaller than 8 × 8, no choice that sees the decoded picture, one
+strength of the edge-preserving filter for all blocks, and the same constants at every distance.
+
+**What was tried?** The 15 experiments above. Each changed one thing and left the rest at libjxl's values.
+
+**What guided it?** libjxl's list of features, in its order. That was the mistake. Nobody asked where the
+bytes went against the best opponent, constants that depend on each other were changed one at a time, and
+some ideas failed for want of what they need: 64 × 64 transforms were tried only with the format's tables
+(1466), and a context map only with clusters that never moved (1465).
+
+### The method from here on
+
+1. **Look first.** Decode the best opponent's files at equal score and split the difference by part: LF
+   image, X, Y, B, metadata, and the mix of transforms. Only its output is read, never its source.
+2. **Remove the limit** that the largest part points to, behind a setting that is off.
+3. **Probe** it with `meridian-lab serve`, which scores a setting on a square of every tuning photograph at
+   three distances in seconds. This decides what to keep working on, and is never cited as a result.
+4. **Fit all constants together.** The score is the mean change of bytes at equal score, half by SSIMULACRA 2,
+   35% by Butteraugli and 15% by ColorVideoVDP. The last has the least weight because Meridian leads by it
+   already, at the cost of the other two.
+5. **Confirm** by an experiment with its plan committed first, on whole tuning photographs. The held-out
+   photographs still serve once per stage.
+
+### What the second look found
+
+- **The fit is most of the gain** (1480). The gap to `jixel` went from 8.8 to 1.5% by SSIMULACRA 2.
+- **Quantisation tables are nearly used up.** Fitted apart, the tables of 8 × 8, 16 × 8, 32 × 16 and 64 × 64
+  arrived at about the same steps for Y at the same frequency. One curve for all sizes scored within 0.2% of
+  the separate ones, on squares.
+- **A search can switch off what it is to tune.** Once a size costs more than the others no block has it, so
+  its table no longer matters and nothing brings it back. That happened to 16 × 16, 32 × 32 and 32 × 8.
+  Starting again with them saved about 0.3% on whole photographs and lost 1.2% by ColorVideoVDP, for 27%
+  more time, so they are still nearly unused.
+- **Squares overstate the fixed parts of a file:** tables, headers and trees. A score on them must charge
+  every arm for these alike.
+- **A fit moves the meaning of a distance.** Scores at equal quality do not show it, so `Balance::all` sets it
+  back to libjxl's by hand.
+- **Tried, and of no use:** steps and prices by how busy a block is (0.1% at most), several steps tried for each
+  transform, and smoothing the LF image at the larger distances. Each on squares only.
+- **Open:** why `jixel` pulls ahead from its distance 1.4 (#1484).
 
 ## How it is measured
 
@@ -106,10 +169,11 @@ run. Each is a hypothesis; a rejected one is archived like the others. Sizes are
 **Success:** on the held-out raws the whole primary interval is below 0% in **each** colour space, the guards
 hold, and the time is within ten times libjxl's. This may not be reachable.
 
-## Testing, once there is code
+## Testing
 
 Unit tests beside the code; every stream decoded by libjxl and jxl-rs; a fuzz target, `jxl_meridian_encode`,
-under which any image decodes in both and stays within a distortion bound; mutation testing. The file must
+under which any image decodes in both, the two decoders agree within 2 levels of 8 bits, and the error stays
+within a bound that grows with the distance (`invariants.rs` has the numbers and the pictures behind them); mutation testing. The file must
 not depend on the number of threads.
 
 ## Gates
@@ -117,3 +181,12 @@ not depend on the number of threads.
 1. **Before any encoder code:** the maintainer reviews this design and approves the corpus images.
 2. **After M5:** bytes saved against CPU time, for each technique and stage. The maintainer decides which costs
    are worth keeping, and whether to go on to web quality.
+
+   *Answered on 2026-12-28:* the recommended decisions stand, among them the edge-preserving filter off. The
+   photographs in Display P3 and Adobe RGB are approved for now, and may still be replaced. Work goes on, to
+   beat `jixel`; web quality waits.
+
+   *Changed by the fit of stage M6:* that filter was three passes at strength 4. The fit chose one pass at
+   strength 7, and that is on. Without it files are 1.3% larger by Butteraugli (1.0 to 1.6%) and the same within
+   the noise by the other two metrics, on the tuning photographs (1480). Its files decode as fast as libjxl's,
+   where the old filter took 1.66 times as long.

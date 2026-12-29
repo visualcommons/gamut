@@ -24,6 +24,8 @@ pub struct Spectrum {
     pub shape: Shape,
     /// The multiple of the global scale its quantisers have.
     pub hf: u32,
+    /// What a bit costs in it, against the usual.
+    pub price: f32,
     /// X, Y and B.
     pub coefficients: [Vec<f32>; 3],
 }
@@ -50,6 +52,33 @@ pub fn fit(quantizer: &Quantizer, spectra: &[Spectrum]) -> Shares {
                 ));
             }
         }
+        search(&pairs)
+    })
+}
+
+/// The best shares for the LF image: `means` has its samples row by row, `columns` to a row. They are
+/// fitted to the differences between neighbours, since that is about what is coded.
+pub fn fit_lf(quantizer: &Quantizer, means: &[[f32; 3]], columns: usize) -> Shares {
+    let beside = means
+        .chunks(columns)
+        .flat_map(|row| row.iter().zip(&row[1..]));
+    let below = means.iter().zip(&means[columns..]);
+    let steps: Vec<[f32; 3]> = beside
+        .chain(below)
+        .map(|(a, b)| [0, 1, 2].map(|c| b[c] - a[c]))
+        .collect();
+    [0, 1].map(|c| {
+        let channel = [0, 2][c];
+        let scale = quantizer.lf_steps(channel);
+        let pairs: Vec<(f32, f32)> = steps
+            .iter()
+            .map(|step| {
+                (
+                    step[1] * scale / DENOMINATOR,
+                    (step[channel] - DEFAULT[c] * step[1]) * scale,
+                )
+            })
+            .collect();
         search(&pairs)
     })
 }
@@ -129,6 +158,7 @@ mod tests {
                 Spectrum {
                     shape,
                     hf: 10,
+                    price: 1.0,
                     coefficients: [of(x), y, of(b)],
                 }
             })
@@ -144,6 +174,28 @@ mod tests {
             let spectra = spectra(&quantizer, shares[0], 1.0 + shares[1]);
             assert_eq!(fit(&quantizer, &spectra), [x, b]);
             assert_eq!(factors([x, b]), [shares[0], 1.0 + shares[1]]);
+        }
+    }
+
+    /// Levels do not count, only what changes from one sample to the next, either way.
+    #[test]
+    fn the_lf_image_takes_the_share_its_differences_have() {
+        let quantizer = Quantizer::new(1.0, &[1.0], Balance::USUAL).0;
+        for (x, b) in [(0, 0), (6, -42), (-3, 50)] {
+            let of = |y: f32| {
+                [
+                    0.02 + y * x as f32 / 84.0,
+                    y,
+                    0.3 + y * (1.0 + b as f32 / 84.0),
+                ]
+            };
+            let ys = |f: &dyn Fn(usize) -> f32| (0..32).map(f).map(of).collect::<Vec<_>>();
+            // One changes along the rows only, and one down the columns only.
+            let along = ys(&|i| (i % 8 * 5 % 8) as f32 * 0.1);
+            let down = ys(&|i| (i / 8 * 3 % 4) as f32 * 0.2);
+            for means in [along, down] {
+                assert_eq!(fit_lf(&quantizer, &means, 8), [x, b]);
+            }
         }
     }
 
@@ -176,6 +228,7 @@ mod tests {
         let spectrum = Spectrum {
             shape: Shape::ONE,
             hf: 10,
+            price: 1.0,
             coefficients: [x, y, taken],
         };
         assert_eq!(fit(&quantizer, &[spectrum]), [20, 0]);

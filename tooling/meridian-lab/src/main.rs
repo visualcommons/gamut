@@ -16,6 +16,10 @@
 //!   names the images to take, one per line; those of another directory are passed over. The other
 //!   filters take a comma-separated list of names. `bytes` is the bare codestream and `cpu_ms` what Linux charged the encoding thread.
 //!   Take times from a run with `--jobs 1` on an idle machine.
+//! - `encode --dir DIR --out OUT [--jobs N] [--images LIST] [--size S] [--variant V] [--arm A]` writes
+//!   the codestreams that `measure` would score.
+//! - `serve --dir DIR [--jobs N] [--side PIXELS] [--distances D,D]` answers each arm's name on stdin with
+//!   the sizes and scores of a square of every image, for searches over many arms.
 //! - `time --dir DIR [--rounds N] [--images LIST] [--size S] [--variant V] [--arm A]` prints the least
 //!   CPU time of N encodes (default 3) of each at distance 1 and of N decodes with libjxl, one after another and without scoring.
 //!   Take it on an idle machine.
@@ -293,6 +297,129 @@ fn measure(path: &Path, selection: &Selection, scorer: &mut Scorer) -> Result<St
     Ok(rows)
 }
 
+/// Writes the codestream of every arm at every distance to `out`, to be taken apart by other tools.
+fn encode(path: &Path, selection: &Selection, out: &Path) -> Result<String, String> {
+    let mut rows = String::new();
+    let mut failed = None;
+    sources(path, selection, |size, variant, dims, source| {
+        for arm in selection.arms.iter().filter(|a| a.codes(variant.space)) {
+            for distance in DISTANCES {
+                let stream = arm.encode(&source, dims, variant.space, distance);
+                let (image, variant) = (name(path), variant.name);
+                let arm = arm.name.replace('/', "-");
+                let file = out.join(format!("{image},{size},{variant},{arm},{distance}.jxl"));
+                rows += &format!("{} {}\n", stream.len(), file.display());
+                if let Err(e) = std::fs::write(&file, stream) {
+                    failed = Some(format!("{}: {e}", file.display()));
+                }
+            }
+        }
+    })?;
+    failed.map_or(Ok(rows), Err)
+}
+
+/// A square of `side` pixels of an image, or all of an image that is smaller. Where it lies depends on
+/// `number`, so that not all are taken from the middle.
+fn cut(
+    samples: Vec<u8>,
+    (width, height): (usize, usize),
+    side: usize,
+    number: usize,
+) -> ((usize, usize), Vec<u8>) {
+    let (across, down) = (width.min(side), height.min(side));
+    let left = (width - across) * (number * 3 % 8) / 7;
+    let top = (height - down) * (number * 5 % 8) / 7;
+    let rows = samples.chunks(width * 3).skip(top).take(down);
+    let cut = rows.flat_map(|row| &row[left * 3..][..across * 3]);
+    ((across, down), cut.copied().collect())
+}
+
+/// Answers each line of stdin, the name of an arm, with one line: for each image and distance the bytes
+/// and the three scores, as `image,distance,bytes,ssimulacra2,butteraugli,cvvdp;`. Each image is a square
+/// of `side` pixels in 8-bit sRGB, which is read once. A `!` before the name asks for one distance for each
+/// image, in turn. This is what a search over many arms needs.
+fn serve(paths: &[PathBuf], jobs: usize, side: usize, distances: &[f32]) -> Result<(), String> {
+    let next = AtomicUsize::new(0);
+    let loaded = Mutex::new(Vec::new());
+    std::thread::scope(|scope| {
+        for _ in 0..jobs.min(8) {
+            scope.spawn(|| {
+                loop {
+                    let i = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(path) = paths.get(i) else { break };
+                    let light = Master::load(path).map(|m| m.light().shrink(SIZES[1].1));
+                    let square = light.map(|light| {
+                        let Samples::Eight(all) = light.convert(Space::Srgb, false) else {
+                            unreachable!("8 bits were asked for")
+                        };
+                        cut(all, (light.width, light.height), side, i)
+                    });
+                    loaded
+                        .lock()
+                        .expect("no worker panicked")
+                        .push((i, name(path), square));
+                }
+            });
+        }
+    });
+    let mut loaded = loaded.into_inner().expect("no worker panicked");
+    loaded.sort_by_key(|(i, ..)| *i);
+    let mut squares = Vec::new();
+    for (_, name, square) in loaded {
+        let (dims, samples) = square?;
+        squares.push((name, dims, Samples::Eight(samples)));
+    }
+    let scorers: Vec<Mutex<Scorer>> = (0..jobs).map(|_| Mutex::new(Scorer::start())).collect();
+    for line in std::io::stdin().lines() {
+        let line = line.map_err(|e| e.to_string())?;
+        // With a mark before it, each image is coded at one distance only, in turn.
+        let sparse = line.strip_prefix('!');
+        let Some(arm) = arm(sparse.unwrap_or(&line)) else {
+            println!("no such arm");
+            continue;
+        };
+        let cells: Vec<_> = squares
+            .iter()
+            .enumerate()
+            .flat_map(|(i, square)| {
+                let all = distances.iter().enumerate();
+                all.filter(move |(at, _)| sparse.is_none() || i % distances.len() == *at)
+                    .map(move |(_, d)| (square, *d))
+            })
+            .collect();
+        let next = AtomicUsize::new(0);
+        let answers = Mutex::new(vec![String::new(); cells.len()]);
+        std::thread::scope(|scope| {
+            for scorer in &scorers {
+                let (arm, cells, next, answers) = (&arm, &cells, &next, &answers);
+                scope.spawn(move || {
+                    let mut scorer = scorer.lock().expect("one worker each");
+                    loop {
+                        let i = next.fetch_add(1, Ordering::Relaxed);
+                        let Some(((name, dims, source), distance)) = cells.get(i) else {
+                            break;
+                        };
+                        let stream = arm.encode(source, *dims, Space::Srgb, *distance);
+                        let shown = libjxl::decode(&stream, *dims, Space::Srgb);
+                        let reference = little_endian(&source.to_sixteen());
+                        let [s, b, c] = scorer.score(*dims, Space::Srgb, &reference, &shown);
+                        answers.lock().expect("no worker panicked")[i] =
+                            format!("{name},{distance},{},{s:.5},{b:.6},{c:.6};", stream.len());
+                    }
+                });
+            }
+        });
+        println!(
+            "{}",
+            answers.into_inner().expect("no worker panicked").concat()
+        );
+    }
+    for scorer in scorers {
+        scorer.into_inner().expect("no worker panicked").stop();
+    }
+    Ok(())
+}
+
 /// Times every arm on one image, in each size and variant, at distance 1: the least CPU time of
 /// `rounds` encodes, and of as many decodes with libjxl. A round goes through all arms, so that a slow moment does not fall on one alone.
 fn time(path: &Path, selection: &Selection, rounds: usize) -> Result<String, String> {
@@ -384,7 +511,19 @@ fn run(args: &[String]) -> Result<String, String> {
             .collect(),
         "describe" => Ok(describe_header() + &each(&paths(&["tif"])?, jobs, || describe)?),
         "reach" => Ok(reach_header() + &each(&paths(&["tif"])?, jobs, || reach)?),
-        "measure" | "time" => {
+        "serve" => {
+            let side = option(args, "--side").unwrap_or("512");
+            let side = side.parse().map_err(|_| "--side takes a count of pixels")?;
+            let distances: Option<Vec<f32>> = option(args, "--distances")
+                .unwrap_or("0.6,1,1.7")
+                .split(',')
+                .map(|d| d.parse().ok())
+                .collect();
+            let distances = distances.ok_or("--distances takes numbers")?;
+            serve(&paths(&["tif"])?, jobs, side, &distances)?;
+            Ok(String::new())
+        }
+        "measure" | "time" | "encode" => {
             let selection = Selection {
                 sizes: select(args, "--size", &SIZES, |s| s.0)?,
                 variants: select(args, "--variant", &VARIANTS, |v| v.name)?,
@@ -403,6 +542,12 @@ fn run(args: &[String]) -> Result<String, String> {
                 if images.is_empty() {
                     return Err(format!("{list}: names none of the images"));
                 }
+            }
+            if command == "encode" {
+                let out = Path::new(option(args, "--out").ok_or("--out is missing")?);
+                return each(&images, jobs, || {
+                    |path: &Path| encode(path, &selection, out)
+                });
             }
             if command == "time" {
                 // Never side by side: that would time the other encodes too.

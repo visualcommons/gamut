@@ -4,8 +4,8 @@
 use gamut_bitstream::jxl::{BitWriter, Histogram, Symbol, write_stream};
 use gamut_core::{Error, Result};
 
-use super::BitString;
 use super::weighted::Weighted;
+use super::{BitString, learn};
 
 /// Contexts of the tree's own stream (H.4.2).
 const TREE_SPLIT_VALUE: usize = 0;
@@ -66,10 +66,52 @@ impl<'a> Channel<'a> {
 pub enum Predictor {
     /// As zero, for numbers that stand for things rather than amounts.
     Zero = 0,
+    /// The west neighbour.
+    West = 1,
+    /// The north one.
+    North = 2,
+    /// The mean of west and north, rounded towards zero, as the other means of two are.
+    WestAndNorth = 3,
+    /// West or north, whichever west plus north less north-west is nearer to.
+    Select = 4,
     /// West plus north less north-west, clamped between the first two.
     Gradient = 5,
     /// The mean of four predictions, each weighted by how well it did nearby. It suits smooth planes.
     Weighted = 6,
+    /// The north-east neighbour.
+    NorthEast = 7,
+    /// The north-west one.
+    NorthWest = 8,
+    /// The one west of the west one.
+    WestWest = 9,
+    /// The mean of west and north-west.
+    WestAndNorthWest = 10,
+    /// The mean of north and north-west.
+    NorthAndNorthWest = 11,
+    /// The mean of north and north-east.
+    NorthAndNorthEast = 12,
+    /// A fixed mean of six neighbours.
+    Six = 13,
+}
+
+impl Predictor {
+    /// Every predictor, by its number.
+    pub(super) const ALL: [Self; 14] = [
+        Self::Zero,
+        Self::West,
+        Self::North,
+        Self::WestAndNorth,
+        Self::Select,
+        Self::Gradient,
+        Self::Weighted,
+        Self::NorthEast,
+        Self::NorthWest,
+        Self::WestWest,
+        Self::WestAndNorthWest,
+        Self::NorthAndNorthWest,
+        Self::NorthAndNorthEast,
+        Self::Six,
+    ];
 }
 
 /// What a [`ContextTree`] compares with a threshold: a property of a sample's place or of its
@@ -82,16 +124,82 @@ pub enum TreeProperty {
     Channel = 0,
     /// The sample's row.
     Row = 2,
+    /// The sample's column.
+    Column = 3,
+    /// The magnitude of the north neighbour.
+    NorthMagnitude = 4,
+    /// The magnitude of the west one.
+    WestMagnitude = 5,
+    /// The north neighbour.
+    North = 6,
     /// The west neighbour.
     West = 7,
+    /// The west neighbour less what [`Gradient`](Self::Gradient) was there, or less 0 in the first column.
+    WestLessGradient = 8,
+    /// West plus north less north-west, not clamped.
+    Gradient = 9,
     /// The west neighbour less the north-west one.
     WestLessNorthWest = 10,
     /// The north-west neighbour less the north one.
     NorthWestLessNorth = 11,
+    /// The north neighbour less the north-east one.
+    NorthLessNorthEast = 12,
+    /// The north neighbour less the one north of it.
+    NorthLessNorthNorth = 13,
+    /// The west neighbour less the one west of it.
+    WestLessWestWest = 14,
     /// The largest error of [`Predictor::Weighted`] among the west, north, north-west and north-east
     /// neighbours, in eighths, less than zero where the prediction was too low.
     WeightedError = 15,
+    /// The magnitude of the sample at the same place in the last channel before this one of the same
+    /// size. This and the ones below are 0 if there is none.
+    LastMagnitude = 16,
+    /// That sample.
+    Last = 17,
+    /// The magnitude of what [`Predictor::Gradient`] leaves of it.
+    LastErrorMagnitude = 18,
+    /// What that leaves of it.
+    LastError = 19,
+    /// The same four of the channel of the same size before that one.
+    SecondLastMagnitude = 20,
+    /// That sample.
+    SecondLast = 21,
+    /// The magnitude of what the gradient leaves of it.
+    SecondLastErrorMagnitude = 22,
+    /// What that leaves of it.
+    SecondLastError = 23,
 }
+
+impl TreeProperty {
+    /// Every property but the channel, in the order of [`Place::properties`].
+    pub(super) const EACH: [Self; PROPERTIES] = [
+        Self::Row,
+        Self::Column,
+        Self::NorthMagnitude,
+        Self::WestMagnitude,
+        Self::North,
+        Self::West,
+        Self::WestLessGradient,
+        Self::Gradient,
+        Self::WestLessNorthWest,
+        Self::NorthWestLessNorth,
+        Self::NorthLessNorthEast,
+        Self::NorthLessNorthNorth,
+        Self::WestLessWestWest,
+        Self::WeightedError,
+        Self::LastMagnitude,
+        Self::Last,
+        Self::LastErrorMagnitude,
+        Self::LastError,
+        Self::SecondLastMagnitude,
+        Self::SecondLast,
+        Self::SecondLastErrorMagnitude,
+        Self::SecondLastError,
+    ];
+}
+
+/// The number of properties but the channel.
+pub(super) const PROPERTIES: usize = 22;
 
 /// The properties that change from sample to sample.
 const LOCAL: [TreeProperty; 5] = [
@@ -145,6 +253,19 @@ impl ContextTree {
             above: Box::new(above),
             below: Box::new(below),
         }
+    }
+
+    /// A tree made for `channels`: a context is split, by any property and at any threshold, for as long as
+    /// that saves bits, and each has the predictor that leaves the least to code in it.
+    ///
+    /// The search is bounded: a property is told apart by at most 32 values, and no more than 40 decisions
+    /// follow one another.
+    ///
+    /// Time and memory grow with the samples: about 200 bytes for each, and one pass for each level of
+    /// the tree and each property.
+    #[must_use]
+    pub fn learned(channels: &[Channel<'_>]) -> Self {
+        learn::tree(channels)
     }
 
     /// Codes `channels` losslessly as a Modular sub-stream that carries this tree and its own
@@ -241,8 +362,27 @@ impl FlatTree {
         self.contexts
     }
 
-    /// The context of a sample of `channel` with the [`LOCAL`] properties given, and its predictor.
-    fn leaf(&self, channel: usize, local: &[i32]) -> (usize, Predictor) {
+    /// Whether a [`ContextTable`] can stand for the tree and is of a sensible size.
+    fn fits_a_table(&self) -> bool {
+        let known = self.nodes.iter().all(|node| match node {
+            Node::Leaf(_, predictor) => matches!(
+                predictor,
+                Predictor::Zero | Predictor::Gradient | Predictor::Weighted
+            ),
+            Node::Split { property, .. } => {
+                *property == TreeProperty::Channel || LOCAL.contains(property)
+            }
+        });
+        let sizes = LOCAL.map(|property| self.thresholds(property).len() + 1);
+        let size = sizes
+            .into_iter()
+            .try_fold(1usize, |all, size| all.checked_mul(size));
+        known && size.is_some_and(|size| size <= LARGEST_TABLE)
+    }
+
+    /// The context of a sample of `channel` and its predictor, by its properties `local`, which are
+    /// those of `order`.
+    fn leaf(&self, channel: usize, order: &[TreeProperty], local: &[i32]) -> (usize, Predictor) {
         // What is left of the nodes shrinks with every one visited, and the last is a leaf.
         let mut nodes = self.nodes.as_slice();
         while let [node, later @ ..] = nodes {
@@ -253,7 +393,7 @@ impl FlatTree {
                     threshold,
                     skipped,
                 } => {
-                    let mut values = LOCAL.iter().zip(local);
+                    let mut values = order.iter().zip(local);
                     let value = values
                         .find_map(|(&of, &value)| (of == property).then_some(value))
                         .unwrap_or(channel as i32);
@@ -326,6 +466,9 @@ impl FlatTree {
     }
 }
 
+/// The most sets of buckets of a [`ContextTable`].
+const LARGEST_TABLE: usize = 1 << 14;
+
 /// The contexts of one channel in a table, which a sample reaches without walking the tree.
 #[derive(Debug, Clone)]
 struct ContextTable {
@@ -355,7 +498,10 @@ impl ContextTable {
         }
         Self {
             thresholds,
-            leaves: sets.iter().map(|set| tree.leaf(channel, set)).collect(),
+            leaves: sets
+                .iter()
+                .map(|set| tree.leaf(channel, &LOCAL, set))
+                .collect(),
         }
     }
 
@@ -385,6 +531,19 @@ impl ContextTable {
 
 /// Hands every residual of `channels` to `code` in coded order, with its context in `tree`.
 pub(crate) fn residuals(channels: &[Channel<'_>], tree: &FlatTree, mut code: impl FnMut(Symbol)) {
+    if !tree.fits_a_table() {
+        for index in 0..channels.len() {
+            places(channels, index, |place| {
+                let (context, predictor) = tree.leaf(index, &TreeProperty::EACH, &place.properties);
+                let predicted = place.predictions[predictor as usize];
+                code(Symbol {
+                    context,
+                    value: zigzag(place.sample.wrapping_sub(predicted)),
+                });
+            });
+        }
+        return;
+    }
     for (index, channel) in channels.iter().enumerate() {
         let table = ContextTable::new(tree, index);
         let mut weighted = table.is_weighted().then(|| Weighted::new(channel.width));
@@ -404,11 +563,12 @@ pub(crate) fn residuals(channels: &[Channel<'_>], tree: &FlatTree, mut code: imp
                 let (context, predictor) =
                     table.leaf([y, west, west - north_west, north_west - north, error]);
                 let predicted = match predictor {
-                    Predictor::Zero => 0,
                     Predictor::Gradient => {
                         (west + north - north_west).clamp(west.min(north), west.max(north))
                     }
                     Predictor::Weighted => mean,
+                    // Zero: a tree with others does not fit a table.
+                    _ => 0,
                 };
                 code(Symbol {
                     context,
@@ -423,6 +583,125 @@ pub(crate) fn residuals(channels: &[Channel<'_>], tree: &FlatTree, mut code: imp
             }
             above = Some(row);
         }
+    }
+}
+
+/// A sample and all that a tree may go by.
+pub(super) struct Place {
+    pub(super) sample: i32,
+    /// The properties of [`TreeProperty::EACH`].
+    pub(super) properties: [i32; PROPERTIES],
+    /// What each of [`Predictor::ALL`] predicts.
+    pub(super) predictions: [i32; 14],
+}
+
+/// The gradient of three neighbours, clamped between the first two.
+fn gradient(west: i32, north: i32, north_west: i32) -> i32 {
+    (west + north - north_west).clamp(west.min(north), west.max(north))
+}
+
+/// Hands every sample of the channel at `index` to `visit`, row by row.
+pub(super) fn places(channels: &[Channel<'_>], index: usize, mut visit: impl FnMut(Place)) {
+    let Channel { width, samples } = channels[index];
+    let alike = |other: &&Channel<'_>| other.width == width && other.samples.len() == samples.len();
+    let mut before = channels[..index].iter().rev().filter(alike);
+    let before = [before.next(), before.next()].map(|channel| channel.map(|c| c.samples));
+    let mut weighted = Weighted::new(width);
+    // The nearest sample inside the plane stands for one outside it, by these rules (H.3).
+    let neighbours = |samples: &[i32], at: usize| {
+        let (x, first) = (at % width, at < width);
+        let west = match (x, first) {
+            (0, true) => 0,
+            (0, false) => samples[at - width],
+            _ => samples[at - 1],
+        };
+        let north = if first { west } else { samples[at - width] };
+        let north_west = if first || x == 0 {
+            west
+        } else {
+            samples[at - width - 1]
+        };
+        (west, north, north_west)
+    };
+    let mut last_gradient = 0;
+    for (at, &sample) in samples.iter().enumerate() {
+        let (x, y) = (at % width, at / width);
+        let (west, north, north_west) = neighbours(samples, at);
+        let ahead = |by: usize| (y > 0 && x + by < width).then(|| samples[at - width + by]);
+        let north_east = ahead(1).unwrap_or(north);
+        let far_east = ahead(2).unwrap_or(north_east);
+        let west_west = if x > 1 { samples[at - 2] } else { west };
+        let north_north = if y > 1 {
+            samples[at - 2 * width]
+        } else {
+            north
+        };
+        let (mean, error) = weighted.predict(x, [north, west, north_east]);
+        weighted.learn(x, sample);
+        if x + 1 == width {
+            weighted.end_row();
+        }
+        let unclamped = west + north - north_west;
+        let of = |channel: Option<&[i32]>| {
+            channel.map_or([0; 4], |samples| {
+                let (west, north, north_west) = neighbours(samples, at);
+                let error = samples[at] - gradient(west, north, north_west);
+                [samples[at].abs(), samples[at], error.abs(), error]
+            })
+        };
+        let ([a, b, c, d], [e, f, g, h]) = (of(before[0]), of(before[1]));
+        let nearer_west = (unclamped - west).abs() < (unclamped - north).abs();
+        // 32 bits do not hold the sum.
+        let six = 6 * i64::from(north) - 2 * i64::from(north_north)
+            + 7 * i64::from(west)
+            + i64::from(west_west)
+            + i64::from(far_east)
+            + 3 * i64::from(north_east)
+            + 8;
+        visit(Place {
+            sample,
+            properties: [
+                y as i32,
+                x as i32,
+                north.abs(),
+                west.abs(),
+                north,
+                west,
+                west - if x == 0 { 0 } else { last_gradient },
+                unclamped,
+                west - north_west,
+                north_west - north,
+                north - north_east,
+                north - north_north,
+                west - west_west,
+                error,
+                a,
+                b,
+                c,
+                d,
+                e,
+                f,
+                g,
+                h,
+            ],
+            predictions: [
+                0,
+                west,
+                north,
+                (west + north) / 2,
+                if nearer_west { west } else { north },
+                gradient(west, north, north_west),
+                mean,
+                north_east,
+                north_west,
+                west_west,
+                (west + north_west) / 2,
+                (north + north_west) / 2,
+                (north + north_east) / 2,
+                (six / 16) as i32,
+            ],
+        });
+        last_gradient = unclamped;
     }
 }
 
@@ -532,6 +811,30 @@ mod tests {
         assert!(is_weighted(&ContextTree::Leaf(Predictor::Weighted)));
         let by_error = ContextTree::split(TreeProperty::WeightedError, 0, LEAF, LEAF);
         assert!(is_weighted(&by_error));
+    }
+
+    /// A chain of `count` decisions about `property`, and then `last`.
+    fn chain(property: TreeProperty, count: i32, last: ContextTree) -> ContextTree {
+        (0..count).fold(last, |below, at| {
+            ContextTree::split(property, at, LEAF, below)
+        })
+    }
+
+    /// Either way of coding gives the same stream, so only this shows which is taken.
+    #[test]
+    fn a_table_stands_for_small_trees_of_what_it_knows() {
+        let fits = |tree: &ContextTree| FlatTree::new(tree).fits_a_table();
+        for predictor in [Predictor::Zero, Predictor::Gradient, Predictor::Weighted] {
+            assert!(fits(&ContextTree::Leaf(predictor)), "{predictor:?}");
+        }
+        assert!(!fits(&ContextTree::Leaf(Predictor::West)));
+        assert!(fits(&chain(TreeProperty::Channel, 1, LEAF)));
+        assert!(fits(&chain(TreeProperty::Row, 1, LEAF)));
+        assert!(!fits(&chain(TreeProperty::Column, 1, LEAF)));
+        // 127 thresholds make 128 buckets, and 128 times 128 is the most there may be.
+        let west = |count| chain(TreeProperty::West, count, LEAF);
+        assert!(fits(&chain(TreeProperty::Row, 127, west(127))));
+        assert!(!fits(&chain(TreeProperty::Row, 127, west(128))));
     }
 
     #[test]

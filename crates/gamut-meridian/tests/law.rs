@@ -8,6 +8,8 @@
 #[path = "../../gamut-jxl/tests/common/mod.rs"]
 mod common;
 
+use std::array;
+
 use common::DecodedSamples;
 use gamut_jxl::ColorSpec;
 use gamut_meridian::MeridianEncoder;
@@ -47,40 +49,79 @@ fn libjxl(stream: &[u8]) -> Raster {
 
 /// Noise of any strength between any two levels, with white mixed in: nothing like a photograph.
 fn image() -> impl Strategy<Value = Raster> {
-    (1u32..40, 1u32..40, proptest::bool::ANY, 0u16..=255).prop_flat_map(
-        |(width, height, sixteen_bit, top)| {
-            let scale = if sixteen_bit { 257 } else { 1 };
-            let sample = prop_oneof![8 => 0..=top, 1 => Just(255)];
-            proptest::collection::vec(sample, width as usize * height as usize * 3).prop_map(
-                move |samples| Raster {
-                    width,
-                    height,
-                    channels: 3,
-                    sixteen_bit,
-                    samples: samples.into_iter().map(|s| s * scale).collect(),
-                },
-            )
-        },
-    )
+    // Few of them hold a transform of 64 pixels: they take the longest.
+    let size = prop_oneof![9 => (1u32..40, 1u32..40), 1 => (57u32..80, 57u32..80)];
+    (size, proptest::bool::ANY, 0u16..=255).prop_flat_map(|((width, height), sixteen_bit, top)| {
+        let scale = if sixteen_bit { 257 } else { 1 };
+        let sample = prop_oneof![8 => 0..=top, 1 => Just(255)];
+        proptest::collection::vec(sample, width as usize * height as usize * 3).prop_map(
+            move |samples| Raster {
+                width,
+                height,
+                channels: 3,
+                sixteen_bit,
+                samples: samples.into_iter().map(|s| s * scale).collect(),
+            },
+        )
+    })
 }
 
-/// Any set of choices, among them those that lost their experiment.
+/// Any balance: the format's own tables, or up to twice as fine or as coarse at each band.
+fn balance() -> impl Strategy<Value = Balance> {
+    let gains = |count: usize| {
+        prop_oneof![
+            Just(vec![0.0f32; count]),
+            proptest::collection::vec(-1.0f32..1.0, count),
+        ]
+    };
+    (
+        (0.5f32..2.0, 0u32..=7, 0u32..=7),
+        gains(8 * 3 * 8),
+        gains(3),
+        gains(3 * 8),
+        gains(8),
+    )
+        .prop_map(|((lf, x, b), steps, lf_steps, weights, sizes)| Balance {
+            steps: array::from_fn(|size| {
+                array::from_fn(|c| array::from_fn(|band| steps[(size * 3 + c) * 8 + band]))
+            }),
+            lf_steps: array::from_fn(|c| lf_steps[c]),
+            weights: array::from_fn(|c| array::from_fn(|band| weights[c * 8 + band])),
+            sizes: array::from_fn(|size| sizes[size]),
+            all: 1.0,
+            lf,
+            x,
+            b,
+        })
+}
+
+/// The encoder as it ships, or any set of choices, among them those that lost their experiment, on top of all
+/// that ships or of none of it.
 fn tuning() -> impl Strategy<Value = Tuning> {
+    prop_oneof![
+        1 => Just(Tuning::default()),
+        2 => choices(Tuning::default()),
+        2 => choices(Tuning::PLAIN),
+    ]
+}
+
+/// Any choices, with the rest from `base`.
+fn choices(base: Tuning) -> impl Strategy<Value = Tuning> {
     (
         proptest::bool::ANY,
         0u32..=3,
         0i32..=7,
         proptest::bool::ANY,
         proptest::bool::ANY,
-        prop_oneof![Just(1usize), Just(2), Just(4)],
+        prop_oneof![Just(1usize), Just(2), Just(4), Just(8)],
         proptest::bool::ANY,
         0usize..=1,
         proptest::bool::ANY,
-        (0.5f32..2.0, 0u32..=7, 0u32..=7).prop_map(|(lf, x, b)| Balance { lf, x, b }),
+        balance(),
         proptest::bool::ANY,
     )
         .prop_map(
-            |(
+            move |(
                 smoothing,
                 edge_passes,
                 edge_strength,
@@ -105,7 +146,7 @@ fn tuning() -> impl Strategy<Value = Tuning> {
                     divide_again,
                     balance,
                     weighted,
-                    ..Tuning::PLAIN
+                    ..base
                 }
             },
         )

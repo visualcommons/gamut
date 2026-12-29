@@ -5,7 +5,7 @@
 
 use gamut_bitstream::jxl::{Prices, Symbol};
 
-use crate::quant::{decoded, error, nearest};
+use crate::quant::{Factors, error, nearest};
 use crate::shape::Shape;
 use crate::tokens::{self, Orders, block_context, expected};
 
@@ -13,12 +13,15 @@ use crate::tokens::{self, Orders, block_context, expected};
 const PASSES: usize = 2;
 
 /// What a choice is judged by.
+#[derive(Clone, Copy)]
 pub struct Search<'a> {
     pub prices: &'a Prices,
     /// What the transforms are coded in.
     pub orders: &'a Orders,
     /// What a bit costs, in squared steps of error.
     pub bit_price: f32,
+    /// How errors count.
+    pub loss: Factors,
 }
 
 /// The best way to code the coefficients so far, given whether the last is zero or not.
@@ -30,9 +33,17 @@ struct Way {
 }
 
 impl Search<'_> {
-    /// The number of steps for each of `exact`, the coefficients of channel `c` in steps.
-    /// `visible` is how many steps of visibility a step is.
-    pub fn round(&self, shape: Shape, c: usize, exact: &[f32], visible: &[f32]) -> Vec<i32> {
+    /// The same where a bit costs `factor` times as much.
+    pub fn at_price(self, factor: f32) -> Self {
+        Self {
+            bit_price: self.bit_price * factor,
+            ..self
+        }
+    }
+
+    /// The number of steps for each of `exact`, the coefficients of channel `c` in steps, and before it
+    /// what that costs. `visible` is how many steps of visibility a step is.
+    pub fn round(&self, shape: Shape, c: usize, exact: &[f32], visible: &[f32]) -> (f32, Vec<i32>) {
         let order = &self.orders[shape.size()][c];
         let nearest: Vec<i32> = exact.iter().map(|&v| nearest(v)).collect();
         let expected = expected(shape, &nearest);
@@ -45,9 +56,14 @@ impl Search<'_> {
         // Of equals the first.
         cheapest(tried.into_iter().map(|steps| {
             let cost = self.cost(shape, c, exact, visible, &steps, expected);
-            (cost, steps)
+            (cost, (cost, steps))
         }))
         .unwrap_or_default()
+    }
+
+    /// The error of coding `exact` as `steps`, over the area of the transform.
+    fn missed(&self, shape: Shape, exact: f32, steps: i32, visible: f32) -> f32 {
+        shape.blocks() as f32 * self.loss.missed(exact, steps, visible)
     }
 
     fn price(&self, context: usize, value: u32) -> f32 {
@@ -65,7 +81,7 @@ impl Search<'_> {
         steps: &[i32],
         expected: usize,
     ) -> f32 {
-        let mut cost = shape.blocks() as f32 * error(shape, exact, steps, visible);
+        let mut cost = shape.blocks() as f32 * error(shape, exact, steps, visible, self.loss);
         let order = &self.orders[shape.size()][c];
         tokens::channel(
             shape,
@@ -98,7 +114,7 @@ impl Search<'_> {
         // The error of coding nothing from a place on.
         let mut rest: f32 = order
             .iter()
-            .map(|&i| missed(shape, exact[i], 0, visible[i]))
+            .map(|&i| self.missed(shape, exact[i], 0, visible[i]))
             .sum();
         let count_price = |count: usize| self.price(tokens::counted(block, expected), count as u32);
 
@@ -126,7 +142,7 @@ impl Search<'_> {
             let nearer = (nearest != 0).then(|| nearest - nearest.signum());
             let values = [Some(nearest), nearer].map(|value| {
                 let value = value?;
-                let error = missed(shape, exact[i], value, visible[i]);
+                let error = self.missed(shape, exact[i], value, visible[i]);
                 Some((value, error, tokens::zigzag(value)))
             });
             // The ways so far, each with the kind it ends in and the context that gives.
@@ -153,7 +169,7 @@ impl Search<'_> {
             back.push(chosen.map(|to| to.map_or((0, false), |(_, from)| from)));
             ways = chosen.map(|to| to.map(|(way, _)| way));
             left -= usize::from(last[i] != 0);
-            rest -= missed(shape, exact[i], 0, visible[i]);
+            rest -= self.missed(shape, exact[i], 0, visible[i]);
             if let Some(way) = ways[1] {
                 ends.push((way.cost + rest + count_price(way.count), place + 1));
             }
@@ -172,14 +188,8 @@ impl Search<'_> {
 }
 
 /// The first of those that cost the least.
-fn cheapest<T>(all: impl Iterator<Item = (f32, T)>) -> Option<T> {
+pub fn cheapest<T>(all: impl Iterator<Item = (f32, T)>) -> Option<T> {
     all.min_by(|a, b| a.0.total_cmp(&b.0)).map(|(_, one)| one)
-}
-
-/// The error of coding `exact` as `steps`, over the area of the transform.
-fn missed(shape: Shape, exact: f32, steps: i32, visible: f32) -> f32 {
-    let missed = (exact - decoded(steps as f32)) * visible;
-    shape.blocks() as f32 * missed * missed
 }
 
 #[cfg(test)]
@@ -187,6 +197,7 @@ mod tests {
     use gamut_bitstream::jxl::Histogram;
 
     use super::*;
+    use crate::quant::Loss;
     use crate::tokens::{CONTEXTS, default_orders};
 
     /// Pseudo-random numbers from 0 to 1.
@@ -253,6 +264,11 @@ mod tests {
                 prices,
                 orders: &orders,
                 bit_price: 0.05 + 0.4 * noise.next(),
+                loss: Loss {
+                    shrunk: 0.0,
+                    zeroed: 0.0,
+                }
+                .into(),
             };
             let mut exact = vec![0.0; shape.area()];
             // Up to 8 that are not zero, within the first 30 places.
@@ -261,7 +277,7 @@ mod tests {
                 exact[shape.scan()[place]] = 5.0 * noise.next() - 2.5;
             }
             let visible: Vec<f32> = exact.iter().map(|_| 0.5 + noise.next()).collect();
-            let steps = search.round(shape, 1, &exact, &visible);
+            let steps = search.round(shape, 1, &exact, &visible).1;
             let nearest: Vec<i32> = exact.iter().map(|v| v.round() as i32).collect();
             let expected = expected(shape, &nearest);
             let cost = search.cost(shape, 1, &exact, &visible, &steps, expected);
@@ -270,6 +286,26 @@ mod tests {
             more += ratio - 1.0;
         }
         (best, (1e6 * more).round() as u32)
+    }
+
+    #[test]
+    fn a_factor_on_the_price_is_one_on_every_bit() {
+        let (prices, orders) = (prices(true), default_orders());
+        let search = Search {
+            prices: &prices,
+            orders: &orders,
+            bit_price: 0.3,
+            loss: Loss {
+                shrunk: 0.0,
+                zeroed: 0.0,
+            }
+            .into(),
+        };
+        let bits = prices.of(Symbol {
+            context: 0,
+            value: 1,
+        });
+        assert!((search.at_price(3.0).price(0, 1) - 0.9 * bits).abs() < 1e-5);
     }
 
     /// The count's price is that of the way so far, and the contexts are those of the way before, so that
@@ -298,6 +334,11 @@ mod tests {
             prices: &prices,
             orders: &orders,
             bit_price: 0.5,
+            loss: Loss {
+                shrunk: 0.0,
+                zeroed: 0.0,
+            }
+            .into(),
         };
         let shape = Shape::new(1, 0);
         let (mut exact, mut steps) = (vec![0.0; 128], vec![0; 128]);
@@ -332,12 +373,17 @@ mod tests {
             prices: &prices,
             orders: &orders,
             bit_price: 0.0,
+            loss: Loss {
+                shrunk: 0.0,
+                zeroed: 0.0,
+            }
+            .into(),
         };
         let mut noise = Noise(3);
         let exact: Vec<f32> = (0..64).map(|_| 8.0 * noise.next() - 4.0).collect();
         let nearest: Vec<i32> = exact.iter().map(|v| v.round() as i32).collect();
         // The place of the LF sample is not coded, and keeps what it has or is zero.
-        let steps = search.round(Shape::ONE, 0, &exact, &[1.0; 64]);
+        let (_, steps) = search.round(Shape::ONE, 0, &exact, &[1.0; 64]);
         assert_eq!(steps[1..], nearest[1..]);
     }
 }
