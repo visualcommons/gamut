@@ -84,7 +84,7 @@ run. Each is a hypothesis; a rejected one is archived like the others. Sizes are
 | 12 | M3 | Is another balance of the LF image, X and B better? | libjxl's | An LF image 1.4 times finer: 2.7% smaller (1468) |
 | 13 | M3 | Does the weighted predictor suit the LF image better? | The clamped gradient | Yes: 0.7% smaller (1470) |
 | 11 | M4 | Does feedback from one metric improve the metrics that did not drive it? | M3 | No: 1.4% smaller by Butteraugli, which drives it, and nothing by the others (1473) |
-| 14 | M5 | Does each technique still earn its place? | Without each | All but the edge-preserving filter (1475) |
+| 14 | M5 | Does each technique still earn its place? | Without each | All but the edge-preserving filter, as it was then (1475) |
 | 15 | M5 | Does the finished encoder pass on held-out photographs? | libjxl effort 7 | Not by Butteraugli, by the other two everywhere (1477) |
 | 16 | M6 | Do constants fitted together on squares hold on whole photographs? | Those of Gate 2 | Yes: 6.9% smaller (1480) |
 | 17 | M6 | Do they hold on the held-out photographs? | libjxl effort 7 | Yes, by all three metrics: 18 to 23% smaller (1483) |
@@ -172,7 +172,8 @@ hold, and the time is within ten times libjxl's. This may not be reachable.
 ## Testing
 
 Unit tests beside the code; every stream decoded by libjxl and jxl-rs; a fuzz target, `jxl_meridian_encode`,
-under which any image decodes in both and stays within a distortion bound; mutation testing. The file must
+under which any image decodes in both, the two decoders agree within 2 levels of 8 bits, and the error stays
+within a bound that grows with the distance (`invariants.rs` has the numbers and the pictures behind them); mutation testing. The file must
 not depend on the number of threads.
 
 ## Gates
@@ -184,3 +185,8 @@ not depend on the number of threads.
    *Answered on 2026-12-28:* the recommended decisions stand, among them the edge-preserving filter off. The
    photographs in Display P3 and Adobe RGB are approved for now, and may still be replaced. Work goes on, to
    beat `jixel`; web quality waits.
+
+   *Changed by the fit of stage M6:* that filter was three passes at strength 4. The fit chose one pass at
+   strength 7, and that is on. Without it files are 1.3% larger by Butteraugli (1.0 to 1.6%) and the same within
+   the noise by the other two metrics, on the tuning photographs (1480). Its files decode as fast as libjxl's,
+   where the old filter took 1.66 times as long.

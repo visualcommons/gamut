@@ -18,7 +18,7 @@ On the tuning photographs, at 2048 pixels in 8-bit sRGB, with the 95% interval (
 
 - **Time:** 5.0 times the CPU time of effort 7, and 4.0 to 6.6 times by photograph; the limit is 10. On 11 of the
   tuning photographs at 2048 pixels and distance 1, on an otherwise quiet machine. Beside other work the busiest
-  photograph, `1342-polar-bear`, took 8.8 times. Decoding takes as long as effort 7's files.
+  photograph, `1342-polar-bear`, took 8.8 times. Its files decode as fast as effort 7's (experiment 1480).
 - **`jixel` is still ahead** by two metrics, on both sets of photographs, mostly from its distance 1.4. Why is not
   known (#1484).
 - **The photographs in Display P3 and Adobe RGB** are approved for now, and may be replaced.

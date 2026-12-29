@@ -26,7 +26,19 @@ largest from `jixel`'s distance 1.4, and its cause is not known (#1484).
   the held-out ones.
 - **What each part of the fit gives.** The arms differ in all of it at once: the tables, the prices, the
   learned tree, the LF image, transforms of 64 pixels and the edge-preserving filter's strength.
-- **Time.** `cpu_ratio` is no timing: other work shared the machine.
+- **Time.** `cpu_ratio` is no timing: other work shared the machine. The next section has one.
+
+## Beside the plan
+
+These were measured after the verdict and did not decide it.
+
+- **Time:** 5.0 times the CPU time of libjxl effort 7, and 4.0 to 6.6 times by photograph. `raw/time.csv` has the
+  least of three encodes and decodes at distance 1, by `meridian-lab time`, for the 11 of the 24 photographs
+  during which other work used less than half a core. Beside other work `1342-polar-bear` took 5.78 s against
+  0.66 s, 8.8 times.
+- **The edge-preserving filter:** the fit left one pass of it on, at strength 7. Without it (`meridian:best+edge=0/0`
+  against `meridian:best`, `raw/edge.csv`) files are 1.3% larger by Butteraugli [1.0, 1.6], and level by
+  SSIMULACRA 2 (0.1% [−0.1, 0.3]) and ColorVideoVDP (−0.1% [−0.3, 0.1]).
 
 ## Method
 

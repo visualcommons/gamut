@@ -1,8 +1,9 @@
 # gamut-meridian
 
 `gamut-meridian` is the home of Meridian, an experimental lossy JPEG XL encoder for photographs from
-cameras. **It is unfinished:** on the photographs it was tuned on, its files are smaller than those of
-libjxl effort 7 by all three metrics, but that is not confirmed on others yet ([`STATUS.md`](STATUS.md)).
+cameras. At high quality its files are smaller than those of libjxl effort 7 by all three metrics, also on
+photographs that had no part in its tuning, for about five times the CPU time ([`STATUS.md`](STATUS.md)).
+**It is an experiment:** no person has compared the pictures yet.
 
 ```rust
 use gamut_core::{Dimensions, EncodeImage, ImageRef, Rgb8};
