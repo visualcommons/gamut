@@ -40,3 +40,20 @@ plan {
     "The means of both guards are at most +1% in each"
   }
 }
+
+run = import("run.pkl")
+
+outcome {
+  verdict = "adopted"
+  summary = "On photographs that chose nothing, Meridian's files are smaller than those of libjxl effort 7 by all three metrics in every colour space, depth and size: 18 to 23% by SSIMULACRA 2, 6 to 9% by Butteraugli and 21 to 27% by ColorVideoVDP. In 8-bit sRGB they are still 2.1% larger than jixel's by SSIMULACRA 2 and 2.8% by Butteraugli."
+  decided = "2026-12-29"
+  cpuHours = 2.5
+}
+
+heldOutUses {
+  new {
+    stage = "M6"
+    date = "2026-12-29"
+    purpose = "The encoder with fitted constants against libjxl effort 7 in every colour space and at full size, with its settings fixed, and beside it jixel in 8-bit sRGB"
+  }
+}

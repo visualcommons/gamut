@@ -1,11 +1,14 @@
 # gamut-meridian — status
 
-Stage M6 of [`DESIGN.md`](DESIGN.md) is done but for its check on held-out photographs (epic
+Stage M6 of [`DESIGN.md`](DESIGN.md) is done (epic
 [#1437](https://github.com/visualcommons/gamut/issues/1437)). All constants were fitted together on squares of
 the tuning photographs.
 
-**On the tuning photographs it beats libjxl effort 7 by all three metrics.** Files at equal score, at 2048 pixels
-in 8-bit sRGB, with the 95% interval (experiment 1480). Less is better:
+**On photographs that chose nothing it beats libjxl effort 7 by all three metrics**, in 8-bit sRGB at 2048 pixels
+and at full size, and in Display P3 and Adobe RGB at 8 and 16 bits. Files at equal score are 18 to 23% smaller by
+SSIMULACRA 2, 6 to 9% by Butteraugli and 21 to 27% by ColorVideoVDP (experiment 1483).
+
+On the tuning photographs, at 2048 pixels in 8-bit sRGB, with the 95% interval (experiment 1480). Less is better:
 
 | Against | SSIMULACRA 2 | Butteraugli | ColorVideoVDP |
 | --- | ---: | ---: | ---: |
@@ -13,11 +16,11 @@ in 8-bit sRGB, with the 95% interval (experiment 1480). Less is better:
 | Meridian at Gate 2 | −6.9% [−8.0, −5.8] | −7.3% [−8.3, −6.4] | −3.8% [−6.0, −1.8] |
 | `jixel` 0.6.0, slow | +1.5% [0.2, 3.0] | +2.2% [0.9, 3.5] | −1.8% [−4.4, 0.7] |
 
-- **Not confirmed on photographs that chose nothing** (#1483): neither held-out ones, nor full size, Display P3
-  or Adobe RGB. Before the fit it passed there by SSIMULACRA 2 and ColorVideoVDP, and missed the bar of +1% by
-  Butteraugli by up to 1.8 points at 2048 pixels (experiment 1477).
-- **Time:** about 5 times the CPU time of effort 7, measured only beside other work. The limit is 10.
-- **`jixel` is still ahead** by two metrics, mostly from its distance 1.4. Why is not known (#1484).
+- **Time:** 5.0 times the CPU time of effort 7, and 4.0 to 6.6 times by photograph; the limit is 10. On 11 of the
+  tuning photographs at 2048 pixels and distance 1, on an otherwise quiet machine. Beside other work the busiest
+  photograph, `1342-polar-bear`, took 8.8 times. Decoding takes as long as effort 7's files.
+- **`jixel` is still ahead** by two metrics, on both sets of photographs, mostly from its distance 1.4. Why is not
+  known (#1484).
 - **The photographs in Display P3 and Adobe RGB** are approved for now, and may be replaced.
 - **Not known:** whether it looks better, since no person has compared the pictures.
 - **Weak on the finest saturated detail.** A chessboard of single pixels in magenta and green loses its colours

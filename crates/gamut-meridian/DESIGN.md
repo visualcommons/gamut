@@ -87,6 +87,7 @@ run. Each is a hypothesis; a rejected one is archived like the others. Sizes are
 | 14 | M5 | Does each technique still earn its place? | Without each | All but the edge-preserving filter (1475) |
 | 15 | M5 | Does the finished encoder pass on held-out photographs? | libjxl effort 7 | Not by Butteraugli, by the other two everywhere (1477) |
 | 16 | M6 | Do constants fitted together on squares hold on whole photographs? | Those of Gate 2 | Yes: 6.9% smaller (1480) |
+| 17 | M6 | Do they hold on the held-out photographs? | libjxl effort 7 | Yes, by all three metrics: 18 to 23% smaller (1483) |
 
 ## A second look, after Gate 2
 
