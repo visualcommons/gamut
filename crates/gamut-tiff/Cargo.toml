@@ -18,44 +18,22 @@ workspace = true
 [dependencies]
 gamut-core.workspace = true
 gamut-bitstream.workspace = true
-# Adobe Deflate (`Compression = 8`) encode uses the shared space-optimising zlib encoder; decode
-# uses its `inflate` feature, the same bounded, pure-Rust inflate as gamut-png and gamut-dng.
 gamut-deflate = { workspace = true, features = ["inflate"] }
-# JPEG-in-TIFF (`Compression = 7`): gamut-jpeg's abbreviated streams, their shared `JPEGTables` and
-# the colour interpretation the page states. Default features off: neither `metadata` nor `cmm`.
 gamut-jpeg.workspace = true
-# The IFD container core (byte order, field types, IFD chain, two-pass offset writer). `bigtiff`
-# enables the 64-bit BigTIFF variant the codec writes/reads.
 gamut-ifd = { workspace = true, features = ["bigtiff"] }
-# The EXIF model over the same IFD container: `TiffMetadata::exif` is gamut-exif's `Exif`, the
-# type `gamut-dng`'s `DngMetadata::exif` and the facade's `Metadata::exif` hold, because a TIFF's
-# Exif carriers are directories of the page itself rather than one byte block. A normal
-# dependency: the model is the carrier's type with or without the `metadata` feature.
 gamut-exif.workspace = true
-# Typed metadata (issue #510): the unified `Metadata` model over the `ExifIFD` directory and the
-# XMP / IPTC-IIM / ICC / C2PA payloads `TiffMetadata` carries. Optional and off by default, and a
-# *normal* dependency (never dev-only), so release ordering follows it
-# (`mise run check-release-deps`).
 gamut-metadata = { workspace = true, optional = true }
 
 [features]
 default = []
-# Typed metadata wiring: `TiffMetadata`'s `TypedMetadata` impl (`blocks` / `metadata`) and
-# `TiffEncoder::with_metadata` /`with_encoded_metadata` over the `gamut-metadata` facade.
+# Reads and writes typed metadata through `gamut-metadata`.
 metadata = ["dep:gamut-metadata"]
 
 [dev-dependencies]
-# Differential cross-check oracle: a vendored, statically-linked libtiff (built from the
-# `third_party/libtiff` submodule). Dev-only and excluded from the workspace.
 libtiff-oracle = { path = "../../tooling/libtiff-oracle" }
-# exiv2 as the container-level metadata oracle (FFI to a vendored, statically-linked exiv2 built
-# from the `third_party/exiv2` + `third_party/expat` submodules): it reads what the `metadata`
-# feature embeds and writes what its reader is checked against. Dev-only, excluded from the
-# workspace; see tooling/exiv2-oracle.
 exiv2-oracle = { path = "../../tooling/exiv2-oracle" }
 divan.workspace = true
-# The decoder `benches/codec.rs` measures decoding against (issues #1389 and #1401). Never an oracle
-# for the pixels: libtiff above is. LZW and Deflate are the compressed schemes the benchmark reads.
+# The decoder the benchmark compares against. libtiff is what checks the pixels.
 tiff = { version = "0.11.3", default-features = false, features = ["deflate", "lzw"] }
 
 [[bench]]

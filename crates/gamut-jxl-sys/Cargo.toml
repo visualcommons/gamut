@@ -11,10 +11,7 @@ homepage.workspace = true
 readme = "README.md"
 keywords.workspace = true
 categories.workspace = true
-# Declares that this crate provides the native `jxl` library, so Cargo links it exactly once and
-# rejects a second crate claiming the same native lib. This crate is the sole native-jxl provider in
-# the workspace; the name collides with the third-party `jpegxl-sys` crate if a downstream user pulls
-# in both — documented in README.md.
+# One native libjxl per program. Conflicts with the third-party `jpegxl-sys`; see README.md.
 links = "jxl"
 
 [lints]
@@ -22,24 +19,11 @@ workspace = true
 
 [features]
 default = []
-# Declares libjxl's decoder subset (`gamut_jxl_sys::decode`): gamut-jxl's differential-test oracle,
-# enabled by its dev-dependency. Declarations only — the static archive already holds the decoder,
-# so the native build is identical with or without it.
+# Declares libjxl's decoder for tests. The native build is the same either way.
 oracle = []
 
 [build-dependencies]
-# BSD-3-Clause. Vendors the full libjxl source (including highway, brotli and skcms) inside
-# the published package and performs a hermetic, static-only cmake build entirely under `OUT_DIR`
-# (bundled skcms, no lcms2). Pinned *exactly* because `src/*.rs` transcribes the vendored libjxl's
-# headers field-for-field: a drift would silently break the ABI — any bump must re-verify every
-# declaration (the tests/version.rs pin fails loudly otherwise). Requires Rust 1.92, which is the
-# workspace MSRV (the MSRV was raised to 1.92 for exactly this and the jxl decoder crate). See
-# README.md for the licensing notice and the GAMUT_JXL_SYS_SKIP_NATIVE escape hatch.
+# Exact, because `src/` transcribes this release's headers. See docs/dependencies.md to update it.
 jpegxl-src = "=0.13.0"
-# Drives the wasm32-unknown-emscripten libjxl build directly (jpegxl-src's build() cannot disable
-# libjxl's wasm pthread flags). Already a
-# transitive dependency of jpegxl-src, so this adds no new code to the build graph. The cmake crate
-# auto-wraps configure/build in `emcmake`/`emmake` for *-emscripten targets. Build-dependencies
-# select on the HOST, so this stays unconditional; the emscripten path is taken at runtime in
-# build.rs based on the target.
+# Builds libjxl for emscripten, where jpegxl-src's own build cannot turn off pthreads.
 cmake = "0.1.54"

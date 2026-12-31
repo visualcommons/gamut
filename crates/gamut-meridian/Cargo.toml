@@ -2,7 +2,7 @@
 name = "gamut-meridian"
 description = "Experimental: a lossy JPEG XL encoder for camera photographs. Written from the format's description."
 version = "0.1.0"
-# An experiment, not a release. The published umbrella and CLI therefore cannot depend on it.
+# An experiment, so no published crate may depend on it.
 publish = false
 edition.workspace = true
 rust-version.workspace = true
@@ -19,24 +19,19 @@ workspace = true
 
 [features]
 default = []
-# Exposes the `doc(hidden)` `invariants` module, the law that this crate's property test and the fuzz
-# tier both drive (`docs/testing.md`). Not part of the API.
+# Exposes the `invariants` module to the fuzz tier. Hidden, and not covered by SemVer.
 test-support = ["gamut-jxl/test-support", "gamut-jxl/decode"]
 
 [dependencies]
 gamut-core.workspace = true
-# The matrices and curves of the source colour spaces.
 gamut-color.workspace = true
-# The bit writer and the clustered rANS streams.
 gamut-bitstream.workspace = true
-# The seam this encoder plugs into, and the parts of a codestream any encoder writes.
 gamut-jxl = { workspace = true, features = ["encode-pure"] }
 
 [dev-dependencies]
-# jxl-rs, one of the two decoders every stream is read back with.
 gamut-jxl = { workspace = true, features = ["encode-pure", "decode"] }
 proptest.workspace = true
 
-# libjxl, the other, and what the files are compared with. Not on wasm32, as for gamut-jxl.
+# Everywhere but wasm32 without emscripten, where no C++ toolchain can build libjxl.
 [target.'cfg(any(not(target_arch = "wasm32"), target_os = "emscripten"))'.dev-dependencies]
 gamut-jxl-sys = { workspace = true, features = ["oracle"] }

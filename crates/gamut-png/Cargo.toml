@@ -16,56 +16,25 @@ categories.workspace = true
 workspace = true
 
 [features]
-# Re-exports the encoder's pipeline stages (`src/stages.rs`) so `benches/encode.rs` -- an external
-# crate, which can only see `pub` -- can time them one at a time (issue #224). Additive,
-# `doc(hidden)`, no SemVer guarantee, and never enabled by the `gamut` umbrella, so the shipped
-# surface and `mise run check-ffi-features` are unaffected. The module is re-exports only, so it
-# adds no coverage regions and no mutants.
+# Exposes the encoder's stages to the benchmark. Hidden, and not covered by SemVer.
 test-support = []
-# Typed metadata wiring: `PngMetadata` / `DecodedPng`'s `TypedMetadata` impls (`blocks` /
-# `metadata`) and `PngEncoder::with_metadata` / `with_encoded_metadata` over the
-# `gamut-metadata` facade.
+# Reads and writes typed metadata through `gamut-metadata`.
 metadata = ["dep:gamut-metadata"]
 
 [dependencies]
 gamut-core.workspace = true
-# The shared codestream-backend seam (issue #272): the `repr(C)` vtable + fallback contract the
-# `AbiZlibInflater`/`AbiZlibDeflater` adapters bridge onto PNG's own zlib traits (issue #278),
-# and the `std` feature's `Registry` holds the pushed backends.
 gamut-codec-abi = { workspace = true, features = ["std"] }
-# DEFLATE/zlib compression for the IDAT datastream and zTXt/iCCP, and — through its `inflate`
-# feature — the workspace's one bounded zlib inflate (over `miniz_oxide`) for the decoder's IDAT,
-# iCCP, zTXt and compressed iTXt, shared with gamut-tiff and gamut-dng.
 gamut-deflate = { workspace = true, features = ["inflate"] }
-# CRC-32 (ISO-HDLC) for every chunk, IDAT included, so it is on the critical path of every encode.
-# Hardware-accelerated (x86-64 PCLMULQDQ/AVX-512, aarch64 `crc32`) with a table fallback elsewhere,
-# including wasm32. MIT/Apache-2.0, pure Rust, and it keeps its `unsafe` to itself -- gamut-png
-# stays 100% safe Rust. Replaces a hand-written byte-at-a-time table loop; see `src/crc32.rs`.
+# Every encode pays for the chunk CRC, so it uses this crate's SIMD. See `src/crc32.rs`.
 crc32fast = "1.5"
-# Typed metadata (issue #510): the unified `Metadata` model over the `eXIf` / XMP `iTXt` / `iCCP`
-# / `caBX` payloads this crate locates and writes. Optional and off by default — a plain PNG
-# consumer pays for none of the four metadata crates — and a *normal* dependency (never
-# dev-only), so release ordering follows it (`mise run check-release-deps`).
 gamut-metadata = { workspace = true, optional = true }
 
 [dev-dependencies]
-# `tests/backends.rs` only: its registry-pushed test inflaters do real work by calling
-# `miniz_oxide` directly, independent of the built-in tail (`gamut_deflate::inflate_zlib`).
 miniz_oxide = "0.9"
-# Differential cross-check oracle: a vendored, statically-linked libpng (built from the
-# `third_party/libpng` submodule). Dev-only and excluded from the workspace. libpng proves both
-# directions: it decodes the gamut encoder's output, and it generates the fixture corpus (and the
-# reference pixels) the gamut decoder is differentially checked against.
 libpng-oracle = { path = "../../tooling/libpng-oracle" }
-# exiv2 as the container-level metadata oracle (FFI to a vendored, statically-linked exiv2 built
-# from the `third_party/exiv2` + `third_party/expat` submodules): it reads what the `metadata`
-# feature embeds and writes what its reader is checked against. Dev-only, excluded from the
-# workspace; see tooling/exiv2-oracle.
 exiv2-oracle = { path = "../../tooling/exiv2-oracle" }
-# Benchmark harness (issue #149) plus this crate's own `test-support` feature, which the bench
-# target needs to reach the pipeline stages. A self dev-dependency is the standard way to enable an
-# own feature for tests and benches only; `mise run check-release-deps` skips self-edges.
 divan.workspace = true
+# Turns on `test-support` for the benchmark.
 gamut-png = { path = ".", features = ["test-support"] }
 
 [[bench]]

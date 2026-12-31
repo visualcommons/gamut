@@ -1,12 +1,3 @@
-# Dev-only conformance tier: NOT a member of the gamut workspace (listed under `[workspace].exclude`
-# in the root manifest). Nothing depends on it — it is invoked directly by manifest path, via
-# `mise run test-dng-real`, so `cargo test --workspace --all-features` never builds or runs it.
-#
-# It decodes the real camera DNGs in the `gamut-dng-samples` submodule (issue #174) and checks them
-# in four layers: byte-completeness, decode against the manifest's expectations, an Adobe DNG SDK
-# differential, and the preserving rewrite. Those files are ~228 MiB and the SDK oracle is a slow
-# native build, which is exactly why this tier is kept off the per-PR path — see the `real-dng` job
-# in `.github/workflows/extended.yml`.
 [package]
 name = "gamut-dng-real-conformance"
 version = "0.0.0"
@@ -19,30 +10,17 @@ license = "MIT OR Apache-2.0"
 doctest = false
 
 [dependencies]
-# Parses the corpus MANIFEST.toml (provenance + per-file decode expectations). Confined to this
-# excluded crate, so no shipped crate gains a dependency.
 toml = "1"
 serde = { version = "1", features = ["derive"] }
 
 [dev-dependencies]
-# The crate under test. `jxl-encode` mirrors `crates/gamut-dng/Cargo.toml`'s own test setup so the
-# feature surface matches what the workspace suite exercises.
+# `jxl-encode` matches gamut-dng's own test setup.
 gamut-dng = { path = "../../crates/gamut-dng", features = ["jxl-encode"] }
 gamut-core = { path = "../../crates/gamut-core" }
-# The container primitive, for `SpanKind` — the corpus checks name the kind of each unaccounted
-# byte run (issue #350: a vendor preamble must keep its offset, not just its bytes).
 gamut-ifd = { path = "../../crates/gamut-ifd", features = ["bigtiff"] }
-# The EXIF reader, for the real-camera half of its laziness contract (issue #521): a DNG is a TIFF
-# stream from byte 0, so `ExifReader::parse_from` reads one through a file-backed source.
 gamut-exif = { path = "../../crates/gamut-exif" }
-# The MakerNote oracle for the in-camera Pentax DNG (issue #1325): exiv2 reads a `PENTAX \0` block
-# in `DNGPrivateData` into its `Exif.PentaxDng.*` keys, as `crates/gamut-exif/tests/oracle_pentax.rs`
-# holds the synthetic one to.
 exiv2-oracle = { path = "../exiv2-oracle" }
-# Authoritative differential oracle: the headless-built Adobe DNG SDK 1.7.1.
 gamut-dng-oracle = { path = "../gamut-dng-oracle" }
 
-# Its own workspace root, so cargo never walks further up looking for one: a checkout nested
-# inside another gamut checkout (a worktree under `.claude/worktrees/`) would otherwise find the
-# outer manifest, which does not exclude this path.
+# Its own workspace root, so a checkout nested inside another gamut checkout still builds.
 [workspace]

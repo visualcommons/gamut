@@ -18,9 +18,7 @@ workspace = true
 [features]
 default = []
 full = ["describe", "geocoordinates"]
-# Human-readable descriptions of the enumerated tag values (CIPA DC-008's own wording). Off by
-# default: several kilobytes of static strings that a consumer which only writes metadata, or only
-# round-trips it, never reads. Pure data — no dependency.
+# Wording for enumerated tag values. Off by default because it adds kilobytes of text.
 describe = []
 geocoordinates = ["dep:geocoordinates"]
 
@@ -31,7 +29,4 @@ geocoordinates = { workspace = true, optional = true, features = ["exif"] }
 thiserror.workspace = true
 
 [dev-dependencies]
-# Differential conformance oracle: a vendored, statically-linked exiv2 exercising its EXIF
-# parser/serializer. Requires the third_party/exiv2 + third_party/expat submodules and a C++
-# toolchain; see tooling/exiv2-oracle.
 exiv2-oracle = { path = "../../tooling/exiv2-oracle" }

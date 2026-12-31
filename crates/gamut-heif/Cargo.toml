@@ -16,19 +16,14 @@ categories.workspace = true
 workspace = true
 
 [features]
-# Exposes the `invariants` module (the decode-limit law and its stub codec binding) to an
-# out-of-tree fuzz driver. `doc(hidden)`, no SemVer guarantee, and never enabled by the `gamut`
-# umbrella; the crate's own tests get it via `cfg(test)`.
+# Exposes the `invariants` module to the fuzz tier. Hidden, and not covered by SemVer.
 test-support = []
 
 [dependencies]
 gamut-core.workspace = true
 gamut-color.workspace = true
-# libavif's bilinear chroma upsampling kernel (`upsample::libavif`) behind
-# `ChromaUpsampling::Interpolated` on the RGBA presentation surfaces.
 gamut-dsp.workspace = true
 gamut-isobmff.workspace = true
-# The one backend `Registry` (behind its `std` feature) the coded-item decode runs through.
 gamut-codec-abi = { workspace = true, features = ["std"] }
 
 [dev-dependencies]

@@ -1,13 +1,5 @@
-# Dev-only measurement lab of the experimental photo encoder (epic #1437, issue #1440): codes
-# photographs in several colour spaces and sizes, decodes them all with libjxl, scores them with
-# `iqa` and turns the rows into BD-rates. NOT a member of the gamut workspace (listed under
-# `[workspace].exclude` in the root manifest) and nothing depends on it. `mise run check-meridian-lab`
-# lints and tests it.
-#
-# Two binaries, because `iqa` and libjxl each carry their own release of the highway SIMD library
-# under the same symbol names, and one binary would silently run one of them on the other's. The
-# arm, `src/main.rs`, starts `score` and sends it image pairs over a pipe. Never use `iqa` in the
-# arm, or libjxl in `score`.
+# Two binaries, because `iqa` and libjxl carry clashing copies of highway.
+# Use `iqa` only in `score`, and libjxl only in `src/main.rs`.
 [package]
 name = "meridian-lab"
 version = "0.0.0"
@@ -20,28 +12,21 @@ license = "MIT OR Apache-2.0"
 gamut-color = { path = "../../crates/gamut-color" }
 gamut-core = { path = "../../crates/gamut-core" }
 gamut-jxl = { path = "../../crates/gamut-jxl", default-features = false }
-# The encoder under test.
 gamut-meridian = { path = "../../crates/gamut-meridian", features = ["test-support"] }
 gamut-png = { path = "../../crates/gamut-png" }
 gamut-tiff = { path = "../../crates/gamut-tiff" }
-# libjxl, for the reference encoder and the one decoder of every stream. Used directly because
-# `gamut-jxl` cannot yet tag Display P3 or Adobe RGB.
+# Used directly because `gamut-jxl` cannot yet tag Display P3 or Adobe RGB.
 gamut-jxl-sys = { path = "../../crates/gamut-jxl-sys", features = ["oracle"] }
 rd-harness = { path = "../rd-harness" }
 sha2 = "0.10"
-# The other Rust encoder with lossy photographic coding, as an opponent only. Pinned exactly: its
-# sizes are recorded.
+# The encoder to compare against. Exact, because its sizes are recorded.
 jixel = "=0.6.0"
-# SSIMULACRA 2, Butteraugli and CVVDP on wide-gamut input; for `score` alone. 2.0 is not on
-# crates.io, so it is pinned by commit. `psnr-hvs-m` and `iw-ssim` stay off: parts of them carry
-# terms this repository cannot take.
+# By commit, because 2.0 is not on crates.io. `psnr-hvs-m` and `iw-ssim` stay off for their licence terms.
 iqa = { git = "https://github.com/visualcommons/iqa-rs", rev = "d6e23d99ac176e46248e497919f29788c957ee35", default-features = false, features = ["ssimulacra2", "butteraugli", "cvvdp", "vendored-lcms2"] }
 
 # The encoders and metrics dominate every run, tests included.
 [profile.dev]
 opt-level = 2
 
-# Its own workspace root, so cargo never walks further up looking for one: a checkout nested
-# inside another gamut checkout (a worktree under `.claude/worktrees/`) would otherwise find the
-# outer manifest, which does not exclude this path.
+# Its own workspace root, so a checkout nested inside another gamut checkout still builds.
 [workspace]

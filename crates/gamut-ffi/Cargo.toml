@@ -20,28 +20,16 @@ crate-type = ["cdylib", "staticlib", "rlib"]
 
 [dependencies]
 gamut = { workspace = true }
-# The provider-boundary seam types (vtables + Foreign* bridges) are needed whenever *any*
-# format feature is on, and the feature mirror below must stay exactly `gamut/<name>` per
-# entry (enforced by `mise run check-ffi-features`) — so the seam crate is a direct,
-# unconditional dependency, exactly as in the format crates themselves.
+# Direct dependencies, because each feature below may forward only `gamut/<name>`.
 gamut-codec-abi = { workspace = true }
-# The CICP / bit-depth / chroma vocabulary the consumer-boundary config setters map C integers
-# onto (`MatrixCoefficients::from_code_point`, `BitDepth::from_bits`, …). The umbrella only
-# re-exports it under `primitives`, and a format feature may forward nothing but `gamut/<name>`
-# (`mise run check-ffi-features`), so — like the seam crate above — it is a direct,
-# unconditional dependency. It is already in every format build's graph via the format crates.
 gamut-color = { workspace = true }
 
-# Strictly mirrors the `gamut` umbrella's feature table (enforced by `mise run
-# check-ffi-features`): every feature forwards the same-named gamut feature, so gamut-ffi built
-# with feature set F compiles exactly gamut with F. This table is also the C-artifact packaging
-# matrix — the fat release library is a `--features all` build of this crate, and slim
-# per-format variants are just builds with a feature subset (see DESIGN.md).
+# Mirrors the `gamut` crate's features; `mise run check-ffi-features` enforces it.
 [features]
 default = []
 avif = ["gamut/avif"]
 jxl = ["gamut/jxl"]
-# Mirror only: no C entry point selects the pure-Rust encoder yet, so it adds no exported symbol.
+# No C function uses this yet.
 jxl-encode-pure = ["gamut/jxl-encode-pure"]
 webp = ["gamut/webp"]
 heic = ["gamut/heic"]
@@ -52,7 +40,7 @@ tiff = ["gamut/tiff"]
 dng = ["gamut/dng"]
 png = ["gamut/png"]
 jpeg = ["gamut/jpeg"]
-# Container primitives: mirror only, no C surface reads them yet, so they add no exported symbol.
+# No C function uses these four yet.
 ifd = ["gamut/ifd"]
 riff = ["gamut/riff"]
 isobmff = ["gamut/isobmff"]
@@ -60,7 +48,7 @@ heif = ["gamut/heif"]
 primitives = ["gamut/primitives"]
 tonemap = ["gamut/tonemap"]
 metadata = ["gamut/metadata"]
-# Mirror only: no C surface reads it yet, so it adds no exported symbol (issue #543).
+# No C function uses this yet.
 exif-describe = ["gamut/exif-describe"]
 cmm = ["gamut/cmm"]
 codec-abi = ["gamut/codec-abi"]

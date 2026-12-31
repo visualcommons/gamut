@@ -1,12 +1,5 @@
-# Dev-only measurement (issue #1414): how many more bytes gamut-jpeg spends than jpegli and mozjpeg
-# at equal SSIMULACRA 2 and Butteraugli. NOT a member of the gamut workspace (listed under
-# `[workspace].exclude` in the root manifest) and nothing depends on it, so no test build compiles
-# mozjpeg or `iqa`. `mise run experiment 1414` runs it; `mise run check-jpeg-gap` lints and tests it.
-#
-# Two binaries, because two of its C++ dependencies each carry their own release of the highway SIMD
-# library under the same symbol names (`iqa`'s Butteraugli and `jpegli-oracle`), and one binary would
-# silently run one of them on the other's. The arm, `src/main.rs`, starts `butteraugli-score` and
-# sends it image pairs over a pipe. Never use `iqa` in the arm, or an oracle in `butteraugli-score`.
+# Two binaries, because `iqa` and jpegli carry clashing copies of highway.
+# Use `iqa` only in `butteraugli-score`, and the oracles only in `src/main.rs`.
 [package]
 name = "jpeg-gap"
 version = "0.0.0"
@@ -16,18 +9,15 @@ description = "Dev-only measurement of gamut-jpeg's BD-rate against jpegli and m
 license = "MIT OR Apache-2.0"
 
 [dependencies]
-# `cmm`: `decode_srgb`, which turns gamut's and jpegli's XYB streams into sRGB.
 gamut-jpeg = { path = "../../crates/gamut-jpeg", features = ["cmm"] }
 gamut-core = { path = "../../crates/gamut-core" }
 gamut-png = { path = "../../crates/gamut-png" }
-# Read the profile a corpus image embeds, to refuse one that is not sRGB.
 gamut-icc = { path = "../../crates/gamut-icc" }
 gamut-cmm = { path = "../../crates/gamut-cmm" }
 jpegli-oracle = { path = "../jpegli-oracle" }
 mozjpeg-oracle = { path = "../mozjpeg-oracle" }
 rd-harness = { path = "../rd-harness" }
-# Butteraugli, from libjxl through FFI; for `butteraugli-score` alone. Pinned exactly: its scores are
-# recorded.
+# Exact, because its scores are recorded.
 iqa = { version = "=1.2.1", default-features = false, features = ["butteraugli", "vendored-lcms2"] }
 
 [build-dependencies]
@@ -37,7 +27,5 @@ cc = "1"
 [profile.dev]
 opt-level = 2
 
-# Its own workspace root, so cargo never walks further up looking for one: a checkout nested
-# inside another gamut checkout (a worktree under `.claude/worktrees/`) would otherwise find the
-# outer manifest, which does not exclude this path.
+# Its own workspace root, so a checkout nested inside another gamut checkout still builds.
 [workspace]

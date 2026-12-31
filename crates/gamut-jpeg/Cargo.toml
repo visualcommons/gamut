@@ -17,67 +17,29 @@ workspace = true
 
 [dependencies]
 gamut-core.workspace = true
-# The shared codestream-backend seam (issue #272): the `Decoder`/`Encoder` twins and `repr(C)`
-# vtables the `backend` module's adapters bridge the JPEG whole-stream traits onto, and (`std`) the
-# one `Registry` the codecs keep their pushed backends in.
 gamut-codec-abi = { workspace = true, features = ["std"] }
-# The T.81 Annex K.2 optimal Huffman table builder and Annex C canonical codes (issue #888), shared
-# by the DCT encoders and the `lossless` (SOF3) encoder.
 gamut-bitstream.workspace = true
-# Full-range (JFIF) BT.601 RGB→YCbCr conversion (T.871 §7).
 gamut-color.workspace = true
-# The §A.3.3 forward DCT kernel and the §A.3.4 round-to-nearest quantizer divide.
 gamut-dsp.workspace = true
-# Typed metadata (issue #420): the unified `Metadata` model over the raw APP1/APP2 payloads this
-# crate locates and writes. Optional and off by default — a plain JPEG consumer pays for none of
-# the four metadata crates — and a *normal* dependency (never dev-only), so release ordering
-# follows it (`mise run check-release-deps`).
 gamut-metadata = { workspace = true, optional = true }
-# Colour-managed decoding (issue #1015): `JpegDecoder::decode_srgb` applies the embedded ICC profile
-# (the XYB colour mode's inverse included) through the workspace's transform engine rather than a
-# local XYB inverse. Optional and off by default, and normal dependencies, so release ordering
-# follows them (`mise run check-release-deps`). gamut-icc parses the profile and supplies the
-# built-in sRGB destination.
 gamut-cmm = { workspace = true, optional = true }
 gamut-icc = { workspace = true, optional = true }
 
 [features]
 default = []
-# Typed metadata wiring: `JpegEncoder` as a `MetadataSink` (`with_metadata` /
-# `with_encoded_metadata`) over the `gamut-metadata` facade, and the facade re-exports a caller
-# needs to read `JpegDecoder::metadata`'s `RawMetadata` as a `Metadata`.
+# Reads and writes typed metadata through `gamut-metadata`.
 metadata = ["dep:gamut-metadata"]
-# Colour-managed decoding to sRGB: `JpegDecoder::decode_srgb` over gamut-cmm + gamut-icc.
+# `JpegDecoder::decode_srgb`, which applies the embedded ICC profile.
 cmm = ["dep:gamut-cmm", "dep:gamut-icc"]
 
 [dev-dependencies]
-# Differential cross-check oracle: a vendored, statically-linked libjpeg-turbo 3.2.0 (built from the
-# `third_party/libjpeg-turbo` submodule). Dev-only and excluded from the workspace. It is the
-# canonical reference codec that proves the encoder's output decodes to the same pixels and the
-# decoder reproduces what libjpeg-turbo decodes.
 libjpeg-oracle = { path = "../../tooling/libjpeg-oracle" }
-# Differential oracle for the XYB colour mode (issue #1015): a vendored, statically-linked jpegli
-# (libjxl v0.11.2, the last release carrying it in-tree). Dev-only and excluded from the workspace.
-# It proves gamut's XYB streams decode through jpegli's decoder and that `decode_srgb` reads
-# jpegli's own XYB streams (with libjxl's profile).
 jpegli-oracle = { path = "../../tooling/jpegli-oracle" }
-# The independent CMS that turns jpegli's (colour-unmanaged) XYB samples into sRGB in the XYB
-# tests: a vendored, statically-linked Little-CMS. Dev-only and excluded from the workspace.
 lcms2-oracle = { path = "../../tooling/lcms2-oracle" }
-# The `lossless` (SOF3) module's differential conformance oracle: the headless-built Adobe DNG SDK
-# 1.7.1's own lossless-JPEG codec (`DecodeLosslessJPEG`) and DNG reader. Dev-only and excluded from
-# the workspace; it came with the module from gamut-dng (issue #1083).
 gamut-dng-oracle = { path = "../../tooling/gamut-dng-oracle" }
-# Benchmark harness (issue #149) for `benches/decode.rs`.
 divan.workspace = true
-# The pure-Rust decoder issue #305 measures decode throughput against (bench + experiment arm only;
-# libjpeg-turbo above stays the output oracle). Default features keep its x86/NEON SIMD paths on,
-# which is the configuration a downstream user of it actually runs.
+# The decoder the benchmark compares speed against.
 zune-jpeg = "0.5.15"
-# Rate–distortion toolkit (issue #1215) for the quality experiment arms
-# (`examples/experiment_29.rs`): the shared BD-rate definition, PSNR, and SSIMULACRA 2 through the
-# perceptual-metric oracle (issue #972), where PSNR and SSIM credit flat quantization tables by
-# construction. Dev-only and excluded from the workspace, like the libjpeg-turbo oracle above.
 rd-harness = { path = "../../tooling/rd-harness" }
 
 [[bench]]

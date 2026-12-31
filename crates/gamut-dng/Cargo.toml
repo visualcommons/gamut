@@ -17,68 +17,30 @@ workspace = true
 
 [features]
 default = []
-# Typed metadata wiring over the `gamut-metadata` facade: `DngMetadata`'s `TypedMetadata` impl
-# (`blocks` / `metadata`) and `DngEncoder`'s `MetadataSink` impl (`with_metadata` /
-# `with_encoded_metadata`). Off by default, like every other codec's: without it `DngMetadata`
-# carries the shared `Exif` model (the normal `gamut-exif` edge below) and the XMP / IPTC-IIM /
-# ICC payloads as raw bytes, and the facade is not built.
+# Reads and writes typed metadata through `gamut-metadata`.
 metadata = ["dep:gamut-metadata"]
-# JPEG XL (Compression = 52546) *encoding* via gamut-jxl's libjxl backend (cmake + a C++
-# toolchain at build time; inert on wasm32 targets other than emscripten, mirroring gamut-jxl).
-# Decoding JPEG XL DNGs is always available — the pure-Rust jxl-rs decode path is a normal
-# dependency.
+# Writing JPEG XL needs libjxl, so cmake and a C++ toolchain. Reading it is always available.
 jxl-encode = ["gamut-jxl/encode"]
 
 [dependencies]
 gamut-core.workspace = true
-# The DNG 1.7.1 §6 white-balance conversion is colour science, not container work: the
-# chromaticity → XYZ step, the 3×3 algebra, and the correlated-colour-temperature the
-# calibration interpolation weights on all come from the shared colour primitive.
 gamut-color.workspace = true
-# DNG is a TIFF/EP profile: the IFD container (incl. sub-IFD trees and the BigTIFF variant) is the
-# shared gamut-ifd primitive. `bigtiff` is enabled for the DNG 1.7 64-bit-offset variant.
 gamut-ifd = { workspace = true, features = ["bigtiff"] }
-# Shared MSB-first sample bit-packing for sub-byte depths (10/12/14-bit); see `bitpack`.
 gamut-bitstream.workspace = true
-# The EXIF model over the same IFD container: `DngMetadata::exif` is gamut-exif's `Exif`, the type
-# `gamut-tiff`'s `TiffMetadata::exif` and the facade's `Metadata::exif` hold, because a DNG's
-# `ExifIFD` *is* an EXIF sub-IFD. A normal, feature-independent dependency: the model is the
-# carrier's type with or without the `metadata` feature.
 gamut-exif.workspace = true
-# The typed metadata facade (`TypedMetadata` / `MetadataSink`). Optional (the `metadata` feature
-# above) and a *normal* dependency, never dev-only, so release ordering follows it.
 gamut-metadata = { workspace = true, optional = true }
-# The DNG raw-image digests (`NewRawImageDigest`, 51111) are MD5 by specification; the digest is
-# the maintainer-approved `md-5` crate gamut-icc already uses for the ICC profile ID, rather than
-# a second hand-written RFC 1321 here.
 md-5.workspace = true
-# Lossless JPEG (Compression = 7), lossy JPEG (34892) and JPEG previews: the T.81 coders are
-# gamut-jpeg's, which owns all of T.81 (issues #1083, #1362), rather than a second copy of the JPEG entropy layer here.
 gamut-jpeg.workspace = true
-# JPEG XL (Compression = 52546, DNG 1.7): decode is the pure-Rust jxl-rs path (wasm-safe, keeps
-# the default build C-free); encode is opt-in via the `jxl-encode` feature above.
 gamut-jxl = { workspace = true, features = ["decode"] }
-# DNG ZIP (Compression = 8, zlib RFC 1950). Encoding uses the workspace's space-optimising zlib
-# encoder; bounded inflation is its `inflate` feature, the workspace's one bounded inflate over
-# `miniz_oxide`, shared with gamut-png and gamut-tiff. Both are pure Rust, so the shipped crate
-# stays C-free.
 gamut-deflate = { workspace = true, features = ["inflate"] }
 
 [dev-dependencies]
-# Authoritative conformance oracle: the headless-built Adobe DNG SDK 1.7.1 (gamut encode →
-# dng_validate must accept; its JPEG XL reader is the real libjxl via gamut-jxl-sys). Dev-only;
-# statically linked from the committed SDK ZIP.
 gamut-dng-oracle = { path = "../../tooling/gamut-dng-oracle" }
-# A DNG is a valid TIFF, so libtiff cross-checks the container and the IFD-0 preview pixels.
 libtiff-oracle = { path = "../../tooling/libtiff-oracle" }
-# Self-dependency enabling `jxl-encode` for the test suite, so the JPEG XL encode ⇄ decode ⇄
-# Adobe-oracle round-trips always run (the oracle already builds libjxl, so this adds no cost).
-# Dev-dependencies reach the benches too, so `benches/codec.rs`'s `jxl-encode`-gated JPEG XL
-# cells run under a plain `cargo bench`.
+# Turns on `jxl-encode` for the tests and benches.
 gamut-dng = { path = ".", features = ["jxl-encode"] }
 divan.workspace = true
-# `benches/compression.rs` only: the `miniz_oxide` level 6 encoder this crate used before issue
-# #196, kept as the size and speed baseline `gamut-deflate` is measured against.
+# The encoder the benchmark compares `gamut-deflate` against.
 miniz_oxide = "0.9"
 
 [[bench]]

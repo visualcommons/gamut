@@ -16,52 +16,28 @@ categories.workspace = true
 workspace = true
 
 [features]
-# Exposes the `invariants` module to the out-of-tree fuzz driver. `doc(hidden)`, no SemVer
-# guarantee, and never enabled by the `gamut` umbrella; the crate's own tests get it via `cfg(test)`.
+# Exposes the `invariants` module to the fuzz tier. Hidden, and not covered by SemVer.
 test-support = []
-# Typed metadata wiring over the `gamut-metadata` facade: `AvifEncoder`'s `MetadataSink` impl
-# (`with_metadata` / `with_encoded_metadata`) and the re-exported `TypedMetadata`, which parses
-# the `RawMetadata` `AvifDecoder::metadata` returns (that method itself is always available).
+# Reads and writes typed metadata through `gamut-metadata`.
 metadata = ["dep:gamut-metadata"]
 
 [dependencies]
 gamut-core.workspace = true
 gamut-color.workspace = true
 gamut-av1.workspace = true
-# `write_leb128` for the `obu_size` `Av1Config::full_stream` writes when it re-frames a sizeless OBU.
 gamut-bitstream.workspace = true
-# The shared backend `Registry` (behind its `std` feature) both seams run through.
 gamut-codec-abi = { workspace = true, features = ["std"] }
 gamut-isobmff.workspace = true
-# The shared HEIF/MIAF layer: the item model, the derivation walk, the decode limits, the RGBA
-# presentation and the C2PA summary, which this crate binds AV1 into (issue #1085).
 gamut-heif.workspace = true
-# Typed metadata (issue #510): the unified `Metadata` model over the `Exif` / XMP items and `colr`
-# ICC profile this crate locates and writes. Optional and off by default, and a *normal*
-# dependency (never dev-only), so release ordering follows it (`mise run check-release-deps`).
 gamut-metadata = { workspace = true, optional = true }
 
 [dev-dependencies]
-# libavif as the end-to-end container oracle (FFI to a vendored, statically-linked
-# libavif with a vendored dav1d backend). Dev-only: the shipped library is C-free.
-# Building these tests requires cmake/meson/ninja/nasm and the `third_party/libavif`
-# + `third_party/dav1d` submodules. dav1d is `update = none`, so fetch it with
-# `mise run fetch-av1-oracles` (issue #378).
+# Need `mise run fetch-av1-oracles` first: a submodule update skips aom and dav1d.
 libavif-oracle = { path = "../../tooling/libavif-oracle" }
-# dav1d directly (raw OBU stream in, planes out) implements the conformance suite's
-# Av1CodestreamDecoder bridge — the exact seam a platform decoder plugs into.
 dav1d-oracle = { path = "../../tooling/dav1d-oracle" }
-# exiv2 as the container-level metadata oracle (FFI to a vendored, statically-linked exiv2 with
-# its BMFF reader, built from the `third_party/exiv2` + `third_party/expat` submodules): it reads
-# what the `metadata` feature embeds. Dev-only, excluded from the workspace; see
-# tooling/exiv2-oracle.
 exiv2-oracle = { path = "../../tooling/exiv2-oracle" }
-# Rate–distortion toolkit (issue #1215) for the quality experiment arm
-# (`examples/experiment_1216.rs`): the shared BD-rate definition, PSNR, and SSIMULACRA 2. Dev-only
-# and excluded from the workspace; it depends on no gamut crate.
 rd-harness = { path = "../../tooling/rd-harness" }
-# Reads that arm's PNG corpus. Not gamut-png: a dev-only edge to a publishable workspace crate has
-# no release order (`mise run check-release-deps`).
+# Reads PNGs in place of gamut-png, which `mise run check-release-deps` rejects as a dev-only edge.
 image.workspace = true
 divan.workspace = true
 proptest.workspace = true

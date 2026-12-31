@@ -18,8 +18,7 @@ workspace = true
 [features]
 default = []
 serde = ["dep:serde"]
-# Exposes the `invariants` module to the out-of-tree fuzz driver. `doc(hidden)`, no SemVer
-# guarantee, and never enabled by the `gamut` umbrella; the crate's own tests get it via `cfg(test)`.
+# Exposes the `invariants` module to the fuzz tier. Hidden, and not covered by SemVer.
 test-support = []
 
 [dependencies]

@@ -16,72 +16,38 @@ categories.workspace = true
 workspace = true
 
 [dependencies]
-# The shared codestream-backend seam (issue #272): the `repr(C)` vtables and their Rust twin traits
-# that `crate::abi` adapts onto gamut-jxl's typed `JxlCodestreamEncoder`/`JxlCodestreamDecoder`.
-# Unconditional and feature-independent: the seam is pure interface (no_std, dependency-free), and
-# pushing a backend is exactly what supplies a direction whose built-in tail is compiled out. The
-# `std` feature supplies the workspace's one backend `Registry`.
 gamut-codec-abi = { workspace = true, features = ["std"] }
-# `BitDepth`, the shared coded-depth vocabulary `JxlEncoder::with_bit_depth` takes.
 gamut-color.workspace = true
 gamut-core.workspace = true
-# The box writer and reader under `JxlContainer`, the `.jxl` container around any backend's codestream.
 gamut-isobmff.workspace = true
 
-# The bit writer and rANS streams of the pure-Rust encoder. Its types stay out of this crate's public
-# API, which is 1.0 where that crate is 0.x.
+# Keep its types out of the public API: it is 0.x and this crate is 1.0.
 gamut-bitstream = { workspace = true, optional = true }
 
-# The pure-Rust JPEG XL decoder (jxl-rs). Not target-gated: it is 100% safe Rust and compiles for
-# every target, wasm32 included, so the `decode` feature works even where the native encoder cannot
-# build.
 jxl = { workspace = true, optional = true }
-# Decompresses the `brob` boxes `JxlDecoder::metadata` reads. Pure safe Rust, as the decoder is.
 brotli-decompressor = { workspace = true, optional = true }
 
-# Typed metadata (issue #420): the unified `Metadata` model over the `Exif` / `xml ` boxes and the
-# codestream ICC profile this crate writes and reads. Optional and off by default, and a *normal*
-# dependency (never dev-only) so release ordering follows it (`mise run check-release-deps`).
 gamut-metadata = { workspace = true, optional = true }
 
-# The libjxl-backed encoder. Target-conditional optional dep (the `getrandom` pattern), present on
-# every encoder-capable target: everything except wasm32 *without* emscripten. On
-# `wasm32-unknown-emscripten` gamut-jxl-sys builds libjxl with the emsdk toolchain, so the full
-# encoder works there; on `wasm32-unknown-unknown`/`wasm32-wasip*` no C++ toolchain targets the ABI,
-# so the dep — and therefore the whole encoder — is compiled out (decode-only). The same condition
-# guards every encoder `#[cfg]` in src/ and tests/.
+# Everywhere but wasm32 without emscripten, where no C++ toolchain can build libjxl.
 [target.'cfg(any(not(target_arch = "wasm32"), target_os = "emscripten"))'.dependencies]
 gamut-jxl-sys = { workspace = true, optional = true }
 
-# The oracle for the encoder tests: the same static libjxl archive also exposes a decode surface
-# (gamut-jxl-sys's non-default `oracle` feature), which the integration tests use to read encoded streams back. Available exactly where the encoder
-# is (see above), including emscripten — the wasm test lane runs the full differential suite.
 [target.'cfg(any(not(target_arch = "wasm32"), target_os = "emscripten"))'.dev-dependencies]
 gamut-jxl-sys = { workspace = true, features = ["oracle"] }
 
 [dev-dependencies]
-# The property test over the pure encoder's law (`docs/testing.md`).
 proptest.workspace = true
 
 [features]
 default = ["decode", "encode"]
-# Wraps the reference libjxl (via `gamut-jxl-sys`) to encode JPEG XL. On wasm32 targets other than
-# emscripten the underlying target-conditional dep is absent, so enabling `encode` is inert there
-# (it pulls in nothing and gates out the encoder modules) rather than a build error.
+# The libjxl encoder. Does nothing on wasm32 without emscripten.
 encode = ["dep:gamut-jxl-sys"]
-# `PureJxlEncoder`: a lossless Modular encoder written here, for builds that cannot compile libjxl.
-# It is a codestream backend the caller adds with `JxlEncoder::with_backend`, not a tail, so turning
-# it on changes no output by itself. Also the `codestream` module it is written on, for another
-# encoder to use. Pure Rust, and available on every target.
+# `PureJxlEncoder`, a lossless encoder that needs no C++. Callers add it with `with_backend`.
 encode-pure = ["dep:gamut-bitstream"]
-# The pure-Rust JPEG XL decoder wrapping the `jxl` crate (jxl-rs), and the Brotli decoder for its
-# compressed metadata boxes. Pure safe Rust with no native
-# build, so — unlike `encode` — it is available on every target, wasm32 included.
+# The pure-Rust decoder, on every target.
 decode = ["dep:jxl", "dep:brotli-decompressor"]
-# Typed metadata wiring: `JxlEncoder` as a `gamut_metadata::MetadataSink` (`with_metadata` /
-# `with_encoded_metadata`) and the facade re-exports that read a `RawMetadata` as a `Metadata`. Pure
-# Rust, target-independent; reading the boxes back (`JxlDecoder::metadata`) needs `decode`.
+# Reads and writes typed metadata through `gamut-metadata`.
 metadata = ["dep:gamut-metadata"]
-# Exposes the `doc(hidden)` `invariants` module to the fuzz tier, which drives the same law as this
-# crate's property test (`docs/testing.md`). Not part of the stable API.
+# Exposes the `invariants` module to the fuzz tier. Hidden, and not covered by SemVer.
 test-support = []

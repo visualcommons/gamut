@@ -17,8 +17,7 @@ workspace = true
 
 [features]
 default = ["decode"]
-# The AV1 still *decoder* (issue #259). Default-on; turn it off with `default-features = false`
-# for an encode-only build. The encoder is never gated.
+# Turn off for an encode-only build.
 decode = []
 
 [dependencies]
@@ -28,17 +27,10 @@ gamut-dsp.workspace = true
 gamut-bitstream.workspace = true
 
 [dev-dependencies]
-# libaom (the AV1 reference codec) as the primary, definitive reconstruction oracle, and
-# dav1d as an independent corroborating decoder — both FFI to vendored, statically-linked C
-# libraries. Dev-only: the shipped library is C-free and needs no decoder. Building these
-# tests requires cmake/meson/ninja/nasm and the `third_party/{aom,dav1d}` submodules. Both are
-# `update = none`, so fetch them with `mise run fetch-av1-oracles` (issue #378).
+# Need `mise run fetch-av1-oracles` first: a submodule update skips aom and dav1d.
 aom-oracle = { path = "../../tooling/aom-oracle" }
 dav1d-oracle = { path = "../../tooling/dav1d-oracle" }
 divan.workspace = true
-# Rate–distortion toolkit (issue #1215) for `tests/preset_rd.rs`: the shared BD-rate definition
-# and PSNR over planes. Dev-only, `publish = false` and excluded from the workspace; it depends on
-# no gamut crate, so it cannot pull a second `gamut-av1` into this crate's test build.
 rd-harness = { path = "../../tooling/rd-harness" }
 
 [[bench]]

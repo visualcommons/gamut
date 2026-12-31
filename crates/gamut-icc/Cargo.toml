@@ -16,20 +16,10 @@ categories.workspace = true
 workspace = true
 
 [dependencies]
-# Colorimetry for the built-in profile constructors (`src/builtin/`): the CICP code-point
-# chromaticity tables, the RGB->XYZ / Bradford derivations, and the ST 2084 transfer. The edge
-# points this way because gamut-color is the primitive (fan-in 10 without this edge) and has no
-# need of a profile
-# serializer; see `STATUS.md`, "Built-in profiles".
 gamut-color.workspace = true
-# The workspace's shared vocabulary: `Cicp` models the `cicpType` element, and `IccError` converts
-# into `Error`.
 gamut-core.workspace = true
 md-5.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
-# Differential oracle: a vendored, statically-linked Little-CMS (lcms2). Dev-only and excluded
-# from the workspace, so a plain `cargo build` of this crate never needs a C toolchain; the
-# conformance tests do (`git submodule update --init` + a C compiler + libclang).
 lcms2-oracle = { path = "../../tooling/lcms2-oracle" }

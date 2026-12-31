@@ -18,10 +18,7 @@ workspace = true
 [dependencies]
 gamut-core.workspace = true
 
-# Optional format crates, enabled via the features below.
 gamut-avif = { workspace = true, optional = true }
-# The workspace entry disables default features (so gamut-dng can be decode-only); the umbrella
-# re-enables the decoder here and leaves the encoders to the `jxl` and `jxl-encode-pure` features.
 gamut-jxl = { workspace = true, optional = true, features = ["decode"] }
 gamut-webp = { workspace = true, optional = true }
 gamut-heic = { workspace = true, optional = true }
@@ -33,54 +30,36 @@ gamut-dng = { workspace = true, optional = true }
 gamut-png = { workspace = true, optional = true }
 gamut-jpeg = { workspace = true, optional = true }
 
-# Optional container primitives, one feature each under one rule: the feature is named after the
-# crate and re-exports it as `gamut::<name>`, and nothing else re-exports it. A format feature
-# compiles the container its crate builds on but never exposes it; a caller that walks a container
-# structurally asks for that container by name.
-# - `ifd`: the TIFF/IFD directory core under gamut-tiff, gamut-dng and gamut-exif.
+# Containers. Each is re-exported only by the feature named after it, never by a format.
 gamut-ifd = { workspace = true, optional = true }
-# - `riff`: the RIFF chunk container under gamut-webp.
 gamut-riff = { workspace = true, optional = true }
-# - `isobmff`: the ISOBMFF still-image box tree under gamut-heif.
 gamut-isobmff = { workspace = true, optional = true }
-# - `heif`: the HEIF/MIAF item layer shared by gamut-avif and gamut-heic.
 gamut-heif = { workspace = true, optional = true }
 
-# Optional image-metadata primitives (issue #34), re-exported behind the `metadata` feature
-# (gamut-icc also behind `cmm`, whose constructors take its profile types).
+# Metadata
 gamut-icc = { workspace = true, optional = true }
 gamut-xmp = { workspace = true, optional = true }
 gamut-exif = { workspace = true, optional = true }
 gamut-iptc = { workspace = true, optional = true }
 gamut-metadata = { workspace = true, optional = true }
 
-# Optional ICC colour management module (epic #323), re-exported behind the `cmm` feature: builds
-# and applies colour transforms from the profiles gamut-icc parses.
 gamut-cmm = { workspace = true, optional = true }
 
-# Optional shared primitives, re-exported behind the `primitives` feature for
-# tooling/sandbox use (e.g. gamut-cli); not needed for plain format encoding.
+# Shared primitives
 gamut-color = { workspace = true, optional = true }
 gamut-dsp = { workspace = true, optional = true }
 gamut-bitstream = { workspace = true, optional = true }
 
-# Optional tone-mapping primitives, re-exported behind the `tonemap` feature.
 gamut-tonemap = { workspace = true, optional = true }
 
-# Optional codestream-backend seam (issue #272), re-exported behind the `codec-abi` feature so a
-# consumer can implement/adapt a codec backend against the same ABI the format crates consume.
 gamut-codec-abi = { workspace = true, optional = true }
 
 [features]
 default = []
 avif = ["dep:gamut-avif"]
-# The decoder and the libjxl encoder (target-gated off non-emscripten wasm32 inside gamut-jxl).
-# Weakly forwards gamut-dng's JPEG XL *encode* path (Compression = 52546): with `dng` also on, the
-# DNG encoder gets the libjxl backend the umbrella's gamut-jxl already builds. Weak, so `jxl` alone
-# never compiles gamut-dng.
+# Decoder and libjxl encoder. With `dng` also on, DNG can write JPEG XL too.
 jxl = ["dep:gamut-jxl", "gamut-jxl/encode", "gamut-dng?/jxl-encode"]
-# The decoder and the pure-Rust lossless encoder, `gamut::jxl::PureJxlEncoder`. On its own it needs
-# no C++ toolchain; together with `jxl` both encoders are there and the caller picks one.
+# Decoder and pure-Rust lossless encoder. Needs no C++ toolchain.
 jxl-encode-pure = ["dep:gamut-jxl", "gamut-jxl/encode-pure"]
 webp = ["dep:gamut-webp"]
 heic = ["dep:gamut-heic"]
@@ -91,15 +70,12 @@ tiff = ["dep:gamut-tiff"]
 dng = ["dep:gamut-dng"]
 png = ["dep:gamut-png"]
 jpeg = ["dep:gamut-jpeg"]
-# The container primitives, each re-exported under its own name (see the dependency notes above).
 ifd = ["dep:gamut-ifd"]
 riff = ["dep:gamut-riff"]
 isobmff = ["dep:gamut-isobmff"]
 heif = ["dep:gamut-heif"]
-# Re-export the shared building blocks (`color`/`dsp`/`bitstream`) for tooling.
 primitives = ["dep:gamut-color", "dep:gamut-dsp", "dep:gamut-bitstream"]
 tonemap = ["dep:gamut-tonemap"]
-# Re-export the shared codestream-backend seam for backend implementors.
 codec-abi = ["dep:gamut-codec-abi"]
 metadata = [
     "dep:gamut-metadata",
@@ -107,10 +83,7 @@ metadata = [
     "dep:gamut-xmp",
     "dep:gamut-icc",
     "dep:gamut-iptc",
-    # The format crates' own `metadata` features, which turn on their typed accessors
-    # (`blocks()` / `metadata()` / `with_metadata`). Weak (`?/`), so each
-    # one is enabled only when that format's feature already pulled the crate in: `metadata` alone
-    # must not drag a codec into the build, and a format alone must not drag the facade in.
+    # `?` turns this on only for formats already enabled, so `metadata` alone adds no codec.
     "gamut-jpeg?/metadata",
     "gamut-png?/metadata",
     "gamut-webp?/metadata",
@@ -120,14 +93,8 @@ metadata = [
     "gamut-tiff?/metadata",
     "gamut-dng?/metadata",
 ]
-# `metadata` plus gamut-exif's `describe` module (the enumerated tags' meanings), forwarded through
-# the gamut-metadata facade rather than straight to gamut-exif.
 exif-describe = ["metadata", "gamut-metadata/exif-describe"]
-# The ICC colour management module (transform engine) over gamut-icc profiles, plus gamut-icc
-# itself (re-exported as `gamut::icc`: every gamut-cmm constructor takes its `IccProfile` /
-# `RenderingIntent`, and gamut-cmm does not re-export them), plus gamut-jpeg's own `cmm` feature
-# (`JpegDecoder::decode_srgb`) when `jpeg` is on — weak, like the `metadata` forwarding above, so
-# `cmm` alone never drags a codec in.
+# Includes gamut-icc, whose types gamut-cmm's constructors take.
 cmm = ["dep:gamut-cmm", "dep:gamut-icc", "gamut-jpeg?/cmm"]
 all = [
     "avif",
@@ -155,8 +122,6 @@ all = [
 ]
 
 [dev-dependencies]
-# The lcms2 differential oracle for the umbrella's XYB ICC pin (dev-only tooling, not publishable,
-# so this edge is invisible to release ordering).
 lcms2-oracle = { path = "../../tooling/lcms2-oracle" }
 
 [[test]]
@@ -167,8 +132,6 @@ required-features = ["jpeg", "metadata", "primitives", "tonemap", "webp"]
 name = "xyb_icc"
 required-features = ["jpeg", "metadata", "primitives"]
 
-# The use cases (`mise run test-use-cases`; README.md, "Use cases"). This list is the only one: the
-# task runs each program with exactly the features named here, as a dependent would build it.
 [[example]]
 name = "archive_master"
 required-features = ["jxl-encode-pure", "metadata", "tiff"]

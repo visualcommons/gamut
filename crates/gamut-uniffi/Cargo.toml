@@ -11,8 +11,7 @@ homepage.workspace = true
 readme = "README.md"
 keywords.workspace = true
 categories.workspace = true
-# Consumed as a compiled library plus its generated bindings, never as a crates.io dependency, so
-# UniFFI stays out of every published crate's graph. release-plz skips the crate for the same key.
+# Used through its generated bindings, and keeps MPL-2.0 `uniffi` out of every published crate.
 publish = false
 
 [lints]
@@ -23,22 +22,17 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 gamut = { workspace = true }
-# The CICP / bit-depth / chroma vocabulary the encoder settings map onto. A direct dependency for
-# the reason `gamut-ffi`'s is: the umbrella re-exports it only under `primitives`, and a format
-# feature may forward nothing but `gamut/<name>`.
+# A direct dependency, because each feature below may forward only `gamut/<name>`.
 gamut-color = { workspace = true }
 thiserror = { workspace = true }
 uniffi = { workspace = true }
 
 [dev-dependencies]
-# The bindings generator: `examples/uniffi-bindgen.rs` and the Python smoke test. A dev-dependency
-# so that building the library never compiles it. Without `cargo-metadata` it ignores uniffi.toml.
-# It does not compile under a symlinked `CARGO_HOME` (askama's derive mixes resolved and unresolved
-# paths); README.md's "Usage" has the workaround.
+# The bindings generator. Without `cargo-metadata` it ignores uniffi.toml.
+# Fails under a symlinked `CARGO_HOME`; see README.md.
 uniffi = { workspace = true, features = ["cargo-metadata", "cli"] }
 
-# A subset of the `gamut` umbrella's table, each feature forwarding the same-named one (enforced by
-# `mise run check-ffi-features`). A format is listed once it has a surface here.
+# A subset of the `gamut` crate's features; `mise run check-ffi-features` enforces it.
 [features]
 default = []
 avif = ["gamut/avif"]

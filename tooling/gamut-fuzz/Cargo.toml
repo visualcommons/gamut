@@ -1,21 +1,4 @@
-# Dev-only fuzz tier: NOT a member of the gamut workspace (listed under `[workspace].exclude` in
-# the root manifest). Nothing depends on it — it is invoked by manifest path, via `mise run fuzz`,
-# so `cargo test --workspace --all-features` never builds or runs it.
-#
-# It drives the `invariants` modules — the same executable laws the pinned-seed `proptest`
-# properties drive in the per-PR gate — under libFuzzer, which is coverage-guided and unbounded.
-# That split is the point of the whole design (`docs/testing.md`, "Properties and fuzzing are one
-# law"): the property is the specification, and this is the tier that searches for a counterexample
-# rather than sampling 512 of them.
-#
-# It is kept off the per-PR path for the reason `docs/testing.md` gives: the `coverage` job is the
-# only gate that runs tests, so anything in it must be bounded and reproducible, and a
-# coverage-guided engine is neither. Same placement as `gamut-dng-real-conformance` and the
-# `real-dng` job it feeds in `.github/workflows/extended.yml`.
-#
-# **Requires nightly**: libFuzzer needs `-Z sanitizer=fuzzer`, which stable does not expose. The
-# workspace pins `stable` in `rust-toolchain.toml`; `mise run fuzz` selects nightly for this crate
-# only, exactly as `mise run fmt` already does for the nightly-only rustfmt options.
+# Needs nightly, which `mise run fuzz` selects.
 [package]
 name = "gamut-fuzz"
 version = "0.0.0"
@@ -30,14 +13,7 @@ cargo-fuzz = true
 [dependencies]
 libfuzzer-sys = "0.4"
 
-# A *law* target's crate is pulled in with `test-support`, the `doc(hidden)` feature that exposes
-# its `invariants` module. That feature is never enabled by the `gamut` umbrella, so the shipped
-# surface and `mise run check-ffi-features` are unaffected — verified in #434.
-#
-# A *robustness* target's crate needs no such feature: it drives the crate's ordinary public
-# parser entry point on the engine's raw bytes, which is exactly the surface a caller has.
-# `bigtiff` is on for gamut-ifd so the 64-bit variant is reachable from the same byte string
-# rather than being silently rejected at the magic number.
+# `test-support` exposes the laws a target checks. Targets that only parse bytes don't need it.
 gamut-ifd = { path = "../../crates/gamut-ifd", features = ["bigtiff", "test-support"] }
 gamut-core = { path = "../../crates/gamut-core", features = ["test-support"] }
 gamut-tonemap = { path = "../../crates/gamut-tonemap", features = ["test-support"] }
@@ -49,17 +25,13 @@ gamut-tiff = { path = "../../crates/gamut-tiff" }
 gamut-dng = { path = "../../crates/gamut-dng" }
 gamut-isobmff = { path = "../../crates/gamut-isobmff" }
 gamut-heic = { path = "../../crates/gamut-heic" }
-# The `Decoder` seam `heic_hvcc` drives `gamut_heic::AbiHevcDecoder` through (#1270).
 gamut-codec-abi = { path = "../../crates/gamut-codec-abi", features = ["std"] }
-# The decoder and metadata-parser robustness targets (#311). gamut-jxl is taken without its `encode`
-# feature: that one statically builds libjxl with cmake, and only `jxl_pure_encode` and
-# `jxl_container_decode` drive it, so the `libjxl` feature below adds it for them and no other fuzz build needs a C++ toolchain.
 gamut-png = { path = "../../crates/gamut-png" }
-# gamut-jpeg with `cmm`, so `jpeg_decode` reaches `decode_srgb`: the embedded ICC profile applied
-# through gamut-cmm, the one untrusted-input entry point the plain decode does not cover (#1263).
+# `cmm` lets `jpeg_decode` reach `decode_srgb`.
 gamut-jpeg = { path = "../../crates/gamut-jpeg", features = ["cmm"] }
 gamut-webp = { path = "../../crates/gamut-webp" }
 gamut-riff = { path = "../../crates/gamut-riff" }
+# Without `encode`, so only the targets that need `libjxl` require a C++ toolchain.
 gamut-jxl = { path = "../../crates/gamut-jxl", default-features = false, features = ["decode", "encode-pure", "test-support"] }
 gamut-jxl-sys = { path = "../../crates/gamut-jxl-sys", features = ["oracle"], optional = true }
 gamut-meridian = { path = "../../crates/gamut-meridian", features = ["test-support"] }
@@ -68,14 +40,11 @@ gamut-icc = { path = "../../crates/gamut-icc" }
 gamut-exif = { path = "../../crates/gamut-exif" }
 gamut-xmp = { path = "../../crates/gamut-xmp" }
 gamut-iptc = { path = "../../crates/gamut-iptc" }
-# The two layers above the byte parsers (#311): gamut-cmm links and evaluates a profile that parsed,
-# and gamut-metadata reconciles the carriers the per-format targets above parse one at a time.
 gamut-cmm = { path = "../../crates/gamut-cmm" }
 gamut-metadata = { path = "../../crates/gamut-metadata" }
 
 [features]
-# libjxl, encoder and decoder, for `jxl_pure_encode` (#1397), `jxl_container_decode` (#1405) and
-# `jxl_meridian_encode` (#1448). `run.sh` turns it on for them.
+# `run.sh` turns this on for the targets that require it.
 libjxl = ["dep:gamut-jxl-sys", "gamut-jxl/encode"]
 
 [[bin]]
@@ -298,5 +267,5 @@ test = false
 doc = false
 bench = false
 
-# Prevent this from being picked up as a workspace member of anything above it.
+# Its own workspace root, so a checkout nested inside another gamut checkout still builds.
 [workspace]
