@@ -1,90 +1,13 @@
 [workspace]
 resolver = "3"
 members = ["crates/*"]
-# Dev-only differential oracles that statically link vendored C codecs (libaom, libdav1d,
-# libavif) from `third_party/` submodules. Excluded from the workspace so a plain
-# `cargo build` of the shipped crates does not build them — they are pulled in
-# only as path `dev-dependencies` when building the cross-check tests. See their
-# manifests under `tooling/`.
-# NB: the shipped crates are otherwise pure Rust with one exception — `gamut-jxl-sys` (a workspace
-# member) statically builds libjxl via cmake, so a workspace `cargo build`/`test` needs cmake + a
-# C++ toolchain (skippable for `cargo check` with GAMUT_JXL_SYS_SKIP_NATIVE=1; see its README).
-exclude = [
-    "tooling/aom-oracle",
-    "tooling/dav1d-oracle",
-    "tooling/libavif-oracle",
-    "tooling/libtiff-oracle",
-    "tooling/lcms2-oracle",
-    "tooling/gamut-dng-oracle",
-    # Dev-only conformance tier over the real-camera DNG corpus in the `gamut-dng-samples`
-    # submodule (issue #174). Excluded so `cargo test --workspace` never pulls in ~228 MiB of
-    # camera files or the slow SDK oracle build; run it explicitly with `mise run test-dng-real`.
-    "tooling/gamut-dng-real-conformance",
-    # Dev-only fuzz tier (issues #264, #311): drives the crates' `invariants` laws under
-    # libFuzzer. Excluded because it needs nightly (`-Z sanitizer=fuzzer`) while the workspace
-    # pins stable, and because a coverage-guided engine is unbounded and so cannot sit in the
-    # `coverage` job, the only gate that runs tests. Run it with `mise run fuzz`.
-    "tooling/gamut-fuzz",
-    # Dev-only differential oracle against `c2pa-rs`, the C2PA reference implementation (issue
-    # #447 under the #239 epic). Excluded for the usual reason and one more: `c2pa-rs` is a large
-    # dependency tree carrying signing and verification crypto, and the epic's "no crypto in the
-    # shipped graph" criterion means no shipped crate may ever reach it. Being outside the
-    # workspace also puts it outside `mise run check-release-deps`. Run it with `mise run
-    # test-c2pa`, or `mise run check-c2pa` for the compile-only half. CI runs `check-c2pa` on every
-    # pull request (`ci.yml`) and `test-c2pa` in `extended.yml`.
-    "tooling/c2pa-oracle",
-    "tooling/gamut-iptc-oracle",
-    "tooling/zlib-oracle",
-    "tooling/libpng-oracle",
-    "tooling/libjpeg-oracle",
-    "tooling/jpegli-oracle",
-    # Dev-only mozjpeg encoder (issue #1414), measured against and never part of a test build. It
-    # must not share a binary with `libjpeg-oracle`: both define libjpeg's symbols.
-    "tooling/mozjpeg-oracle",
-    # Dev-only measurement of gamut-jpeg against jpegli and mozjpeg (issue #1414), with Butteraugli
-    # from the published `iqa`. Nothing depends on it, so neither reaches a test build; it commits
-    # its own lockfile (see .gitignore). Run it with `mise run experiment 1414`.
-    "tooling/jpeg-gap",
-    # Dev-only measurement lab of the photographic JPEG XL encoder (issue #1440), which links libjxl
-    # and `iqa`. Nothing depends on it, so neither reaches a test build; it commits its own lockfile
-    # (see .gitignore). Gate it with `mise run check-meridian-lab`.
-    "tooling/meridian-lab",
-    "tooling/exiv2-oracle",
-    # Dev-only libwebp differential oracle (issue #1163): owns the `unsafe` FFI so gamut-webp's
-    # inline tests can call libwebp under that crate's `#![forbid(unsafe_code)]`.
-    "tooling/libwebp-oracle",
-    "tooling/libheif-oracle",
-    # Dev-only perceptual-metric oracle (issue #972): SSIMULACRA 2 scores for gamut-jpeg's quality
-    # experiment arms, over the external pure-Rust `ssimulacra2` crate. Excluded so a plain
-    # `cargo build` of the shipped crates never compiles that metric tree.
-    "tooling/perceptual-oracle",
-    # Dev-only rate–distortion toolkit (issue #1215): RD curves, the one BD-rate definition, the
-    # convex hull and the metric adapters every codec experiment measures with, over
-    # `perceptual-oracle`. Excluded for the same reason.
-    "tooling/rd-harness",
-    # Dev-only helper that builds a vendored nasm from a committed source tarball so the
-    # oracles above can assemble the aom/dav1d x86 SIMD without a system nasm. Excluded for
-    # the same reason: a plain `cargo build` of the shipped crates must never compile it.
-    "tooling/nasm-vendor",
-    # Dev-only helper that normalises ambient compiler-launcher env (sccache/ccache) so the
-    # oracles' cmake/meson builds are hermetic to exactly what they configure. Excluded for the
-    # same reason: a plain `cargo build` of the shipped crates must never compile it.
-    "tooling/build-env",
-    # Dev-only generator of the committed `references/*/clauses.tsv` clause indexes (issue #606).
-    # Nothing depends on it, and the citation lint reads only the TSVs, so no gate builds it but
-    # `mise run check-spec-clauses`; it commits its own lockfile (see .gitignore).
-    "tooling/spec-clauses",
-    # The interactive ICC sandbox (issue #247), the flagship `gamut-icc`/`gamut-cmm` example.
-    # Excluded so egui/eframe stay out of `cargo test --workspace --all-features` and out of the
-    # 80% coverage gate; it commits its own lockfile for the same reason `tooling/c2pa-oracle`
-    # does — no root-lockfile entry pins its external tree. Run it with `mise run icc-sandbox`.
-    "examples/icc-sandbox",
-]
+# Dev-only crates that build C codecs or large trees; kept out so workspace commands stay light.
+exclude = ["tooling", "examples/icc-sandbox"]
 
 [workspace.package]
-# No shared `version`: each crate is versioned independently (see README "Versioning").
+# No shared `version`: each crate is versioned independently.
 edition = "2024"
-rust-version = "1.92" # MSRV; see README "Minimum Supported Rust Version"
+rust-version = "1.92" # MSRV; the README documents it
 authors = ["Justin Chung"]
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/visualcommons/gamut"
@@ -92,7 +15,6 @@ homepage = "https://github.com/visualcommons/gamut"
 readme = "README.md"
 keywords = ["image", "codec", "encoding", "compression"]
 categories = ["multimedia::images", "encoding", "compression"]
-# `description` is set per-crate for better crates.io discoverability.
 
 [workspace.lints.rust]
 missing_docs = "warn" # becomes a hard error under `clippy -D warnings` in CI
@@ -102,132 +24,60 @@ missing_docs = "warn" # becomes a hard error under `clippy -D warnings` in CI
 thiserror = "2.0.18"
 serde = { version = "1", features = ["derive"] }
 geocoordinates = { version = "0.16.0", default-features = false }
-# MD5 for the ICC profile ID (ICC.1:2022 §7.2.18) — a content fingerprint mandated by the format,
-# not a security primitive. RustCrypto, pure-Rust, no_std-compatible.
 md-5 = { version = "0.11", default-features = false }
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", default-features = false, features = ["env-filter", "fmt"] }
 clap = { version = "4.5", features = ["derive"] }
-# XML reader for gamut-xmp's RDF/XML parser. Used only internally — gamut-xmp's public API (its
-# error type included) exposes no quick-xml types, so this stays an implementation detail that can
-# be bumped without a breaking change. Default features only (UTF-8); namespaces are
-# resolved by gamut-xmp itself.
 quick-xml = "0.43"
-# Decode-only: gamut-cli reads PNG/JPEG/PPM inputs; all encoding stays in gamut crates.
-# `default-features = false` drops image's own avif/webp decoders and rayon.
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "pnm"] }
-# Pure-Rust JPEG XL decoder (jxl-rs) from the libjxl org, BSD-3-Clause. gamut-jxl's decode path
-# wraps it (the crate has no encoder — that is libjxl via gamut-jxl-sys). The default `all-simd`
-# feature is OFF because it enables `avx512`, whose intrinsics need Rust 1.89+ and x86-only
-# nightly-adjacent paths; the listed per-arch features are cfg-gated internally and safe to enable
-# on every target (including wasm32, where they compile out).
+# Defaults are off because they enable `avx512`; the features listed are safe on every target.
 jxl = { version = "0.8.0", default-features = false, features = ["sse42", "avx", "neon"] }
-# Pure-Rust Brotli decoder (BSD-3-Clause OR MIT), for the Brotli-compressed (`brob`) metadata boxes
-# gamut-jxl reads. Decode-only. It is `forbid(unsafe_code)` unless its `unsafe`, `seccomp` or
-# `ffi-api` features are on, none of which `std` enables.
+# Only `std`: the features that would lift its `forbid(unsafe_code)` stay off.
 brotli-decompressor = { version = "6.4", default-features = false, features = ["std"] }
-# libwebp FFI — used ONLY as a dev-dependency oracle, never in shipped code: gamut-riff's container
-# differential takes it from here, and gamut-webp's through `tooling/libwebp-oracle`, which, being
-# excluded from the workspace, declares its own requirement — keep the two versions in step.
-# Handwritten bindings (no bindgen/libclang); statically links bundled libwebp, so the test build
-# needs a C toolchain while the library itself stays C-free.
-#   * `static` builds the bundled libwebp sources unconditionally instead of probing pkg-config for a
-#     system libwebp. That makes the oracle hermetic (the workspace policy: no system-installed
-#     codecs) and, with `mux` below, avoids a partial system install — a libwebp without libwebpmux —
-#     failing the build script.
-#   * `mux` adds libwebpmux, the reference muxer for the metadata chunks (`ICCP`/`EXIF`/`XMP `).
-#     It is how `cwebp -metadata all` attaches them, so it is the oracle for gamut-webp's metadata
-#     round-trip in both directions.
-#   * `demux` adds libwebpdemux, whose `WebPDemux` is the reference *container parser*: it walks the
-#     RIFF chunk structure and reports each chunk and the canvas. That makes it gamut-riff's own
-#     oracle — the crate codes no bitstream, so the container is the whole of what it must get right.
+# Test oracle only. `static` ignores any system libwebp. Keep in step with tooling/libwebp-oracle.
 libwebp-sys2 = { version = "0.2", features = ["demux", "mux", "static"] }
-# Benchmark harness (issue #149). Dev-only: pulled in as a `dev-dependency` by each crate's
-# `[[bench]]` target, never by shipped code. Lightweight (few transitive deps) and reports
-# throughput counters; `mise run bench` runs the suite.
 divan = "0.1"
-# JSON reader for conformance drift-guard tests only: gamut-iptc pins its hand-transcribed
-# IIM↔XMP tables to the vendored IPTC machine-readable tech reference at test time. Dev-only,
-# untyped `Value` API (no serde derives) — never a dependency of shipped code.
 serde_json = "1"
-# Property testing (issue #240). Dev-only: pulled in as a `dev-dependency` by the crates whose
-# `invariants` module states executable laws, never by shipped code. Every gamut property pins
-# `rng_seed`, finite shrink bounds and `failure_persistence: None` IN CODE (`docs/testing.md`),
-# because a mutation survey must give the same verdict on every run — the `PROPTEST_*` env
-# overrides are additionally `#[cfg]`'d out on wasm32, so configuration outside the code
-# silently stops applying on any target the workspace tests there. `default-features = false`
-# drops `fork`/`timeout` (rusty-fork, tempfile, wait-timeout and friends), which the mutants
-# runner's per-process `ulimit -v` makes unusable anyway; `bit-set` stays, because collection
-# shrinking is the reason to adopt proptest at all.
+# Defaults are off to drop `fork` and `timeout`, which the mutation runner's memory cap breaks.
 proptest = { version = "1.11", default-features = false, features = ["std", "bit-set"] }
-
-# Cross-language binding scaffolding for gamut-uniffi (issue #1301), and only for it: that crate is
-# `publish = false`, so no published crate's graph reaches this MPL-2.0 tree. `macro-scaffolding` is
-# what the `#[uniffi::export]` macros need; the default `cargo-metadata` serves only the generator,
-# which gamut-uniffi enables (`cli`) as a dev-dependency.
+# MPL-2.0, so only the unpublished gamut-uniffi may use it.
 uniffi = { version = "0.33.0", default-features = false, features = ["macro-scaffolding"] }
 
-# Internal crates. `path` is used for local builds so cross-crate edits resolve without a
-# crates.io round-trip; `version` is the requirement recorded in the published manifest.
-# Versions are independent per crate — release-plz rewrites these requirements automatically
-# when a dependency's version bumps.
+# Internal. Builds use `path`; crates.io requires `version`, which release-plz keeps up to date.
 gamut-core = { path = "crates/gamut-core", version = "4.0.0" }
 gamut-color = { path = "crates/gamut-color", version = "4.0.0" }
 gamut-dsp = { path = "crates/gamut-dsp", version = "3.0.0" }
 gamut-bitstream = { path = "crates/gamut-bitstream", version = "0.3.0" }
-# The shared codestream-backend seam (issue #272): repr(C) vtables + object-safe Rust twins that
-# let a foreign/alternate codec backend plug into any format crate. no_std, dependency-free.
 gamut-codec-abi = { path = "crates/gamut-codec-abi", version = "1.0.0" }
 gamut-deflate = { path = "crates/gamut-deflate", version = "1.0.0" }
 gamut-png = { path = "crates/gamut-png", version = "1.0.0" }
-# JPEG-1 (ISO/IEC 10918 / ITU-T T.81) codec (issue #28).
 gamut-jpeg = { path = "crates/gamut-jpeg", version = "1.0.0" }
 gamut-isobmff = { path = "crates/gamut-isobmff", version = "4.0.0" }
 gamut-riff = { path = "crates/gamut-riff", version = "1.0.0" }
 gamut-av1 = { path = "crates/gamut-av1", version = "0.6.0" }
 gamut-av2 = { path = "crates/gamut-av2", version = "0.2.0" }
 gamut-avif = { path = "crates/gamut-avif", version = "3.0.0" }
-# `default-features = false` so consumers pick their halves: gamut-dng needs only the pure-Rust
-# `decode`; the umbrella re-enables both.
+# Defaults are off so gamut-dng can take the pure-Rust decoder without libjxl.
 gamut-jxl = { path = "crates/gamut-jxl", version = "1.0.0", default-features = false }
-# Static libjxl build + hand-written FFI for gamut-jxl's encoder. Unlike every other shipped crate,
-# building this one runs cmake to compile libjxl (see its README); `links = "jxl"`.
 gamut-jxl-sys = { path = "crates/gamut-jxl-sys", version = "0.3.0" }
 gamut-webp = { path = "crates/gamut-webp", version = "1.0.0" }
 gamut-heic = { path = "crates/gamut-heic", version = "0.3.0" }
-# The shared HEIF/MIAF item and decode layer under gamut-avif and gamut-heic (issue #1078).
 gamut-heif = { path = "crates/gamut-heif", version = "0.1.0" }
 gamut-vvc = { path = "crates/gamut-vvc", version = "0.2.2" }
 gamut-tonemap = { path = "crates/gamut-tonemap", version = "1.1.0" }
-# Image metadata primitives (issue #34): the shared TIFF/IFD core plus per-format crates.
 gamut-ifd = { path = "crates/gamut-ifd", version = "4.0.0" }
 gamut-icc = { path = "crates/gamut-icc", version = "3.0.0" }
-# ICC colour management module — applies profiles parsed by gamut-icc (issue #323).
 gamut-cmm = { path = "crates/gamut-cmm", version = "0.2.0" }
 gamut-xmp = { path = "crates/gamut-xmp", version = "3.0.0" }
 gamut-exif = { path = "crates/gamut-exif", version = "3.0.0" }
 gamut-iptc = { path = "crates/gamut-iptc", version = "3.0.0" }
 gamut-metadata = { path = "crates/gamut-metadata", version = "3.0.0" }
-# Self-contained TIFF 6.0 codec (issue #107).
 gamut-tiff = { path = "crates/gamut-tiff", version = "2.0.0" }
-# DNG raw-image codec (issue #109): a TIFF/EP profile built on gamut-ifd.
 gamut-dng = { path = "crates/gamut-dng", version = "2.0.0" }
 gamut = { path = "crates/gamut", version = "0.4.0" }
 
-# Debug info lives beside the artefacts instead of inside each one. A `cargo test --all-features`
-# build links 172 test binaries and packed DWARF is copied into every one of them: a sampled
-# test binary was 0.78 MiB of `.text` under 64.8 MiB of debug sections. `unpacked` emits the DWARF
-# once per codegen unit as `.dwo` files that the binaries reference, which costs no debug
-# information at all — but it does mean a binary is no longer self-contained, so one copied out of
-# `target/` loses it. Debug and profile them where they were built.
-#
-# Workspace crates carry line tables only and dependencies carry no DWARF at all, to keep full
-# debug info from piling up in `target/` under a fast edit-build loop. A panic or backtrace in
-# gamut's own code still resolves to file:line; a frame in a dependency's own compiled code keeps
-# its symbol name, which comes from the symbol table, but loses its file:line (generic code
-# instantiated in a workspace crate keeps that crate's line tables). To step through code with a
-# debugger, put the DWARF back for one build: `CARGO_PROFILE_DEV_DEBUG=2` for the workspace, and
-# `cargo --config 'profile.dev.package."*".debug=2' ...` for dependencies.
+# Little debug info, kept outside the binaries, so `target/` stays small.
+# To step through workspace crates in a debugger, set `CARGO_PROFILE_DEV_DEBUG=2`.
 [profile.dev]
 debug = "line-tables-only"
 split-debuginfo = "unpacked"
@@ -235,15 +85,7 @@ split-debuginfo = "unpacked"
 [profile.dev.package."*"]
 debug = false
 
-# The three packages that compile vendored C/C++ take their `CMAKE_BUILD_TYPE` (via cmake-rs) and
-# their `-O`/`-g` flags (via cc) from the `OPT_LEVEL` and `DEBUG` that cargo derives from this
-# profile, which at the dev default is `-O0 -g`. That built `libjxl.a` at 181.7 MiB against
-# 8.1 MiB for the same archive at `Release`, and the cost is paid again in every binary that
-# statically links it and again in every superseded build-script output directory, which cargo
-# never reclaims. None of it is gamut's own code and none of it is ever stepped through from Rust.
-# The hand-written oracles under `tooling/` already pass `-DCMAKE_BUILD_TYPE=Release` for this
-# reason; these three cannot, because they delegate to `jpegxl_src::build()` and to `cc::Build`,
-# neither of which accepts that define. Setting the profile is the only lever they share.
+# These build C/C++ with this profile's flags; unoptimised, libjxl alone is over 20 times larger.
 [profile.dev.package.gamut-jxl-sys]
 opt-level = 2
 debug = false
@@ -265,24 +107,14 @@ inherits = "release"
 debug = 1
 incremental = true
 
-# `opt-level = 3` because the oracle differential tests are dominated by run time, not compile
-# time. Debug info follows `[profile.dev]`: line tables for workspace crates, and none for
-# dependencies, which `test` inherits from `[profile.dev.package."*"]` (override with
-# `CARGO_PROFILE_TEST_DEBUG=2` and `cargo --config 'profile.dev.package."*".debug=2' ...`).
+# Optimised because the oracle comparisons spend their time running, not compiling.
 [profile.test]
 opt-level = 3
 debug = "line-tables-only"
 split-debuginfo = "unpacked"
 incremental = true
 
-# Mutation testing (`.cargo/mutants.toml` selects it with `profile = "mutants"`). Identical to
-# `test` except for debug info, which buys nothing per mutant: a mutation run reads pass/fail and
-# never a backtrace, while `[profile.test]` links 139 integration binaries at full optimisation
-# with line tables for every workspace crate (dependencies carry none, inherited from
-# `[profile.dev.package."*"]`) — once per mutant, in a cold build directory. `opt-level` is
-# deliberately kept at 3 so the oracle differential tests run at the same speed the gate sees.
-# `incremental` is off because every mutant builds in a fresh copy of the tree, so an incremental
-# cache can only ever be written, never read.
+# `test` for mutation runs, which read no backtraces and always build cold.
 [profile.mutants]
 inherits = "test"
 debug = 0
