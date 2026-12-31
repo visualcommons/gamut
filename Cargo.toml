@@ -57,7 +57,8 @@ gamut-riff = { path = "crates/gamut-riff", version = "1.0.0" }
 gamut-av1 = { path = "crates/gamut-av1", version = "0.6.0" }
 gamut-av2 = { path = "crates/gamut-av2", version = "0.2.0" }
 gamut-avif = { path = "crates/gamut-avif", version = "3.0.0" }
-# Defaults are off so gamut-dng can avoid libjxl. Rust 1.92 cannot turn them off in its own manifest.
+# Defaults are off so gamut-dng can avoid libjxl. Once the MSRV reaches 1.99, set this in the crates
+# that use gamut-jxl instead: older Cargo refuses to override a workspace default.
 gamut-jxl = { path = "crates/gamut-jxl", version = "1.0.0", default-features = false }
 gamut-jxl-sys = { path = "crates/gamut-jxl-sys", version = "0.3.0" }
 gamut-webp = { path = "crates/gamut-webp", version = "1.0.0" }
