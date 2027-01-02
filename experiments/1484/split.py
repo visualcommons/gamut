@@ -58,7 +58,8 @@ def gaps(name, path):
                 for distance, size, scores in points:
                     equal = at_score(found[arm, image], metric, scores[metric])
                     logs[distance] += [equal[1] - size] if equal else []
-            for distance, all_logs in sorted(logs.items()):
+            # A distance at which no curve reaches the score has no gap to state.
+            for distance, all_logs in sorted((d, known) for d, known in logs.items() if known):
                 gap = 100 * (math.exp(sum(all_logs) / len(all_logs)) - 1)
                 print(f"{name},{arm},{metric},{distance:g},{len(all_logs)},{gap:.2f}")
 

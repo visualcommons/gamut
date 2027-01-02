@@ -13,7 +13,7 @@
 #   parts.csv                      -- the bytes of each part at equal SSIMULACRA 2, on the tuning set
 #
 # dissect.patch makes the decoder crate jxl 0.8.0 print the parts. EXPERIMENT_JOBS (default 1)
-# encodes run at once, at ~0.3 GB each. It takes about half a CPU-hour.
+# encodes run at once, at ~0.3 GB each. It takes about 1.5 CPU-hours.
 set -euo pipefail
 
 cd "$(git rev-parse --show-toplevel)"
@@ -50,7 +50,10 @@ best=meridian:best
 together=$best+small+reach=1.5+b=3
 arms=$best,$best+small,$best+reach=1.5,$best+b=3,$together,$together+x=4
 # Meridian's curves go on beyond distance 2, for jixel's lower scores.
-far=$(printf '%s+all=0.8,%s+all=0.56,' "$best" "$best" "$together" "$together" "$together+x=4" "$together+x=4")
+far=
+for arm in "$best" "$together" "$together+x=4"; do
+  far+=$(printf ",$arm+all=%s" 0.8 0.56 0.4)
+done
 measure() { # OUT ARGS...
   local out=$1
   shift
@@ -61,7 +64,7 @@ for set in tuning held-out; do
   rd=$exp/raw/rd-$set.csv
   measure "$rd" --dir "$corpus/$set" --arm "$arms,jixel-slow"
   "$lab" compare --anchor "$best" "$rd" >"$exp/raw/compare-$set.csv"
-  measure "$work/far.csv" --dir "$corpus/$set" --arm "${far%,}" --distances 2
+  measure "$work/far.csv" --dir "$corpus/$set" --arm "${far#,}" --distances 2
   measure "$work/more.csv" --dir "$corpus/$set" --arm jixel-slow --distances 1.2,1.3,1.7
   { cat "$rd" && tail -qn +2 "$work/far.csv" "$work/more.csv"; } >"$work/$set.csv"
   python3 -I "$exp/split.py" gaps "$set" "$work/$set.csv" >>"$exp/raw/gaps.csv"
