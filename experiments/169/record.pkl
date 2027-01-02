@@ -46,3 +46,12 @@ plan {
     "The control moves by less than 3% on every stream"
   }
 }
+
+run = import("run.pkl")
+
+outcome {
+  verdict = "adopted"
+  summary = "Baseline streams decode 16.7 to 20.7% faster and the progressive one 10.6%, with the same output, and the control moves by at most 1.1%. gamut still takes 2.6 to 2.9 times as long as zune-jpeg on baseline streams"
+  decided = "2027-01-02"
+  cpuHours = 0.1
+}
