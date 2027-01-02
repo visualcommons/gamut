@@ -103,45 +103,53 @@ impl<'a> BitReader<'a> {
         }
     }
 
-    /// Tops the buffer up once 32 or fewer bits are left in it, four whole bytes at a time (eight
-    /// when it is empty): entropy data while there is some, then `1`-padding past a marker or zero
-    /// bytes past the end of a truncated stream, both counted in [`Self::pad_bits`]. Afterwards at
-    /// least 33 bits are buffered, so any read of up to 32 bits can be [`Self::peek`]ed, and a
+    /// Tops the buffer up once 32 or fewer bits are left in it, one four-byte word at a time (two
+    /// words when it is empty): entropy data while there is some, then `1`-padding past a marker or
+    /// zero bytes past the end of a truncated stream, both counted in [`Self::pad_bits`]. Afterwards
+    /// at least 33 bits are buffered, so any read of up to 32 bits can be [`Self::peek`]ed, and a
     /// buffer holding more than 32 is left alone -- most calls, one per coefficient, do nothing.
     ///
-    /// When the next `room` bytes are all in the input and none of them is `0xFF`, they are plain
-    /// entropy data -- no stuffing to undo, no marker to stop at -- and are loaded as one big-endian
-    /// word (zune-jpeg's `BitStream::refill` does the same four bytes at a time). Otherwise the
-    /// bytes go through [`Self::fetch`] one at a time. Both paths append the same bytes; the first
-    /// only skips the per-byte classification.
+    /// The word count is arithmetic in the buffered count rather than a threshold comparison, whose
+    /// off-by-one mutant would only refill one call early and so could not be told from the
+    /// original.
     ///
-    /// The byte count is arithmetic in the buffered count -- `(64 − bit_count) / 32` words -- rather
-    /// than a threshold comparison, whose off-by-one mutant would only refill one call early and
-    /// so could not be told from the original. It is computed before the loop rather than
-    /// re-tested on each pass, so the loop is bounded by its own arithmetic whatever the body does.
-    ///
-    /// Each byte is composed with `+` rather than `|`: the shift just vacated 8 low zero bits and
-    /// the addend is `< 256`, so the addition fills exactly those vacant bits (the same convention
-    /// as `bitwriter`/`pack_nibbles`, where `|` and `^` would be equivalent on disjoint operands).
-    /// The word path shifts in two halves of `4 · room` because a single shift by `8 · room` is out
-    /// of range for a `u64` when the buffer is empty (`room = 8`).
+    /// This, [`Self::consume`] and [`decode_coded`] are inlined into the block decoder's loop, and
+    /// the cases they rarely meet are kept out of it in [`Self::fill_bytewise`] and
+    /// [`Self::consume_past_data`] (`experiments/169/RESULTS.md` has what that is worth).
+    #[inline(always)]
     fn fill(&mut self) {
-        let room = (64 - self.bit_count) / 32 * 4;
-        if room == 0 {
-            return;
+        for _ in 0..(64 - self.bit_count) / 32 {
+            self.fill_word();
         }
-        let end = self.pos + room as usize;
-        if let Some(bytes) = self.data.get(self.pos..end)
+    }
+
+    /// Appends the next four bytes to the buffer, which has room for them.
+    ///
+    /// When they are all in the input and none of them is `0xFF`, they are plain entropy data -- no
+    /// stuffing to undo, no marker to stop at -- and are loaded as one big-endian word (zune-jpeg's
+    /// `BitStream::refill` does the same). Otherwise they go through [`Self::fill_bytewise`]. Both
+    /// paths append the same bytes; the first only skips the per-byte classification.
+    ///
+    /// The word is composed with `+` rather than `|`: the shift just vacated 32 low zero bits, so the
+    /// addition fills exactly those (the same convention as `bitwriter`/`pack_nibbles`, where `|`
+    /// and `^` would be equivalent on disjoint operands).
+    #[inline(always)]
+    fn fill_word(&mut self) {
+        if let Some(bytes) = self.data.get(self.pos..).and_then(<[u8]>::first_chunk::<4>)
             && !bytes.contains(&0xFF)
         {
-            let mut word = [0u8; 8];
-            word[8 - bytes.len()..].copy_from_slice(bytes);
-            self.bit_buf = (self.bit_buf << (4 * room) << (4 * room)) + u64::from_be_bytes(word);
-            self.pos = end;
-            self.bit_count += room * 8;
-            return;
+            self.bit_buf = (self.bit_buf << 32) + u64::from(u32::from_be_bytes(*bytes));
+            self.pos += 4;
+        } else {
+            self.fill_bytewise();
         }
-        for _ in 0..room {
+        self.bit_count += 32;
+    }
+
+    /// [`Self::fill_word`]'s four bytes one at a time through [`Self::fetch`], padding included.
+    #[cold]
+    fn fill_bytewise(&mut self) {
+        for _ in 0..4 {
             let byte = match self.fetch() {
                 Fetch::Data(b) => b,
                 Fetch::Marker => {
@@ -155,7 +163,6 @@ impl<'a> BitReader<'a> {
             };
             self.bit_buf = (self.bit_buf << 8) + u64::from(byte);
         }
-        self.bit_count += room * 8;
     }
 
     /// The next `n` (`1..=32`) buffered bits, MSB-first, without consuming them. Valid after
@@ -167,22 +174,30 @@ impl<'a> BitReader<'a> {
     /// Consumes the next `n` buffered bits. Reaching past the entropy data is allowed at a marker
     /// (the `1`-padding the final symbols decode from, recorded as an overread) and is a truncated
     /// stream otherwise -- the error a byte-at-a-time reader raises when its fetch finds no byte.
+    #[inline(always)]
     pub(super) fn consume(&mut self, n: u32) -> Result<()> {
-        let data_bits = self.bit_count - self.pad_bits;
-        if n > data_bits {
-            if self.marker.is_none() {
-                return Err(Error::invalid_input(
-                    env!("CARGO_PKG_NAME"),
-                    "JPEG: truncated entropy-coded data",
-                )
-                .with_byte_offset(self.pos as u64));
-            }
-            // Past the data, padding is all there is: what remains buffered is no longer told
-            // apart, because `at_data_end` answers from `overread` alone from here on.
-            self.overread = true;
-            self.pad_bits = 0;
+        if n > self.bit_count - self.pad_bits {
+            self.consume_past_data()?;
         }
         self.bit_count -= n;
+        Ok(())
+    }
+
+    /// [`Self::consume`]'s check once a read reaches past the entropy data: the truncation error, or
+    /// at a marker the record of the overread.
+    #[cold]
+    fn consume_past_data(&mut self) -> Result<()> {
+        if self.marker.is_none() {
+            return Err(Error::invalid_input(
+                env!("CARGO_PKG_NAME"),
+                "JPEG: truncated entropy-coded data",
+            )
+            .with_byte_offset(self.pos as u64));
+        }
+        // Past the data, padding is all there is: what remains buffered is no longer told
+        // apart, because `at_data_end` answers from `overread` alone from here on.
+        self.overread = true;
+        self.pad_bits = 0;
         Ok(())
     }
 
@@ -383,6 +398,7 @@ fn resolve(table: &DecTable, bits: u32) -> (u32, Result<u8>) {
 /// [`LOOKAHEAD`] bits; otherwise the code resolves as in [`decode_symbol`] and its magnitude is
 /// sliced from the same window. A code is at most 16 bits and a size at most 15, so the 32-bit
 /// window always holds both.
+#[inline(always)]
 pub(super) fn decode_coded(table: &DecTable, r: &mut BitReader) -> Result<(u8, i32)> {
     r.fill();
     let window = r.peek(32);
