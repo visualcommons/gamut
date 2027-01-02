@@ -125,6 +125,14 @@ fn the_named_datum_becomes_the_crs() {
 }
 
 #[test]
+fn a_datum_survives_stale_bytes_after_its_nul() {
+    // Dropped for the bytes that are not UTF-8, it would leave the position assumed to be WGS-84.
+    let datum = Value::NonUtf8Ascii(b"TOKYO\0\xFD\xFF".to_vec());
+    let tags = ExifGps::from(&photo(&[(ExifTag::GpsMapDatum, datum)]));
+    assert_eq!(tags.map_datum.as_deref(), Some("TOKYO"));
+}
+
+#[test]
 fn the_positioning_error_becomes_the_accuracy() {
     let accuracy = capture(&[(ExifTag::GpsHPositioningError, ratio(19, 4))])
         .fix

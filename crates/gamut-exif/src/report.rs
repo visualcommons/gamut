@@ -280,7 +280,7 @@ pub enum EntryDropReason {
     /// The entry's value could not be read, and a
     /// [`with_entry_recovery`](crate::ExifReader::with_entry_recovery) parse skipped it: its count
     /// overflows, its value offset or span lies outside the TIFF stream, or it does not decode as
-    /// its declared type (an `ASCII` field that is not UTF-8). Re-reading the entry record at
+    /// its declared type (a `UTF8` field that is not UTF-8). Re-reading the entry record at
     /// [`DroppedEntry::offset`] through [`gamut_ifd::IfdReader::value`] reproduces the exact error.
     ///
     /// Never recorded without that option, whose absence makes such an entry fail its whole

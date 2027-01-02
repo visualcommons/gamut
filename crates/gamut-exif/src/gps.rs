@@ -18,7 +18,7 @@ use geocoordinates::{
 use crate::exif::Exif;
 use crate::exif::{ExifEdition, first_rational};
 use crate::tag::ExifTag;
-use crate::value::{Rational, as_text};
+use crate::value::Rational;
 
 /// The positioning data from the GPS sub-IFD, as typed latitude/longitude/altitude.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -336,11 +336,13 @@ impl From<&Exif> for ExifGps {
     /// Hands the GPS sub-IFD to geocoordinates' EXIF adapter: position, altitude, datum, accuracy,
     /// date and time, image direction, speed and track.
     ///
-    /// The values are passed as stored, with two exceptions. An altitude whose reference code the
-    /// file's [`Exif::edition`] reserves is left out (see [`AltitudeRef`]). `exif_version` carries
-    /// that edition rather than the stored text: `"0300"` for [`ExifEdition::Exif3`], and `None`,
-    /// which the adapter reads as older, for [`ExifEdition::Exif2`]. A tag of another field type
-    /// than DC-008 gives it reads as absent, and without a GPS sub-IFD every field is `None`.
+    /// The values are passed as stored, with three exceptions. Text ends at its first NUL
+    /// ([`Value::first_str`]), and text that is not UTF-8 reads as absent. An altitude whose
+    /// reference code the file's [`Exif::edition`] reserves is left out (see [`AltitudeRef`]).
+    /// `exif_version` carries that edition rather than the stored text: `"0300"` for
+    /// [`ExifEdition::Exif3`], and `None`, which the adapter reads as older, for
+    /// [`ExifEdition::Exif2`]. A tag of another field type than DC-008 gives it reads as absent,
+    /// and without a GPS sub-IFD every field is `None`.
     ///
     /// Use this to choose the adapter's options, such as dropping an invalid auxiliary tag instead
     /// of failing on it; [`CaptureGeo`]'s `TryFrom<&Exif>` uses the defaults.
@@ -349,7 +351,7 @@ impl From<&Exif> for ExifGps {
         let Some(ifd) = exif.gps_ifd() else {
             return tags;
         };
-        let text = |tag: ExifTag| ifd.get(tag.tag_id()).and_then(as_text).map(str::to_owned);
+        let text = |tag: ExifTag| Some(ifd.get(tag.tag_id())?.first_str()?.to_owned());
         let one = |tag: ExifTag| {
             let value = ifd.get(tag.tag_id()).and_then(first_rational)?;
             Some(exif_rational(value))
@@ -478,7 +480,7 @@ fn set_altitude(tags: &mut ExifGps, altitude: Option<GpsAltitude>, edition: Exif
 /// Reads the latitude and its N/S reference from `ifd`.
 fn latitude(ifd: &Ifd) -> Option<GpsLatitude> {
     let [degrees, minutes, seconds] = dms(ifd, ExifTag::GpsLatitude)?;
-    let reference = LatitudeRef::parse(as_text(ifd.get(ExifTag::GpsLatitudeRef.tag_id())?)?)?;
+    let reference = LatitudeRef::parse(ifd.get(ExifTag::GpsLatitudeRef.tag_id())?.first_str()?)?;
     Some(GpsLatitude {
         degrees,
         minutes,
@@ -490,7 +492,7 @@ fn latitude(ifd: &Ifd) -> Option<GpsLatitude> {
 /// Reads the longitude and its E/W reference from `ifd`.
 fn longitude(ifd: &Ifd) -> Option<GpsLongitude> {
     let [degrees, minutes, seconds] = dms(ifd, ExifTag::GpsLongitude)?;
-    let reference = LongitudeRef::parse(as_text(ifd.get(ExifTag::GpsLongitudeRef.tag_id())?)?)?;
+    let reference = LongitudeRef::parse(ifd.get(ExifTag::GpsLongitudeRef.tag_id())?.first_str()?)?;
     Some(GpsLongitude {
         degrees,
         minutes,
@@ -767,6 +769,21 @@ mod tests {
             );
             assert!(gps.latitude.is_some());
         }
+    }
+
+    #[test]
+    fn references_survive_stale_bytes_after_their_nul() {
+        // Bytes that are not UTF-8 in the padding must not drop the coordinate.
+        let mut ifd = sample_ifd();
+        for (tag, field) in [
+            (ExifTag::GpsLatitudeRef, b"S\0\xFD\xFF"),
+            (ExifTag::GpsLongitudeRef, b"W\0\xFD\xFF"),
+        ] {
+            ifd.set(tag.tag_id(), Value::NonUtf8Ascii(field.to_vec()));
+        }
+        let gps = GpsInfo::from_ifd(&ifd, ExifEdition::Exif2).expect("gps");
+        assert_eq!(gps.latitude.unwrap().reference, LatitudeRef::South);
+        assert_eq!(gps.longitude.unwrap().reference, LongitudeRef::West);
     }
 
     #[test]
