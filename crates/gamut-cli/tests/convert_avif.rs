@@ -197,7 +197,7 @@ fn png_xmp_is_carried_into_the_xmp_item() {
     );
     let container = AvifContainer::parse(&avif).unwrap();
     let item = container.image().xmp().expect("XMP item");
-    assert_eq!(item.as_isobmff_item().payload, XMP.as_bytes());
+    assert_eq!(item.as_isobmff_item().payload[..], *XMP.as_bytes());
 }
 
 /// A grey profile's bytes.

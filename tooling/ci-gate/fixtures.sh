@@ -26,10 +26,10 @@ report() {
     fi
 }
 
-# needs <clippy> <doctests> <standalone>: the context GitHub passes for these three results.
+# needs <clippy> <tests> <standalone>: the context GitHub passes for these three results.
 needs() {
     jq -n --arg a "$1" --arg b "$2" --arg c "$3" \
-        '{clippy: $a, doctests: $b, standalone: $c} | map_values({result: ., outputs: {}})'
+        '{clippy: $a, tests: $b, standalone: $c} | map_values({result: ., outputs: {}})'
 }
 
 # check <name> <expected exit> <output fragment> <NEEDS>
@@ -49,7 +49,7 @@ check() {
 check "every job succeeded" 0 "standalone: success" "$(needs success success success)"
 for result in failure cancelled skipped; do
     check "the first job: $result" 1 "the clippy job did not succeed: $result" "$(needs "$result" success success)"
-    check "the middle job: $result" 1 "the doctests job did not succeed: $result" "$(needs success "$result" success)"
+    check "the middle job: $result" 1 "the tests job did not succeed: $result" "$(needs success "$result" success)"
     check "the last job: $result" 1 "the standalone job did not succeed: $result" "$(needs success success "$result")"
 done
 check "a job with no result" 1 "the clippy job did not succeed: null" '{"clippy": {}}'

@@ -588,8 +588,8 @@ fn item_payloads(avif: &[u8]) -> (Vec<u8>, Vec<u8>) {
         .alpha_auxiliary_of(colour.id())
         .expect("alpha auxiliary");
     (
-        colour.as_isobmff_item().payload.clone(),
-        alpha.as_isobmff_item().payload.clone(),
+        colour.as_isobmff_item().payload.to_vec(),
+        alpha.as_isobmff_item().payload.to_vec(),
     )
 }
 

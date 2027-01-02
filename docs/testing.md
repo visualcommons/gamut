@@ -176,7 +176,7 @@ boundaries. Properties are for claims that have no sweep, not a rewrite of the o
 
 ### Why fuzzing is not in the coverage gate
 
-The `coverage` job is the only gate that runs tests, so anything in it must be bounded and
+The `coverage` job is the only gate that runs every test, so anything in it must be bounded and
 reproducible. A corpus-guided engine under `cargo test` is neither: it is time-bounded rather than
 iteration-bounded, re-seeds per iteration, and under `cargo llvm-cov` instrumentation explores an
 unrecorded, load-dependent number of inputs — strictly weaker than the *exhaustive* truncation and
@@ -245,8 +245,23 @@ where an injection reports nothing because no *committed seed* reaches the check
 check whose only witness has to be synthesised by the engine is a check the tier is asking luck
 for.
 
-`#[ignore]` must not be put on a test that checks something: `coverage` is the only test gate, so an
-ignored test is not deferred, it is unrun. The one exception is a fixture regenerator, which rewrites
+## Slow tests
+
+A test that takes more than five seconds on its own on a development machine, which is about ten on
+a CI runner, goes in a module named `slow`. A pull request runs the tests of the crates it affects
+except those (`mise run test-quick`, which passes `-- --skip slow::`), so a break in one shows up
+only after the merge. `mise run test` and the `coverage` gate run them.
+
+- Make the test cheaper first: a smaller frame, fewer rungs, one encode shared by two tests. Move it
+  only when what makes it slow is what it checks.
+- Put the module beside the tests it came from: `mod slow` inside an inline `mod tests`, or in the file
+  under `tests/`. Move the one test, never its neighbours with it.
+- Leave something fast behind. Where a slow test is the only one that reaches a behaviour, a pull
+  request can break that behaviour unseen, so keep its smallest case outside the module.
+- Never pass `--skip` to `test`, `coverage` or `coverage-lcov`. `mise run check-test-skip` fails on it.
+
+`#[ignore]` must not be put on a test that checks something: `test` and `coverage` leave it out too, so
+an ignored test is not deferred, it is unrun. The one exception is a fixture regenerator, which rewrites
 committed fixtures and is run by hand; its `#[ignore = "…"]` reason says so. The five in
 `crates/gamut-av1/tests` are the only uses.
 
@@ -324,7 +339,7 @@ gates, doctests (`mise run test-doc`), the use cases (`mise run test-use-cases`)
 excluded `tooling/gamut-dng-real-conformance` tier. These are real checks; they are simply not tests this
 document places or classifies.
 
-On a pull request, the doctests, Clippy, rustdoc and the checks of the excluded crates cover only the
+On a pull request, the tests, Clippy, rustdoc and the checks of the excluded crates cover only the
 crates the change affects; a push to master covers them all. `tooling/affected/run.sh` states the
 rules, and two of them bear on where a test's files go. A file under a crate's `tests/`, `benches/` or
 `examples/` selects that crate alone, so a helper that crates share belongs in `tests/common/`, which

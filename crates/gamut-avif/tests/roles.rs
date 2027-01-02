@@ -95,7 +95,7 @@ fn relationship_lenses_resolve_exact_items() {
     // (e.g. rawshift) strips it.
     let exif = img.exif().unwrap();
     assert_eq!(
-        exif.as_isobmff_item().payload,
+        exif.as_isobmff_item().payload[..],
         b"\x00\x00\x00\x00MM\x00*".to_vec()
     );
     // The Exif metadata item is not a coded image (pins `ItemKind::is_coded_image`).

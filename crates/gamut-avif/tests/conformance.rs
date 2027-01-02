@@ -258,7 +258,7 @@ fn metadata_payloads_agree_with_libavif() {
     // XMP: the mime item payload verbatim.
     let xmp_payload = &img.xmp().expect("XMP item").as_isobmff_item().payload;
     assert!(!oracle.xmp.is_empty());
-    assert_eq!(xmp_payload, &oracle.xmp, "XMP packet verbatim");
+    assert_eq!(xmp_payload[..], oracle.xmp[..], "XMP packet verbatim");
 }
 
 #[test]

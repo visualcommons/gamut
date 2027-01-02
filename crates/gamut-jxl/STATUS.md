@@ -213,8 +213,12 @@ on a hand-written golden bitstream.
   default `DecodeImage` path (`decode_partial` above is the opt-in relaxation, and relaxes
   *only* truncation); animation and premultiplied (associated) alpha → `Unsupported` (deliberate
   refusals to guess, additive to relax later). Layout loss (dropping a present alpha channel,
-  reducing colour to grayscale) is refused by default and enabled per decoder with
-  `JxlDecoder::with_convert_policy` — the refusal is no longer unconditional.
+  reducing colour to grayscale, narrowing a stream that declares more bits than the layout holds) is
+  refused by default, before any pixel is decoded, and enabled per decoder with
+  `JxlDecoder::with_convert_policy`. Under `DepthPolicy::Rescale` the stream decodes at 16 bits and
+  `gamut_core::convert` narrows it, rounding to nearest, where jxl-rs would dither (issue #1516). A
+  float stream needs `Rescale` for the 16-bit layouts too. Alpha deeper than the colour still narrows
+  with it unasked, as jxl-rs 0.8 does not report its depth.
 - **Pluggable codestream backends (issue #276).** Both directions are registries over the shared
   `gamut-codec-abi` seam, cut at the **bare `FF 0A` codestream**: `JxlEncoder::with_backend` /
   `JxlDecoder::with_backend` insert a `JxlCodestreamEncoder` / `JxlCodestreamDecoder` ahead of the

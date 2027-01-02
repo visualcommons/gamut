@@ -89,6 +89,7 @@ run. Each is a hypothesis; a rejected one is archived like the others. Sizes are
 | 16 | M6 | Do constants fitted together on squares hold on whole photographs? | Those of Gate 2 | Yes: 6.9% smaller (1480) |
 | 17 | M6 | Do they hold on the held-out photographs? | libjxl effort 7 | Yes, by all three metrics: 18 to 23% smaller (1483) |
 | 18 | M6 | Do half blocks, a filter that reaches further and a finer B close the gap to `jixel`? | The fitted constants | A little: 0.7% smaller on small held-out photographs (1484) |
+| 19 | M6 | Does a dearer zero mend the search for coefficients, which loses to fixed thresholds on small photographs? | The fitted constants | Not alone: 0.6% smaller, but 1.2% larger by Butteraugli. It beats the thresholds (1539) |
 
 ## A second look, after Gate 2
 
@@ -170,7 +171,16 @@ shape counts and not its size.
 - **Two of Meridian's own choices lose there.** The format's tables with fixed rounding thresholds, which is what
   `jixel`'s files show, beat the fitted tables with the coefficient search at every distance, by all three metrics.
   With `jixel`'s division into transforms too, that takes back 4.0 of 10.6% at its distance 1.4. This was a pilot. On
-  large photographs both choices were confirmed (1463, 1480), so they are not yet undone (#1539).
+  large photographs both choices were confirmed (1463, 1480), so they are not undone.
+- **The search loses by its constants, and not by what it is** (1539). The fit made an error that leaves nothing of a
+  coefficient count 0.79 times as much as one that makes it larger, so faint texture goes. At 1.18 times
+  (`zeroed` at 0.5) the search is ahead of the thresholds on photographs that did not choose it. Alone that loses too
+  much by Butteraugli. With halved blocks and a filter of 1.4 times the reach, which gain there, all three metrics
+  do. The format's tables are no better than the fitted ones, with either. On 5 photographs at 2048 pixels the
+  thresholds lose by all three metrics and the dearer zero gains by all three, which is too few to decide.
+- **`jixel` uses three sizes that Meridian does not:** 16 × 16, 32 × 32 and 32 × 8 cover 41% of its blocks at distance 1, and
+  1.6% of Meridian's. Making them cheaper, or giving them the format's tables, made files 0.2 to 1.6% larger in
+  pilots, so they wait for a fit of all tables together.
 - **Constants by distance are of no use.** Every one tried gained or lost alike at 0.6, 1 and 1.9.
 - **Transforms of half a block are worth it with a table of their own.** 1466 tried them with the format's and found
   nothing. With a filter that reaches 1.5 times as far and a finer B they save 0.7% on held-out photographs, less than

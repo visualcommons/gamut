@@ -74,7 +74,7 @@ fn iloc_v1_idat_multi_extent_with_base_offset() {
 
     assert_eq!(img.primary_item_id, 1);
     assert_eq!(img.items.len(), 1);
-    assert_eq!(img.items[0].payload, b"XYZABCD");
+    assert_eq!(img.items[0].payload[..], *b"XYZABCD");
     assert_eq!(
         *img.items[0].properties[0].kind,
         PropertyKind::ImageSpatialExtents {
@@ -170,7 +170,7 @@ fn v2_boxes_with_32bit_ids_and_wide_ipma() {
 
     assert_eq!(img.primary_item_id, primary);
     assert_eq!(img.items[0].id, primary);
-    assert_eq!(img.items[0].payload, b"MAIN");
+    assert_eq!(img.items[0].payload[..], *b"MAIN");
     assert!(img.items[0].properties[0].essential);
     assert_eq!(
         *img.items[0].properties[0].kind,
@@ -180,7 +180,7 @@ fn v2_boxes_with_32bit_ids_and_wide_ipma() {
         }
     );
     assert_eq!(img.items[1].id, alpha);
-    assert_eq!(img.items[1].payload, b"ab");
+    assert_eq!(img.items[1].payload[..], *b"ab");
     assert!(img.items[1].hidden);
     assert_eq!(img.items[1].references.len(), 1);
     assert_eq!(img.items[1].references[0].reference_type, *b"auxl");
@@ -200,7 +200,7 @@ fn idat_item_payload(iloc: Vec<u8>, idat: &[u8]) -> Vec<u8> {
         bx(b"idat", idat),
     ]);
     let mut img = IsoBmffImage::parse(&cat(&[ftyp(), m])).unwrap();
-    img.items.remove(0).payload
+    img.items.remove(0).payload.to_vec()
 }
 
 #[test]
@@ -272,5 +272,5 @@ fn iloc_explicit_zero_length_runs_to_the_end_of_the_file() {
     let tail = cat(&[&b"PAYLOAD"[..], &bx(b"free", b"T")]);
     let body_at = file(0).len() - tail.len();
     let img = IsoBmffImage::parse(&file(body_at as u32)).unwrap();
-    assert_eq!(img.items[0].payload, tail);
+    assert_eq!(img.items[0].payload[..], tail[..]);
 }

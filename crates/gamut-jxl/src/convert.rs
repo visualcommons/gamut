@@ -3,7 +3,8 @@
 //!
 //! jxl-rs writes the decoded frame as a flat **byte** buffer of interleaved samples in the stream's
 //! *natural* colour layout (grayscale or RGB, optionally followed by one interleaved alpha
-//! channel), in native byte order at the bit width the [`crate::decoder`] requested (8- or 16-bit).
+//! channel), in native byte order at the bit width [`crate::jxlrs`] asked for: the requested
+//! layout's, or 16 bits when the stream is deeper, so that step 2 does the narrowing.
 //!
 //! Turning those bytes into a caller's requested [`gamut_core::Pixel`] layout is two steps, and only
 //! the first is jxl's business:

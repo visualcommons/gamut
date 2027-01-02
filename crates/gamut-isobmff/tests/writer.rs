@@ -3,6 +3,8 @@
 
 mod common;
 
+use std::sync::Arc;
+
 use common::{av01_item, image, item};
 use gamut_isobmff::{
     IsoBmffImage, ItemReference, Property, PropertyKind, TopLevelBox, TopLevelPosition,
@@ -170,4 +172,23 @@ fn interleaved_top_level_positions_are_rejected() {
         TopLevelBox::uuid([0xD8; 16], vec![2]),
     ]);
     assert_rejected(&img, "interleave positions");
+}
+
+#[test]
+fn a_payload_allocation_shared_by_items_is_written_once() {
+    // #1431: writing back a file whose items share one extent must not multiply it. Only identity
+    // shares: item 3's equal bytes in its own allocation are written again.
+    let tile: Arc<[u8]> = Arc::from([0xC7; 64]);
+    let model = image(vec![
+        av01_item(1, vec![]).with_payload(Arc::clone(&tile)),
+        av01_item(2, vec![]).with_payload(Arc::clone(&tile)),
+        av01_item(3, tile.to_vec()),
+    ]);
+    let bytes = model.to_bytes().unwrap();
+    let copies = bytes.iter().filter(|&&b| b == 0xC7).count() / tile.len();
+    assert_eq!(copies, 2);
+
+    let back = IsoBmffImage::parse(&bytes).unwrap();
+    assert_eq!(back, model);
+    assert!(Arc::ptr_eq(&back.items[0].payload, &back.items[1].payload));
 }

@@ -1496,7 +1496,7 @@ impl AvifEncoder {
         let mut items = vec![
             Item::new(PRIMARY_ITEM_ID, *b"av01")
                 .with_properties(properties)
-                .with_payload(still.obus.clone()),
+                .with_payload(&still.obus[..]),
         ];
         // The alpha auxiliary precedes the metadata items, so a file with alpha *and* Exif reads
         // 1 = colour, 2 = alpha, 3 = Exif — and a file without alpha keeps exactly the ids it
@@ -1543,7 +1543,7 @@ impl AvifEncoder {
                 Item::new(next_item_id(&items), *b"av01")
                     .with_references(vec![ItemReference::new(*b"thmb", vec![PRIMARY_ITEM_ID])])
                     .with_properties(properties)
-                    .with_payload(thumbnail.obus.clone()),
+                    .with_payload(&thumbnail.obus[..]),
             );
         }
         let mut image =
@@ -2035,7 +2035,7 @@ fn alpha_item(id: u32, alpha: &EncodedStill, dims: Dimensions) -> Item {
                 },
             ),
         ])
-        .with_payload(alpha.obus.clone())
+        .with_payload(&alpha.obus[..])
 }
 
 /// The 4-byte `AV1CodecConfigurationRecord` body (empty `configOBUs`) stamped into the `av1C`
@@ -3074,7 +3074,8 @@ mod tests {
         let mut want = 0u32.to_be_bytes().to_vec();
         want.extend_from_slice(&exif);
         assert_eq!(
-            exif_item.payload, want,
+            exif_item.payload[..],
+            want,
             "4-byte offset prefix, then the TIFF"
         );
 
@@ -3086,7 +3087,7 @@ mod tests {
             Some("application/rdf+xml"),
             "the content type `HeifImage::xmp` matches on"
         );
-        assert_eq!(xmp_item.payload, xmp, "packet carried verbatim");
+        assert_eq!(xmp_item.payload[..], xmp, "packet carried verbatim");
 
         // `cdsc` runs metadata → described image, so it lives on each metadata item and targets the
         // primary — not the other way round.
@@ -3104,11 +3105,11 @@ mod tests {
         let container = crate::AvifContainer::parse(&bytes).expect("parses");
         let image = container.image();
         assert_eq!(
-            image.exif().map(|i| i.as_isobmff_item().payload.clone()),
+            image.exif().map(|i| i.as_isobmff_item().payload.to_vec()),
             Some(want)
         );
         assert_eq!(
-            image.xmp().map(|i| i.as_isobmff_item().payload.clone()),
+            image.xmp().map(|i| i.as_isobmff_item().payload.to_vec()),
             Some(xmp)
         );
     }
@@ -3425,7 +3426,7 @@ mod tests {
                     .primary_item()
                     .as_isobmff_item()
                     .payload
-                    .clone()
+                    .to_vec()
             };
             let want = gamut_av1::encode_still16(
                 &Planar16::from_gray8_view(image, depth),
@@ -3769,7 +3770,7 @@ mod typed {
                     .and_then(|e| e.strip_prefix(b"Exif\0\0"))
             );
             assert_eq!(
-                Some(image.xmp().unwrap().as_isobmff_item().payload.as_slice()),
+                Some(&image.xmp().unwrap().as_isobmff_item().payload[..]),
                 encoded.xmp.as_deref()
             );
             assert_eq!(image.primary_item().icc_profile(), encoded.icc.as_deref());
@@ -3785,8 +3786,8 @@ mod typed {
             let container = AvifContainer::parse(&file).unwrap();
             let image = container.image();
             assert_eq!(
-                image.xmp().unwrap().as_isobmff_item().payload,
-                b"<x:xmpmeta/>"
+                image.xmp().unwrap().as_isobmff_item().payload[..],
+                *b"<x:xmpmeta/>"
             );
             assert_eq!(image.primary_item().icc_profile(), encoded.icc.as_deref());
             assert!(image.exif().is_none());

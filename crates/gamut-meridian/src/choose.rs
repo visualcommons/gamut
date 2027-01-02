@@ -429,6 +429,7 @@ mod tests {
                 zeroed: 0.0,
             }
             .into(),
+            thresholds: None,
         };
         let tuning = Tuning {
             bit_price: 0.3,
@@ -486,6 +487,7 @@ mod tests {
             orders: &orders,
             bit_price: 0.1,
             loss: none.into(),
+            thresholds: None,
         };
         let tuning = Tuning {
             bit_price: 0.3,

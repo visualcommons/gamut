@@ -2,18 +2,21 @@
 //! crate), tried last by [`JxlDecoder`](crate::JxlDecoder) after every pushed backend.
 //!
 //! Decoding drives jxl-rs's event API (`BasicInfo → FrameHeader → FrameComplete`) once per call,
-//! requesting the stream's *natural* colour layout at the caller's requested bit width, then
-//! reconciling channels to the requested [`gamut_core::Pixel`] layout in [`crate::convert`]. All of
-//! that is 100% safe Rust: this module contains no `unsafe`.
+//! requesting the stream's *natural* colour layout at the caller's requested bit width, or at 16 bits
+//! when the stream is deeper than that, then leaving every loss to [`gamut_core::convert`], which
+//! reconciles the frame with the requested [`gamut_core::Pixel`] layout. All of that is 100% safe
+//! Rust: this module contains no `unsafe`.
 
-use gamut_core::convert::{ConvertPolicy, LumaPolicy, RawImage, convert_from_raw};
+use gamut_core::convert::{
+    ConvertPolicy, DepthPolicy, LumaPolicy, RawImage, convert_from_raw, convert_from_raw_into,
+};
 use gamut_core::{DecodeLimits, Dimensions, Error, ImageBuf, Pixel, PixelFormat, Result};
 use jxl::api::{
     Endianness, Event, ExtraChannel, JxlBasicInfo, JxlBitDepth, JxlColorProfile, JxlColorType,
     JxlDataFormat, JxlDecoder as JxlRsDecoder, JxlDecoderOptions, JxlOutputBuffer, JxlPixelFormat,
 };
 
-use crate::backend::layout_of;
+use crate::backend::{JxlOwnedSamples, layout_of};
 use crate::color::JxlColorEncoding;
 use crate::convert::{ConvSample, native_format, reassemble, rescale_coded_range};
 use crate::decoder::check_limits;
@@ -110,26 +113,26 @@ pub(crate) fn embedded_icc_profile(data: &[u8]) -> Result<Option<Vec<u8>>> {
     }
 }
 
-/// The jxl-rs output format and destination channel layout for one of gamut-jxl's eight coded
-/// pixel formats: the native-endian data format, whether the destination is in the grayscale
-/// family, its colour-sample count, and whether it carries alpha.
+/// Whether one of gamut-jxl's eight coded pixel formats is in the grayscale family.
 ///
 /// Derived from the single [`layout_of`] table so the decoder cannot disagree with the encoder or
 /// the backend seam about what a layout brand means.
-fn output_layout(format: PixelFormat) -> Result<(JxlDataFormat, bool, usize, bool)> {
-    let (color_channels, has_alpha, bits) = layout_of(format).ok_or_else(|| {
+fn is_gray_layout(format: PixelFormat) -> Result<bool> {
+    let (color_channels, _, _) = layout_of(format).ok_or_else(|| {
         Error::unsupported(
             env!("CARGO_PKG_NAME"),
             "JXL: pixel format is not a JPEG XL coded layout",
         )
     })?;
-    let data_format = if bits == 8 { u8_format() } else { u16_format() };
-    Ok((
-        data_format,
-        color_channels == 1,
-        color_channels as usize,
-        has_alpha,
-    ))
+    Ok(color_channels == 1)
+}
+
+/// Whether a stream of `bits_per_sample`-bit samples loses precision in `format`, which only a
+/// [`DepthPolicy`] may permit. Float samples always do: gamut's layouts all hold integers.
+///
+/// The declared depth is the colour channels'. jxl-rs does not report the alpha channel's own.
+pub(crate) fn narrows_depth(bits_per_sample: u32, is_float: bool, format: PixelFormat) -> bool {
+    is_float || bits_per_sample as usize > 8 * format.bytes_per_sample()
 }
 
 /// Basic properties of a JPEG XL stream, read from its headers by [`JxlDecoder::info`](crate::JxlDecoder::info) without
@@ -265,9 +268,12 @@ struct RawOptions {
     truncation: Truncation,
     /// The caller's dimension and byte budget, checked once the image header is parsed.
     limits: DecodeLimits,
-    /// Bytes per pixel of the requested layout, which the byte budget weighs against the stream's
-    /// natural layout (the wider of the two is what the decode materialises).
-    dst_bytes_per_pixel: usize,
+    /// The requested layout. Its sample width decides the depth jxl-rs is asked for, and the byte
+    /// budget weighs its pixels against the stream's natural layout (the wider of the two is what
+    /// the decode materialises).
+    target: PixelFormat,
+    /// Whether a stream deeper than `target` may be narrowed to it.
+    depth: DepthPolicy,
 }
 
 /// Widens (or saturates) a jxl-rs `usize` byte hint to `u64`.
@@ -291,6 +297,8 @@ struct RawFrame {
     src_color: usize,
     /// Whether an interleaved alpha sample follows the colour samples in `bytes`.
     src_alpha: bool,
+    /// Bytes per sample in `bytes`: the requested layout's, or 2 where the stream is deeper.
+    bytes_per_sample: usize,
     /// The bits the samples occupy when that is not their type's full range.
     coded_bits: Option<u8>,
 }
@@ -341,31 +349,33 @@ fn aligned_backing(total: usize, align2: bool) -> (Vec<u8>, usize) {
     (buf, offset)
 }
 
-/// Decodes `data` into jxl-rs's natural interleaved layout at `S`'s bit width, applying the decode
-/// policies (pixel limit, animation/premultiplied/color-as-gray rejection, truncation) before any
-/// channel reshaping.
+/// Decodes `data` into jxl-rs's natural interleaved layout, applying the decode policies (pixel
+/// limit, animation/premultiplied/color-as-gray/depth rejection, truncation) before any channel
+/// reshaping.
 ///
 /// `dst_is_gray_family` is the requested layout's colour family; a grayscale request against a colour
-/// stream is rejected here (refusing to guess a luminance). `data_format` selects the output bit
-/// width (8- or 16-bit, native endianness) and must agree with `S`; when
-/// [`RawOptions::codestream_bit_depth`] is set, an integer stream's declared depth replaces the
-/// format's full-range depth.
+/// stream is rejected here (refusing to guess a luminance).
+///
+/// The samples have the width of [`RawOptions::target`], except that a stream deeper than that is
+/// refused, or decoded at 16 bits when [`RawOptions::depth`] permits the loss: jxl-rs dithers what it
+/// narrows to 8 bits, so the caller narrows instead. They fill that width, unless
+/// [`RawOptions::codestream_bit_depth`] is set and the target holds the declared depth of an integer
+/// stream.
 ///
 /// [`RawOptions::truncation`] decides what a stream that ends early yields — a typed error, or the
 /// best-effort frame plus the [`JxlPartialReport`] describing it. Every *other* refusal (animation,
-/// premultiplied alpha, colour-as-grayscale, the pixel limit, [`RawOptions::limits`]) stays a hard
-/// error under both policies: this relaxes truncation, nothing else.
-fn decode_raw<S: ConvSample>(
+/// premultiplied alpha, colour-as-grayscale, the depth, the pixel limit, [`RawOptions::limits`])
+/// stays a hard error under both policies: this relaxes truncation, nothing else.
+fn decode_raw(
     data: &[u8],
     dst_is_gray_family: bool,
-    data_format: JxlDataFormat,
     options: RawOptions,
 ) -> Result<(RawFrame, JxlPartialReport)> {
     // Parse the image headers.
     let (mut decoder, mut input) = decoder_at_basic_info(data)?;
 
     // Read everything we need from the image info, then drop the borrows before reconfiguring.
-    let (size, num_extra, stream_is_gray, stream_has_alpha, premultiplied, stream_int_bits) = {
+    let (size, num_extra, stream_is_gray, stream_has_alpha, premultiplied, bits, is_float) = {
         let basic = basic_info(&decoder)?;
         if basic.animation.is_some() {
             return Err(Error::unsupported(
@@ -379,39 +389,15 @@ fn decode_raw<S: ConvSample>(
             .find(|c| c.ec_type == ExtraChannel::Alpha);
         let premultiplied = alpha.is_some_and(|c| c.alpha_associated);
         let stream_is_gray = stream_is_gray(&decoder);
-        // The declared integer precision (None for float streams, which keep full-range output).
-        let stream_int_bits = match basic.bit_depth {
-            JxlBitDepth::Int { bits_per_sample } => Some(bits_per_sample),
-            JxlBitDepth::Float { .. } => None,
-        };
         (
             basic.size,
             basic.extra_channels.len(),
             stream_is_gray,
             alpha.is_some(),
             premultiplied,
-            stream_int_bits,
+            basic.bit_depth.bits_per_sample(),
+            matches!(basic.bit_depth, JxlBitDepth::Float { .. }),
         )
-    };
-
-    // With the codestream-bit-depth policy on, an integer stream's declared depth replaces the
-    // requested format's full-range depth (clamped to the output type's width), so samples keep
-    // their coded `0 ..= 2^N - 1` range.
-    let data_format = match (options.codestream_bit_depth, stream_int_bits, data_format) {
-        (true, Some(bits), JxlDataFormat::U8 { .. }) => JxlDataFormat::U8 {
-            bit_depth: bits.min(8) as u8,
-        },
-        (true, Some(bits), JxlDataFormat::U16 { endianness, .. }) => JxlDataFormat::U16 {
-            endianness,
-            bit_depth: bits.min(16) as u8,
-        },
-        (_, _, format) => format,
-    };
-    let coded_bits = match (options.codestream_bit_depth, stream_int_bits) {
-        (true, Some(bits)) => u8::try_from(bits)
-            .ok()
-            .filter(|&bits| bits < 8 * S::BYTES as u8),
-        _ => None,
     };
 
     if premultiplied {
@@ -426,6 +412,23 @@ fn decode_raw<S: ConvSample>(
             "JXL: cannot decode a color image as grayscale",
         ));
     }
+    let narrows = narrows_depth(bits, is_float, options.target);
+    if narrows && options.depth == DepthPolicy::Reject {
+        return Err(Error::unsupported(
+            env!("CARGO_PKG_NAME"),
+            "JXL: target layout is narrower than the stream; set a DepthPolicy",
+        ));
+    }
+    let bytes_per_sample = if narrows {
+        2
+    } else {
+        options.target.bytes_per_sample()
+    };
+    // With the codestream-bit-depth policy on, an integer stream's samples keep their coded
+    // `0 ..= 2^N - 1` range in any layout that holds it. An N of the full width needs no entry.
+    let coded_bits = u8::try_from(bits).ok().filter(|&bits| {
+        options.codestream_bit_depth && !narrows && usize::from(bits) < 8 * bytes_per_sample
+    });
 
     // jxl-rs reports usize dimensions; gamut carries u32. A stream claiming a dimension beyond u32
     // is malformed for gamut's buffers (and far past the pixel limit anyway).
@@ -449,7 +452,7 @@ fn decode_raw<S: ConvSample>(
     decoder
         .set_pixel_format(JxlPixelFormat {
             color_type,
-            color_data_format: Some(data_format),
+            color_data_format: Some(data_format(bytes_per_sample, coded_bits)),
             // Every extra channel is ignored (`None`): alpha, when wanted, arrives interleaved via
             // the colour type above. The vector length must still match the stream's extra-channel
             // count.
@@ -460,19 +463,19 @@ fn decode_raw<S: ConvSample>(
     // The caller's limits, before the raster is sized: the zero-filled buffer below is what a stream
     // truncated after its headers comes back as, so it is the allocation a few hostile header bytes
     // can otherwise make arbitrarily large. `src_channels` is at most 4 (`src_color` is the
-    // constant 1 or 3) and `S::BYTES` at most 2, so neither product below can overflow.
+    // constant 1 or 3) and `bytes_per_sample` at most 2, so neither product below can overflow.
     let src_channels = src_color + usize::from(src_alpha);
     check_limits(
         options.limits,
         width,
         height,
-        (src_channels * S::BYTES).max(options.dst_bytes_per_pixel),
+        (src_channels * bytes_per_sample).max(options.target.bytes_per_pixel()),
     )?;
 
     // Size the single interleaved output buffer, guarding the byte arithmetic against overflow.
     let bytes_per_row = (width as usize)
         .checked_mul(src_channels)
-        .and_then(|n| n.checked_mul(S::BYTES))
+        .and_then(|n| n.checked_mul(bytes_per_sample))
         .ok_or_else(|| {
             Error::invalid_input(env!("CARGO_PKG_NAME"), "JXL: image dimensions overflow")
         })?;
@@ -493,7 +496,7 @@ fn decode_raw<S: ConvSample>(
     // jxl-rs renders into a caller buffer of the full raster, and a few dozen coded bytes can
     // legitimately describe one of any size up to the limits, so from here the bound is the
     // caller's limits and `PIXEL_LIMIT`, not the input's length.
-    let (mut backing, offset) = aligned_backing(total, needs_row_alignment(S::BYTES));
+    let (mut backing, offset) = aligned_backing(total, needs_row_alignment(bytes_per_sample));
     let report = if let Some(size_hint) = shortfall {
         // No frame yet, so there is nothing to draw. The zeroed buffer is the honest answer, and
         // skipping the flush keeps its machinery out of a stage that cannot benefit from it.
@@ -517,6 +520,7 @@ fn decode_raw<S: ConvSample>(
             len: total,
             src_color,
             src_alpha,
+            bytes_per_sample,
             coded_bits,
         },
         report,
@@ -578,47 +582,46 @@ fn truncated() -> Error {
 /// the report describing how complete the frame is.
 ///
 /// The shared prologue of every entry point below: everything up to the point where
-/// [`gamut_core::convert`] takes over.
-fn decode_samples<P: Pixel>(
+/// [`gamut_core::convert`] takes over, on its way to the layout `target`.
+fn decode_samples(
     data: &[u8],
+    target: PixelFormat,
     codestream_bit_depth: bool,
     policy: ConvertPolicy,
     limits: DecodeLimits,
     truncation: Truncation,
-) -> Result<(Samples<P::Sample>, JxlPartialReport)>
-where
-    P::Sample: ConvSample,
-{
-    let (data_format, dst_is_gray_family, _, _) = output_layout(P::FORMAT)?;
+) -> Result<(Samples, JxlPartialReport)> {
+    let dst_is_gray_family = is_gray_layout(target)?;
     // A grayscale request against a colour stream can only be served by reducing colour to luma, so
     // the caller must have chosen the weights. Checked before decoding: the request jxl-rs is given
     // depends on the answer, and a refusal should not cost an entropy decode.
     let reduce_to_luma = dst_is_gray_family && policy.luma() != LumaPolicy::Reject;
-    let (raw, report) = decode_raw::<P::Sample>(
+    let (raw, report) = decode_raw(
         data,
         dst_is_gray_family && !reduce_to_luma,
-        data_format,
         RawOptions {
             codestream_bit_depth,
             truncation,
             limits,
-            dst_bytes_per_pixel: P::FORMAT.bytes_per_pixel(),
+            target,
+            depth: policy.depth(),
         },
     )?;
     let format =
-        native_format(raw.src_color, raw.src_alpha, P::Sample::BYTES).ok_or_else(|| {
+        native_format(raw.src_color, raw.src_alpha, raw.bytes_per_sample).ok_or_else(|| {
             Error::unsupported(
                 env!("CARGO_PKG_NAME"),
                 "JXL: stream layout is not a gamut pixel format",
             )
         })?;
-    let mut samples = reassemble::<P::Sample>(raw.samples());
     // The conversion fills in and weighs alpha on the full range, so a frame about to be converted
     // is brought onto it, and back afterwards.
-    let coded_bits = raw.coded_bits.filter(|_| format != P::FORMAT);
-    if let Some(bits) = coded_bits {
-        rescale_coded_range(&mut samples, bits, true);
-    }
+    let coded_bits = raw.coded_bits.filter(|_| format != target);
+    let samples = if raw.bytes_per_sample == 1 {
+        JxlOwnedSamples::U8(reassemble_full_range(raw.samples(), coded_bits))
+    } else {
+        JxlOwnedSamples::U16(reassemble_full_range(raw.samples(), coded_bits))
+    };
     let frame = Samples {
         samples,
         format,
@@ -628,37 +631,58 @@ where
     Ok((frame, report))
 }
 
+/// Reassembles the samples in `src`, brought from the coded range of `coded_bits` onto the full one.
+fn reassemble_full_range<S: ConvSample>(src: &[u8], coded_bits: Option<u8>) -> Vec<S> {
+    let mut samples = reassemble(src);
+    if let Some(bits) = coded_bits {
+        rescale_coded_range(&mut samples, bits, true);
+    }
+    samples
+}
+
 /// A decoded frame in the stream's own layout, ready to be converted to the requested one.
-struct Samples<S> {
-    samples: Vec<S>,
+struct Samples {
+    /// At the requested width, or 16 bits where the stream is deeper than that.
+    samples: JxlOwnedSamples,
     format: PixelFormat,
     dims: Dimensions,
     /// The coded range to put the converted samples back on, or `None` to leave them as they are.
+    /// Only a frame of the requested width has one.
     coded_bits: Option<u8>,
 }
 
-impl<S: ConvSample> Samples<S> {
+impl Samples {
     /// The frame as an image of layout `P`.
-    fn convert<P: Pixel<Sample = S>>(&self, policy: ConvertPolicy) -> Result<ImageBuf<P>> {
-        let raw = RawImage::new(&self.samples, self.format, self.dims)?;
-        let mut image = convert_from_raw(raw, policy)?;
+    fn convert<P: Pixel>(&self, policy: ConvertPolicy) -> Result<ImageBuf<P>> {
+        let mut image = match &self.samples {
+            JxlOwnedSamples::U8(samples) => {
+                convert_from_raw::<_, P>(RawImage::new(samples, self.format, self.dims)?, policy)
+            }
+            JxlOwnedSamples::U16(samples) => {
+                convert_from_raw::<_, P>(RawImage::new(samples, self.format, self.dims)?, policy)
+            }
+        }?;
         self.restore_range(image.as_mut_samples());
         Ok(image)
     }
 
     /// [`Samples::convert`] into storage the caller holds.
-    fn convert_into<P: Pixel<Sample = S>>(
-        &self,
-        policy: ConvertPolicy,
-        dst: &mut [S],
-    ) -> Result<()> {
-        let raw = RawImage::new(&self.samples, self.format, self.dims)?;
-        gamut_core::convert::convert_from_raw_into::<_, P>(raw, policy, dst)?;
+    fn convert_into<P: Pixel>(&self, policy: ConvertPolicy, dst: &mut [P::Sample]) -> Result<()> {
+        match &self.samples {
+            JxlOwnedSamples::U8(samples) => {
+                let raw = RawImage::new(samples, self.format, self.dims)?;
+                convert_from_raw_into::<_, P>(raw, policy, dst)
+            }
+            JxlOwnedSamples::U16(samples) => {
+                let raw = RawImage::new(samples, self.format, self.dims)?;
+                convert_from_raw_into::<_, P>(raw, policy, dst)
+            }
+        }?;
         self.restore_range(dst);
         Ok(())
     }
 
-    fn restore_range(&self, samples: &mut [S]) {
+    fn restore_range<S: ConvSample>(&self, samples: &mut [S]) {
         if let Some(bits) = self.coded_bits {
             rescale_coded_range(samples, bits, false);
         }
@@ -675,8 +699,9 @@ pub(crate) fn decode_to_buf<P: Pixel>(
 where
     P::Sample: ConvSample,
 {
-    let (frame, _) = decode_samples::<P>(
+    let (frame, _) = decode_samples(
         data,
+        P::FORMAT,
         codestream_bit_depth,
         policy,
         limits,
@@ -695,8 +720,9 @@ pub(crate) fn decode_partial_to_buf<P: Pixel>(
 where
     P::Sample: ConvSample,
 {
-    let (frame, report) = decode_samples::<P>(
+    let (frame, report) = decode_samples(
         data,
+        P::FORMAT,
         codestream_bit_depth,
         policy,
         limits,
@@ -716,8 +742,9 @@ pub(crate) fn decode_into_buf<P: Pixel>(
 where
     P::Sample: ConvSample,
 {
-    let (frame, _) = decode_samples::<P>(
+    let (frame, _) = decode_samples(
         data,
+        P::FORMAT,
         codestream_bit_depth,
         policy,
         limits,
@@ -732,16 +759,18 @@ where
     }
 }
 
-/// The native-endian 8-bit output format.
-fn u8_format() -> JxlDataFormat {
-    JxlDataFormat::U8 { bit_depth: 8 }
-}
-
-/// The native-endian 16-bit output format.
-fn u16_format() -> JxlDataFormat {
-    JxlDataFormat::U16 {
-        endianness: Endianness::native(),
-        bit_depth: 16,
+/// The native-endian output format for 1- or 2-byte samples, on the coded range of `coded_bits` or,
+/// without one, on the full range.
+fn data_format(bytes_per_sample: usize, coded_bits: Option<u8>) -> JxlDataFormat {
+    if bytes_per_sample == 1 {
+        JxlDataFormat::U8 {
+            bit_depth: coded_bits.unwrap_or(8),
+        }
+    } else {
+        JxlDataFormat::U16 {
+            endianness: Endianness::native(),
+            bit_depth: coded_bits.unwrap_or(16),
+        }
     }
 }
 
@@ -750,29 +779,45 @@ mod tests {
     use super::*;
 
     #[test]
-    fn output_layout_matches_the_layout_table() {
-        let (format, gray, color, alpha) = output_layout(PixelFormat::Gray8).unwrap();
-        assert_eq!(format, u8_format());
-        assert!(gray);
-        assert_eq!(color, 1);
-        assert!(!alpha);
-
-        let (format, gray, color, alpha) = output_layout(PixelFormat::Rgba16).unwrap();
-        assert_eq!(format, u16_format());
-        assert!(!gray);
-        assert_eq!(color, 3);
-        assert!(alpha);
-
-        let (_, gray, color, alpha) = output_layout(PixelFormat::GrayAlpha8).unwrap();
-        assert!(gray);
-        assert_eq!(color, 1);
-        assert!(alpha);
+    fn the_gray_family_follows_the_layout_table() {
+        assert!(is_gray_layout(PixelFormat::Gray8).unwrap());
+        assert!(is_gray_layout(PixelFormat::GrayAlpha16).unwrap());
+        assert!(!is_gray_layout(PixelFormat::Rgba16).unwrap());
 
         // A format outside the coded eight is refused rather than guessed at.
         assert!(matches!(
-            output_layout(PixelFormat::Cmyk8),
+            is_gray_layout(PixelFormat::Cmyk8),
             Err(error) if error.kind() == gamut_core::ErrorKind::Unsupported
         ));
+    }
+
+    #[test]
+    fn depth_is_lost_past_the_layouts_width_and_by_every_float() {
+        for (bits, format, narrows) in [
+            (8, PixelFormat::Rgb8, false),
+            (9, PixelFormat::Rgb8, true),
+            (16, PixelFormat::GrayAlpha16, false),
+            (17, PixelFormat::GrayAlpha16, true),
+        ] {
+            assert_eq!(narrows_depth(bits, false, format), narrows, "{bits} bits");
+            assert!(narrows_depth(bits, true, format), "{bits}-bit float");
+        }
+    }
+
+    #[test]
+    fn the_data_format_has_the_samples_width_and_range() {
+        for (bytes, coded, bit_depth) in [(1, None, 8), (1, Some(5), 5)] {
+            let format = JxlDataFormat::U8 { bit_depth };
+            assert_eq!(data_format(bytes, coded), format);
+        }
+        for (bytes, coded, bit_depth) in [(2, None, 16), (2, Some(10), 10)] {
+            let endianness = Endianness::native();
+            let format = JxlDataFormat::U16 {
+                endianness,
+                bit_depth,
+            };
+            assert_eq!(data_format(bytes, coded), format);
+        }
     }
 
     #[test]
@@ -901,7 +946,8 @@ mod tests {
             codestream_bit_depth: true,
             truncation: Truncation::Reject,
             limits: DecodeLimits::default(),
-            dst_bytes_per_pixel: 4,
+            target: PixelFormat::Rgba8,
+            depth: DepthPolicy::Reject,
         };
         let best_effort = RawOptions {
             truncation: Truncation::BestEffort,

@@ -23,10 +23,13 @@ On the tuning photographs, at 2048 pixels in 8-bit sRGB, with the 95% interval (
   coefficients make up most of that, then the LF image ([`DESIGN.md`](DESIGN.md#why-jixel-pulls-ahead)). The tables
   were a part too, until shorter context maps (#1537) saved 1.4% of a file at 512 pixels and 0.28% at 2048 to 2500,
   nearly all that the tables had cost beyond `jixel`'s at 512. The table above is from before that.
-- **Off for now:** transforms of half a block with a table of their own, an edge-preserving filter that reaches
-  further, and a finer B. Together they save 0.7% by SSIMULACRA 2 on small photographs (experiment 1484). On small
-  photographs the format's tables with plain rounding thresholds also beat the fitted tables and the search. Both
-  wait for photographs of 2048 pixels (#1539).
+- **Off for now, until the photographs of experiment 1440 can be downloaded again (#1542):**
+  - Transforms of half a block with a table of their own, an edge-preserving filter that reaches further, and a
+    finer B. Together they save 0.7% by SSIMULACRA 2 on small photographs (experiment 1484).
+  - A search for coefficients that drops less faint texture (`zeroed` at 0.5). Alone it loses 1.2% by Butteraugli. With
+    the first two of those, files are 1.7% smaller by SSIMULACRA 2, 1.5% by Butteraugli and 2.7% by ColorVideoVDP, on
+    22 small photographs (experiment 1539).
+  - Fixed rounding thresholds in place of the search, which that search beats.
 - **The photographs in Display P3 and Adobe RGB** are approved for now, and may be replaced.
 - **Not known:** whether it looks better, since no person has compared the pictures.
 - **Weak on the finest saturated detail.** A chessboard of single pixels in magenta and green loses its colours

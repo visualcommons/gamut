@@ -546,6 +546,41 @@ fn a_decode_that_must_drop_alpha_follows_the_policy_not_the_backend() {
 }
 
 #[test]
+fn a_decode_that_must_narrow_follows_the_policy_not_the_backend() {
+    use gamut_core::convert::{ConvertPolicy, DepthPolicy};
+    use gamut_core::{PixelFormat, Rgb16};
+
+    let dims = Dimensions::new(1, 1).unwrap();
+    let stream = JxlEncoder::lossless()
+        .encode_to_vec(ImageRef::<Rgb16>::new(&[0, 40000, 65535], dims).unwrap())
+        .unwrap();
+    let with_backend = |format, samples| {
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let decoder = JxlDecoder::new().with_backend(CannedDecode {
+            raster: JxlDecoded::new(format, dims, samples).expect("raster"),
+            seen: std::sync::Arc::clone(&seen),
+        });
+        (decoder, seen)
+    };
+
+    let (decoder, seen) = with_backend(PixelFormat::Rgb8, JxlOwnedSamples::U8(vec![0x42; 3]));
+    let refused: gamut_core::Result<ImageBuf<Rgb8>> = decoder.decode_image(&stream);
+    assert_eq!(refused.unwrap_err().kind(), ErrorKind::Unsupported);
+    let policy = ConvertPolicy::lossless().with_depth(DepthPolicy::Rescale);
+    let narrowed: ImageBuf<Rgb8> = decoder
+        .with_convert_policy(policy)
+        .decode_image(&stream)
+        .unwrap();
+    assert_eq!(narrowed.as_samples(), [0, 156, 255]);
+    assert!(seen.lock().unwrap().is_none(), "the backend was offered it");
+
+    // At the stream's own depth nothing is lost, so the backend decodes it.
+    let (decoder, _) = with_backend(PixelFormat::Rgb16, JxlOwnedSamples::U16(vec![0x4242; 3]));
+    let deep: ImageBuf<Rgb16> = decoder.decode_image(&stream).unwrap();
+    assert_eq!(deep.as_samples(), [0x4242; 3]);
+}
+
+#[test]
 fn an_icc_profile_of_another_colour_family_is_refused_before_a_backend_sees_it() {
     let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let mut gray_profile = vec![0u8; 128];

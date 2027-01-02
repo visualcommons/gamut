@@ -447,7 +447,7 @@ mod tests {
         let alpha = oracle.alpha_auxiliary_of(primary.id()).unwrap();
 
         let image = c_parse(&file);
-        let payload = |item: HeifItem<'_>| Some(item.as_isobmff_item().payload.clone());
+        let payload = |item: HeifItem<'_>| Some(item.as_isobmff_item().payload.to_vec());
         assert_eq!(
             read(image, gamut_avif_image_primary_codestream),
             Ok(payload(primary))

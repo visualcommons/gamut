@@ -16,6 +16,7 @@ fn info_agrees_with_libavif() {
         ("abc_color_irot_alpha_irot.avif", false),
         ("white_1x1.avif", false),
         ("color_grid_alpha_nogrid.avif", false),
+        ("color_grid_alpha_grid_gainmap_nogrid.avif", true),
         ("seine_hdr_gainmap_srgb.avif", true),
         ("seine_sdr_gainmap_srgb_icc.avif", true),
     ] {

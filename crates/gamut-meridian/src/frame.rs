@@ -80,6 +80,7 @@ pub fn encode(mut image: Xyb, distance: f32, tuning: &Tuning) -> Result<Vec<u8>>
             orders: &orders,
             bit_price,
             loss: tuning.loss.into(),
+            thresholds: tuning.thresholds,
         };
         if tuning.divide_again {
             let first = search(tuning.bit_price);

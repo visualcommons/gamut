@@ -195,6 +195,22 @@ impl Shape {
     }
 }
 
+/// Where the last band is: √2, the highest frequency along both sides, and 1e-6, so that there is always
+/// a band above.
+const LAST_BAND: f64 = 1.414_214_562_373_095;
+
+/// How high the frequency of each coefficient is, from 0 to 1 for the highest along both sides.
+pub fn frequencies(shape: Shape) -> impl Iterator<Item = f64> {
+    let (long, short) = (shape.long() * BLOCK, shape.short() * BLOCK);
+    // The lines of the two halves of a divided block take turns.
+    let halves = 1 + usize::from(shape.division() != Split::Whole);
+    (0..shape.area()).map(move |i| {
+        let line = (i / long / halves) as f64 / (short / halves - 1) as f64;
+        let at = (i % long) as f64 / (long - 1) as f64;
+        line.hypot(at) / LAST_BAND
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

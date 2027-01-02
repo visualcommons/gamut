@@ -2,7 +2,8 @@
 //!
 //! The structure is offset-driven (a parser-exploit surface), so every read is bounds-checked via
 //! [`BoxReader`], counts are never trusted for allocation, the total resolved payload is capped at
-//! the input size (a file cannot expand), so is the number of property associations, each of which
+//! the input size (a file cannot expand; items with identical extents share one payload, charged
+//! once), so is the number of property associations, each of which
 //! shares its `ipco` property rather than copying it (see [`IsoBmffImage::parse`]), and out-of-scope features (a sequence-only file, external
 //! data references, `construction_method` 2, protected items) are rejected with a typed
 //! error rather than mis-parsed. Unlike [`IsoBmffImage::to_bytes`] — which always normalises to the smallest
@@ -54,8 +55,10 @@ use std::sync::Arc;
 use gamut_core::{Cicp, Error, Result};
 
 mod iinf;
+mod payload;
 
 use iinf::{InfeEntry, parse_iinf, read_c_string};
+use payload::Payloads;
 
 use crate::boxes::BoxReader;
 use crate::model::{
@@ -96,12 +99,18 @@ impl IsoBmffImage {
     /// twenty-byte `infe` entries sharing one 255-association row would otherwise make 1.3 million
     /// associations out of about 100 KiB.
     ///
+    /// Likewise, items whose `iloc` entries resolve to the same byte ranges of the same source
+    /// share one [`Item::payload`](crate::Item::payload) allocation: ISO/IEC 14496-12 §8.11.3 does
+    /// not require extents to be disjoint, and encoders store identical `grid` tiles once. The
+    /// distinct payloads together may hold at most `data.len()` bytes. Extents that overlap without
+    /// being identical, and extents repeated within one item, are charged in full.
+    ///
     /// # Errors
     ///
     /// Returns an [`ErrorKind::InvalidInput`](gamut_core::ErrorKind::InvalidInput) error if a box
     /// is truncated or overruns, a required box (`ftyp`, `meta` in a file without a track,
     /// `hdlr`, `pitm`, `iinf`) is missing, an `iloc` extent overflows or points outside its
-    /// source, the items' extents sum to more than the file size, the items' property associations
+    /// source, the items' distinct payloads sum to more than the file size, the items' property associations
     /// number more than the file's bytes, an `ipma` property index is out of range, an `iref` names an unknown `from_item`, or a string is not UTF-8. A malformed
     /// top-level box is only an error *before* both `ftyp` and `meta` have been parsed; after
     /// that it is treated as the start of an appended vendor trailer and stops the walk cleanly.
@@ -203,20 +212,20 @@ fn read(data: &[u8]) -> Result<IsoBmffImage> {
         ));
     }
 
-    // Assemble items. `budget` caps the total resolved payload at the input size so overlapping
+    // Assemble items. `payloads` caps the distinct payload bytes at the input size so overlapping
     // extents in a hostile file cannot amplify a small input into a huge allocation.
     // `associations` caps the number of property associations the same way: each one shares its
     // `ipco` property, so it costs one `Property`, but many `infe` entries repeating one `item_ID`
     // all reuse that id's `ipma` row and would otherwise multiply it. No conformant file has more
     // associations than bytes (see `IsoBmffImage::parse`).
-    let mut budget = data.len();
+    let mut payloads = Payloads::new(data, meta.idat);
     let mut associations = data.len();
     let mut items = Vec::with_capacity(meta.infe.len());
     for infe in &meta.infe {
         let payload = match iloc_by_id.get(&infe.id) {
             // No iloc entry: an item with no data (e.g. a derived `iden` item).
-            None => Vec::new(),
-            Some(entry) => resolve_payload(entry, data, meta.idat, &mut budget)?,
+            None => Arc::default(),
+            Some(entry) => payloads.resolve(entry)?,
         };
 
         // No ipma entry: an item with no properties (e.g. an Exif/XMP metadata item).
@@ -305,7 +314,7 @@ struct Meta<'a> {
 
 /// One `iloc` item: its id, payload source (`construction_method` 0 = file, 1 = `idat`), and
 /// extents as `(offset, length)` relative to `base_offset`, where a `length` of 0 runs to the end
-/// of the source (see [`resolve_payload`]).
+/// of the source (see [`Payloads::ranges`]).
 struct IlocEntry {
     id: u32,
     construction_method: u8,
@@ -368,84 +377,6 @@ fn parse_meta(body: &[u8]) -> Result<Meta<'_>> {
         idat,
         groups: groups.unwrap_or_default(),
     })
-}
-
-/// Resolves one item's payload: each extent addressed against the file (`construction_method` 0)
-/// or the `idat` body (1), concatenated in extent order. `budget` is the remaining total payload
-/// allowance (see [`IsoBmffImage::parse`]).
-///
-/// An `extent_length` of 0, whether stored or implied by `length_size` 0, runs from the extent's
-/// start to the end of the source. ISO/IEC 14496-12 §8.11.3.3: "If the value is 0, then length of
-/// the extent is the length of the entire referenced container". Read with the extent's own
-/// offset, that is the rest of the container: the file for `construction_method` 0, the `idat`
-/// body for 1. At offset 0 it is the whole container; at any other offset the literal "whole
-/// container" length could never lie inside it, so "to the end" is the one reading that keeps such
-/// an extent addressable.
-///
-/// This narrows what the reader accepts (#1313). It read a zero length as an empty extent, so an
-/// item written that way resolved to an empty payload. Now the extent copies the rest of the
-/// container, charged against `budget` like any other extent (once per repeat), so a file that
-/// relied on the old reading and has more than one such extent, or one beside other items whose
-/// payloads together exceed the input size, is refused as "extents exceed the file size"; one that
-/// fits now resolves to a different, non-empty payload. An item with no data stays readable by
-/// carrying no `iloc` entry, an entry with `extent_count` 0, or a zero-length extent whose offset
-/// is the end of its container (what the writer emits).
-///
-/// libheif skips a zero `read_len` (`third_party/libheif/libheif/box.cc:1859-1867`), so a file it
-/// decodes with an empty item whose extent starts before its container's end reads here as the
-/// rest of the container, or is refused. libavif refuses any item of total size 0
-/// (`third_party/libavif/src/read.c:1462-1463`), so the AVIF gamut-avif wrote before #1313 for an
-/// empty XMP packet never decoded there; here it reads as whatever follows `mdat` (nothing, unless
-/// the file carries trailing top-level boxes).
-fn resolve_payload(
-    entry: &IlocEntry,
-    data: &[u8],
-    idat: Option<&[u8]>,
-    budget: &mut usize,
-) -> Result<Vec<u8>> {
-    let source = match entry.construction_method {
-        0 => data,
-        _ => idat.ok_or_else(|| {
-            Error::invalid_input(
-                env!("CARGO_PKG_NAME"),
-                "ISOBMFF: iloc references idat but meta has none",
-            )
-        })?,
-    };
-    let copies = usize::from(entry.copies);
-    let mut payload = Vec::new();
-    for &(offset, length) in &entry.extents {
-        let start = entry.base_offset.checked_add(offset).ok_or_else(|| {
-            Error::invalid_input(env!("CARGO_PKG_NAME"), "ISOBMFF: iloc extent overflow")
-        })?;
-        let slice = if length == 0 {
-            usize::try_from(start)
-                .ok()
-                .and_then(|start| source.get(start..))
-        } else {
-            let end = start.checked_add(length).ok_or_else(|| {
-                Error::invalid_input(env!("CARGO_PKG_NAME"), "ISOBMFF: iloc extent overflow")
-            })?;
-            let range = usize::try_from(start).ok().zip(usize::try_from(end).ok());
-            range.and_then(|(start, end)| source.get(start..end))
-        }
-        .ok_or_else(|| {
-            Error::invalid_input(env!("CARGO_PKG_NAME"), "ISOBMFF: iloc extent out of bounds")
-        })?;
-        // One multiplication charges every repeat, so a repeated extent costs no iterations.
-        *budget = slice
-            .len()
-            .checked_mul(copies)
-            .and_then(|charge| budget.checked_sub(charge))
-            .ok_or_else(|| {
-                Error::invalid_input(
-                    env!("CARGO_PKG_NAME"),
-                    "ISOBMFF: extents exceed the file size",
-                )
-            })?;
-        payload.extend_from_slice(&slice.repeat(copies));
-    }
-    Ok(payload)
 }
 
 /// Reads a `FullBox` header, returning `(version, flags)`.
@@ -554,7 +485,7 @@ fn parse_iloc(body: &[u8]) -> Result<Vec<IlocEntry>> {
         // nothing the box carries bounds `extent_count`: six bytes per item would otherwise buy
         // 65535 iterations and a 1 MiB `Vec` of extents. Every such extent is `(0, 0)` and
         // resolves to the same slice (the source from `base_offset` to its end, #1313), so one
-        // extent stands for all of them and `copies` carries the count, which `resolve_payload`
+        // extent stands for all of them and `copies` carries the count, which `Payloads::share`
         // charges against the payload budget in one multiplication; zero extents stay zero.
         let (extent_count, copies) = if [index_size, offset_size, length_size] == [0, 0, 0] {
             (extent_count.min(1), extent_count)
