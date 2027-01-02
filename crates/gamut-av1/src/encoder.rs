@@ -886,7 +886,8 @@ mod tests {
         // `absorb_tile` — and the content mixes texture, palette-like steps and stripes so each merged per-MI map
         // (partition sizes, transform sizes, skip) varies across the frame. The delta-LF map is
         // all zero here; `the_block_variation_exercise_survives_the_restoration_pass_and_threaded_tiles`
-        // merges one that varies.
+        // merges one that varies. Which search fills the maps does not matter to the merge, so the
+        // cheapest one does.
         let mix = |x: u32, y: u32| -> [u8; 3] {
             match ((x / 37) % 3, (y / 29) % 2) {
                 (0, _) => [(x * 7 + y) as u8, (x ^ (y * 3)) as u8, (x + y * 5) as u8],
@@ -964,6 +965,7 @@ mod tests {
         for (name, p, q, colour, tiling) in &cases {
             let at = |n: usize| {
                 let config = Av1EncodeConfig::new(*q)
+                    .with_effort(Effort::Fastest)
                     .with_color(*colour)
                     .with_tiling(*tiling)
                     .with_threads(threads(n));
@@ -995,6 +997,7 @@ mod tests {
         .unwrap();
         let at = |n: usize| {
             let config = Av1EncodeConfig::new(40)
+                .with_effort(Effort::Fastest)
                 .with_tiling(Tiling::new(2, 1))
                 .with_threads(threads(n));
             let coded = encode_still16_with_recon(&deep, &config).unwrap();

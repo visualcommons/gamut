@@ -781,8 +781,9 @@ fn every_tile_layout_matches_both_decoders() {
         }
     }
     // 4:2:0, 4:2:2 and monochrome carry the tile edges into subsampled and absent chroma. Two
-    // layouts cover that: one with a single edge each way, and one this frame clamps to a tile per
-    // superblock.
+    // layouts cover that on three superblocks by three: one with a single edge each way, and one
+    // the frame clamps to a tile per superblock.
+    let (w, h) = (130, 136);
     for tiling in [Tiling::new(1, 1), Tiling::new(6, 6)] {
         let layout = Av1EncodeConfig::new(0)
             .with_tiling(tiling)
@@ -790,8 +791,8 @@ fn every_tile_layout_matches_both_decoders() {
         let colour = colour_for(MatrixCoefficients::Bt709, ColorRange::Full);
         for ss in [ChromaSubsampling::Cs420, ChromaSubsampling::Cs422] {
             let p = planes_subsampled(
-                200,
-                150,
+                w,
+                h,
                 ss,
                 MatrixCoefficients::Bt709,
                 ColorRange::Full,
@@ -802,7 +803,7 @@ fn every_tile_layout_matches_both_decoders() {
                 60,
             );
         }
-        let mono = mono_planes(200, 150, |x, y| directional(x, y)[0] ^ directional(x, y)[2]);
+        let mono = mono_planes(w, h, |x, y| directional(x, y)[0] ^ directional(x, y)[2]);
         check_with(
             encode_still_with_recon(
                 &mono,
@@ -812,7 +813,7 @@ fn every_tile_layout_matches_both_decoders() {
             60,
         );
         // The high-bit-depth entry point takes the same layout.
-        let deep = planes16(200, 150, BitDepth::Ten, texture16(BitDepth::Ten));
+        let deep = planes16(w, h, BitDepth::Ten, texture16(BitDepth::Ten));
         check_with(
             encode_still16_with_recon(&deep, &layout.with_qindex(40)).unwrap(),
             40,
