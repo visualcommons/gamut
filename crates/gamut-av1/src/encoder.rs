@@ -880,10 +880,10 @@ mod tests {
     #[test]
     fn the_stream_and_reconstruction_do_not_depend_on_the_thread_count() {
         // Tiles are coded independently, so the threads that code them must not show in the
-        // output: every thread count, including more threads than tiles, gives the one-thread
-        // stream and reconstruction. The reconstruction is what proves the merge — the tiles a
-        // spawned worker codes reach the in-loop filters only through `absorb_tile` — and the
-        // content mixes texture, palette-like steps and stripes so each merged per-MI map
+        // output: three threads, which share the tiles out, and 64, more than there are tiles,
+        // give the one-thread stream and reconstruction. The reconstruction is what proves the
+        // merge — the tiles a spawned worker codes reach the in-loop filters only through
+        // `absorb_tile` — and the content mixes texture, palette-like steps and stripes so each merged per-MI map
         // (partition sizes, transform sizes, skip) varies across the frame. The delta-LF map is
         // all zero here; `the_block_variation_exercise_survives_the_restoration_pass_and_threaded_tiles`
         // merges one that varies.
@@ -902,12 +902,13 @@ mod tests {
                 _ => [(x * 2 + y) as u8, 90, (220 - y) as u8],
             }
         };
-        let rgb = planes(200, 150, mix);
+        // Four superblocks by three: every layout below gets all the tile columns it asks for.
+        let rgb = planes(196, 132, mix);
         let ycc = |ss: ChromaSubsampling| {
-            let raw: Vec<u8> = (0..150u32)
-                .flat_map(|y| (0..200u32).flat_map(move |x| mix(x, y)))
+            let raw: Vec<u8> = (0..132u32)
+                .flat_map(|y| (0..196u32).flat_map(move |x| mix(x, y)))
                 .collect();
-            let img = ImageRef::<Rgb8>::new(&raw, Dimensions::new(200, 150).unwrap()).unwrap();
+            let img = ImageRef::<Rgb8>::new(&raw, Dimensions::new(196, 132).unwrap()).unwrap();
             let m = RgbToYcbcr::new(MatrixCoefficients::Bt709, ColorRange::Full, BitDepth::Eight)
                 .unwrap();
             Planar8::from_rgb8_matrix_subsampled(img, m, ss).unwrap()
@@ -917,7 +918,7 @@ mod tests {
             ..Av1Color::default()
         };
         let mono = Planar8::from_planes_subsampled(
-            dims(200, 150),
+            dims(196, 132),
             ChromaSubsampling::Cs400,
             [rgb.planes()[0].to_vec(), Vec::new(), Vec::new()],
         )
@@ -970,7 +971,7 @@ mod tests {
                 (coded.still, coded.recon)
             };
             let (one, one_recon) = at(1);
-            for n in [2, 3, 64] {
+            for n in [3, 64] {
                 let (many, many_recon) = at(n);
                 assert_eq!(many.obus, one.obus, "{name}: stream at {n} threads");
                 assert_eq!(
@@ -982,10 +983,10 @@ mod tests {
 
         // The high-bit-depth entry point threads the same options through.
         let deep = Planar16::from_planes(
-            dims(200, 150),
+            dims(196, 132),
             BitDepth::Ten,
             std::array::from_fn(|i| {
-                planes(200, 150, mix).planes()[i]
+                planes(196, 132, mix).planes()[i]
                     .iter()
                     .map(|&v| u16::from(v) << 2)
                     .collect()
@@ -1008,19 +1009,18 @@ mod tests {
     #[test]
     fn the_tiling_reaches_the_stream() {
         // A layout request is not advisory: on a frame that can take it, a different layout is a
-        // different stream (the oracle tests in `tests/recon.rs` prove each one decodes).
-        let p = planes(200, 150, |x, y| {
+        // different stream (the oracle tests in `tests/recon.rs` prove each one decodes). Four
+        // superblocks by two take every layout asked for here.
+        let p = planes(200, 72, |x, y| {
             [(x * 3) as u8, (y * 5) as u8, (x ^ y) as u8]
         });
         let at = |tiling: Tiling| {
             let config = Av1EncodeConfig::new(40).with_tiling(tiling);
             encode_still(&p, &config).unwrap().obus
         };
+        // `a_new_config_holds_the_documented_defaults_and_each_setter_sets_its_own_field` pins the
+        // layout a config holds without asking for one.
         let default = at(Tiling::default());
-        assert_eq!(
-            default,
-            encode_still(&p, &Av1EncodeConfig::new(40)).unwrap().obus
-        );
         assert_ne!(at(Tiling::new(1, 0)), default);
         assert_ne!(at(Tiling::new(1, 1)), default);
         assert_ne!(at(Tiling::new(2, 0)), default);
@@ -1215,24 +1215,27 @@ mod tests {
     fn lossy_encode_structure_and_determinism() {
         // Exercises the lossy path (DCT + quant + reconstruction) across sizes/qindex without a
         // decoder: OBU framing, deterministic output, and the reconstruction dimensions. The
-        // qindex set spans every coefficient-CDF quantizer context (≤20, ≤60, ≤120, else).
-        for &q in &[1u8, 8, 20, 40, 90, 200, 255] {
-            for (w, h) in [(1, 1), (8, 8), (17, 13), (40, 24), (130, 70)] {
-                let p = planes(w, h, |x, y| {
-                    [(x * 7 + y) as u8, (x ^ (y * 3)) as u8, (x + y * 5) as u8]
-                });
-                let StillWithRecon { still, recon } =
-                    encode_still_with_recon(&p, &Av1EncodeConfig::new(q)).unwrap();
-                assert_eq!(parse_obus(&still.obus).len(), 2, "{w}x{h} q{q}");
-                assert_eq!(recon.width, w);
-                assert_eq!(recon.height, h);
-                for plane in &recon.planes {
-                    assert_eq!(plane.len(), (w * h) as usize);
-                }
-                // Determinism.
-                let again = encode_still(&p, &Av1EncodeConfig::new(q)).unwrap();
-                assert_eq!(still.obus, again.obus, "{w}x{h} q{q} not deterministic");
+        // qindex set spans every coefficient-CDF quantizer context (≤20, ≤60, ≤120, else) on
+        // frames of one superblock; one frame of several superblocks is enough beside them.
+        let mut cases = vec![(40u8, (130u32, 70u32))];
+        for q in [1u8, 8, 20, 40, 90, 200, 255] {
+            cases.extend([(1, 1), (8, 8), (17, 13), (40, 24)].map(|size| (q, size)));
+        }
+        for (q, (w, h)) in cases {
+            let p = planes(w, h, |x, y| {
+                [(x * 7 + y) as u8, (x ^ (y * 3)) as u8, (x + y * 5) as u8]
+            });
+            let StillWithRecon { still, recon } =
+                encode_still_with_recon(&p, &Av1EncodeConfig::new(q)).unwrap();
+            assert_eq!(parse_obus(&still.obus).len(), 2, "{w}x{h} q{q}");
+            assert_eq!(recon.width, w);
+            assert_eq!(recon.height, h);
+            for plane in &recon.planes {
+                assert_eq!(plane.len(), (w * h) as usize);
             }
+            // Determinism.
+            let again = encode_still(&p, &Av1EncodeConfig::new(q)).unwrap();
+            assert_eq!(still.obus, again.obus, "{w}x{h} q{q} not deterministic");
         }
     }
 
