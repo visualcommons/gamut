@@ -57,3 +57,12 @@ plan {
     "The settings that ship do not change on this experiment. DESIGN.md decides them on the photographs of experiment 1440 at 2048 pixels, which could not be downloaded"
   }
 }
+
+run = import("run.pkl")
+
+outcome {
+  verdict = "rejected"
+  summary = "`zeroed` at 0.5 makes files 0.6% smaller by SSIMULACRA 2 (0.2 to 1.0%) and 1.6% by ColorVideoVDP on the 22 small photographs, but 1.2% larger by Butteraugli, where the bar allows 1%. The rest of the hypothesis held: the search with it is ahead of the thresholds by the mean of the metrics, so it had lost by its constants. With halved blocks and a filter of 1.4 times the reach all three metrics gain, by 1.7, 1.5 and 2.7%, which waits for the photographs of experiment 1440 (#1542)."
+  decided = "2027-01-02"
+  cpuHours = 1.0
+}
