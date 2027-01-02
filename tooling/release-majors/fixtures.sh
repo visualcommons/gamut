@@ -41,7 +41,7 @@ crate() {
 #   direct -> base 1.0.0; optional -> base (optional); through -> direct; young -> base, at 0.2.0
 #   hidden -> base, a private pair; behind -> hidden
 #   tested -> base (dev); built -> base (build); internal -> base, never published
-#   unreleased -> base, without a tag; tiny, at 0.0.1; on-tiny -> tiny
+#   unreleased -> base, without a tag; tiny, at 0.0.10; on-tiny -> tiny
 #   base-extra, whose tags must not be read as base's
 repo="$work/repo"
 mkdir -p "$repo"
@@ -62,7 +62,7 @@ crate built 1.0.0 $'[build-dependencies]\nbase = { path = "../base" }'
 crate internal 1.0.0 "publish = false
 $(on base)"
 crate unreleased 0.1.0 "$(on base)"
-crate tiny 0.0.1 ''
+crate tiny 0.0.10 ''
 crate on-tiny 1.0.0 "$(on tiny)"
 export RELEASE_MAJORS_PRIVATE="$work/private-deps.txt"
 pairs=$'# a comment\n\nhidden base  # a reason'
@@ -71,10 +71,11 @@ export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null
 export GIT_AUTHOR_NAME=fixture GIT_AUTHOR_EMAIL=fixture@localhost
 export GIT_COMMITTER_NAME=fixture GIT_COMMITTER_EMAIL=fixture@localhost
 { git init -q && git add -A && git commit -q -m start; } || exit 1
-# base's own newest release is not its first tag, nor the last one by name; direct has a candidate.
+# git lists tags by name: base's newest release is its last tag there, tiny's its first, so only
+# comparing numbers finds both. direct has a candidate.
 for tag in base-v0.9.0 base-v0.10.0 base-v1.0.0 base-extra-v9.0.0 direct-v2.1.0 direct-v3.0.0-rc.1 \
     optional-v1.0.0 through-v3.0.0 young-v0.2.0 hidden-v1.0.0 behind-v1.0.0 tested-v1.0.0 \
-    built-v1.0.0 internal-v1.0.0 tiny-v0.0.1 on-tiny-v1.0.0 notes; do
+    built-v1.0.0 internal-v1.0.0 tiny-v0.0.9 tiny-v0.0.10 on-tiny-v1.0.0 notes; do
     git tag "$tag" || exit 1
 done
 
@@ -113,7 +114,7 @@ check "release candidates" 0 "" \
     base=2.0.0-rc.1 direct=3.0.0-rc.1 optional=2.0.0-rc.1 through=4.0.0-rc.1 young=0.3.0-rc.1
 check "a raised private dependent still reaches its own" 1 "behind" hidden=2.0.0
 check "a minor version of 0.x" 0 "" young=0.3.0
-check "a patch version of 0.0.x" 1 "on-tiny" tiny=0.0.2
+check "a patch version of 0.0.x" 1 "on-tiny" tiny=0.0.11
 args=(--report)
 check "a report names them and passes" 0 "$exposers" base=2.0.0
 args=(--repot)
