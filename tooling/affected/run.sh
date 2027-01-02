@@ -19,7 +19,8 @@
 #
 # In every row but the last, a file that Rust code names in a "../" string literal (`#[path]`,
 # `include_str!`, a path a build script joins) also selects the crate that names it, with its
-# dependents unless only a test, bench or example does.
+# dependents unless only a test, bench or example does. A literal that stops at third_party/ itself
+# names no submodule, so it counts for none of them.
 #
 # A crate's dependents are what Cargo rebuilds for it: everything that reaches it through normal and
 # build dependencies, then the crates with a dev-dependency on any of those. It does not go on from
@@ -103,7 +104,7 @@ jq -n --arg root "$root" --arg base "$base" \
       | ($quoted[1:-1]) as $literal
       | {crate: $crate, leaf: ($file | within($crate) | leaf),
          target: (resolve($file | split("/")[:-1] | join("/"); $literal), resolve($dirs[$crate]; $literal))}
-      | select(.target)] as $named
+      | select(.target and .target != "third_party")] as $named
 
   # What one path selects: a list of {crate, alone}, or null for everything.
   | def seeds: . as $path

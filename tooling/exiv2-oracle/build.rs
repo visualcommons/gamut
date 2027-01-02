@@ -17,9 +17,8 @@ use std::process::Command;
 fn main() {
     let manifest = PathBuf::from(env("CARGO_MANIFEST_DIR"));
     let out = PathBuf::from(env("OUT_DIR"));
-    let third_party = manifest.join("../../third_party");
-    let expat_src = third_party.join("expat/expat");
-    let exiv2_src = third_party.join("exiv2");
+    let expat_src = manifest.join("../../third_party/expat/expat");
+    let exiv2_src = manifest.join("../../third_party/exiv2");
 
     assert!(
         expat_src.join("CMakeLists.txt").exists(),

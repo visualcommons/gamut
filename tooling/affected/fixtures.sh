@@ -53,6 +53,7 @@ crate() {
 #   a test of top reads a file inside third_party/deep
 #   shares compiles a file of base's tests; mid compiles the root README.md and references/table.txt
 #   outside the workspace: oracle -> helper, oracle builds third_party/lib; app -> base
+#   helper names third_party itself, which must not count as naming what is in it
 repo="$work/repo"
 mkdir -p "$repo/crates/base/tests/common" "$repo"/{docs,references,experiments,third_party,.cargo}
 cd "$repo" || exit 1
@@ -78,6 +79,7 @@ crate crates/gamut-ffi gamut-ffi src/lib.rs '' </dev/null
 crate tooling/helper helper src/lib.rs '' </dev/null
 crate tooling/oracle oracle src/lib.rs $'[build-dependencies]\nhelper = { path = "../helper" }' </dev/null
 echo 'fn main() { let source = manifest().join("../../third_party/lib"); }' >tooling/oracle/build.rs
+echo 'fn main() { let sources = manifest().join("../../third_party"); }' >tooling/helper/build.rs
 crate examples/app app src/main.rs $'[dependencies]\nbase = { path = "../../crates/base" }' <<<'fn main() {}'
 for file in README.md AGENTS.md LICENSE-MIT Cargo.lock mise.toml unknown.toml \
     docs/guide.md references/table.txt references/spec.pdf experiments/plan.sh tooling/guard/run.sh \
@@ -205,6 +207,9 @@ report "the repository's own graph" "$(select_from "" || cat "$work/log")"
 known="$(output selected | jq -r '.[]')"
 named="$(sed -nE "s/.*contains\(fromJSON\(needs\.affected\.outputs\.selected\), '([^']*)'\).*/\1/p" "$ci")"
 report "ci.yml names crates" "$([ -n "$named" ] || echo "no step has a condition on a crate")"
+pieces="$(git grep -lE '"/?(\.\./)+third_party/?"' -- '*.rs' | xargs)"
+report "every submodule path is one literal, which the selection can see" \
+    "${pieces:+these join it from pieces: $pieces}"
 unknown="$(grep -vxF -f <(echo "$known") <<<"$named" | xargs)"
 report "every crate ci.yml names exists" "${unknown:+these do not: $unknown}"
 # shellcheck disable=SC2016 # a workflow expression
