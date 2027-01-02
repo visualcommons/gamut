@@ -27,7 +27,7 @@ git diff --quiet HEAD -- crates tooling experiments/schema experiments/1216/{cor
 experiments/1216/fetch.sh
 EXPERIMENT=1539 experiments/1440/fetch.sh
 # There is no held-out photograph, and without nullglob the script takes the pattern for a file's name.
-EXPERIMENT=1539 BASHOPTS=nullglob experiments/1440/develop.sh
+env EXPERIMENT=1539 BASHOPTS=nullglob experiments/1440/develop.sh
 # A copy, so that a later build cannot change what runs.
 rm -rf "$work/lab"
 mkdir -p "$work/lab" "$exp/raw"
