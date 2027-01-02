@@ -60,23 +60,26 @@ fn a_malformed_colour_matrix_is_still_an_error() {
     assert_eq!(error.kind(), ErrorKind::InvalidInput);
 }
 
-/// Writers put Latin-1 in `ASCII` fields. Neither one the decoder models (`UniqueCameraModel`) nor
-/// one it does not (`Artist`, 315) fails the file, and the extras carry both verbatim.
+/// Writers put Latin-1 in `ASCII` fields, and could in `UTF8` ones. Neither one the decoder models
+/// (`UniqueCameraModel`) nor one it does not (`Artist`, 315) fails the file, and the extras carry
+/// both verbatim.
 #[test]
-fn latin1_ascii_fields_decode_and_reach_the_extras_verbatim() {
-    let model = Value::NonUtf8Ascii(b"Cam\xE9ra\0".to_vec());
-    let artist = Value::NonUtf8Ascii(b"Jos\xE9 \xC1lvarez\0".to_vec());
-    let dng = dng_with_ifd0_edit(|ifd0| {
-        ifd0.set(tags::UNIQUE_CAMERA_MODEL, model.clone());
-        ifd0.set(315, artist.clone());
-    });
+fn latin1_string_fields_decode_and_reach_the_extras_verbatim() {
+    for not_utf8 in [Value::NonUtf8Ascii, Value::InvalidUtf8] {
+        let model = not_utf8(b"Cam\xE9ra\0".to_vec());
+        let artist = not_utf8(b"Jos\xE9 \xC1lvarez\0".to_vec());
+        let dng = dng_with_ifd0_edit(|ifd0| {
+            ifd0.set(tags::UNIQUE_CAMERA_MODEL, model.clone());
+            ifd0.set(315, artist.clone());
+        });
 
-    let decoded = DngDecoder::new().decode(&dng).expect("decode");
-    let profile = decoded.profile.expect("the calibration is intact");
-    assert_eq!(profile.unique_camera_model(), "Cam\u{FFFD}ra");
-    for (tag, value) in [(tags::UNIQUE_CAMERA_MODEL, model), (315, artist)] {
-        let extra = decoded.ifd0_extra.iter().find(|extra| extra.tag == tag);
-        assert_eq!(extra.map(|extra| &extra.value), Some(&value), "tag {tag}");
+        let decoded = DngDecoder::new().decode(&dng).expect("decode");
+        let profile = decoded.profile.expect("the calibration is intact");
+        assert_eq!(profile.unique_camera_model(), "Cam\u{FFFD}ra");
+        for (tag, value) in [(tags::UNIQUE_CAMERA_MODEL, model), (315, artist)] {
+            let extra = decoded.ifd0_extra.iter().find(|extra| extra.tag == tag);
+            assert_eq!(extra.map(|extra| &extra.value), Some(&value), "tag {tag}");
+        }
     }
 }
 
