@@ -139,13 +139,20 @@ pub(crate) const fn bt601_rows(range: ColorRange) -> [MatrixRow; 3] {
 pub fn bt601_ycbcr_to_rgb(y: u8, cb: u8, cr: u8, range: ColorRange) -> (u8, u8, u8) {
     match range {
         ColorRange::Full => {
-            let y = i32::from(y);
-            let cb = i32::from(cb) - 128;
-            let cr = i32::from(cr) - 128;
-            let r = y + ((91881 * cr + HALF) >> FIX);
-            let g = y + ((-22554 * cb - 46802 * cr + HALF) >> FIX);
-            let b = y + ((116130 * cb + HALF) >> FIX);
-            (clip_pixel8(r), clip_pixel8(g), clip_pixel8(b))
+            // The Q16 factors are 1.40200 = 91881, 0.34414 = 22554, 0.71414 = 46802 and
+            // 1.77200 = 116130. Those past 16 bits have their whole multiples of 65536 taken out,
+            // which the shift passes through unchanged: 91881 = 65536 + 26345,
+            // -46802 = -65536 + 18734 and 116130 = 2 * 65536 - 14942. Every product is then of
+            // two 16-bit numbers and every unclamped channel fits 16 bits, so a loop over this
+            // vectorises without a 32-bit vector multiplication, which baseline x86-64 lacks.
+            let (y, cb, cr) = (i16::from(y), i16::from(cb) - 128, i16::from(cr) - 128);
+            let (cb32, cr32) = (i32::from(cb), i32::from(cr));
+            let descale = |v: i32| ((v + HALF) >> FIX) as i16;
+            let r = y + cr + descale(26345 * cr32);
+            let g = y - cr + descale(-22554 * cb32 + 18734 * cr32);
+            let b = y + 2 * cb + descale(-14942 * cb32);
+            let clip = |v: i16| v.clamp(0, 255) as u8;
+            (clip(r), clip(g), clip(b))
         }
         // libwebp's exact per-pixel inverse (src/dsp/yuv.h `VP8YUVToR/G/B`): the studio-swing offsets
         // are folded into the additive constants, so the raw 0..=255 samples feed straight in.
@@ -633,6 +640,29 @@ mod tests {
         // so the `+ HALF` rounding term of each `bt601_ycbcr_to_rgb` component is observable (a mutated
         // `- HALF` shifts each result to 127).
         assert_eq!(bt601_ycbcr_to_rgb(128, 128, 128, Full), (128, 128, 128));
+    }
+
+    #[test]
+    fn full_range_inverse_is_the_plain_q16_definition() {
+        // Every chroma pair, against the definition with its factors whole. Each channel is luma
+        // plus a term of chroma alone, clamped, so luma 0 shows that term where it is positive and
+        // luma 255 where it is negative.
+        for (cb, cr) in (0..=255u8).flat_map(|cb| (0..=255u8).map(move |cr| (cb, cr))) {
+            let (u, v) = (i32::from(cb) - 128, i32::from(cr) - 128);
+            for y in [0u8, 128, 255] {
+                let channel = |term: i32| clip_pixel8(i32::from(y) + ((term + HALF) >> FIX));
+                let want = (
+                    channel(91_881 * v),
+                    channel(-22_554 * u - 46_802 * v),
+                    channel(116_130 * u),
+                );
+                assert_eq!(
+                    bt601_ycbcr_to_rgb(y, cb, cr, Full),
+                    want,
+                    "({y}, {cb}, {cr})"
+                );
+            }
+        }
     }
 
     #[test]
