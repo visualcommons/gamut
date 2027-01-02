@@ -14,7 +14,7 @@ use common::DecodedSamples;
 use gamut_jxl::ColorSpec;
 use gamut_meridian::MeridianEncoder;
 use gamut_meridian::invariants::{Raster, a_stream_decodes_near_its_image};
-use gamut_meridian::tuning::{Balance, Tuning};
+use gamut_meridian::tuning::{Balance, Thresholds, Tuning};
 use proptest::prelude::{Just, ProptestConfig, Strategy, prop_assert_eq, prop_oneof, proptest};
 use proptest::test_runner::RngSeed;
 
@@ -95,6 +95,17 @@ fn balance() -> impl Strategy<Value = Balance> {
         })
 }
 
+/// The search, or thresholds around rounding to the nearest step.
+fn thresholds() -> impl Strategy<Value = Option<Thresholds>> {
+    let any = (0.4f32..0.8, 0.4f32..0.8, 0.0f32..0.1, 0.4f32..0.6);
+    proptest::option::of(any.prop_map(|(low, high, chroma, larger)| Thresholds {
+        low,
+        high,
+        chroma,
+        larger,
+    }))
+}
+
 /// The encoder as it ships, or any set of choices, among them those that lost their experiment, on top of all
 /// that ships or of none of it.
 fn tuning() -> impl Strategy<Value = Tuning> {
@@ -118,7 +129,12 @@ fn choices(base: Tuning) -> impl Strategy<Value = Tuning> {
         0usize..=1,
         proptest::bool::ANY,
         balance(),
-        (proptest::bool::ANY, proptest::bool::ANY, 0.5f32..3.0),
+        (
+            proptest::bool::ANY,
+            proptest::bool::ANY,
+            0.5f32..3.0,
+            thresholds(),
+        ),
     )
         .prop_map(
             move |(
@@ -132,7 +148,7 @@ fn choices(base: Tuning) -> impl Strategy<Value = Tuning> {
                 searches,
                 divide_again,
                 balance,
-                (weighted, small, edge_reach),
+                (weighted, small, edge_reach, thresholds),
             )| {
                 Tuning {
                     smoothing,
@@ -148,6 +164,7 @@ fn choices(base: Tuning) -> impl Strategy<Value = Tuning> {
                     weighted,
                     small,
                     edge_reach,
+                    thresholds,
                     ..base
                 }
             },

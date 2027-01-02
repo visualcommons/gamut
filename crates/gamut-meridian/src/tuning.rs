@@ -2,6 +2,7 @@
 //! choice that lost.
 
 pub use crate::quant::{Balance, Loss};
+pub use crate::search::Thresholds;
 
 /// One set of choices.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -33,6 +34,9 @@ pub struct Tuning {
     pub searches: usize,
     /// What a bit costs in that search, in squared steps of error.
     pub coefficient_price: f32,
+    /// Fixed thresholds to round by instead, where the search would be. Only its prices still serve, to choose
+    /// the transforms.
+    pub thresholds: Option<Thresholds>,
     /// Whether the transforms are then chosen again too.
     pub divide_again: bool,
     /// How much more a bit costs in a block for each unit of each of its traits
@@ -76,6 +80,7 @@ impl Tuning {
         balance: Balance::USUAL,
         searches: 0,
         coefficient_price: 0.05,
+        thresholds: None,
         divide_again: false,
         trait_prices: [0.0; 4],
         trait_steps: [0.0; 4],

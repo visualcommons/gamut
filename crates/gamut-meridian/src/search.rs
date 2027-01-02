@@ -6,7 +6,7 @@
 use gamut_bitstream::jxl::{Prices, Symbol};
 
 use crate::quant::{Factors, error, nearest};
-use crate::shape::Shape;
+use crate::shape::{Shape, frequencies};
 use crate::tokens::{self, Orders, block_context, expected};
 
 /// How often the counts that the contexts depend on are taken from the last result.
@@ -22,6 +22,42 @@ pub struct Search<'a> {
     pub bit_price: f32,
     /// How errors count.
     pub loss: Factors,
+    /// What decides instead of the error and the bits, if anything does.
+    pub thresholds: Option<Thresholds>,
+}
+
+/// Rounding that looks at each coefficient alone: how large it has to be, in steps, to be coded as 1, and to go
+/// up from there.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Thresholds {
+    /// What becomes 1, at the lowest frequency.
+    pub low: f32,
+    /// The same at the highest frequency along both sides. It is a straight line between them.
+    pub high: f32,
+    /// How much more it takes in X and B.
+    pub chroma: f32,
+    /// The part of a step that takes a larger one up: half a step is rounding to the nearest.
+    pub larger: f32,
+}
+
+impl Thresholds {
+    /// The number of steps for each of `exact`, the coefficients of channel `c` in steps.
+    pub fn round(self, shape: Shape, c: usize, exact: &[f32]) -> Vec<i32> {
+        let more = if c == 1 { 0.0 } else { self.chroma };
+        exact
+            .iter()
+            .zip(frequencies(shape))
+            .map(|(exact, frequency)| {
+                let first = self.low + (self.high - self.low) * frequency as f32 + more;
+                let size = exact.abs();
+                if size < first {
+                    0
+                } else {
+                    (size + 1.0 - self.larger).max(1.0).copysign(*exact) as i32
+                }
+            })
+            .collect()
+    }
 }
 
 /// The best way to code the coefficients so far, given whether the last is zero or not.
@@ -44,6 +80,11 @@ impl Search<'_> {
     /// The number of steps for each of `exact`, the coefficients of channel `c` in steps, and before it
     /// what that costs. `visible` is how many steps of visibility a step is.
     pub fn round(&self, shape: Shape, c: usize, exact: &[f32], visible: &[f32]) -> (f32, Vec<i32>) {
+        if let Some(thresholds) = self.thresholds {
+            let steps = thresholds.round(shape, c, exact);
+            let expected = expected(shape, &steps);
+            return (self.cost(shape, c, exact, visible, &steps, expected), steps);
+        }
         let order = &self.orders[shape.size()][c];
         let nearest: Vec<i32> = exact.iter().map(|&v| nearest(v)).collect();
         let expected = expected(shape, &nearest);
@@ -269,6 +310,7 @@ mod tests {
                     zeroed: 0.0,
                 }
                 .into(),
+                thresholds: None,
             };
             let mut exact = vec![0.0; shape.area()];
             // Up to 8 that are not zero, within the first 30 places.
@@ -300,6 +342,7 @@ mod tests {
                 zeroed: 0.0,
             }
             .into(),
+            thresholds: None,
         };
         let bits = prices.of(Symbol {
             context: 0,
@@ -339,6 +382,7 @@ mod tests {
                 zeroed: 0.0,
             }
             .into(),
+            thresholds: None,
         };
         let shape = Shape::new(1, 0);
         let (mut exact, mut steps) = (vec![0.0; 128], vec![0; 128]);
@@ -360,6 +404,59 @@ mod tests {
         );
     }
 
+    const THRESHOLDS: Thresholds = Thresholds {
+        low: 0.5,
+        high: 0.9,
+        chroma: 0.05,
+        larger: 0.4,
+    };
+
+    /// The lowest and the highest frequency of Y and of B, and what lies between two whole numbers.
+    #[test]
+    fn thresholds_rise_with_the_frequency_and_in_chroma() {
+        let ones = |c: usize, size: f32| {
+            let steps = THRESHOLDS.round(Shape::ONE, c, &[size; 64]);
+            (steps[0], steps[63])
+        };
+        assert_eq!(
+            [0.49, 0.51, 0.89, 0.91].map(|size| ones(1, size)),
+            [(0, 0), (1, 0), (1, 0), (1, 1)]
+        );
+        assert_eq!(
+            [0.54, 0.56, 0.94, 0.96].map(|size| ones(2, size)),
+            [(0, 0), (1, 0), (1, 0), (1, 1)]
+        );
+        assert_eq!(
+            [1.39, 1.41, 2.39, 2.41].map(|size| ones(1, size)),
+            [(1, 1), (2, 2), (2, 2), (3, 3)]
+        );
+        assert_eq!(ones(1, -1.41), (-2, -2));
+    }
+
+    /// In place of the search, and at the cost of what is then coded.
+    #[test]
+    fn thresholds_take_the_place_of_the_search() {
+        let (prices, orders) = (prices(true), default_orders());
+        let search = Search {
+            prices: &prices,
+            orders: &orders,
+            bit_price: 0.5,
+            loss: Loss {
+                shrunk: 0.0,
+                zeroed: 0.0,
+            }
+            .into(),
+            thresholds: Some(THRESHOLDS),
+        };
+        let mut noise = Noise(3);
+        let exact: Vec<f32> = (0..64).map(|_| 4.0 * noise.next() - 2.0).collect();
+        let wanted = THRESHOLDS.round(Shape::ONE, 0, &exact);
+        let (cost, steps) = search.round(Shape::ONE, 0, &exact, &[1.0; 64]);
+        let expected = expected(Shape::ONE, &wanted);
+        let priced = search.cost(Shape::ONE, 0, &exact, &[1.0; 64], &wanted, expected);
+        assert_eq!((cost, steps), (priced, wanted));
+    }
+
     #[test]
     fn the_first_of_the_cheapest_is_taken() {
         let ways = [(2.0, 'a'), (1.0, 'b'), (1.0, 'c')];
@@ -378,6 +475,7 @@ mod tests {
                 zeroed: 0.0,
             }
             .into(),
+            thresholds: None,
         };
         let mut noise = Noise(3);
         let exact: Vec<f32> = (0..64).map(|_| 8.0 * noise.next() - 4.0).collect();
