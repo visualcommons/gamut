@@ -177,6 +177,27 @@ fn infe_body_encodes_mime_fields_and_hidden_flag() {
 }
 
 #[test]
+fn infe_body_encodes_the_uri_type() {
+    let uri = item(2, *b"uri ", vec![1])
+        .with_name("x")
+        .with_uri_type("a:b");
+    let f = IsoBmffImage::to_bytes(&image(vec![av01_item(1, vec![0; 4]), uri])).unwrap();
+    // The second infe is the uri item's.
+    let p = find(&f, b"infe");
+    assert_eq!(
+        box_body(&f[p + 4..], b"infe"),
+        &[
+            2, 0, 0, 0, // version 2, not hidden
+            0, 2, // item_ID
+            0, 0, // item_protection_index
+            b'u', b'r', b'i', b' ', // item_type
+            b'x', 0, // item_name
+            b'a', b':', b'b', 0, // item_uri_type
+        ]
+    );
+}
+
+#[test]
 fn iref_body_is_exact() {
     let mut alpha = item(2, *b"av01", vec![2]);
     alpha.references = vec![ItemReference::new(*b"auxl", vec![1])];

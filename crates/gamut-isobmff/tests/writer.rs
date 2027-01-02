@@ -76,8 +76,16 @@ fn interior_nul_does_not_silently_truncate() {
 }
 
 #[test]
-fn uri_items_are_unsupported() {
-    assert_rejected(&image(vec![item(1, *b"uri ", vec![1])]), "uri items");
+fn uri_type_must_match_the_item_type() {
+    let missing = item(1, *b"uri ", vec![1]);
+    assert_rejected(&image(vec![missing]), "uri_type is required");
+
+    let mut spurious = av01_item(1, vec![1]);
+    spurious.uri_type = Some("urn:example:a".into());
+    assert_rejected(&image(vec![spurious]), "uri_type is required");
+
+    let nul = item(1, *b"uri ", vec![1]).with_uri_type("urn:\0a");
+    assert_rejected(&image(vec![nul]), "interior NUL");
 }
 
 #[test]

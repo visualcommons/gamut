@@ -211,6 +211,9 @@ fn print_item(img: &IsoBmffImage, item: &Item) {
             .unwrap_or_default();
         tags.push(format!("mime={ct}{enc}"));
     }
+    if let Some(uri) = &item.uri_type {
+        tags.push(format!("uri={uri}"));
+    }
     let suffix = if tags.is_empty() {
         String::new()
     } else {
