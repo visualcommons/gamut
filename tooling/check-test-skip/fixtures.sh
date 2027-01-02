@@ -41,6 +41,10 @@ for task in test coverage coverage-lcov; do
     check "--skip in $task's environment" 1 "the task '$task' passes --skip" mise.toml \
         "$table s/^run = /env = { ARGS = \"--skip slow::\" }\n&/"
     check "--skip in a comment of $task" 0 "skips no test" mise.toml "$table s/^run = /# never --skip\n&/"
+    check "$task hands over to test-quick" 1 "the task '$task' does not run 'cargo" mise.toml \
+        "$table s/^run = .*/run = \"mise run test-quick\"/"
+    check "$task names one crate" 1 "the task '$task' does not run 'cargo" mise.toml \
+        "$table s/ --workspace / -p gamut-core /"
     check "no task $task" 1 "no [tasks.$task]" mise.toml "s/^\[tasks\.$task\]/[tasks.other]/"
 done
 check "--skip in the workflow" 1 "coverage.yml passes --skip" coverage.yml "s/mise run coverage-lcov/& -- --skip slow::/"
