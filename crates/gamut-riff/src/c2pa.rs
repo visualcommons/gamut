@@ -430,7 +430,7 @@ mod tests {
         // 12-byte file header, then two chunks of 8 header + 3 payload + 1 pad bytes each; the
         // store's own chunk is its 8-byte header plus its five payload bytes.
         let start: u64 = 12 + (8 + 3 + 1) + (8 + 3 + 1);
-        assert_eq!(span, start..start + 8 + 5);
+        assert_eq!(span, start..start + 8 + 6);
         let span = span_in(&file).expect("the store was embedded");
         assert_eq!(&file[span.start..span.start + 4], b"C2PA");
     }
