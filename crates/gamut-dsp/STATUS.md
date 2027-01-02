@@ -24,7 +24,7 @@ future `jxl`/`av2` module can never collide with an existing name.
 | `av1::inverse_identity` / `av1::forward_identity` | same shape, `n ∈ 2..=5`; pure per-element √2-step scaling | frozen |
 | `av1::forward_wht4x4` / `av1::inverse_wht4x4` | complete 2-D 4×4 lossless block pair over by-value `[i32; 16]`; exact algebraic round-trip | frozen |
 | `jpeg::forward_dct8x8` / `jpeg::inverse_dct8x8` | in-place 2-D 8×8 kernels over a raster-order `&mut [i32; 64]`; separable `f64` evaluation of the T.81 §A.3.3 ideal equations, rounded once | frozen, signature *and* output (see the decision below); fast fixed-point kernels are additive new functions |
-| `jpeg::inverse_dct8x8_int` / `jpeg::inverse_dct8x8_int_dc` | the fast inverse beside the pair (issue #896): in-place 13-bit fixed-point LL&M over the same `&mut [i32; 64]`, bit-exact with libjpeg-turbo's `jpeg_idct_islow`, column/row zero shortcuts; `_dc` is the DC-only sparsity hint (`i32 → i32`, the value of every sample) | additive; output frozen as libjpeg's `jidctint.c` arithmetic |
+| `jpeg::inverse_dct8x8_int` / `jpeg::inverse_dct8x8_int_dc` | the fast inverse beside the pair (issue #896): in-place 13-bit fixed-point LL&M over the same `&mut [i32; 64]`, bit-exact with libjpeg-turbo's `jpeg_idct_islow`, eight columns at a time in 32-bit lanes for a block that fits `i16` and in `i64` for any other (issue #169); `_dc` is the DC-only sparsity hint (`i32 → i32`, the value of every sample) | additive; output frozen as libjpeg's `jidctint.c` arithmetic |
 | `math::round2` `math::round2_signed` `math::clip3` `math::round_div_nearest` | scalar integer ops: AV1 §4.7 rounding/clamp plus the AV1+VP8 forward-quantize rounding | frozen; new fns are additive |
 | `math::clip_pixel8` `math::clip_pixel` | pixel-range saturation (`0..=255`; AV1 `Clip1` at 8/10/12/16 bits), moved from `gamut-color` (#1066); shared by gamut-av1, gamut-webp and gamut-color | frozen |
 | `upsample::taps` `upsample::replicate` `upsample::libjpeg::{h2v1, h2v2, h1v2}` `upsample::libwebp::fancy_row` `upsample::libavif::bilinear_row` | row-at-a-time chroma upsampling kernels, each a rounding-exact port of a reference decoder (libjpeg-turbo `jdsample.c`, libwebp `upsampling.c`, libavif `reformat.c`), moved from `gamut-color` (#1066); oracle parity gated in gamut-jpeg / gamut-webp / gamut-avif | frozen, output included |
@@ -98,6 +98,9 @@ one 1-D transform, on one quiet machine, so the ratios are the result. Lower is 
 
 Method and raw runs: [`experiments/1395/RESULTS.md`](../../experiments/1395/RESULTS.md).
 
+`jpeg::inverse_dct8x8_int` has since gone from about 88 to 42 ns a block by doing eight columns at a time
+(#169, same bench): [`experiments/169/RESULTS.md`](../../experiments/169/RESULTS.md).
+
 ## Validation
 
 Backed by inline unit tests per kernel — independent naive float oracles (proportional, so the
@@ -108,7 +111,8 @@ butterflies, ±2¹⁹/±4095 headroom probes under debug overflow checks; the `j
 inline against a direct evaluation of the §A.3.3 double sum, plus DC, orientation and round-trip
 probes; `inverse_dct8x8_int` is held to the full IEEE 1180-1990 accuracy procedure against `inverse_dct8x8`
 (three input ranges × 10 000 blocks × both signs, all five bounds; T.83 is not vendored), plus
-impulse, dense-block and DC-shortcut equality probes, and its bit-exactness with libjpeg-turbo
+impulse, dense-block and DC-shortcut equality probes, equality of its 32-bit and `i64` paths up to the
+ends of `i16`, and its bit-exactness with libjpeg-turbo
 lands through `gamut-jpeg`'s oracle gate, which asserts exact equality on gray and 4:4:4 — plus
 `tests/surface.rs`, which drives the 12 `av1`/`math` public functions through their
 `gamut_dsp::module::item` paths only (the four `jpeg` functions are not yet in it), and the

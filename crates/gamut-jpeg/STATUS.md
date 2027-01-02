@@ -367,6 +367,19 @@ progressive-stream walker (scan script, per-scan DHTs, restart cadence, EOBn-run
   **provided every component received its DC first pass** (§G.1.1.1.1); otherwise the frame has no
   baseline and is rejected as `InvalidInput`. A stream truncated mid-scan (EOF with no terminating
   marker) is an `InvalidInput` error, never a panic.
+- **Decode speed (issue #169).** Median of 50 decodes to RGB in ms, 24 MP streams on one machine, so the
+  ratios are the result:
+
+  | stream | before | now | change | now / zune-jpeg |
+  | --- | ---: | ---: | ---: | ---: |
+  | `baseline-420` | 230.7 | **192.3** | −16.7% | 2.66 |
+  | `baseline-422` | 276.8 | **224.3** | −19.0% | 2.90 |
+  | `baseline-444` | 306.1 | **242.9** | −20.7% | 2.60 |
+  | `progressive-420` | 367.6 | **328.8** | −10.6% | 1.95 |
+
+  `gamut-dsp`'s integer inverse DCT does eight columns at a time, and the entropy decoder's common path is
+  inlined. The output is identical. Presentation is the next target (#1553).
+  [`experiments/169/RESULTS.md`](../../experiments/169/RESULTS.md) has the method and what did not help.
 - **Progressive decode speed (issue #1396).** Progressive decoding is 10.9% faster than before the
   change, and baseline decoding 2.7–3.0% slower, with identical output (24 MP streams, one machine).
   With gamut alone in its process the figures are 11.4% faster and 1.8–2.5% slower. A per-block word

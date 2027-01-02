@@ -91,8 +91,8 @@ fn jpeg_samples() -> [i32; 64] {
     core::array::from_fn(|i| ((i as i32 * 73 + 11) % 256) - 128)
 }
 
-/// The coefficients [`forward_dct8x8`] makes of [`jpeg_samples`]: no zero column or row, so
-/// [`inverse_dct8x8_int`] takes none of its shortcuts.
+/// The coefficients [`forward_dct8x8`] makes of [`jpeg_samples`]. They fit `i16`, as those of
+/// any 8-bit image do, so [`inverse_dct8x8_int`] runs its 32-bit path on them.
 fn jpeg_coefficients() -> [i32; 64] {
     let mut block = jpeg_samples();
     forward_dct8x8(&mut block);
