@@ -3,8 +3,9 @@
 #
 # Each fixture serves `gh` one set of answers from files and asserts the exit code, the `run=` line
 # and a fragment of the stated reason, so nothing here touches the network. Only one fixture
-# sleeps, for a second. The last ones hold extended.yml and mutants.yml to the triggers they may
-# have, and extended.yml to the job names and conditions `unbuilt` relies on.
+# sleeps, for a second. The last ones hold extended.yml, mutants.yml and codeql.yml to the triggers
+# they may have, extended.yml to the job names and conditions `unbuilt` relies on, and codeql.yml to
+# scanning Rust only nightly or by hand.
 #
 # Usage: tooling/ci-quiet/fixtures.sh
 set -uo pipefail
@@ -164,6 +165,27 @@ free="$(awk '
     /^    if: needs\.changed\.outputs\.run == .true.$/ { seen[job] = 1 }
     END { for (job in seen) if (!seen[job]) print job }' $extended | sort | xargs)"
 report "every other Extended job skips an unchanged master" "$([ "$free" = "changed fuzz" ] || echo "these do not: '$free'")"
+
+codeql=.github/workflows/codeql.yml
+only $codeql "pull_request push schedule workflow_dispatch"
+holds "codeql.yml scans pushes to master alone" $codeql "    branches: [master]"
+holds "codeql.yml scans the quick languages" $codeql "        language: [actions, c-cpp, python]"
+holds "codeql.yml scans them on pull requests and pushes" $codeql \
+    "    if: github.event_name == 'push' || github.event_name == 'pull_request'"
+# A Rust scan can take hours, so every job that names Rust must carry this condition. CodeQL scans
+# every language it finds when it is given none, so each init step must name its own.
+rust="$(awk '
+    /^jobs:/ { jobs = 1; next }
+    !jobs || /^ *#/ { next }
+    /^  [a-z0-9_-]+:$/ { job = $1; when[job] = "always" }
+    /^    if: / { when[job] = substr($0, 9) }
+    /rust/ { named[job] = 1 }
+    END { for (job in named) print job, when[job] }' $codeql | sort)"
+want="rust: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'"
+report "codeql.yml scans Rust only nightly or by hand" "$([ "$rust" = "$want" ] || echo "the jobs that name Rust are '$rust'")"
+inits="$(grep -c 'uses: github/codeql-action/init@' $codeql)"
+languages="$(grep -cE '^ +languages: (rust|\$\{\{ matrix\.language \}\})$' $codeql)"
+report "every CodeQL init names its language" "$([ "$inits" = "$languages" ] || echo "$languages of $inits do")"
 
 echo "$passed passed, $failed failed"
 [ "$failed" -eq 0 ]
