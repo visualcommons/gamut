@@ -134,9 +134,18 @@ impl Code {
             let width = bits.get(2);
             (0..contexts).map(|_| bits.get(width) as usize).collect()
         } else {
-            assert_eq!(bits.get(1), 0, "no move-to-front");
+            let moved_to_front = bits.get(1) == 1;
             let values = Self::read(bits, 1).symbols(bits, &vec![0; contexts]);
-            values.into_iter().map(|value| value as usize).collect()
+            let mut recent: Vec<usize> = (0..256).collect();
+            let cluster = |value: u32| {
+                if !moved_to_front {
+                    return value as usize;
+                }
+                let cluster = recent.remove(value as usize);
+                recent.insert(0, cluster);
+                cluster
+            };
+            values.into_iter().map(cluster).collect()
         };
         assert_eq!(bits.get(1), 0, "ANS");
         assert_eq!(bits.get(2), 7 - 5, "128 symbols");
@@ -250,6 +259,21 @@ fn every_number_of_clusters_comes_back() {
             })
             .collect();
         round_trip(&symbols, contexts);
+    }
+}
+
+/// More contexts than symbols to fill them, in long runs that are alike: most contexts are empty.
+#[test]
+fn a_long_context_map_comes_back() {
+    for clusters in [2, 5, 20] {
+        let symbols: Vec<Symbol> = drawn(6000, 7000, |_| 2)
+            .into_iter()
+            .map(|Symbol { context, value }| Symbol {
+                context,
+                value: value + 4 * (context as u32 / 100 % clusters),
+            })
+            .collect();
+        round_trip(&symbols, 7000);
     }
 }
 

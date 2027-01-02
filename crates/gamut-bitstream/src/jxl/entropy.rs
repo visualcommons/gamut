@@ -146,31 +146,41 @@ fn cluster(histograms: &[Histogram]) -> (Vec<usize>, Vec<Histogram>) {
 /// The most times that contexts are moved between clusters.
 const REFINEMENTS: usize = 8;
 
+/// What each cluster's distribution costs the counts of a context.
+struct Costs(Vec<[f64; ALPHABET]>);
+
+impl Costs {
+    /// The bits of each token. One that a cluster does not have is priced as if seen a quarter of a time.
+    fn new(clusters: &[Histogram]) -> Self {
+        let bits = |cluster: &Histogram| {
+            let total = cluster.total().max(1) as f64;
+            cluster.0.map(|n| (total / (n as f64).max(0.25)).log2())
+        };
+        Self(clusters.iter().map(bits).collect())
+    }
+
+    /// The bits that coding `histogram` takes in each cluster.
+    fn of(&self, histogram: &Histogram) -> impl Iterator<Item = f64> {
+        let used: Vec<(usize, u64)> = (0..).zip(histogram.0).filter(|(_, n)| *n > 0).collect();
+        self.0
+            .iter()
+            .map(move |bits| used.iter().map(|(token, n)| *n as f64 * bits[*token]).sum())
+    }
+}
+
+/// The position of the least of `bits`, the first of equal ones, and its value.
+fn least(bits: impl Iterator<Item = f64>) -> Option<(usize, f64)> {
+    bits.enumerate().min_by(|(_, a), (_, b)| a.total_cmp(b))
+}
+
 /// Moves every context to the one of `clusters` whose distribution codes it in the fewest bits, and leaves
 /// out those that none is left in.
 fn refined(histograms: &[Histogram], clusters: &[Histogram]) -> (Vec<usize>, Vec<Histogram>) {
-    // The bits of each token. One that a cluster does not have is priced as if seen a quarter of a time.
-    let prices: Vec<[f64; ALPHABET]> = clusters
-        .iter()
-        .map(|cluster| {
-            let total = cluster.total().max(1) as f64;
-            cluster.0.map(|n| (total / (n as f64).max(0.25)).log2())
-        })
-        .collect();
+    let costs = Costs::new(clusters);
     let mut moved = vec![Histogram::new(); clusters.len()];
     let nearest: Vec<usize> = histograms
         .iter()
-        .map(|histogram| {
-            let used: Vec<(usize, u64)> = (0..).zip(histogram.0).filter(|(_, n)| *n > 0).collect();
-            let bits = |prices: &[f64; ALPHABET]| -> f64 {
-                used.iter()
-                    .map(|(token, n)| *n as f64 * prices[*token])
-                    .sum()
-            };
-            let all = prices.iter().map(bits).enumerate();
-            let best = all.min_by(|(_, a), (_, b)| a.total_cmp(b));
-            best.map_or(0, |(cluster, _)| cluster)
-        })
+        .map(|histogram| least(costs.of(histogram)).map_or(0, |(cluster, _)| cluster))
         .collect();
     for (histogram, cluster) in histograms.iter().zip(&nearest) {
         moved[*cluster] = moved[*cluster].merged(histogram);
@@ -228,19 +238,44 @@ fn greedy(histograms: &[Histogram]) -> (Vec<usize>, Vec<Histogram>) {
     )
 }
 
-/// Writes which of `clusters` clusters each context uses (C.2.2), in the shorter of the two forms.
-fn write_context_map(w: &mut BitWriter, map: &[usize], clusters: usize) {
-    // An entropy-coded stream of its own, without the move-to-front transform.
-    let mut coded = BitWriter::default();
-    coded.put(0, 2);
-    let symbols: Vec<Symbol> = map
-        .iter()
-        .map(|&cluster| Symbol {
-            context: 0,
-            value: cluster as u32,
+/// The move-to-front transform of a context map (C.2.2): each cluster as its position in a list of all
+/// of them, which starts in order, and from which the cluster then moves to the front. One that is the
+/// same as the last is 0.
+fn moved_to_front(map: &[usize]) -> Vec<usize> {
+    let mut recent: Vec<usize> = (0..MAX_CLUSTERS).collect();
+    map.iter()
+        .map(|cluster| {
+            let before = recent.iter().take_while(|other| *other != cluster).count();
+            recent[..=before].rotate_right(1);
+            before
         })
-        .collect();
-    write_stream(&mut coded, &symbols, 1);
+        .collect()
+}
+
+/// Writes which of `clusters` clusters each context uses (C.2.2), in the shortest of the three forms.
+fn write_context_map(w: &mut BitWriter, map: &[usize], clusters: usize) {
+    // An entropy-coded stream of its own, of the clusters themselves or moved to the front.
+    let stream = |transformed, values: &[usize]| {
+        let mut coded = BitWriter::default();
+        coded.put(0, 1);
+        coded.put(transformed, 1);
+        let symbol = |&value: &usize| Symbol {
+            context: 0,
+            value: value as u32,
+        };
+        write_stream(
+            &mut coded,
+            &values.iter().map(symbol).collect::<Vec<_>>(),
+            1,
+        );
+        coded
+    };
+    let (plain, transformed) = (stream(0, map), stream(1, &moved_to_front(map)));
+    let coded = if transformed.bit_len() < plain.bit_len() {
+        transformed
+    } else {
+        plain
+    };
 
     // Simple: a fixed-width field per context, of up to 3 bits.
     let bits = clusters.next_power_of_two().ilog2();
@@ -271,30 +306,143 @@ pub struct EntropyCode {
     coders: Vec<Option<SymbolCoder>>,
 }
 
-impl EntropyCode {
-    /// Chooses distributions for `histograms`, one per context, and writes them.
-    pub fn write(w: &mut BitWriter, histograms: &[Histogram]) -> Self {
+/// Clusters, and the tables that state them.
+struct Tables {
+    /// Each context's cluster. They are numbered in the order of their first contexts.
+    map: Vec<usize>,
+    /// Each cluster's counts.
+    clusters: Vec<Histogram>,
+    /// Each cluster's distribution.
+    distributions: Vec<Distribution>,
+    /// The tables as the stream holds them.
+    written: BitWriter,
+    /// The bits of the tables and of the tokens together.
+    bits: f64,
+}
+
+impl Tables {
+    /// The tables where the contexts of `histograms` use the clusters that `map` names.
+    fn new(histograms: &[Histogram], mut map: Vec<usize>) -> Self {
+        let mut numbers = [None; MAX_CLUSTERS];
+        let mut clusters: Vec<Histogram> = Vec::new();
+        for (cluster, histogram) in map.iter_mut().zip(histograms) {
+            *cluster = *numbers[*cluster].get_or_insert_with(|| {
+                clusters.push(Histogram::new());
+                clusters.len() - 1
+            });
+            clusters[*cluster] = clusters[*cluster].merged(histogram);
+        }
+
+        let mut written = BitWriter::default();
         // No LZ77.
-        w.put(0, 1);
-        let (map, clusters) = cluster(histograms);
-        if histograms.len() > 1 {
-            write_context_map(w, &map, clusters.len());
+        written.put(0, 1);
+        if map.len() > 1 {
+            write_context_map(&mut written, &map, clusters.len());
         }
         // ANS rather than prefix codes, over the alphabet size `LOG_ALPHABET` states from 5 up.
-        w.put(0, 1);
-        w.put(LOG_ALPHABET - 5, 2);
+        written.put(0, 1);
+        written.put(LOG_ALPHABET - 5, 2);
         for _ in &clusters {
-            Token::write_configuration(w);
+            Token::write_configuration(&mut written);
         }
-        let coders = clusters
-            .iter()
-            .map(|counts| {
-                let distribution = Distribution::fit(&counts.0);
-                distribution.write(w);
-                SymbolCoder::new(&distribution)
-            })
-            .collect();
-        Self { map, coders }
+        let mut bits = written.bit_len() as f64;
+        let mut distributions = Vec::with_capacity(clusters.len());
+        for counts in &clusters {
+            let distribution = Distribution::fit(&counts.0);
+            distribution.write(&mut written);
+            bits += distribution.cost(&counts.0);
+            distributions.push(distribution);
+        }
+        Self {
+            map,
+            clusters,
+            distributions,
+            written,
+            bits,
+        }
+    }
+
+    /// The tables with each context in the cluster that is best for the context map and the tokens
+    /// together, as far as the statistics of these tell: a context stays in the cluster of the one before
+    /// it unless another saves more bits than it takes to name. One that saw nothing costs as little in
+    /// any, so it shares that of a neighbour.
+    fn smoothed(&self, histograms: &[Histogram]) -> Self {
+        let naming = naming_bits(&self.map);
+        let costs = Costs::new(&self.clusters);
+        // The fewest bits of all contexts up to one that is in each cluster, and which cluster the
+        // context before it is in then.
+        let mut bits = vec![0.0; self.clusters.len()];
+        let mut previous: Vec<Vec<usize>> = Vec::with_capacity(histograms.len());
+        for histogram in histograms {
+            let (cheapest, fewest) = least(bits.iter().copied()).unwrap_or_default();
+            let (from, sums) = bits
+                .iter()
+                .zip(costs.of(histogram))
+                .enumerate()
+                .map(|(cluster, (&stay, cost))| {
+                    let change = fewest + naming;
+                    if change < stay {
+                        (cheapest, change + cost)
+                    } else {
+                        (cluster, stay + cost)
+                    }
+                })
+                .unzip();
+            previous.push(from);
+            bits = sums;
+        }
+        let (mut cluster, _) = least(bits.into_iter()).unwrap_or_default();
+        let mut map = Vec::with_capacity(histograms.len());
+        for from in previous.iter().rev() {
+            map.push(cluster);
+            cluster = from[cluster];
+        }
+        map.reverse();
+        Self::new(histograms, map)
+    }
+}
+
+/// How many more bits it takes, on average, to name another cluster in `map` than the one before.
+fn naming_bits(map: &[usize]) -> f64 {
+    let mut counts = [0_u32; MAX_CLUSTERS];
+    for position in moved_to_front(map) {
+        counts[position] += 1;
+    }
+    let bits = |count: u32| (map.len() as f64 / f64::from(count.max(1))).log2();
+    let (named, changes) = counts[1..]
+        .iter()
+        .fold((0.0, 0), |(named, changes), &count| {
+            (named + f64::from(count) * bits(count), changes + count)
+        });
+    (named / f64::from(changes.max(1)) - bits(counts[0])).max(0.0)
+}
+
+impl EntropyCode {
+    /// Chooses distributions for `histograms`, one per context, and writes them.
+    ///
+    /// The tokens decide first which contexts share one, and then what it takes to state that counts too.
+    pub fn write(w: &mut BitWriter, histograms: &[Histogram]) -> Self {
+        let (map, _) = cluster(histograms);
+        let mut tables = Tables::new(histograms, map);
+        // A single cluster leaves nothing to name.
+        let rounds = if tables.clusters.len() > 1 {
+            REFINEMENTS
+        } else {
+            0
+        };
+        for _ in 0..rounds {
+            let smoothed = tables.smoothed(histograms);
+            if smoothed.bits >= tables.bits {
+                break;
+            }
+            tables = smoothed;
+        }
+        let len = tables.written.bit_len();
+        w.put_bits(&tables.written.finish(), len);
+        Self {
+            map: tables.map,
+            coders: tables.distributions.iter().map(SymbolCoder::new).collect(),
+        }
     }
 
     /// Writes `symbols` as one ANS stream. Each symbol's context and value were counted in the
@@ -349,8 +497,9 @@ fn unknown(token: usize) -> f32 {
 }
 
 impl Prices {
-    /// The prices under the distributions that [`EntropyCode::write`] chooses for `histograms`, one per
-    /// context. A token that a cluster has not seen is priced as if seen half a time.
+    /// The prices under the distributions that are best for the tokens of `histograms`, one per context.
+    /// [`EntropyCode::write`] starts from the same ones, but moves contexts where that makes the tables
+    /// shorter by more than it costs. A token that a cluster has not seen is priced as if seen half a time.
     ///
     /// A context without any counts shares the first distribution, whatever that is, so its prices would
     /// say nothing of what it would cost to use. It is priced by a general code instead.
@@ -385,7 +534,10 @@ impl Prices {
 
 #[cfg(test)]
 mod tests {
-    use super::{Histogram, Prices, Symbol, Token, cluster, refined, write_context_map};
+    use super::{
+        EntropyCode, Histogram, Prices, Symbol, Tables, Token, cluster, moved_to_front,
+        naming_bits, refined, write_context_map,
+    };
     use crate::jxl::BitWriter;
 
     #[test]
@@ -499,7 +651,88 @@ mod tests {
     }
 
     #[test]
-    fn a_context_map_takes_the_shorter_form() {
+    fn a_cluster_moves_to_the_front_once_named() {
+        assert_eq!(
+            moved_to_front(&[0, 0, 2, 2, 0, 1, 2, 255, 255]),
+            [0, 0, 2, 0, 1, 2, 2, 255, 0]
+        );
+    }
+
+    #[test]
+    fn naming_another_cluster_costs_what_its_statistics_say() {
+        // Positions 0, 1, 1, 1, 0, 0, 0, 0: 3 of 8 are changes, all to the same position.
+        let bits = naming_bits(&[0, 1, 0, 1, 1, 1, 1, 1]);
+        assert!((bits - (5.0_f64 / 3.0).log2()).abs() < 1e-9, "{bits}");
+        // Positions 0, 1, 2, 2, 0, 0, 0, 0: 1 and 2 of 8 are changes, and 5 are none.
+        let bits = naming_bits(&[0, 1, 2, 0, 0, 0, 0, 0]);
+        let changes = (3.0 + 2.0 * 2.0) / 3.0;
+        assert!((bits - (changes - 1.6_f64.log2())).abs() < 1e-9, "{bits}");
+        // Where almost every context changes, staying is not made dearer.
+        assert_eq!(naming_bits(&[0, 1, 0, 1, 0, 1, 0, 1]), 0.0);
+    }
+
+    #[test]
+    fn tables_number_the_clusters_in_use_and_add_up_their_bits() {
+        let low = histogram(&[(0, 8), (1, 8)]);
+        let high = histogram(&[(9, 5)]);
+        // Cluster 0 is not in use.
+        let tables = Tables::new(&[high.clone(), low.clone(), low.clone()], vec![7, 2, 2]);
+        assert_eq!(tables.map, [0, 1, 1]);
+        assert_eq!(tables.clusters, [high, low.merged(&low)]);
+        // A bit for each of the 32 equally likely tokens, and none where there is one.
+        assert_eq!(tables.bits, tables.written.bit_len() as f64 + 32.0);
+    }
+
+    /// The map after two halves of contexts of different kinds, one context between them and one last.
+    fn smoothed_map(between: &Histogram, last: &Histogram) -> Vec<usize> {
+        let low = histogram(&[(0, 900), (1, 100)]);
+        let high = histogram(&[(0, 100), (1, 900)]);
+        let mut histograms = vec![low; 20];
+        histograms.extend([between.clone()]);
+        histograms.extend(vec![high; 20]);
+        histograms.extend([last.clone()]);
+        // The one between starts out with the second half, and the last with the first.
+        let map: Vec<usize> = (0..42).map(|i| usize::from(i >= 20 && i < 41)).collect();
+        Tables::new(&histograms, map).smoothed(&histograms).map
+    }
+
+    #[test]
+    fn a_context_leaves_the_cluster_before_it_only_for_more_than_naming_costs() {
+        let halves = |from| (0..42).map(|i| usize::from(i >= from)).collect::<Vec<_>>();
+        let nothing = Histogram::new();
+        // What saw nothing shares a neighbour's cluster, and so does what would save too little.
+        assert_eq!(smoothed_map(&nothing, &nothing), halves(20));
+        assert_eq!(smoothed_map(&nothing, &histogram(&[(0, 1)])), halves(20));
+        // What saves more does not.
+        let mut left = halves(21);
+        left[41] = 0;
+        let (few, many) = (histogram(&[(0, 1)]), histogram(&[(0, 50)]));
+        assert_eq!(smoothed_map(&few, &many), left);
+    }
+
+    /// Thousands of contexts, few of them in use, as an encoder of photographs has them.
+    #[test]
+    fn a_long_context_map_takes_few_bits_and_never_more_than_the_tokens_alone_choose() {
+        let histograms: Vec<Histogram> = (0..4000_u32)
+            .map(|context| match (context % 16, context / 1000) {
+                (0, half) => histogram(&[(half % 2, 40), (2, 9)]),
+                (1, half) => histogram(&[(half % 2, 2), (2, 1)]),
+                _ => Histogram::new(),
+            })
+            .collect();
+        let alone = Tables::new(&histograms, cluster(&histograms).0);
+        let mut w = BitWriter::default();
+        let code = EntropyCode::write(&mut w, &histograms);
+        // Two clusters, and a change at each of the three borders.
+        assert_eq!(code.coders.len(), 2);
+        let changes = code.map.windows(2).filter(|pair| pair[0] != pair[1]);
+        assert_eq!(changes.count(), 3);
+        assert!(w.bit_len() < 200, "{}", w.bit_len());
+        assert!(w.bit_len() < alone.written.bit_len());
+    }
+
+    #[test]
+    fn a_context_map_takes_the_shortest_form() {
         let bits = |map: &[usize], clusters: usize| {
             let mut w = BitWriter::default();
             write_context_map(&mut w, map, clusters);
@@ -518,6 +751,10 @@ mod tests {
         map[..5].copy_from_slice(&[0, 1, 2, 3, 4]);
         let (len, first) = bits(&map, 5);
         assert!(len < 400 && first & 0b11 == 0, "{len} {first}");
+        // Long runs of each of several clusters, moved to the front: the second bit is 1.
+        let map: Vec<usize> = (0..1000).map(|i| i / 50 % 5).collect();
+        let (len, first) = bits(&map, 5);
+        assert!(len < 400 && first & 0b11 == 0b10, "{len} {first}");
         // Nine clusters have no fixed-width form.
         assert_eq!(bits(&[0, 1, 2, 3, 4, 5, 6, 7, 8], 9).1 & 0b11, 0);
     }
