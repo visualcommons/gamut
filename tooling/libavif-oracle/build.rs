@@ -15,16 +15,16 @@ use std::process::Command;
 fn main() {
     let manifest_dir = PathBuf::from(env("CARGO_MANIFEST_DIR"));
     let out_dir = PathBuf::from(env("OUT_DIR"));
-    let third_party = manifest_dir.join("../../third_party");
-    let dav1d_src = third_party.join("dav1d");
-    let avif_src = third_party.join("libavif");
+    let dav1d_src = manifest_dir.join("../../third_party/dav1d");
+    let avif_src = manifest_dir.join("../../third_party/libavif");
 
     assert!(
         dav1d_src.join("meson.build").exists() && avif_src.join("CMakeLists.txt").exists(),
-        "vendored dav1d/libavif not found under {} — dav1d is `update = none` in .gitmodules, so \
+        "vendored dav1d/libavif not found at {} and {} — dav1d is `update = none` in .gitmodules, so \
          a recursive submodule update fetches libavif but not dav1d; run \
          `mise run fetch-av1-oracles`",
-        third_party.display()
+        dav1d_src.display(),
+        avif_src.display()
     );
 
     // ---- Stage 1: build + install vendored dav1d into an OUT_DIR prefix. -------------------

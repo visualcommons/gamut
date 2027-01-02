@@ -148,7 +148,8 @@ the photographs of #1216 and #1440. What makes its numbers comparable:
 
 - **Every PR**: `mise run check-experiments`, which measures nothing.
 - **Every PR**: `mise run lint` is `cargo clippy --workspace --all-targets --all-features`, and
-  `--all-targets` includes benches. They compile, so they cannot rot silently.
+  `--all-targets` includes benches. They compile, so they cannot rot silently. A pull request lints
+  only the crates it affects (`tooling/affected/run.sh`); a push to master lints them all.
 - **Extended lane**, nightly: `mise run bench-test` is `cargo bench --workspace --benches -- --test`, which
   runs every benchmark **once** to prove it still executes — a bench that compiles and then panics
   in setup used to be invisible. It takes no timings and asserts no thresholds (issue #437).

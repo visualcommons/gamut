@@ -22,17 +22,18 @@ use std::process::Command;
 fn main() {
     let manifest = PathBuf::from(env("CARGO_MANIFEST_DIR"));
     let out = PathBuf::from(env("OUT_DIR"));
-    let third_party = manifest.join("../../third_party");
-    let de265_src = third_party.join("libde265");
-    let kvazaar_src = third_party.join("kvazaar");
-    let heif_src = third_party.join("libheif");
+    let de265_src = manifest.join("../../third_party/libde265");
+    let kvazaar_src = manifest.join("../../third_party/kvazaar");
+    let heif_src = manifest.join("../../third_party/libheif");
 
     assert!(
         de265_src.join("CMakeLists.txt").exists()
             && kvazaar_src.join("CMakeLists.txt").exists()
             && heif_src.join("CMakeLists.txt").exists(),
-        "vendored libde265/kvazaar/libheif not found under {} — run `git submodule update --init --recursive`",
-        third_party.display()
+        "vendored libde265/kvazaar/libheif not found at {}, {} and {} — run `git submodule update --init --recursive`",
+        de265_src.display(),
+        kvazaar_src.display(),
+        heif_src.display()
     );
 
     // ---- Stage 1: libde265 — static decoder library, no tools/SDL. ------------------------------

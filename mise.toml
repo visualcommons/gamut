@@ -102,13 +102,20 @@ run = "fail=0; for m in tooling/*/Cargo.toml examples/*/Cargo.toml; do cargo +ni
 
 # The second command lints gamut-av1's documented encode-only build (`default-features = false`):
 # `--all-features` always compiles the decoder in, so an item only the decoder reads is dead code
-# that the first command cannot see. Library target only, so it builds no C oracle.
+# that the first command cannot see. Library target only, so it builds no C oracle. It runs whenever
+# gamut-av1 is among the crates to lint. Naming crates is how a pull request checks only those it
+# affects (tooling/affected/run.sh); `doc` and `test-doc` take them too.
 [tasks.lint]
-description = "Lint with Clippy (warnings as errors)"
-run = [
-  "cargo clippy --workspace --all-targets --all-features -- -D warnings",
-  "cargo clippy -p gamut-av1 --no-default-features -- -D warnings",
-]
+description = "Lint the workspace, or only the named crates, with Clippy (warnings as errors)"
+usage = 'arg "[crate]" var=#true help="A workspace crate to check; none means all of them"'
+run = '''
+set -e
+packages=${usage_crate:+$(printf -- '-p %s ' $usage_crate)}
+cargo clippy ${packages:---workspace} --all-targets --all-features -- -D warnings
+case " ${usage_crate:-gamut-av1} " in
+  *" gamut-av1 "*) cargo clippy -p gamut-av1 --no-default-features -- -D warnings ;;
+esac
+'''
 
 [tasks.lint-fix]
 description = "Lint and auto-fix"
@@ -503,8 +510,12 @@ echo "check-iim-names: $committed matches the table derived from references/iptc
 # missing slice: ci.yml's `doctests` job runs it. Locally, prefer plain `test` above; it covers
 # these too.
 [tasks.test-doc]
-description = "Run doctests only (the slice `coverage` cannot instrument on stable)"
-run = "cargo test --workspace --all-features --doc"
+description = "Run doctests only, of the workspace or the named crates (the slice `coverage` cannot instrument on stable)"
+usage = 'arg "[crate]" var=#true help="A workspace crate with a library; none means all of them"'
+run = '''
+packages=${usage_crate:+$(printf -- '-p %s ' $usage_crate)}
+cargo test ${packages:---workspace} --all-features --doc
+'''
 
 # The use cases: every `[[example]]` of the umbrella crate, run with only the features it declares.
 # `lint`, `coverage` and `test-doc` all build with `--all-features`, so they cannot see an item that a
@@ -534,9 +545,13 @@ done
 # narrowed, a module un-published) with no signal at the point of change. `--all-features` so
 # feature-gated items' docs are checked too. `--no-deps` keeps it to this workspace's own docs.
 [tasks.doc]
-description = "Build the workspace's rustdoc with warnings as errors (broken intra-doc links fail)"
+description = "Build the rustdoc of the workspace, or of the named crates, with warnings as errors (broken intra-doc links fail)"
+usage = 'arg "[crate]" var=#true help="A workspace crate to check; none means all of them"'
 env = { RUSTDOCFLAGS = "-D warnings" }
-run = "cargo doc --workspace --all-features --no-deps"
+run = '''
+packages=${usage_crate:+$(printf -- '-p %s ' $usage_crate)}
+cargo doc ${packages:---workspace} --all-features --no-deps
+'''
 
 # Divan; issue #149. Like `test`, this builds the codec crates' cross-check-oracle
 # dev-dependencies, so it needs the submodules (including `fetch-av1-oracles`) + C toolchain.
@@ -693,15 +708,15 @@ run = "./tooling/check-agents-edges/run.sh"
 # once). actionlint checks the workflow schema and expressions, and runs shellcheck over each
 # `run:` block — which is why shellcheck is a pinned tool above rather than whatever the PATH holds:
 # actionlint silently skips that half when shellcheck is absent, so the task refuses to run
-# without it. actionlint does not follow a `run:` block into the script it calls, so the three
+# without it. actionlint does not follow a `run:` block into the script it calls, so the four
 # scripts that only workflows run go to shellcheck here. Static, a few
 # seconds, builds nothing; CI runs it in the Format & Metadata job.
 [tasks.lint-workflows]
-description = "Lint the GitHub Actions workflows with actionlint (schema, expressions, and shellcheck over every run: block) and the ci-apt, ci-quiet and ci-gate scripts with shellcheck"
+description = "Lint the GitHub Actions workflows with actionlint (schema, expressions, and shellcheck over every run: block) and the ci-apt, ci-quiet, ci-gate and affected scripts with shellcheck"
 run = """
 command -v shellcheck >/dev/null || { echo "shellcheck not found: run 'mise install' (actionlint skips run: blocks without it)"; exit 1; }
 actionlint -color
-shellcheck tooling/ci-apt/run.sh tooling/ci-quiet/run.sh tooling/ci-gate/run.sh
+shellcheck tooling/ci-apt/run.sh tooling/ci-quiet/run.sh tooling/ci-gate/run.sh tooling/affected/*.sh
 """
 
 # The experiment records (issue #1440): the schema's own tests, then every record.pkl against it. A
@@ -853,6 +868,13 @@ run = "./tooling/ci-quiet/fixtures.sh"
 [tasks.check-ci-gate]
 description = "Run the required check's decision against its fixture battery, and hold ci.yml to what it relies on"
 run = "./tooling/ci-gate/fixtures.sh"
+
+# `tooling/affected/run.sh` chooses the crates a pull request checks (issue #1522). A crate it wrongly
+# leaves out is a break that nothing reports before the merge. `tooling/affected/run.sh origin/master`
+# shows what it chooses for the current branch's commits.
+[tasks.check-affected]
+description = "Run the selection of the crates a pull request checks against its fixture battery, and hold ci.yml to it"
+run = "./tooling/affected/fixtures.sh"
 
 # Which audited files changed since a person last signed them. The scopes are in
 # `.countersign/config.toml`; `countersign` with no arguments opens the review itself. Reads git
