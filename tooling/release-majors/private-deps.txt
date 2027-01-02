@@ -1,0 +1,30 @@
+# The dependencies between published crates whose types stay out of the dependent's public API, so a
+# breaking release of the dependency is not one of the dependent. `run.sh`, beside this file, treats
+# every other normal dependency as public: a missing line costs a major version nobody needed, while
+# a wrong one ships a breaking change as a compatible version. So add a line only after reading the
+# dependent's public API with every feature on, re-exports and trait implementations included, and
+# remove it in the change that makes the dependency public.
+#
+# One pair a line: the dependent, then the dependency. `run.sh` refuses a pair that is no dependency.
+
+gamut-av1 gamut-bitstream
+gamut-av1 gamut-dsp
+gamut-avif gamut-bitstream
+gamut-cli gamut  # a program: it has no API
+gamut-cmm gamut-color
+gamut-color gamut-dsp
+gamut-dng gamut-bitstream
+gamut-dng gamut-color
+gamut-ffi gamut  # its API is the C header, which names only gamut-codec-abi's types
+gamut-ffi gamut-color
+gamut-heic gamut-bitstream
+gamut-heif gamut-dsp
+gamut-jpeg gamut-bitstream
+gamut-jpeg gamut-cmm
+gamut-jpeg gamut-dsp
+gamut-jpeg gamut-icc
+gamut-jxl gamut-bitstream
+gamut-jxl gamut-isobmff
+gamut-jxl gamut-jxl-sys  # only LIBJXL_VERSION, a tuple of integers
+gamut-tiff gamut-bitstream
+gamut-webp gamut-dsp

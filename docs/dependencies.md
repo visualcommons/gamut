@@ -38,6 +38,23 @@ An update that makes a reader refuse input it used to accept is such a change. C
 new behaviour, and record what is no longer accepted in the crate's `STATUS.md`, as `AGENTS.md`'s
 rule on narrowing a contract asks.
 
+## When a gamut crate breaks
+
+A crate whose public API has another gamut crate's types breaks when that crate does, and `gamut`
+re-exports nearly all of them. release-plz does not know this: it chooses a crate's version from the
+commits that touch the crate's own files. Someone has to raise the others:
+
+1. Run `mise run check-release-majors` on the release pull request's branch. It names every crate
+   whose version is compatible but must not be.
+2. Merge a breaking (`!`) commit to `master` that changes a file of each of them, such as a line in its
+   `README.md` about what moved. Do not edit the release branch: release-plz overwrites it.
+3. Let release-plz refresh the release pull request. CI runs the same check there and holds the merge
+   until it passes.
+
+The check counts every normal dependency as public unless
+[`tooling/release-majors/private-deps.txt`](../tooling/release-majors/private-deps.txt) lists it. A
+change that puts a listed dependency's types into a public API removes its line.
+
 ## Finding out about updates
 
 Dependabot opens the pull requests; [`.github/dependabot.yml`](../.github/dependabot.yml) says what

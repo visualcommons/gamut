@@ -122,6 +122,11 @@ each carry a written justification — a regression in the crate's reason to exi
 gamut is smaller than libpng-9 on every corpus entry; the measured table is in
 [STATUS.md](STATUS.md#output-size-vs-libpng-at-zlib-level-9).
 
+## Versioning
+
+This crate's API uses types of other gamut crates, such as `gamut-metadata`'s with the `metadata`
+feature, so a breaking release of any of them is a major version here.
+
 ## License
 
 MIT or Apache-2.0, at your option — see the [workspace README](../../README.md#license).
