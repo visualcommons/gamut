@@ -1,0 +1,44 @@
+amends "../schema/Experiment.pkl"
+
+issue = 1553
+title = "Vectorised chroma upsampling and a 16-bit colour conversion in the JPEG decoder"
+
+plan {
+  hypothesis = "Upsampling whole chroma columns apart from the edge ones, and converting to RGB with products of 16-bit numbers, makes gamut-jpeg decode 4:2:0 streams at least 10% faster, with the same output."
+  sources {
+    new {
+      reference = "Experiment 169"
+      claim = "After its changes gamut takes 2.6 to 2.9 times as long as zune-jpeg on baseline streams, and about 90 ms of a 4:2:0 decode went to upsampling and colour conversion"
+    }
+    new {
+      reference = "Pilots on these streams, before this plan, 12 decodes per arm"
+      claim = "The upsampling takes about 20% off a 4:2:0 decode and the conversion about 5 points more. Converting blocks of 16 pixels through separate R, G and B arrays gained nothing beyond that and was dropped"
+    }
+  }
+  arms {
+    ["before"] = "crates/gamut-dsp/src and crates/gamut-color/src as on master at f952be3a"
+    ["upsample"] = "The new gamut-dsp with the old gamut-color"
+    ["head"] = "Both changes"
+    ["zune-before"] = "zune-jpeg, from the binary of `before`"
+    ["zune-head"] = "zune-jpeg, from the binary of `head`: the same code, so a difference is noise"
+  }
+  baseline = "before"
+  sets {
+    ["streams"] = new { role = "check"; manifest = "experiments/1553/corpus.tsv"; images = 4 }
+  }
+  metrics {
+    ["time"] = new {
+      role = "primary"
+      definition = "Median time of 50 decodes to RGB, in ten rounds over all arms, each in a process of its own after one warm-up"
+    }
+    ["output"] = new { role = "guard"; definition = "FNV-1a fingerprint of the decoded samples" }
+    ["control"] = new { role = "guard"; definition = "The change in zune-jpeg's median between its two binaries" }
+    ["ratio"] = new { role = "context"; definition = "The median of gamut over the median of `zune-before`" }
+  }
+  bar {
+    "The median of `head` is at least 10% below that of `before` on `baseline-420`"
+    "On the other three streams `head` is not slower than `before`"
+    "Every gamut arm has the same output on a stream"
+    "The control moves by less than 3% on every stream"
+  }
+}
