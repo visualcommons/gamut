@@ -1,0 +1,56 @@
+amends "../schema/Experiment.pkl"
+
+issue = 1484
+title = "Why jixel pulls ahead from its distance 1.4, and what closes the gap"
+
+plan {
+  hypothesis = "Three choices that jixel's files show and Meridian does not make are worth bytes on photographs that chose nothing: transforms of half a block with a table of their own, an edge-preserving filter that reaches further, and a finer B. Together they make files smaller at equal SSIMULACRA 2."
+  sources {
+    new {
+      reference = "Experiments 1480 and 1483"
+      claim = "At equal SSIMULACRA 2 Meridian's files are 0 to 1.3% larger than jixel's up to its distance 1, and about 5% larger at its distance 1.4"
+    }
+    new {
+      reference = "The output of jixel 0.6.0, slow, taken apart with the jxl 0.8.0 decoder"
+      url = "https://crates.io/crates/jixel/0.6.0"
+      claim = "One set of histograms and one table for Y at every distance, 8 x 4 and 4 x 8 transforms, a filter of one pass whose reach is set for each image, and X quantised 1.25 times finer from distance 1.25 on"
+    }
+    new {
+      reference = "Experiment 1466"
+      claim = "Transforms that divide a block gained nothing with the format's own tables"
+    }
+    new {
+      reference = "Pilots on the tuning set at distances 1 and 1.9, before this plan, which also fitted the table"
+      claim = "By a mean of the three metrics, the halves with that table save 1.1 and 0.9%, a reach of 1.5 saves 0.4 and 0.5%, a finer B 0.5 and 0.4%, and all three 1.9 and 1.7%"
+    }
+  }
+  arms {
+    ["meridian:best"] = "The settings that ship"
+    ["meridian:best+small"] = "A block may be two transforms of 8 x 4 or 4 x 8"
+    ["meridian:best+reach=1.5"] = "The filter takes the noise for 1.5 times what the format does by default"
+    ["meridian:best+b=3"] = "B is quantised 1.25 times finer"
+    ["meridian:best+small+reach=1.5+b=3"] = "All three"
+    ["meridian:best+small+reach=1.5+b=3+x=4"] = "And X 1.25 times finer, as jixel has it from distance 1.25 on: whether constants should depend on the distance"
+    ["jixel-slow"] = "The opponent, jixel 0.6.0"
+  }
+  baseline = "meridian:best"
+  sets {
+    ["tuning"] = new { role = "tuning"; manifest = "experiments/1216/corpus.tsv"; images = 45 }
+    ["held-out"] = new { role = "held-out"; manifest = "experiments/1216/corpus.tsv"; images = 21 }
+  }
+  metrics {
+    ["ssimulacra2"] = new {
+      role = "primary"
+      definition = "BD-rate against the baseline by SSIMULACRA 2 at distances 0.5, 0.75, 1, 1.4 and 2, in 8-bit sRGB. Per image, then the mean, with a paired bootstrap 95% interval"
+    }
+    ["butteraugli"] = new { role = "guard"; definition = "The same by Butteraugli's 3-norm" }
+    ["cvvdp"] = new { role = "guard"; definition = "The same by ColorVideoVDP" }
+    ["gap"] = new { role = "context"; definition = "How much larger Meridian's files are than jixel's at the scores of each of jixel's distances, and by which part of the file" }
+    ["saturated"] = new { role = "context"; definition = "The same BD-rates on the 12 tuning photographs with the most fine saturated texture, with steps for fine X and B 1.3 times finer" }
+  }
+  bar {
+    "On the held-out set, the 95% interval of the primary metric for all three together lies wholly below 0%"
+    "On the held-out set, neither guard gets worse by more than 1% in the mean"
+    "The settings that ship do not change on this experiment: these photographs are small and already scaled down. What passes stays in the encoder, off, until the photographs of experiment 1440 confirm it. What fails is removed"
+  }
+}
