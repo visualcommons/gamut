@@ -193,6 +193,9 @@ pub fn arm(name: &str) -> Option<Arm> {
                     chroma: next()?,
                     larger: next()?,
                 });
+                if values.next().is_some() {
+                    return None;
+                }
             }
             "longest" => tuning.longest = value.parse().ok()?,
             "search" => {
@@ -366,6 +369,7 @@ mod tests {
         expected.balance.sizes = Balance::USUAL.sizes;
         assert_eq!(tuning, expected);
         assert!(super::arm("meridian:best+rounding=0.5/0.7/0.1").is_none());
+        assert!(super::arm("meridian:best+rounding=0.5/0.7/0.1/0.4/9").is_none());
     }
 
     #[test]
