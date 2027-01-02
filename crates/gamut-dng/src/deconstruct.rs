@@ -267,6 +267,9 @@ impl Findings {
                 AuditFinding::ShadowedEntry { ifd, tag, .. } => {
                     *shadowed.entry((ifd, tag)).or_default() += 1;
                 }
+                AuditFinding::NonUtf8Ascii { ifd, tag, .. } => {
+                    self.anomalies.push(Anomaly::non_utf8_ascii(ifd, tag));
+                }
                 // The finding taxonomy may grow; unrecognised findings are not anomalies.
                 _ => {}
             }
@@ -400,5 +403,18 @@ mod tests {
             [&Anomaly::duplicate_tag(8, 256, 2)],
             "{report:?}"
         );
+    }
+
+    /// An `ASCII` field that is not UTF-8 is a warning naming its directory, not a failure.
+    #[test]
+    fn flags_a_non_utf8_ascii_field_as_a_warning() {
+        let data: &[u8] = &[
+            b'I', b'I', 0x2a, 0x00, 0x08, 0x00, 0x00, 0x00, // header, IFD0 @ 8
+            0x01, 0x00, // 1 entry
+            0x3b, 0x01, 0x02, 0x00, 0x02, 0x00, 0x00, 0x00, 0xC9, 0x00, 0x00, 0x00, // Artist
+            0x00, 0x00, 0x00, 0x00, // next = 0
+        ];
+        let report = deconstruct(data).expect("deconstruct");
+        assert_eq!(report.anomalies, [Anomaly::non_utf8_ascii(8, 315)]);
     }
 }

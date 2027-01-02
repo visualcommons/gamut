@@ -135,6 +135,9 @@ fn summarize(report: gamut::tiff::DeconstructReport) -> Summary {
                 *entries,
                 severity_level(*severity),
             ),
+            Anomaly::NonUtf8Ascii {
+                ifd, tag, severity, ..
+            } => anomaly_non_utf8_ascii(*ifd, *tag, severity_level(*severity)),
             // `Anomaly` is non-exhaustive; render future categories generically.
             other => anomaly_other(format!("{other:?}")),
         })
@@ -275,6 +278,22 @@ fn anomaly_duplicate_tag(
             ("ifd_offset", Json::from(ifd)),
             ("tag", Json::from(tag)),
             ("entries", Json::from(entries)),
+        ]),
+    }
+}
+
+/// An `Anomaly::NonUtf8Ascii`, shared by TIFF and DNG.
+fn anomaly_non_utf8_ascii(ifd: u64, tag: u16, severity: Level) -> Listed {
+    Listed {
+        line: format!(
+            "[{}] IFD at {ifd}: ASCII field is not UTF-8 (tag {tag:#06x})",
+            severity.text()
+        ),
+        json: Json::Object(vec![
+            ("kind", Json::from("non_utf8_ascii")),
+            ("severity", Json::from(severity.json())),
+            ("ifd_offset", Json::from(ifd)),
+            ("tag", Json::from(tag)),
         ]),
     }
 }

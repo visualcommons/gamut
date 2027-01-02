@@ -21,6 +21,8 @@
 use std::path::PathBuf;
 use std::process::Command;
 
+/// TIFF field type `ASCII`.
+const ASCII: u16 = 2;
 /// TIFF field type `SHORT` (§2, "Types").
 const SHORT: u16 = 3;
 /// TIFF field type `LONG`.
@@ -194,6 +196,15 @@ fn a_tiff_repeated_tag_renders_as_a_duplicate_tag_error() {
     assert_golden(
         "inspect-tiff-duplicate-tag",
         &tiff(plus(baseline(), short(262, 1))),
+    );
+}
+
+#[test]
+fn a_tiff_non_utf8_ascii_field_renders_as_a_warning() {
+    // Artist (315) holding a Latin-1 `É` and its terminator.
+    assert_golden(
+        "inspect-tiff-non-utf8-ascii",
+        &tiff(plus(baseline(), (315, ASCII, 2, [0xC9, 0, 0, 0]))),
     );
 }
 

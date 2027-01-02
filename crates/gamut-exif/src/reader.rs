@@ -241,6 +241,26 @@ mod tests {
         assert_eq!(exif.get(IfdKind::Exif, INTEROP_IFD_POINTER), None);
     }
 
+    /// A Latin-1 field costs nothing, even in strict mode: the parse keeps it and everything beside
+    /// it, and writes the same blob back. The text accessors do not guess its code page.
+    #[test]
+    fn a_latin1_ascii_field_round_trips_byte_for_byte() {
+        let make = Value::NonUtf8Ascii(b"Soci\xE9t\xE9\0".to_vec());
+        let mut source = Exif::new(ByteOrder::BigEndian);
+        source.set_tag(ExifTag::Make, make.clone());
+        source.set_tag(ExifTag::Orientation, Value::Short(vec![6]));
+        let blob = source.to_bytes().expect("write");
+
+        let parsed = ExifReader::new()
+            .with_strict(true)
+            .parse(&blob)
+            .expect("parse");
+        assert_eq!(parsed.get_tag(ExifTag::Make), Some(&make));
+        assert_eq!(parsed.make(), None);
+        assert_eq!(parsed.orientation(), Some(6));
+        assert_eq!(parsed.to_bytes().expect("rewrite"), blob);
+    }
+
     #[test]
     fn parses_both_byte_orders_with_marker() {
         for order in [ByteOrder::LittleEndian, ByteOrder::BigEndian] {

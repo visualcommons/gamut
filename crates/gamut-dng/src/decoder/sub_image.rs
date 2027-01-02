@@ -259,8 +259,8 @@ pub(super) fn share_undecoded(read: Vec<ReadSubImage>, data: &[u8]) -> Vec<SubIm
 /// with the mask height and left with the mask width (as the SDK does — the spec's own
 /// inequality text transposes the axes) and ignored when invalid, per spec.
 fn semantic_mask_info(ifd: &TrackedIfd, mask_dims: Dimensions) -> Option<SemanticMaskInfo> {
-    let name = ascii_value(ifd.get(tags::SEMANTIC_NAME));
-    let instance_id = ascii_value(ifd.get(tags::SEMANTIC_INSTANCE_ID));
+    let name = ascii_value(ifd, tags::SEMANTIC_NAME);
+    let instance_id = ascii_value(ifd, tags::SEMANTIC_INSTANCE_ID);
     let sub_area = ifd
         .get_u32_vec(tags::MASK_SUB_AREA)
         .filter(|v| v.len() == 4)

@@ -5,8 +5,8 @@
 //! fails on its own rather than hiding behind another.
 
 use gamut_core::{
-    Bilevel, Cmyk8, Dimensions, EncodeImage, Gray8, Gray16, ImageRef, Indexed8, Rgb8, Rgb16, Rgba8,
-    Rgba16,
+    Bilevel, Cmyk8, DecodeImage, Dimensions, EncodeImage, Gray8, Gray16, ImageBuf, ImageRef,
+    Indexed8, Rgb8, Rgb16, Rgba8, Rgba16,
 };
 use gamut_tiff::{
     Anomaly, Ifd, MetadataNotice, Palette, Severity, TiffDecoder, TiffEncoder, TiffMetadata, Value,
@@ -591,6 +591,37 @@ fn two_pages_naming_one_exif_directory_do_not_trip_the_loop_guard() {
         .metadata(&bytes)
         .expect("a shared directory on a discarded page must not fail the read");
     assert_eq!(common::exif_dir(&meta), Some(exif()));
+}
+
+#[test]
+fn a_latin1_artist_decodes_and_is_written_back_byte_for_byte() {
+    // TIFF 6.0 §2 wants 7-bit codes in an `ASCII` field; writers put Latin-1 there all the same.
+    let artist = Value::NonUtf8Ascii(b"Jos\xE9 \xC1lvarez\0".to_vec());
+    let mut fields = Ifd::new();
+    fields.set(tags::ARTIST, artist.clone());
+    let pixels = rgb(8, 4);
+    let encode = |meta: TiffMetadata| {
+        TiffEncoder::new()
+            .with_tiff_metadata(meta)
+            .encode_to_vec(image(&pixels, 8, 4))
+            .expect("encode")
+    };
+    let bytes = encode(TiffMetadata::new().with_exif(common::exif_model(Some(fields), None, None)));
+    assert!(
+        bytes
+            .windows(13)
+            .any(|window| window == b"Jos\xE9 \xC1lvarez\0"),
+        "the file under test holds the Latin-1 bytes"
+    );
+
+    let decoded: ImageBuf<Rgb8> = TiffDecoder::new()
+        .decode_image(&bytes)
+        .expect("the field must not fail the image");
+    assert_eq!(decoded.as_samples(), pixels);
+    let meta = TiffDecoder::new().metadata(&bytes).expect("metadata");
+    let exif = meta.exif.as_ref().expect("the 0th-IFD field");
+    assert_eq!(exif.image().get(tags::ARTIST), Some(&artist));
+    assert_eq!(encode(meta), bytes, "re-encoding changes no byte");
 }
 
 #[test]
