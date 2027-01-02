@@ -315,7 +315,7 @@ run = "cargo test --manifest-path tooling/gamut-dng-real-conformance/Cargo.toml"
 # gamut-dng API change can break it while every per-PR gate stays green (#353 removed
 # `DecodedDng::exif_extra` and only master's extended run noticed, at compile time, before a
 # single sample was decoded). Clippy needs no corpus, which is what makes this cheap enough for
-# the lint job; the corpus-backed assertions stay in `test-dng-real`. It runs Clippy under
+# the standalone job; the corpus-backed assertions stay in `test-dng-real`. It runs Clippy under
 # `-D warnings` rather than `cargo check` for the reason `check-fuzz` above does (#615): the same
 # compile, plus the lint oracle every workspace crate already answers to.
 [tasks.check-dng-real]
@@ -356,9 +356,9 @@ run = "cargo test --locked --manifest-path tooling/c2pa-oracle/Cargo.toml"
 # break this crate while every per-PR gate stays green, and `check` catches that in seconds without
 # signing anything.
 #
-# Wired like the DNG pair (issue #541): `check-c2pa` runs in ci.yml's per-PR `lint` job beside
+# Wired like the DNG pair (issue #541): `check-c2pa` runs in ci.yml's per-PR `standalone` job beside
 # `check-dng-real`, and `test-c2pa` nightly in extended.yml's `c2pa` job. Because both pass
-# `--locked`, a release-plz bump of any of the path-reached gamut crates fails the lint step
+# `--locked`, a release-plz bump of any of the path-reached gamut crates fails that job
 # until the lockfile refresh above is committed.
 [tasks.check-c2pa]
 description = "Compile the C2PA differential oracle (no signing, no corpus)"
@@ -372,7 +372,7 @@ run = "cargo check --locked --manifest-path tooling/c2pa-oracle/Cargo.toml --all
 # enough for the per-PR lane: pure Rust (the crate and `ssimulacra2`), no corpus, no submodule, no
 # C toolchain, and no encode -- the guard reads CSVs already committed under `experiments/29/raw/`.
 # So this one task runs both halves, Clippy under `-D warnings` (#615) and then the tests, and
-# ci.yml's `lint` job calls it beside `check-dng-real`. No `--locked`: like
+# ci.yml's `standalone` job calls it beside `check-dng-real`. No `--locked`: like
 # `tooling/gamut-dng-real-conformance` it commits no lockfile (`tooling/*/Cargo.lock` is ignored).
 [tasks.check-rd-harness]
 description = "Lint the shared RD toolkit with Clippy and run its tests, including the experiment #29 BD-rate drift guard"
@@ -500,9 +500,8 @@ echo "check-iim-names: $committed matches the table derived from references/iptc
 
 # Doctests only. On stable, `cargo llvm-cov` cannot instrument doctests (that needs nightly), so
 # the coverage gate — which CI uses as its green-test gate — silently skips them. This task is the
-# missing slice: CI's lint lane runs it, reusing the `--all-targets --all-features` build it just
-# did for Clippy, so the marginal cost is compiling and running the doctests, not another full
-# build. Locally, prefer plain `test` above; it covers these too.
+# missing slice: ci.yml's `doctests` job runs it. Locally, prefer plain `test` above; it covers
+# these too.
 [tasks.test-doc]
 description = "Run doctests only (the slice `coverage` cannot instrument on stable)"
 run = "cargo test --workspace --all-features --doc"
@@ -694,15 +693,15 @@ run = "./tooling/check-agents-edges/run.sh"
 # once). actionlint checks the workflow schema and expressions, and runs shellcheck over each
 # `run:` block — which is why shellcheck is a pinned tool above rather than whatever the PATH holds:
 # actionlint silently skips that half when shellcheck is absent, so the task refuses to run
-# without it. actionlint does not follow a `run:` block into the script it calls, so the two scripts
-# that only workflows run go to shellcheck here. Static, a few
+# without it. actionlint does not follow a `run:` block into the script it calls, so the three
+# scripts that only workflows run go to shellcheck here. Static, a few
 # seconds, builds nothing; CI runs it in the Format & Metadata job.
 [tasks.lint-workflows]
-description = "Lint the GitHub Actions workflows with actionlint (schema, expressions, and shellcheck over every run: block) and the ci-apt and ci-quiet scripts with shellcheck"
+description = "Lint the GitHub Actions workflows with actionlint (schema, expressions, and shellcheck over every run: block) and the ci-apt, ci-quiet and ci-gate scripts with shellcheck"
 run = """
 command -v shellcheck >/dev/null || { echo "shellcheck not found: run 'mise install' (actionlint skips run: blocks without it)"; exit 1; }
 actionlint -color
-shellcheck tooling/ci-apt/run.sh tooling/ci-quiet/run.sh
+shellcheck tooling/ci-apt/run.sh tooling/ci-quiet/run.sh tooling/ci-gate/run.sh
 """
 
 # The experiment records (issue #1440): the schema's own tests, then every record.pkl against it. A
@@ -849,6 +848,12 @@ run = "./tooling/release-gate/fixtures.sh"
 description = "Run the script that schedules Coverage and Extended against its fixture battery, and hold Extended and Mutants to their triggers"
 run = "./tooling/ci-quiet/fixtures.sh"
 
+# `tooling/ci-gate/run.sh` is the whole of the required check `Clippy & Doctests` (issue #1518). If it
+# passed a failed, cancelled or skipped job, a broken pull request could merge.
+[tasks.check-ci-gate]
+description = "Run the required check's decision against its fixture battery, and hold ci.yml to what it relies on"
+run = "./tooling/ci-gate/fixtures.sh"
+
 # Which audited files changed since a person last signed them. The scopes are in
 # `.countersign/config.toml`; `countersign` with no arguments opens the review itself. Reads git
 # objects and verifies SSH signatures with `ssh-keygen`; builds nothing, well under a second.
@@ -860,7 +865,7 @@ run = "countersign check"
 # set, each feature forwarding the same-named gamut feature, and `all`/`default` member-for-member
 # equal. gamut-uniffi lists a format only once it has a surface there, so its table is held to a
 # subset: each feature is one of gamut's and forwards exactly it, `default` is empty, and `all` names
-# every other one. Metadata-only, near-free; CI runs it in the lint job.
+# every other one. Metadata-only, near-free; CI runs it in the Format & Metadata job.
 [tasks.check-ffi-features]
 description = "Verify gamut-ffi's feature table strictly mirrors gamut's and gamut-uniffi's is a subset of it"
 run = '''cargo metadata --no-deps --format-version 1 | jq -e '
