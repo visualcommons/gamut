@@ -194,7 +194,8 @@ the job is an exploration run rather than a regression gate: it runs **nightly**
 
 What the per-PR path *does* carry is the **compile** half, for the reason the excluded real-DNG
 tier already carries it: nothing else builds an excluded crate, so an API change in a driven crate
-breaks its targets unnoticed until the next nightly run. CI's standalone job runs `mise run
+breaks its targets unnoticed until the next nightly run. CI's standalone job runs, when a pull
+request affects a driven crate or the tier (`tooling/affected/run.sh`) and always on master, `mise run
 check-fuzz` — Clippy under `-D warnings` over every target, so the tier is linted as well as
 compiled (#615); no nightly, no sanitizer, no engine, nothing unbounded — and its `Format & Metadata`
 job runs `mise run check-fuzz-matrix`, which reconciles the three hand-maintained lists that
@@ -322,6 +323,13 @@ Compile-time assertions (`gamut-codec-abi/src/lib.rs`'s `const _` ABI pins), the
 gates, doctests (`mise run test-doc`), the use cases (`mise run test-use-cases`), benchmarks, and the
 excluded `tooling/gamut-dng-real-conformance` tier. These are real checks; they are simply not tests this
 document places or classifies.
+
+On a pull request, the doctests, Clippy, rustdoc and the checks of the excluded crates cover only the
+crates the change affects; a push to master covers them all. `tooling/affected/run.sh` states the
+rules, and two of them bear on where a test's files go. A file under a crate's `tests/`, `benches/` or
+`examples/` selects that crate alone, so a helper that crates share belongs in `tests/common/`, which
+counts as source. A file that Rust code outside its crate reads is found by the `"../…"` string literal
+that names it, so write that path as one literal.
 
 A **use case** is a program in `crates/gamut/examples/` that does one whole job through the public
 `gamut` API, built with only the features it declares. It checks that crates combine, so a defect it
