@@ -32,16 +32,17 @@ impl IsoBmffImage {
     ///
     /// Returns an [`ErrorKind::InvalidInput`](gamut_core::ErrorKind::InvalidInput) error for a
     /// model that cannot round-trip: a `primary_item_id` naming no item, duplicate item ids, an
-    /// interior NUL in a name/content-type/encoding/aux-type string, an empty `content_encoding`,
-    /// a `content_type` on a non-`mime` item (or a `mime` item without one), an out-of-range
+    /// interior NUL in a name/content-type/encoding/URI-type/aux-type string, an empty `content_encoding`,
+    /// a `content_type` on a non-`mime` item (or a `mime` item without one), a `uri_type` on a
+    /// non-`uri ` item (or a `uri ` item without one), an out-of-range
     /// `Rotation`/`Mirror` value, a top-level box whose type the writer emits from the model
     /// itself (`ftyp`/`meta`/`mdat`) or whose `user_type` does not pair with a `uuid` type, or a
     /// `top_level_boxes` list that interleaves positions (an `AfterFtyp` box after a `Trailing`
     /// one — the file cannot record that order, so `parse` could not reproduce it; use
     /// [`IsoBmffImage::push_top_level_box`] to append). Returns an
     /// [`ErrorKind::Unsupported`](gamut_core::ErrorKind::Unsupported) error for a model that does
-    /// not fit the still-image box versions this crate writes: item ids above `u16::MAX`, `uri `
-    /// items, more than 255 properties or 65 535 reference targets per item, more than 32 767
+    /// not fit the still-image box versions this crate writes: item ids above `u16::MAX`,
+    /// more than 255 properties or 65 535 reference targets per item, more than 32 767
     /// distinct properties, more than 65 535 items, a `moov`/`trak` top-level box (an image
     /// sequence: its chunk offsets address the source file's `mdat`, which this method lays out
     /// afresh, so a verbatim copy would point at the wrong bytes — [`IsoBmffImage::parse`] skips
@@ -176,12 +177,6 @@ fn validate_item(item: &Item) -> Result<()> {
             "ISOBMFF: item id above u16::MAX (still-image writer emits 16-bit boxes)",
         ));
     }
-    if item.item_type == *b"uri " {
-        return Err(Error::unsupported(
-            env!("CARGO_PKG_NAME"),
-            "ISOBMFF: uri items not modelled",
-        ));
-    }
     if (item.item_type == *b"mime") != item.content_type.is_some() {
         return Err(Error::invalid_input(
             env!("CARGO_PKG_NAME"),
@@ -200,10 +195,17 @@ fn validate_item(item: &Item) -> Result<()> {
             "ISOBMFF: empty content_encoding does not round-trip (use None)",
         ));
     }
+    if (item.item_type == *b"uri ") != item.uri_type.is_some() {
+        return Err(Error::invalid_input(
+            env!("CARGO_PKG_NAME"),
+            "ISOBMFF: uri_type is required for uri items and forbidden otherwise",
+        ));
+    }
     for s in [
         Some(item.name.as_str()),
         item.content_type.as_deref(),
         item.content_encoding.as_deref(),
+        item.uri_type.as_deref(),
     ]
     .into_iter()
     .flatten()
@@ -382,6 +384,10 @@ fn write_iinf(bb: &mut BoxBuilder, items: &[Item]) {
                 bb.bytes(content_encoding.as_bytes());
                 bb.u8(0);
             }
+        }
+        if let Some(uri_type) = &item.uri_type {
+            bb.bytes(uri_type.as_bytes());
+            bb.u8(0);
         }
         bb.end_box(infe);
     }

@@ -207,15 +207,6 @@ fn protected_items_are_unsupported() {
 }
 
 #[test]
-fn uri_items_are_unsupported() {
-    let mut f = valid();
-    let p = find(&f, b"infe");
-    // item_type is at body offset 8 → absolute p + 4 + 8.
-    f[p + 12..p + 16].copy_from_slice(b"uri ");
-    assert_read_fails(&f, "uri items");
-}
-
-#[test]
 fn overlapping_extents_cannot_amplify_the_input() {
     // Hostile multi-extent iloc: 3 extents that each cover (almost) the whole file would resolve
     // to ~3× the input. The reader caps the total resolved payload at the file size.
@@ -405,6 +396,18 @@ fn mime_infe_missing_content_type_errors() {
     );
     let m = meta(&[hdlr(), pitm_v0(1), iinf_v0(&[bad_infe]), empty_iprp()]);
     assert_read_fails(&cat(&[ftyp(), m]), "missing content_type");
+}
+
+#[test]
+fn uri_infe_missing_uri_type_errors() {
+    let bad_infe = full(
+        b"infe",
+        2,
+        0,
+        &cat(&[&1u16.to_be_bytes()[..], &[0, 0], b"uri ", b"metadata\0"]), // name only
+    );
+    let m = meta(&[hdlr(), pitm_v0(1), iinf_v0(&[bad_infe]), empty_iprp()]);
+    assert_read_fails(&cat(&[ftyp(), m]), "missing item_uri_type");
 }
 
 #[test]

@@ -4,7 +4,7 @@
 //! [`BoxReader`], counts are never trusted for allocation, the total resolved payload is capped at
 //! the input size (a file cannot expand), so is the number of property associations, each of which
 //! shares its `ipco` property rather than copying it (see [`IsoBmffImage::parse`]), and out-of-scope features (a sequence-only file, external
-//! data references, `construction_method` 2, protected or `uri ` items) are rejected with a typed
+//! data references, `construction_method` 2, protected items) are rejected with a typed
 //! error rather than mis-parsed. Unlike [`IsoBmffImage::to_bytes`] — which always normalises to the smallest
 //! box versions — the reader also accepts what foreign encoders emit: `iloc` v0–v2 with
 //! `mdat`/`idat` placement, multi-extent payloads (concatenated), `pitm` v0/v1, `infe` v2/v3,
@@ -104,7 +104,7 @@ impl IsoBmffImage {
     /// Returns an [`ErrorKind::Unsupported`](gamut_core::ErrorKind::Unsupported) error for
     /// structurally valid but out-of-scope features: a sequence-only file (a top-level
     /// `moov`/`trak` and no `meta`, so no still item — a `moov` beside a `meta` is skipped), a
-    /// non-`pict` handler, protected items, `uri ` items, external data references, `iloc`
+    /// non-`pict` handler, protected items, external data references, `iloc`
     /// `construction_method` 2, and box versions beyond those listed above.
     pub fn parse(data: &[u8]) -> Result<Self> {
         read(data)
@@ -250,6 +250,7 @@ fn read(data: &[u8]) -> Result<IsoBmffImage> {
             name: infe.name.clone(),
             content_type: infe.content_type.clone(),
             content_encoding: infe.content_encoding.clone(),
+            uri_type: infe.uri_type.clone(),
             hidden: infe.hidden,
             references,
             properties,
@@ -319,6 +320,7 @@ struct InfeEntry {
     name: String,
     content_type: Option<String>,
     content_encoding: Option<String>,
+    uri_type: Option<String>,
     hidden: bool,
 }
 
@@ -613,8 +615,8 @@ fn parse_iinf(body: &[u8]) -> Result<Vec<InfeEntry>> {
     Ok(entries)
 }
 
-/// `infe` v2 (16-bit id) / v3 (32-bit id): item identity. Protected and `uri ` items are
-/// out of scope.
+/// `infe` v2 (16-bit id) / v3 (32-bit id): item identity. Protected items are out of
+/// scope.
 fn parse_infe(body: &[u8]) -> Result<InfeEntry> {
     let mut r = BoxReader::new(body);
     let (version, flags) = full_box_header(&mut r)?;
@@ -635,15 +637,10 @@ fn parse_infe(body: &[u8]) -> Result<InfeEntry> {
         ));
     }
     let item_type = r.fourcc()?;
-    if &item_type == b"uri " {
-        return Err(Error::unsupported(
-            env!("CARGO_PKG_NAME"),
-            "ISOBMFF: uri items not modelled",
-        ));
-    }
     let name = read_c_string(&mut r)?;
     let mut content_type = None;
     let mut content_encoding = None;
+    let mut uri_type = None;
     if &item_type == b"mime" {
         if r.remaining() == 0 {
             return Err(Error::invalid_input(
@@ -656,6 +653,14 @@ fn parse_infe(body: &[u8]) -> Result<InfeEntry> {
             // Optional; an explicit empty string is normalised to absent.
             content_encoding = Some(read_c_string(&mut r)?).filter(|s| !s.is_empty());
         }
+    } else if &item_type == b"uri " {
+        if r.remaining() == 0 {
+            return Err(Error::invalid_input(
+                env!("CARGO_PKG_NAME"),
+                "ISOBMFF: uri infe missing item_uri_type",
+            ));
+        }
+        uri_type = Some(read_c_string(&mut r)?);
     }
     Ok(InfeEntry {
         id,
@@ -663,6 +668,7 @@ fn parse_infe(body: &[u8]) -> Result<InfeEntry> {
         name,
         content_type,
         content_encoding,
+        uri_type,
         hidden: flags & 1 == 1,
     })
 }

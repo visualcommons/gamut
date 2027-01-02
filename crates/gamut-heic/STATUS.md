@@ -220,7 +220,7 @@ same twenty entries as every other list it prints.
 coding). Image sequences and tracks — the `msf1`/`hevc`/`hevx` brands, `moov`/`trak`/`mdia`/`stbl`
 and `hvc1` sample entries (the `meta` primary still such a file carries beside its track parses
 since #646; the track itself is skipped, never read) — and all HEVC inter-coding; L-HEVC multi-layer *decode* (layered brands
-`heim`/`heis` are read as their single base layer); protected/`uri ` items; external data
+`heim`/`heis` are read as their single base layer); protected items; external data
 references (`dinf`/`dref`, `iloc` `construction_method` 2); mirroring the finalized
 [`gamut-isobmff` ledger](../gamut-isobmff/STATUS.md).
 
@@ -269,7 +269,8 @@ references (`dinf`/`dref`, `iloc` `construction_method` 2); mirroring the finali
 | Entity groups + `altr` alternatives lens | 14496-12; MIAF | ✅ | S1 |
 | Exif `ExifDataBlock` lens: `HeifItem::exif_tiff_stream` applies the 4-byte `exif_tiff_header_offset` (delegating to `gamut_isobmff::Item::exif_tiff_stream` since #872, the lens `gamut-avif` shares) and yields the TIFF stream (`II`/`MM`); `HeifItem::icc_profile` yields the `rICC`/`prof` bytes regardless of `nclx` order | 23008-12 §A.2.1; `references/heif` §9 | ✅ | #420 |
 | Decoded Exif/XMP/ICC bytes → the `gamut-metadata` facade: `HeifDecoder::metadata` returns them as a `RawMetadata` (a locate failure as this crate's `Error`), whose `TypedMetadata` impl — re-exported behind the opt-in `metadata` feature (a normal, optional dependency) — gives `blocks` and `metadata` (#1086; `HeifImage` implemented the trait itself before, #628). Pinned by typed extraction from an authored fixture at offsets 0 and 6. **Oracle cell not covered:** `tooling/exiv2-oracle` is block-level and in-memory (no HEIF reader), so "exiv2 reads the items out of the HEIC" is untested; the item bytes are pinned byte-exact against libheif (`tests/conformance.rs`) and the leaf crates pin the payloads against exiv2 (#510) | 23008-12 §A; issue #420 | ✅ | #420 |
-| Protected / `uri ` items; external data references | 23008-12 | OOS | OOS |
+| `uri ` metadata items: kept with their URI and an opaque payload, `ItemKind::Unknown`, never rendered. iPhone 17 Pro photos carry one | 14496-12 §8.11.6 | ✅ | #1527 |
+| Protected items; external data references | 23008-12 | OOS | OOS |
 
 ## C. HEVC configuration & NAL layer (14496-15 · H.265)
 
