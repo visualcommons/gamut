@@ -25,7 +25,7 @@
 //! discarded before coding and the decoder shifts the reconstruction back up), and a restart
 //! interval ([`LosslessEncoder::with_restart_interval`]). Its default — predictor 1, no point
 //! transform, no restarts — is the subset every reader must accept and the stream gamut-dng
-//! writes. All components share one Huffman table, fitted to each call's own data: the optimal
+//! writes. It names no colour space; [`LosslessEncoder::with_rgb`] labels the samples RGB. All components share one Huffman table, fitted to each call's own data: the optimal
 //! 16-bit length-limited code of T.81 Annex K.2 (§K.2) over the frame's magnitude-category
 //! histogram, built by [`gamut_bitstream::build_optimal_table`] and written in the frame's `DHT`.
 //! A DNG writer calls it once per tile or strip, so each chunk carries its own table. The encoder
@@ -172,6 +172,11 @@ impl Predictor {
 /// subset every reader must accept. Every component of a frame shares one Huffman table, fitted to
 /// that frame's own data (Annex K.2).
 ///
+/// By default the stream does not say what its components mean: it has no APPn segment and numbers
+/// them from 1. That suits samples the container describes, such as DNG raw data, but a reader of a
+/// bare three-component file has to guess between RGB and YCbCr, and some guess YCbCr. For RGB
+/// samples, ask for the label with [`Self::with_rgb`].
+///
 /// ```
 /// use gamut_jpeg::lossless::{self, LosslessEncoder, Predictor};
 ///
@@ -188,6 +193,7 @@ pub struct LosslessEncoder {
     predictor: Predictor,
     point_transform: u8,
     restart_interval: u16,
+    rgb: bool,
 }
 
 impl Default for LosslessEncoder {
@@ -197,7 +203,8 @@ impl Default for LosslessEncoder {
 }
 
 impl LosslessEncoder {
-    /// An encoder with [`Predictor::Left`], no point transform and no restart interval.
+    /// An encoder with [`Predictor::Left`], no point transform, no restart interval and no colour
+    /// label.
     // The fields are spelled out rather than taken from `Default`, which delegates here (the
     // `JpegEncoder` shape): a `new() -> Default::default()` replacement then recurses instead of
     // returning the identical value.
@@ -207,6 +214,7 @@ impl LosslessEncoder {
             predictor: Predictor::Left,
             point_transform: 0,
             restart_interval: 0,
+            rgb: false,
         }
     }
 
@@ -239,6 +247,16 @@ impl LosslessEncoder {
         self
     }
 
+    /// Labels the three components as R, G and B, in that order, so a reader need not guess the
+    /// colour space: the stream gains an Adobe APP14 segment with `transform = 0` (TN #5116) and
+    /// its component ids become `R`, `G`, `B`. The samples are coded as given; nothing is
+    /// converted. Needs exactly three components, checked by [`Self::encode`].
+    #[must_use]
+    pub fn with_rgb(mut self) -> Self {
+        self.rgb = true;
+        self
+    }
+
     /// Encodes interleaved `samples` (`width * height * components`, row-major) as a lossless
     /// JPEG at `precision` bits per sample.
     ///
@@ -247,7 +265,8 @@ impl LosslessEncoder {
     /// Returns an [`ErrorKind::InvalidInput`](gamut_core::ErrorKind::InvalidInput) error if
     /// `precision` is not `2..=16`, `components` is not `1..=4`, a dimension is zero or exceeds
     /// 65535, `samples.len()` is not `width * height * components`, the point transform is not
-    /// below `precision`, or a non-zero restart interval is not a multiple of `width`.
+    /// below `precision`, a non-zero restart interval is not a multiple of `width`, or
+    /// [`Self::with_rgb`] is set and `components` is not 3.
     pub fn encode(
         &self,
         samples: &[u16],
@@ -266,6 +285,12 @@ impl LosslessEncoder {
             return Err(Error::invalid_input(
                 env!("CARGO_PKG_NAME"),
                 "JPEG: lossless JPEG carries 1..=4 interleaved components",
+            ));
+        }
+        if self.rgb && components != 3 {
+            return Err(Error::invalid_input(
+                env!("CARGO_PKG_NAME"),
+                "JPEG: a lossless JPEG labelled RGB must have three components",
             ));
         }
         if width == 0 || height == 0 || width > 65535 || height > 65535 {
@@ -321,14 +346,23 @@ impl LosslessEncoder {
         let mut out = Vec::new();
         marker::write_marker(&mut out, SOI);
 
+        // The ids SOF3 and SOS name the components by: `R`, `G`, `B` under the RGB label (checked
+        // above to have three), otherwise numbered from 1.
+        let ids: &[u8] = if self.rgb {
+            marker::write_app14_adobe(&mut out, 0);
+            b"RGB"
+        } else {
+            &[1, 2, 3, 4][..components]
+        };
+
         // SOF3 (§B.2.2): P, Y, X, Nf, then per component its id, H=1/V=1, and Tq=0 (unused).
         marker::write_segment_header(&mut out, SOF3, 8 + 3 * components);
         out.push(precision as u8);
         out.extend_from_slice(&(height as u16).to_be_bytes());
         out.extend_from_slice(&(width as u16).to_be_bytes());
         out.push(components as u8);
-        for c in 0..components {
-            out.extend_from_slice(&[(c + 1) as u8, pack_nibbles(1, 1), 0]);
+        for &id in ids {
+            out.extend_from_slice(&[id, pack_nibbles(1, 1), 0]);
         }
 
         // DHT: one DC-class table (Tc = 0, Th = 0), fitted to this frame's categories.
@@ -340,8 +374,8 @@ impl LosslessEncoder {
         // SOS (§B.2.3): every component on table 0; Ss = predictor, Se = 0, Ah = 0, Al = Pt.
         marker::write_segment_header(&mut out, SOS, 6 + 2 * components);
         out.push(components as u8);
-        for c in 0..components {
-            out.extend_from_slice(&[(c + 1) as u8, 0]);
+        for &id in ids {
+            out.extend_from_slice(&[id, 0]);
         }
         out.extend_from_slice(&[self.predictor as u8, 0, self.point_transform]);
 
@@ -1155,6 +1189,47 @@ mod tests {
                     assert_eq!(got, want, "{predictor:?} Pt={pt} Ri={ri}");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn the_rgb_label_adds_app14_and_renames_the_components_and_changes_nothing_else() {
+        let samples = test_samples(4, 4, 3, 12);
+        let plain = LosslessEncoder::new()
+            .with_predictor(Predictor::Plane)
+            .with_point_transform(1)
+            .with_restart_interval(8);
+        let labelled = plain
+            .with_rgb()
+            .encode(&samples, 4, 4, 3, 12)
+            .expect("encode");
+        let mut want = plain.encode(&samples, 4, 4, 3, 12).expect("encode");
+        // Each id leads its component's entry: three bytes apart in SOF3, two in SOS.
+        let sos = want.windows(2).position(|w| w == [MARKER, SOS]).unwrap();
+        for (i, (number, letter)) in [(1, b'R'), (2, b'G'), (3, b'B')].into_iter().enumerate() {
+            for at in [12 + 3 * i, sos + 5 + 2 * i] {
+                assert_eq!(want[at], number);
+                want[at] = letter;
+            }
+        }
+        // APP14 right after SOI: Lp = 14, "Adobe", version 100, no flags, transform 0.
+        let app14 = *b"\xFF\xEE\x00\x0EAdobe\x00\x64\x00\x00\x00\x00\x00";
+        want.splice(2..2, app14);
+        assert_eq!(labelled, want);
+    }
+
+    #[test]
+    fn encode_refuses_the_rgb_label_without_exactly_three_components() {
+        for components in [1, 2, 4] {
+            let error = LosslessEncoder::new()
+                .with_rgb()
+                .encode(&[0; 4][..components], 1, 1, components, 8)
+                .expect_err("only three components can be RGB");
+            assert_eq!(
+                error.kind(),
+                gamut_core::ErrorKind::InvalidInput,
+                "Nf={components}"
+            );
         }
     }
 

@@ -177,7 +177,10 @@ progressive-stream walker (scan script, per-scan DHTs, restart cadence, EOBn-run
   default (predictor 1, no transform, no restarts) is the stream gamut-dng writes, byte-identical
   to the positional function's. Oracle: libjpeg-turbo's SOF3 decoder reads every predictor at
   `Pt = 0..=2`, with and without restarts, back to the (point-transformed) input
-  (`tests/oracle.rs`). The encoder shares the DCT
+  (`tests/oracle.rs`). `LosslessEncoder::with_rgb` (issue #1531) labels three components RGB with
+  an Adobe APP14 `transform = 0` and component ids `R`, `G`, `B`, and refuses any other component
+  count; the default stays unlabelled. libjpeg-turbo and zune-jpeg read the labelled stream back to
+  the exact input. The encoder shares the DCT
   path's magnitude category and additional bits, entropy-coded-segment writer, marker writers and
   DHT emission, and the decoder its `EXTEND`; the decoder keeps its own marker walk, bit reader
   and decode table, because the DCT decoder's reject an over-subscribed `BITS` list and stray

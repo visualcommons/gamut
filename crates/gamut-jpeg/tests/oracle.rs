@@ -19,6 +19,7 @@
 //! LCG for the geometry-sensitive parity checks) so the numbers are stable across runs.
 
 use gamut_core::{DecodeImage, Dimensions, EncodeImage, Gray8, ImageBuf, ImageRef, Rgb8};
+use gamut_jpeg::lossless::{LosslessEncoder, Predictor};
 use gamut_jpeg::{
     ChromaSubsampling, ChromaUpsampling, JpegDecoder, JpegEncoder, JpegProcess, Process,
     ProgressiveScript,
@@ -1112,7 +1113,6 @@ fn lossless_encoder_every_predictor_and_point_transform_decodes_in_libjpeg_turbo
     // independent SOF3 decoder, must return the input with its low Pt bits cleared — at a
     // precision on each of its three sample-width paths (8-, 12- and 16-bit), gray and
     // three-component, with and without a restart interval (two lines per interval).
-    use gamut_jpeg::lossless::{LosslessEncoder, Predictor};
     let (w, h) = (13usize, 9usize);
     for precision in [2u16, 8, 12, 16] {
         for components in [1usize, 3] {
@@ -1145,5 +1145,50 @@ fn lossless_encoder_every_predictor_and_point_transform_decodes_in_libjpeg_turbo
                 }
             }
         }
+    }
+}
+
+/// Every predictor's RGB-labelled 8-bit stream of one noise image, with the samples it must decode
+/// to.
+fn labelled_rgb_streams(w: u32, h: u32) -> (Vec<u8>, Vec<(Predictor, Vec<u8>)>) {
+    let pixels = lcg_pixels(w, h, 3, 0x1531);
+    let samples: Vec<u16> = pixels.iter().map(|&p| u16::from(p)).collect();
+    let streams = Predictor::ALL.map(|predictor| {
+        let jpeg = LosslessEncoder::new()
+            .with_predictor(predictor)
+            .with_rgb()
+            .encode(&samples, w as usize, h as usize, 3, 8)
+            .expect("encode");
+        (predictor, jpeg)
+    });
+    (pixels, streams.into())
+}
+
+#[test]
+fn rgb_labelled_lossless_streams_decode_exactly_in_libjpeg_turbo() {
+    // Decoded to RGB, not to the stream's own space: libjpeg-turbo converts no lossless image, so
+    // it refuses this request unless it reads the stream as RGB already.
+    let (w, h) = (13, 9);
+    let (pixels, streams) = labelled_rgb_streams(w, h);
+    for (predictor, jpeg) in streams {
+        let got = libjpeg_oracle::decode(&jpeg).unwrap_or_else(|e| panic!("{predictor:?}: {e}"));
+        assert_eq!((got.width, got.height, got.channels), (w, h, 3));
+        assert_eq!(got.pixels, pixels, "{predictor:?}");
+    }
+}
+
+#[test]
+fn rgb_labelled_lossless_streams_decode_exactly_in_zune_jpeg() {
+    // zune-jpeg takes an unlabelled three-component stream for YCbCr and converts it (issue #1531).
+    use zune_jpeg::zune_core::bytestream::ZCursor;
+    let (w, h) = (13, 9);
+    let (pixels, streams) = labelled_rgb_streams(w, h);
+    for (predictor, jpeg) in streams {
+        let mut decoder = zune_jpeg::JpegDecoder::new(ZCursor::new(&jpeg));
+        let got = decoder
+            .decode()
+            .unwrap_or_else(|e| panic!("{predictor:?}: {e}"));
+        assert_eq!(decoder.dimensions(), Some((w as usize, h as usize)));
+        assert_eq!(got, pixels, "{predictor:?}");
     }
 }
