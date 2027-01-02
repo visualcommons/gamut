@@ -570,6 +570,7 @@ mod tests {
     #[cfg(feature = "decode")]
     use crate::encoder::{encode_still, encode_still16};
     use crate::headers::Tiling;
+    use crate::policy::Sharpness;
     mod block_shapes;
     mod quantization;
     mod slow;
@@ -720,6 +721,48 @@ mod tests {
         assert!(
             dav1d.planes[..coded] == recon.planes[..coded],
             "dav1d differs from the reconstruction, {case}"
+        );
+    }
+
+    /// Codes a `w × h` image of soft edges at sharpness 0 and at each of `levels`, and holds every
+    /// stream to both reference decoders. A sharpness coded but not filtered with would leave the
+    /// reconstruction equal to level 0's.
+    fn assert_each_sharpness_filters(
+        (w, h): (u32, u32),
+        config: &Av1EncodeConfig,
+        levels: &[Sharpness],
+    ) {
+        let p = planes(w, h, |x, y| {
+            let step = if (x / 9 + y / 7).is_multiple_of(2) {
+                96
+            } else {
+                124
+            };
+            [step + (x % 5) as u8, step + (y % 6) as u8, 220 - step]
+        });
+        let filtered = |sharpness| {
+            let policy = EncodePolicy {
+                sharpness,
+                ..EncodePolicy::SYNTAX_EXERCISE
+            };
+            let coded = encode_with(&p, config, policy).unwrap();
+            assert_both_oracles_reconstruct(&coded, &format!("{sharpness:?}"));
+            coded.recon.planes
+        };
+        let zero = filtered(Sharpness::Zero);
+        for &level in levels {
+            assert_ne!(filtered(level), zero, "{level:?}");
+        }
+    }
+
+    #[test]
+    fn a_deblocking_sharpness_filters_as_both_decoders_do() {
+        // Oracle: one level on each side of §7.14.4's step from `shift` 1 to 2, on one superblock
+        // and with the cheapest search. `slow` codes every level.
+        assert_each_sharpness_filters(
+            (64, 64),
+            &Av1EncodeConfig::new(220).with_effort(Effort::Fastest),
+            &[Sharpness::Four, Sharpness::Five],
         );
     }
 

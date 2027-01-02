@@ -17,26 +17,30 @@ use gamut_av1::{Av1EncodeConfig, Effort, ReconImage, StillWithRecon, encode_stil
 use gamut_color::Planar8;
 use rd_harness::{BdRate, NotComparable, RdCurve, RdPoint, psnr_planes};
 
-/// Side of the square corpus images.
+/// Side of the corpus images, which are square.
 const SIDE: u32 = 128;
 
 /// The quantizer ladder each curve is sampled at, up to the top of the range.
 ///
 /// The rungs above 160 sample the coarsest steps (issue #755), where the full search once lost
-/// to `Fast`; [`the_full_search_is_not_below_any_pruned_preset_at_the_coarsest_rung`] is what
-/// holds that point, because the BD-rate assertion alone cannot.
+/// to `Fast`; [`assert_the_coarsest_rung_is_not_below`] is what holds that point, because the
+/// BD-rate assertion alone cannot.
 const LADDER: [u8; 6] = [40, 80, 120, 160, 200, 240];
 
-/// Builds identity planes (Y=G, U=B, V=R) from an RGB generator.
-fn planes(f: impl Fn(u32, u32) -> [u8; 3]) -> Planar8 {
-    let mut rgb = vec![0u8; (SIDE * SIDE * 3) as usize];
-    for y in 0..SIDE {
-        for x in 0..SIDE {
-            let i = ((y * SIDE + x) * 3) as usize;
+/// The side and the ladder of the small cases a pull request runs.
+const SMALL_SIDE: u32 = 64;
+const SMALL_LADDER: [u8; 3] = [40, 120, 240];
+
+/// Builds the identity planes (Y=G, U=B, V=R) of a `side × side` image from an RGB generator.
+fn planes(side: u32, f: impl Fn(u32, u32) -> [u8; 3]) -> Planar8 {
+    let mut rgb = vec![0u8; (side * side * 3) as usize];
+    for y in 0..side {
+        for x in 0..side {
+            let i = ((y * side + x) * 3) as usize;
             rgb[i..i + 3].copy_from_slice(&f(x, y));
         }
     }
-    Planar8::from_rgb8_identity(&rgb, gamut_core::Dimensions::new(SIDE, SIDE).unwrap()).unwrap()
+    Planar8::from_rgb8_identity(&rgb, gamut_core::Dimensions::new(side, side).unwrap()).unwrap()
 }
 
 /// A deterministic hash of a position, for the photo's light noise.
@@ -48,8 +52,8 @@ fn hash(x: u32, y: u32) -> u32 {
 }
 
 /// Smooth shading, off-axis stripes and light noise.
-fn photo() -> Planar8 {
-    planes(|x, y| {
+fn photo(side: u32) -> Planar8 {
+    planes(side, |x, y| {
         let (fx, fy) = (x as f64, y as f64);
         let shade = 70.0 + 0.6 * fx + 0.3 * fy;
         let stripes = 30.0 * ((fx * 0.9 + fy * 0.4) / 5.0).sin();
@@ -61,14 +65,14 @@ fn photo() -> Planar8 {
 }
 
 /// Flat tiles of a few colours, ruled by one-sample black lines.
-fn screen() -> Planar8 {
+fn screen(side: u32) -> Planar8 {
     const TILES: [[u8; 3]; 4] = [
         [230, 230, 225],
         [60, 120, 200],
         [250, 200, 60],
         [40, 170, 90],
     ];
-    planes(|x, y| {
+    planes(side, |x, y| {
         if x % 32 == 0 || y % 24 == 0 {
             [0, 0, 0]
         } else {
@@ -91,16 +95,26 @@ fn psnr(src: &Planar8, recon: &ReconImage) -> f64 {
 /// Each preset with its [`curve`], in [`Effort::ALL`]'s order.
 type Curves = Vec<(Effort, Vec<(f64, f64)>)>;
 
-/// The curves over [`photo`], encoded once for every test that reads them.
-static PHOTO: LazyLock<Curves> = LazyLock::new(|| curves(&photo()));
+/// The curves of the whole [`LADDER`] over [`photo`], encoded once for every test that reads them.
+static PHOTO: LazyLock<Curves> = LazyLock::new(|| curves(&photo(SIDE), &LADDER));
 
-/// The curves over [`screen`], encoded once for every test that reads them.
-static SCREEN: LazyLock<Curves> = LazyLock::new(|| curves(&screen()));
+/// The curves of the whole [`LADDER`] over [`screen`], encoded once for every test that reads them.
+static SCREEN: LazyLock<Curves> = LazyLock::new(|| curves(&screen(SIDE), &LADDER));
 
 /// Every preset's curve over `src`.
-fn curves(src: &Planar8) -> Curves {
-    Effort::ALL.iter().map(|&e| (e, curve(src, e))).collect()
+fn curves(src: &Planar8, ladder: &[u8]) -> Curves {
+    Effort::ALL
+        .iter()
+        .map(|&e| (e, curve(src, e, ladder)))
+        .collect()
 }
+
+/// The small case's curves over [`photo`], encoded once for every test that reads them.
+static SMALL_PHOTO: LazyLock<Curves> = LazyLock::new(|| curves(&photo(SMALL_SIDE), &SMALL_LADDER));
+
+/// The small case's curves over [`screen`], encoded once for every test that reads them.
+static SMALL_SCREEN: LazyLock<Curves> =
+    LazyLock::new(|| curves(&screen(SMALL_SIDE), &SMALL_LADDER));
 
 /// The full search's curve among `curves`, which the pruned presets are held to.
 fn thorough(curves: &Curves) -> &[(f64, f64)] {
@@ -111,9 +125,9 @@ fn thorough(curves: &Curves) -> &[(f64, f64)] {
     points
 }
 
-/// One preset's rate–distortion curve: `(PSNR, bytes)` per ladder rung.
-fn curve(src: &Planar8, effort: Effort) -> Vec<(f64, f64)> {
-    LADDER
+/// One preset's rate–distortion curve: `(PSNR, bytes)` per rung of `ladder`.
+fn curve(src: &Planar8, effort: Effort, ladder: &[u8]) -> Vec<(f64, f64)> {
+    ladder
         .iter()
         .map(|&q| {
             let StillWithRecon { still, recon, .. } =
@@ -147,101 +161,136 @@ fn psnr_at(points: &[(f64, f64)], bytes: f64) -> f64 {
     p0 + (p1 - p0) * (bytes.ln() - r0) / (r1 - r0)
 }
 
+/// Issue #755: with partitions forced by a texture test, the photo was coded in 4×4
+/// transforms throughout, and at `qindex` 240 the full search took `IDTX` on 296 of them,
+/// leaving 447 B / 28.94 dB against `Fast`'s 470 B / 30.55 dB. The BD-rate assertion did not
+/// see it (Thorough −9.46% against Fast): it averages only over the PSNR range both curves
+/// share, and Thorough's sunken point lay below Fast's lowest PSNR. So the coarsest rung is
+/// held on its own, as the issue's done criterion states it: at a pruned preset's byte count,
+/// the full search's curve reaches at least that preset's PSNR.
+fn assert_the_coarsest_rung_is_not_below(ladder: &[u8], photo: &Curves) {
+    let rung = ladder.len() - 1;
+    let thorough = thorough(photo);
+    let mut below = Vec::new();
+    for (speed, points) in photo.iter().filter(|(e, _)| *e != Effort::Thorough) {
+        let (psnr, bytes) = points[rung];
+        let reached = psnr_at(thorough, bytes);
+        eprintln!(
+            "photo q{} {speed:?} {bytes} B {psnr:.2} dB; Thorough at {bytes} B: {reached:.2} dB",
+            ladder[rung]
+        );
+        if reached < psnr {
+            below.push(format!(
+                "{speed:?}: {reached:.2} dB < {psnr:.2} dB at {bytes} B"
+            ));
+        }
+    }
+    assert!(
+        below.is_empty(),
+        "the full search falls below a pruned preset at q{}: {below:?}",
+        ladder[rung]
+    );
+}
+
+/// Every curve is measured and reported before anything is asserted, so one run shows the
+/// whole table and every preset the full search loses to.
+fn assert_the_full_search_needs_no_more_bits(ladder: &[u8], corpus: &[(&str, &Curves)]) {
+    let mut losses = Vec::new();
+    for &(name, curves) in corpus {
+        for (speed, points) in curves {
+            let row: Vec<String> = ladder
+                .iter()
+                .zip(points)
+                .map(|(q, (p, b))| format!("q{q} {b:>6} B {p:5.2} dB"))
+                .collect();
+            eprintln!("{name:6} {speed:9?} {}", row.join(" | "));
+        }
+        let thorough = thorough(curves);
+        for (speed, points) in curves.iter().filter(|(s, _)| *s != Effort::Thorough) {
+            let bd = match bd_rate(points, thorough) {
+                Ok(bd) => bd,
+                Err(not_comparable) => {
+                    losses.push(format!("{name} vs {speed:?}: {not_comparable}"));
+                    continue;
+                }
+            };
+            eprintln!(
+                "{name:6} BD-rate Thorough vs {speed:?}: {:+.2}% over {:.2}..{:.2} dB",
+                bd.percent, bd.overlap_lo, bd.overlap_hi
+            );
+            if bd.percent > 0.0 {
+                losses.push(format!("{name} vs {speed:?}: {:+.2}%", bd.percent));
+            }
+        }
+    }
+    assert!(
+        losses.is_empty(),
+        "the full search needs more bits than a pruned preset at equal PSNR: {losses:?}"
+    );
+}
+
+/// Issue #754: with in-loop filters fixed by `qindex`, the screen image's thin lines were
+/// smeared to about 31.5 dB at every rung, so bytes spent below `qindex` ~120 bought nothing.
+/// Filters chosen against the source switch off where they hurt, so every halving of the
+/// quantizer step must buy a clear gain at every preset — well past that ceiling.
+fn assert_screen_quality_keeps_rising(ladder: &[u8], screen: &Curves) {
+    let mut flat = Vec::new();
+    for (speed, points) in screen {
+        for (rung, pair) in ladder.windows(2).zip(points.windows(2)) {
+            let gain = pair[0].0 - pair[1].0;
+            if gain < 3.0 {
+                flat.push(format!(
+                    "{speed:?} q{}→q{}: {gain:+.2} dB",
+                    rung[1], rung[0]
+                ));
+            }
+        }
+        if points[0].0 < 45.0 {
+            flat.push(format!("{speed:?} q{}: {:.2} dB", ladder[0], points[0].0));
+        }
+    }
+    assert!(flat.is_empty(), "screen quality flattens: {flat:?}");
+}
+
+#[test]
+fn a_small_photo_is_not_below_any_pruned_preset_at_the_coarsest_rung() {
+    assert_the_coarsest_rung_is_not_below(&SMALL_LADDER, &SMALL_PHOTO);
+}
+
+#[test]
+fn the_full_search_needs_no_more_bits_on_a_small_photo() {
+    assert_the_full_search_needs_no_more_bits(&SMALL_LADDER, &[("photo", &SMALL_PHOTO)]);
+}
+
+#[test]
+fn the_full_search_needs_no_more_bits_on_a_small_screen() {
+    assert_the_full_search_needs_no_more_bits(&SMALL_LADDER, &[("screen", &SMALL_SCREEN)]);
+}
+
+#[test]
+fn small_screen_quality_keeps_rising_as_the_quantizer_falls() {
+    assert_screen_quality_keeps_rising(&SMALL_LADDER, &SMALL_SCREEN);
+}
+
 /// The tests a pull request leaves to `coverage` (docs/testing.md, "Slow tests").
 mod slow {
     use super::*;
 
     #[test]
     fn the_full_search_is_not_below_any_pruned_preset_at_the_coarsest_rung() {
-        // Issue #755: with partitions forced by a texture test, the photo was coded in 4×4
-        // transforms throughout, and at `qindex` 240 the full search took `IDTX` on 296 of them,
-        // leaving 447 B / 28.94 dB against `Fast`'s 470 B / 30.55 dB. The BD-rate assertion did not
-        // see it (Thorough −9.46% against Fast): it averages only over the PSNR range both curves
-        // share, and Thorough's sunken point lay below Fast's lowest PSNR. So the coarsest rung is
-        // held on its own, as the issue's done criterion states it: at a pruned preset's byte count,
-        // the full search's curve reaches at least that preset's PSNR.
-        let rung = LADDER.len() - 1;
-        let thorough = thorough(&PHOTO);
-        let mut below = Vec::new();
-        for (speed, points) in PHOTO.iter().filter(|(e, _)| *e != Effort::Thorough) {
-            let (psnr, bytes) = points[rung];
-            let reached = psnr_at(thorough, bytes);
-            eprintln!(
-                "photo q{} {speed:?} {bytes} B {psnr:.2} dB; Thorough at {bytes} B: {reached:.2} dB",
-                LADDER[rung]
-            );
-            if reached < psnr {
-                below.push(format!(
-                    "{speed:?}: {reached:.2} dB < {psnr:.2} dB at {bytes} B"
-                ));
-            }
-        }
-        assert!(
-            below.is_empty(),
-            "the full search falls below a pruned preset at q{}: {below:?}",
-            LADDER[rung]
-        );
+        assert_the_coarsest_rung_is_not_below(&LADDER, &PHOTO);
     }
 
     #[test]
     fn the_full_search_needs_no_more_bits_than_any_pruned_preset() {
-        // Every curve is measured and reported before anything is asserted, so one run shows the
-        // whole table and every preset the full search loses to.
-        let mut losses = Vec::new();
-        for (name, curves) in [("photo", &*PHOTO), ("screen", &*SCREEN)] {
-            for (speed, points) in curves {
-                let row: Vec<String> = LADDER
-                    .iter()
-                    .zip(points)
-                    .map(|(q, (p, b))| format!("q{q} {b:>6} B {p:5.2} dB"))
-                    .collect();
-                eprintln!("{name:6} {speed:9?} {}", row.join(" | "));
-            }
-            let thorough = thorough(curves);
-            for (speed, points) in curves.iter().filter(|(s, _)| *s != Effort::Thorough) {
-                let bd = match bd_rate(points, thorough) {
-                    Ok(bd) => bd,
-                    Err(not_comparable) => {
-                        losses.push(format!("{name} vs {speed:?}: {not_comparable}"));
-                        continue;
-                    }
-                };
-                eprintln!(
-                    "{name:6} BD-rate Thorough vs {speed:?}: {:+.2}% over {:.2}..{:.2} dB",
-                    bd.percent, bd.overlap_lo, bd.overlap_hi
-                );
-                if bd.percent > 0.0 {
-                    losses.push(format!("{name} vs {speed:?}: {:+.2}%", bd.percent));
-                }
-            }
-        }
-        assert!(
-            losses.is_empty(),
-            "the full search needs more bits than a pruned preset at equal PSNR: {losses:?}"
+        assert_the_full_search_needs_no_more_bits(
+            &LADDER,
+            &[("photo", &PHOTO), ("screen", &SCREEN)],
         );
     }
 
     #[test]
     fn screen_quality_keeps_rising_as_the_quantizer_falls() {
-        // Issue #754: with in-loop filters fixed by `qindex`, the screen image's thin lines were
-        // smeared to about 31.5 dB at every rung, so bytes spent below `qindex` ~120 bought nothing.
-        // Filters chosen against the source switch off where they hurt, so every halving of the
-        // quantizer step must buy a clear gain at every preset — well past that ceiling.
-        let mut flat = Vec::new();
-        for (speed, points) in &*SCREEN {
-            for (rung, pair) in LADDER.windows(2).zip(points.windows(2)) {
-                let gain = pair[0].0 - pair[1].0;
-                if gain < 3.0 {
-                    flat.push(format!(
-                        "{speed:?} q{}→q{}: {gain:+.2} dB",
-                        rung[1], rung[0]
-                    ));
-                }
-            }
-            if points[0].0 < 45.0 {
-                flat.push(format!("{speed:?} q{}: {:.2} dB", LADDER[0], points[0].0));
-            }
-        }
-        assert!(flat.is_empty(), "screen quality flattens: {flat:?}");
+        assert_screen_quality_keeps_rising(&LADDER, &SCREEN);
     }
 }

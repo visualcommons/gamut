@@ -20,9 +20,9 @@ use proptest::test_runner::RngSeed;
 
 /// The workspace property-test configuration (`docs/testing.md`): a pinned seed, bounded shrinking,
 /// and no failure persistence.
-fn config() -> ProptestConfig {
+fn config(cases: u32) -> ProptestConfig {
     ProptestConfig {
-        cases: 256,
+        cases,
         max_shrink_iters: 2048,
         max_shrink_time: 10_000,
         rng_seed: RngSeed::Fixed(0x6761_6D75_745F_6D65),
@@ -152,20 +152,36 @@ fn choices(base: Tuning) -> impl Strategy<Value = Tuning> {
         )
 }
 
+/// An image, its colour space, its distance and the encoder's choices.
+fn case() -> impl Strategy<Value = (Raster, ColorSpec, f32, Tuning)> {
+    let color = prop_oneof![
+        Just(ColorSpec::Srgb),
+        Just(ColorSpec::DisplayP3),
+        Just(ColorSpec::AdobeRgb)
+    ];
+    (image(), color, 0.5f32..=2.0, tuning())
+}
+
+proptest! {
+    // The smallest case of the property in `slow`, for a pull request to run.
+    #![proptest_config(config(8))]
+
+    #[test]
+    fn a_few_streams_of_noise_decode_near_it((image, color, distance, tuning) in case()) {
+        let meridian = MeridianEncoder::with_tuning(tuning);
+        prop_assert_eq!(a_stream_decodes_near_its_image(meridian, &image, color, distance, libjxl), Ok(()));
+    }
+}
+
 /// The tests a pull request leaves to `coverage` (docs/testing.md, "Slow tests").
 mod slow {
     use super::*;
 
     proptest! {
-        #![proptest_config(config())]
+        #![proptest_config(config(256))]
 
         #[test]
-        fn a_stream_of_noise_decodes_near_it(
-            image in image(),
-            color in prop_oneof![Just(ColorSpec::Srgb), Just(ColorSpec::DisplayP3), Just(ColorSpec::AdobeRgb)],
-            distance in 0.5f32..=2.0,
-            tuning in tuning(),
-        ) {
+        fn a_stream_of_noise_decodes_near_it((image, color, distance, tuning) in case()) {
             let meridian = MeridianEncoder::with_tuning(tuning);
             prop_assert_eq!(a_stream_decodes_near_its_image(meridian, &image, color, distance, libjxl), Ok(()));
         }

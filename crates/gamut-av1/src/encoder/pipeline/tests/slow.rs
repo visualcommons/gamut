@@ -6,41 +6,20 @@ use super::*;
 #[test]
 fn every_deblocking_sharpness_filters_as_both_decoders_do() {
     // Oracle: every `shift` and `limit` of §7.14.4, over the per-superblock levels the block
-    // variation gives. A sharpness coded but not filtered with would leave the reconstruction
-    // equal to level 0's.
-    use crate::policy::Sharpness;
-    let edged = |x: u32, y: u32| {
-        let step = if (x / 9 + y / 7).is_multiple_of(2) {
-            96
-        } else {
-            124
-        };
-        [step + (x % 5) as u8, step + (y % 6) as u8, 220 - step]
-    };
-    let p = planes(160, 96, edged);
-    let coded = [
-        Sharpness::Zero,
-        Sharpness::One,
-        Sharpness::Two,
-        Sharpness::Three,
-        Sharpness::Four,
-        Sharpness::Five,
-        Sharpness::Six,
-        Sharpness::Seven,
-    ]
-    .map(|sharpness| {
-        let policy = EncodePolicy {
-            sharpness,
-            ..EncodePolicy::SYNTAX_EXERCISE
-        };
-        let coded = encode_with(&p, &Av1EncodeConfig::new(220), policy).unwrap();
-        assert_both_oracles_reconstruct(&coded, &format!("{sharpness:?}"));
-        coded
-    });
-    let [zero, rest @ ..] = &coded;
-    for (level, sharp) in rest.iter().enumerate() {
-        assert_ne!(sharp.recon.planes, zero.recon.planes, "{}", level + 1);
-    }
+    // variation gives.
+    assert_each_sharpness_filters(
+        (160, 96),
+        &Av1EncodeConfig::new(220),
+        &[
+            Sharpness::One,
+            Sharpness::Two,
+            Sharpness::Three,
+            Sharpness::Four,
+            Sharpness::Five,
+            Sharpness::Six,
+            Sharpness::Seven,
+        ],
+    );
 }
 
 #[cfg(feature = "decode")]
