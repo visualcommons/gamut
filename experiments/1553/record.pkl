@@ -42,3 +42,12 @@ plan {
     "The control moves by less than 3% on every stream"
   }
 }
+
+run = import("run.pkl")
+
+outcome {
+  verdict = "adopted"
+  summary = "The 4:2:0 baseline stream decodes 26.8% faster, 4:2:2 17.9% and progressive 4:2:0 15.8%, with the same output. 4:4:4 moves by 1.3%, which is within the noise. The control moves by at most 1.2%"
+  decided = "2027-01-02"
+  cpuHours = 0.1
+}
