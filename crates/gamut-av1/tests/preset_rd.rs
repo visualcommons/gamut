@@ -11,6 +11,8 @@
 //! "photo" content (smooth shading, off-axis stripes, light noise) and of "screen" content (flat
 //! tiles ruled by thin black lines). Run with `--nocapture` to see the table.
 
+use std::sync::LazyLock;
+
 use gamut_av1::{Av1EncodeConfig, Effort, ReconImage, StillWithRecon, encode_still_with_recon};
 use gamut_color::Planar8;
 use rd_harness::{BdRate, NotComparable, RdCurve, RdPoint, psnr_planes};
@@ -86,6 +88,29 @@ fn psnr(src: &Planar8, recon: &ReconImage) -> f64 {
     .unwrap()
 }
 
+/// Each preset with its [`curve`], in [`Effort::ALL`]'s order.
+type Curves = Vec<(Effort, Vec<(f64, f64)>)>;
+
+/// The curves over [`photo`], encoded once for every test that reads them.
+static PHOTO: LazyLock<Curves> = LazyLock::new(|| curves(&photo()));
+
+/// The curves over [`screen`], encoded once for every test that reads them.
+static SCREEN: LazyLock<Curves> = LazyLock::new(|| curves(&screen()));
+
+/// Every preset's curve over `src`.
+fn curves(src: &Planar8) -> Curves {
+    Effort::ALL.iter().map(|&e| (e, curve(src, e))).collect()
+}
+
+/// The full search's curve among `curves`, which the pruned presets are held to.
+fn thorough(curves: &Curves) -> &[(f64, f64)] {
+    let (_, points) = curves
+        .iter()
+        .find(|(effort, _)| *effort == Effort::Thorough)
+        .unwrap();
+    points
+}
+
 /// One preset's rate–distortion curve: `(PSNR, bytes)` per ladder rung.
 fn curve(src: &Planar8, effort: Effort) -> Vec<(f64, f64)> {
     LADDER
@@ -131,13 +156,12 @@ fn the_full_search_is_not_below_any_pruned_preset_at_the_coarsest_rung() {
     // share, and Thorough's sunken point lay below Fast's lowest PSNR. So the coarsest rung is
     // held on its own, as the issue's done criterion states it: at a pruned preset's byte count,
     // the full search's curve reaches at least that preset's PSNR.
-    let src = photo();
     let rung = LADDER.len() - 1;
-    let thorough = curve(&src, Effort::Thorough);
+    let thorough = thorough(&PHOTO);
     let mut below = Vec::new();
-    for &speed in Effort::ALL.iter().filter(|&&e| e != Effort::Thorough) {
-        let (psnr, bytes) = curve(&src, speed)[rung];
-        let reached = psnr_at(&thorough, bytes);
+    for (speed, points) in PHOTO.iter().filter(|(e, _)| *e != Effort::Thorough) {
+        let (psnr, bytes) = points[rung];
+        let reached = psnr_at(thorough, bytes);
         eprintln!(
             "photo q{} {speed:?} {bytes} B {psnr:.2} dB; Thorough at {bytes} B: {reached:.2} dB",
             LADDER[rung]
@@ -160,10 +184,8 @@ fn the_full_search_needs_no_more_bits_than_any_pruned_preset() {
     // Every curve is measured and reported before anything is asserted, so one run shows the
     // whole table and every preset the full search loses to.
     let mut losses = Vec::new();
-    for (name, src) in [("photo", photo()), ("screen", screen())] {
-        let curves: Vec<(Effort, Vec<(f64, f64)>)> =
-            Effort::ALL.iter().map(|&s| (s, curve(&src, s))).collect();
-        for (speed, points) in &curves {
+    for (name, curves) in [("photo", &*PHOTO), ("screen", &*SCREEN)] {
+        for (speed, points) in curves {
             let row: Vec<String> = LADDER
                 .iter()
                 .zip(points)
@@ -171,7 +193,7 @@ fn the_full_search_needs_no_more_bits_than_any_pruned_preset() {
                 .collect();
             eprintln!("{name:6} {speed:9?} {}", row.join(" | "));
         }
-        let (_, thorough) = curves.iter().find(|(s, _)| *s == Effort::Thorough).unwrap();
+        let thorough = thorough(curves);
         for (speed, points) in curves.iter().filter(|(s, _)| *s != Effort::Thorough) {
             let bd = match bd_rate(points, thorough) {
                 Ok(bd) => bd,
@@ -201,10 +223,8 @@ fn screen_quality_keeps_rising_as_the_quantizer_falls() {
     // smeared to about 31.5 dB at every rung, so bytes spent below `qindex` ~120 bought nothing.
     // Filters chosen against the source switch off where they hurt, so every halving of the
     // quantizer step must buy a clear gain at every preset — well past that ceiling.
-    let src = screen();
     let mut flat = Vec::new();
-    for &speed in Effort::ALL {
-        let points = curve(&src, speed);
+    for (speed, points) in &*SCREEN {
         for (rung, pair) in LADDER.windows(2).zip(points.windows(2)) {
             let gain = pair[0].0 - pair[1].0;
             if gain < 3.0 {

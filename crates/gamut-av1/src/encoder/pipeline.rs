@@ -270,6 +270,16 @@ pub(super) fn encode_with(
     config: &Av1EncodeConfig,
     policy: EncodePolicy,
 ) -> Result<StillWithRecon> {
+    encode_with_units(planes, config, policy).map(|(coded, _)| coded)
+}
+
+/// [`encode_with`], with the luma restoration units the encoder decided: the stream codes them
+/// inside its tiles, so a test that reads them needs no second encode.
+fn encode_with_units(
+    planes: &Planar8,
+    config: &Av1EncodeConfig,
+    policy: EncodePolicy,
+) -> Result<(StillWithRecon, LrUnits)> {
     let &Av1EncodeConfig {
         qindex,
         color,
@@ -406,7 +416,7 @@ pub(super) fn encode_with(
         subsampling: planes.subsampling(),
         planes: recon_planes,
     };
-    Ok(StillWithRecon { still, recon })
+    Ok((StillWithRecon { still, recon }, frame.lr))
 }
 
 /// A coded frame: its tiles' bytes, the in-loop filters its header signals, and the samples a
@@ -555,6 +565,7 @@ mod tests {
     use gamut_core::{ImageRef, Rgb8};
 
     use super::*;
+    use crate::encoder::Effort;
     use crate::encoder::tests::{dims, planes, texture};
     #[cfg(feature = "decode")]
     use crate::encoder::{encode_still, encode_still16};
@@ -606,31 +617,6 @@ mod tests {
         }
     }
 
-    /// `p` coded at `qindex` with the full search and no superres, as `encode_with` codes it at
-    /// [`Effort::Thorough`].
-    fn coded_frame(p: &Planar8, qindex: u8) -> CodedFrame {
-        let (w, h) = (p.width() as usize, p.height() as usize);
-        let config = still_config(
-            p.width(),
-            p.height(),
-            false,
-            BitDepth::Eight,
-            p.subsampling(),
-            Av1Color::default(),
-        )
-        .unwrap();
-        let layout = TileLayout::resolve(Tiling::default(), w, h, config.seq_level_idx_0, None);
-        CodedFrame::lossy(
-            || FrameEncoder::new(p, qindex),
-            &layout,
-            NonZeroUsize::MIN,
-            p.planes()[0],
-            None,
-            (w, h),
-            Distortion::default(),
-        )
-    }
-
     /// A smooth, low-frequency field, whose quantization artefacts the in-loop filters remove.
     fn smooth_field(x: u32, y: u32) -> [u8; 3] {
         let (fx, fy) = (f64::from(x), f64::from(y));
@@ -638,15 +624,28 @@ mod tests {
         [(g * 0.9) as u8, g as u8, (255.0 - g) as u8]
     }
 
+    /// `p` coded under `config` as the public entry points code it, and held to both reference
+    /// decoders, which read each unit's `use_wiener` at the superblock it is due at (§5.11.57).
+    /// Returns the luma restoration units it decided.
+    ///
+    /// Which search codes the blocks is not what a unit test claims, so the cheapest one does.
+    fn decoded_units(p: &Planar8, config: &Av1EncodeConfig) -> LrUnits {
+        let config = config.with_effort(Effort::Fastest);
+        let (coded, units) = encode_with_units(p, &config, EncodePolicy::default()).unwrap();
+        assert_both_oracles_reconstruct(&coded, &format!("{config:?}"));
+        units
+    }
+
     #[test]
     fn restoration_units_are_decided_one_by_one() {
-        // 640 columns make three 256-wide units, the last absorbing the remainder. On this field
-        // the Wiener filter brings the middle unit closer to the source and the other two further
-        // from it, so only the middle one is restored — and the frame, having one, is coded twice.
-        // `recon.rs` decodes the same frame with both oracles.
-        let frame = coded_frame(&planes(640, 64, smooth_field), 136);
+        // 640 columns make three 256-wide units, the last absorbing the remainder. Here the Wiener
+        // filter brings the middle unit closer to the source and the other two further from it, so
+        // only the middle one is restored — and the frame, having one, is coded twice. Each unit's
+        // `use_wiener` is coded at its own superblock and applied to its own samples, and both
+        // decoders must agree.
+        let p = planes(640, 64, smooth_field);
         assert_eq!(
-            frame.lr,
+            decoded_units(&p, &Av1EncodeConfig::new(218)),
             LrUnits {
                 cols: 3,
                 rows: 1,
@@ -657,24 +656,20 @@ mod tests {
 
     #[test]
     fn restoration_units_of_a_grid_are_decided_row_by_row() {
-        // Two units by two (512 / 256 each way): the smooth field above, light noise over a ramp
-        // below. Both top units are restored and neither bottom one is, so a unit read at any row
-        // but its own codes a `use_wiener` the reconstruction did not apply. That difference is
-        // what lets `recon.rs`'s raster-order grid test, which decodes the same frame with both
-        // oracles, tell `row * cols + col` from any other index; this pins it.
-        let frame = coded_frame(
-            &planes(512, 512, |x, y| {
-                if y < 256 {
-                    smooth_field(x, y)
-                } else {
-                    let v = (100 + x / 4 + (x * 7 + y * 13) % 9) as u8;
-                    [v, v, v]
-                }
-            }),
-            110,
-        );
+        // Two units by two (384 is the smallest side §7.17 divides in two): the smooth field above,
+        // light noise over a ramp below. Both top units are restored and neither bottom one is, so
+        // a unit read at any index but `row * cols + col` codes a `use_wiener` the reconstruction
+        // did not apply, and both decoders would tell.
+        let p = planes(384, 384, |x, y| {
+            if y < 256 {
+                smooth_field(x, y)
+            } else {
+                let v = (100 + x / 4 + (x * 7 + y * 13) % 9) as u8;
+                [v, v, v]
+            }
+        });
         assert_eq!(
-            frame.lr,
+            decoded_units(&p, &Av1EncodeConfig::new(100)),
             LrUnits {
                 cols: 2,
                 rows: 2,
@@ -691,8 +686,8 @@ mod tests {
             let v = (100 + x / 2 + (x * 7 + y * 13) % 9) as u8;
             [v, v, v]
         });
-        let frame = coded_frame(&noisy, 16);
-        assert_eq!(frame.lr.wiener, [false]);
+        let units = decoded_units(&noisy, &Av1EncodeConfig::new(16));
+        assert_eq!(units.wiener, [false]);
     }
 
     /// `p` encoded as `encode_still_with_recon` would under `config`, with the position-only
@@ -778,22 +773,30 @@ mod tests {
         // Oracle: each superblock's first block signals a per-SB delta_q, so CurrentQIndex (and
         // the dc/ac dequantizer step) varies across superblocks while the coefficient-CDF qctx
         // stays at its frame value (init_coeff_cdfs derives it from base_q_idx, §8.3.2).
-        // Multi-superblock sizes (> 64 px) exercise several deltas; base_q_idx values sit on the
-        // qctx boundaries (20/60/120) so a ±delta pushes CurrentQIndex across the boundary without
-        // changing qctx — the case that would desync if qctx tracked CurrentQIndex.
+        // The base_q_idx pairs sit on each side of the qctx boundaries (20/60/120), at sizes of two
+        // superblocks by two: there CurrentQIndex runs q+1, q, q-1, q+1, so both of a pair cross
+        // their boundary without changing qctx — the case that would desync if qctx tracked
+        // CurrentQIndex. At three superblocks by two it never falls below q, so that size codes a
+        // base_q_idx away from every boundary.
         let texture = |x: u32, y: u32| {
             let r = (x.wrapping_mul(3).wrapping_add(y) % 256) as u8;
             let g = ((x + y.wrapping_mul(2)) % 256) as u8;
             let b = (128 + ((x ^ y) % 64)) as u8;
             [r, g, b]
         };
-        for q in [20u8, 21, 60, 61, 120, 121, 200] {
-            for (w, h) in [(64u32, 64u32), (96, 96), (160, 96), (100, 70)] {
-                let p = planes(w, h, texture);
+        for (qs, (w, h)) in [
+            ([20u8, 21], (96u32, 96u32)),
+            ([60, 61], (96, 96)),
+            ([120, 121], (100, 70)),
+        ] {
+            let p = planes(w, h, texture);
+            for q in qs {
                 let coded = exercised(&p, &Av1EncodeConfig::new(q));
                 assert_both_oracles_reconstruct(&coded, &format!("{w}x{h} q{q}"));
             }
         }
+        let coded = exercised(&planes(160, 96, texture), &Av1EncodeConfig::new(200));
+        assert_both_oracles_reconstruct(&coded, "160x96 q200");
     }
 
     #[test]

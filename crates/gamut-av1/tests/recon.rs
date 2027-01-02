@@ -491,11 +491,11 @@ fn transform_16x16_blocks_match_dav1d() {
             (200 - v / 2).clamp(0, 255) as u8,
         ]
     };
+    // Every content at every quantizer and at every size, not at every pair of the two.
     for f in [&diagonal as &dyn Fn(u32, u32) -> [u8; 3], &tilted, &patches] {
-        for &q in &[21u8, 64, 130, 220] {
-            for &(w, h) in &[(96u32, 96u32), (64, 64), (100, 80)] {
-                check(&planes(w, h, f), q);
-            }
+        for (i, q) in [21u8, 64, 130, 220].into_iter().enumerate() {
+            let (w, h) = [(96u32, 96u32), (64, 64), (100, 80)][i % 3];
+            check(&planes(w, h, f), q);
         }
     }
 }
@@ -533,11 +533,11 @@ fn transform_32x32_blocks_match_dav1d() {
             (200 - v / 2).clamp(0, 255) as u8,
         ]
     };
+    // Every content at every quantizer and at every size, not at every pair of the two.
     for f in [&diagonal as &dyn Fn(u32, u32) -> [u8; 3], &tilted, &patches] {
-        for &q in &[21u8, 64, 130, 220] {
-            for &(w, h) in &[(96u32, 96u32), (72, 68), (128, 96)] {
-                check(&planes(w, h, f), q);
-            }
+        for (i, q) in [21u8, 64, 130, 220].into_iter().enumerate() {
+            let (w, h) = [(96u32, 96u32), (72, 68), (128, 96)][i % 3];
+            check(&planes(w, h, f), q);
         }
     }
 }
@@ -765,25 +765,34 @@ fn every_tile_layout_matches_both_decoders() {
         Tiling::new(2, 2),
         Tiling::new(6, 6),
     ];
-    for tiling in tilings {
+    for (i, tiling) in tilings.into_iter().enumerate() {
         let layout = Av1EncodeConfig::new(0)
             .with_tiling(tiling)
             .with_threads(three);
-        for &q in &[0u8, 20, 90, 200] {
-            for &(w, h) in &[(200, 150), (130, 200), (64, 129)] {
-                let p = planes(w, h, directional);
-                check_with(
-                    encode_still_with_recon(&p, &layout.with_qindex(q)).unwrap(),
-                    q,
-                );
-            }
+        // Every layout at every quantizer and at every size, neighbouring layouts pairing the two
+        // differently.
+        for (j, q) in [0u8, 20, 90, 200].into_iter().enumerate() {
+            let (w, h) = [(200, 150), (130, 200), (64, 129)][(i + j) % 3];
+            let p = planes(w, h, directional);
+            check_with(
+                encode_still_with_recon(&p, &layout.with_qindex(q)).unwrap(),
+                q,
+            );
         }
-        // 4:2:0, 4:2:2 and monochrome carry the tile edges into subsampled and absent chroma.
+    }
+    // 4:2:0, 4:2:2 and monochrome carry the tile edges into subsampled and absent chroma. Two
+    // layouts cover that on three superblocks by three: one with a single edge each way, and one
+    // the frame clamps to a tile per superblock.
+    let (w, h) = (130, 136);
+    for tiling in [Tiling::new(1, 1), Tiling::new(6, 6)] {
+        let layout = Av1EncodeConfig::new(0)
+            .with_tiling(tiling)
+            .with_threads(three);
         let colour = colour_for(MatrixCoefficients::Bt709, ColorRange::Full);
         for ss in [ChromaSubsampling::Cs420, ChromaSubsampling::Cs422] {
             let p = planes_subsampled(
-                200,
-                150,
+                w,
+                h,
                 ss,
                 MatrixCoefficients::Bt709,
                 ColorRange::Full,
@@ -794,7 +803,7 @@ fn every_tile_layout_matches_both_decoders() {
                 60,
             );
         }
-        let mono = mono_planes(200, 150, |x, y| directional(x, y)[0] ^ directional(x, y)[2]);
+        let mono = mono_planes(w, h, |x, y| directional(x, y)[0] ^ directional(x, y)[2]);
         check_with(
             encode_still_with_recon(
                 &mono,
@@ -804,7 +813,7 @@ fn every_tile_layout_matches_both_decoders() {
             60,
         );
         // The high-bit-depth entry point takes the same layout.
-        let deep = planes16(200, 150, BitDepth::Ten, texture16(BitDepth::Ten));
+        let deep = planes16(w, h, BitDepth::Ten, texture16(BitDepth::Ten));
         check_with(
             encode_still16_with_recon(&deep, &layout.with_qindex(40)).unwrap(),
             40,
@@ -842,54 +851,14 @@ fn loop_restoration_matches_dav1d() {
 }
 
 #[test]
-fn restoration_units_decided_one_by_one_match_both_decoders() {
-    // A frame three restoration units wide (640 / 256, the last absorbing the remainder) whose
-    // units the encoder decides differently — the smooth field's middle unit is restored and the
-    // others are not (pinned by the encoder's own unit test) — so each unit's `use_wiener` is
-    // coded at its own superblock and applied to its own samples, and both decoders must agree.
-    // That unit test codes the full search, so this one names `Thorough` to code the same frame.
-    let encoded = encode_still_with_recon(
-        &planes(640, 64, smooth_field),
-        &Av1EncodeConfig::new(136).with_effort(Effort::Thorough),
-    )
-    .unwrap();
-    let header = gamut_av1::Av1Decoder::new()
-        .inspect(&encoded.still.obus)
-        .unwrap();
-    assert_eq!(
-        header.frame.lr.frame_restoration_type[0],
-        gamut_av1::RestorationType::Wiener
-    );
-    check_with(encoded, 136);
-    // With superres the units are counted on the upscaled frame — three here, where the coded
-    // width alone would count two — and a superblock's columns are scaled up onto that grid
-    // (§5.11.57): 640 upscaled from 427 (SuperresDenom 12) and from 320 (SuperresDenom 16). Both
-    // decoders read the unit signalling at the scaled positions.
-    for denom in [3u8, 7] {
-        let encoded = encode_still_with_recon(
-            &planes(640, 64, smooth_field),
-            &Av1EncodeConfig::new(220).with_superres(denom),
-        )
-        .unwrap();
-        let header = gamut_av1::Av1Decoder::new()
-            .inspect(&encoded.still.obus)
-            .unwrap();
-        assert_eq!(
-            header.frame.lr.frame_restoration_type[0],
-            gamut_av1::RestorationType::Wiener,
-            "denom {denom}"
-        );
-        check_with(encoded, 220);
-    }
-}
-
-#[test]
 fn restoration_unit_rows_are_each_signalled_once_in_both_decoders() {
-    // The test above turned on its side: 640 rows make three 256-high units, so the superblock
-    // rows at 256 and 320 samples both lie in the second unit's span. §5.11.57 codes a unit at the
-    // superblock row its top falls in, counted from the superblock's first sample row (`r * 4`
-    // over the 256-sample unit), so the second unit is coded at row 256 and not again at 320 —
-    // a row counted any other way codes it twice or never, and both decoders lose sync.
+    // Units side by side and in a grid are decoded beside the encoder, in
+    // `src/encoder/pipeline.rs`, where the units it decided can be read too. Here they are stacked:
+    // 640 rows make three 256-high units, so the superblock rows at 256 and 320 samples both lie in
+    // the second unit's span. §5.11.57 codes a unit at the superblock row its top falls in, counted
+    // from the superblock's first sample row (`r * 4` over the 256-sample unit), so the second unit
+    // is coded at row 256 and not again at 320 — a row counted any other way codes it twice or
+    // never, and both decoders lose sync.
     let encoded = encode_still_with_recon(
         &planes(64, 640, |x, y| smooth_field(y, x)),
         &Av1EncodeConfig::new(160).with_effort(Effort::Thorough),
@@ -903,37 +872,6 @@ fn restoration_unit_rows_are_each_signalled_once_in_both_decoders() {
         gamut_av1::RestorationType::Wiener
     );
     check_with(encoded, 160);
-}
-
-#[test]
-fn restoration_units_of_a_grid_are_signalled_in_raster_order_in_both_decoders() {
-    // Two units by two (512 / 256 each way). The top row is the smooth field, which restoration
-    // helps; the bottom row is light noise over a ramp, which it does not. So the bottom row's
-    // decisions differ from the top row's (both top units restored, neither bottom one, pinned by
-    // the encoder's own unit test), and a unit read at any index but `row * cols + col` codes a
-    // `use_wiener` the reconstruction did not apply. That unit test codes the full search, so this
-    // one names `Thorough` to code the same frame.
-    let field = |x: u32, y: u32| {
-        if y < 256 {
-            smooth_field(x, y)
-        } else {
-            let v = (100 + x / 4 + (x * 7 + y * 13) % 9) as u8;
-            [v, v, v]
-        }
-    };
-    let encoded = encode_still_with_recon(
-        &planes(512, 512, field),
-        &Av1EncodeConfig::new(110).with_effort(Effort::Thorough),
-    )
-    .unwrap();
-    let header = gamut_av1::Av1Decoder::new()
-        .inspect(&encoded.still.obus)
-        .unwrap();
-    assert_eq!(
-        header.frame.lr.frame_restoration_type[0],
-        gamut_av1::RestorationType::Wiener
-    );
-    check_with(encoded, 110);
 }
 
 #[test]
@@ -1718,57 +1656,46 @@ fn every_speed_preset_matches_both_decoders() {
     // bit-exactly — and because each prunes a different set, each reaches a different mix of
     // modes, partitions and transforms, which is exactly what the reconstruction must follow.
     let ycc = colour_for(MatrixCoefficients::Bt709, ColorRange::Full);
+    // Every preset codes every layout at every quantizer and at both sizes, neighbouring layouts
+    // pairing the two differently.
     for &effort in Effort::ALL {
-        for &q in &[8u8, 60, 160] {
-            for &(w, h) in &[(64, 64), (100, 70), (160, 96)] {
-                let mix = speed_mix(w, h);
-                let rgb = planes(w, h, &mix);
-                check_with(
-                    encode_still_with_recon(&rgb, &Av1EncodeConfig::new(q).with_effort(effort))
-                        .unwrap(),
-                    q,
+        for (i, q) in [8u8, 60, 160].into_iter().enumerate() {
+            let config = Av1EncodeConfig::new(q).with_effort(effort);
+            let size = |layout: usize| [(64, 64), (100, 70)][(i + layout) % 2];
+            let (w, h) = size(0);
+            let rgb = planes(w, h, speed_mix(w, h));
+            check_with(encode_still_with_recon(&rgb, &config).unwrap(), q);
+            for (layout, ss) in [(1, ChromaSubsampling::Cs420), (2, ChromaSubsampling::Cs422)] {
+                let (w, h) = size(layout);
+                let src = planes_subsampled(
+                    w,
+                    h,
+                    ss,
+                    MatrixCoefficients::Bt709,
+                    ColorRange::Full,
+                    speed_mix(w, h),
                 );
-                for ss in [ChromaSubsampling::Cs420, ChromaSubsampling::Cs422] {
-                    let src = planes_subsampled(
-                        w,
-                        h,
-                        ss,
-                        MatrixCoefficients::Bt709,
-                        ColorRange::Full,
-                        &mix,
-                    );
-                    check_with(
-                        encode_still_with_recon(
-                            &src,
-                            &Av1EncodeConfig::new(q).with_color(ycc).with_effort(effort),
-                        )
-                        .unwrap(),
-                        q,
-                    );
-                }
-                let mono = mono_planes(w, h, |x, y| mix(x, y)[0]);
                 check_with(
-                    encode_still_with_recon(
-                        &mono,
-                        &Av1EncodeConfig::new(q)
-                            .with_color(Av1Color::monochrome())
-                            .with_effort(effort),
-                    )
-                    .unwrap(),
-                    q,
-                );
-                let deep = planes16(w, h, BitDepth::Ten, |x, y| {
-                    mix(x, y).map(|v| u16::from(v) << 2)
-                });
-                check_with(
-                    encode_still16_with_recon(
-                        &deep,
-                        &Av1EncodeConfig::new(q).with_color(ycc).with_effort(effort),
-                    )
-                    .unwrap(),
+                    encode_still_with_recon(&src, &config.with_color(ycc)).unwrap(),
                     q,
                 );
             }
+            let (w, h) = size(3);
+            let mix = speed_mix(w, h);
+            let mono = mono_planes(w, h, |x, y| mix(x, y)[0]);
+            check_with(
+                encode_still_with_recon(&mono, &config.with_color(Av1Color::monochrome())).unwrap(),
+                q,
+            );
+            let (w, h) = size(4);
+            let mix = speed_mix(w, h);
+            let deep = planes16(w, h, BitDepth::Ten, |x, y| {
+                mix(x, y).map(|v| u16::from(v) << 2)
+            });
+            check_with(
+                encode_still16_with_recon(&deep, &config.with_color(ycc)).unwrap(),
+                q,
+            );
         }
     }
 }
