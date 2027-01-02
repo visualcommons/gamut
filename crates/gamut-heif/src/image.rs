@@ -274,7 +274,7 @@ impl HeifImage {
             if item.content_encoding.is_some() {
                 return Err(Error::unsupported(C::ORIGIN, ENCODED_XMP));
             }
-            metadata.xmp = Some(item.payload.clone());
+            metadata.xmp = Some(item.payload.to_vec());
         }
         metadata.icc = self.primary_item().icc_profile().map(<[u8]>::to_vec);
         Ok(metadata)

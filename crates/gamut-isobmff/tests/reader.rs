@@ -63,7 +63,7 @@ fn missing_mdat_box_is_tolerated() {
     let p = find(&f, b"mdat");
     f[p..p + 4].copy_from_slice(b"free");
     assert_eq!(
-        IsoBmffImage::parse(&f).unwrap().items[0].payload,
+        IsoBmffImage::parse(&f).unwrap().items[0].payload[..],
         vec![0xAB; 8]
     );
 }
@@ -87,7 +87,7 @@ fn largesize_mdat_resolves_the_shifted_payload() {
     f.splice(mdat + 4..mdat + 4, (u64::from(old_size) + 8).to_be_bytes());
 
     assert_eq!(
-        IsoBmffImage::parse(&f).unwrap().items[0].payload,
+        IsoBmffImage::parse(&f).unwrap().items[0].payload[..],
         vec![0xAB; 8]
     );
 }
@@ -99,7 +99,7 @@ fn zero_size_mdat_resolves_payload_through_end_of_input() {
     f[mdat - 4..mdat].copy_from_slice(&0_u32.to_be_bytes());
 
     assert_eq!(
-        IsoBmffImage::parse(&f).unwrap().items[0].payload,
+        IsoBmffImage::parse(&f).unwrap().items[0].payload[..],
         vec![0xAB; 8]
     );
 }
@@ -136,7 +136,7 @@ fn whole_file_extents(extent_count: u16) -> Vec<u8> {
 fn one_whole_file_extent_fits_the_payload_budget() {
     // The budget is the input size, and one copy of the whole file spends exactly all of it.
     let f = whole_file_extents(1);
-    assert_eq!(IsoBmffImage::parse(&f).unwrap().items[0].payload, f);
+    assert_eq!(IsoBmffImage::parse(&f).unwrap().items[0].payload[..], f);
 }
 
 #[test]
@@ -236,6 +236,48 @@ fn overlapping_extents_cannot_amplify_the_input() {
     // Pad with an mdat so a 300-byte extent at offset 0 is in bounds but 3 of them exceed the file.
     let f = cat(&[ftyp(), m, bx(b"mdat", &[0x55; 400])]);
     assert_read_fails(&f, "extents exceed the file size");
+}
+
+#[test]
+fn items_sharing_one_extent_share_one_payload_allocation() {
+    // #1431: 1000 items all name the same 4 KiB, as an encoder storing repeated `grid` tiles once
+    // writes them. Charged per item that is 4 MB, far past the file's size; shared, it is one
+    // allocation however many items hold it.
+    const ITEMS: u16 = 1000;
+    const TILE: [u8; 4096] = [0x5A; 4096];
+    let file = |offset: u32| {
+        let entry = |id: u16| {
+            cat(&[
+                &id.to_be_bytes()[..],
+                &[0, 0], // data_reference_index
+                &[0, 1], // extent_count
+                &offset.to_be_bytes(),
+                &(TILE.len() as u32).to_be_bytes(),
+            ])
+        };
+        let mut iloc = vec![0x44, 0x00]; // offset_size 4, length_size 4, base 0
+        iloc.extend_from_slice(&ITEMS.to_be_bytes());
+        iloc.extend((1..=ITEMS).flat_map(entry));
+        let infe: Vec<_> = (1..=ITEMS).map(|id| infe_v2(id, b"av01")).collect();
+        let m = meta(&[
+            hdlr(),
+            pitm_v0(1),
+            full(b"iloc", 0, 0, &iloc),
+            iinf_v0(&infe),
+            empty_iprp(),
+        ]);
+        cat(&[ftyp(), m, bx(b"mdat", &TILE)])
+    };
+    // The offset's value does not change the layout, so the tile sits at the same place in both.
+    let tile_at = file(0).len() - TILE.len();
+    let file = file(tile_at as u32);
+    assert!(usize::from(ITEMS) * TILE.len() > file.len());
+
+    let img = IsoBmffImage::parse(&file).unwrap();
+    let first = &img.items[0].payload;
+    assert_eq!(first[..], TILE);
+    assert_eq!(img.items.len(), usize::from(ITEMS));
+    assert!(img.items.iter().all(|i| Arc::ptr_eq(&i.payload, first)));
 }
 
 #[test]
@@ -564,5 +606,5 @@ fn iloc_extent_into_appended_region_still_resolves() {
     f[ep..ep + 4].copy_from_slice(&(payload_abs as u32).to_be_bytes());
 
     let model = IsoBmffImage::parse(&f).unwrap();
-    assert_eq!(model.items[0].payload, payload.to_vec());
+    assert_eq!(model.items[0].payload[..], payload[..]);
 }

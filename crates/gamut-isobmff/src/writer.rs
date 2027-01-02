@@ -13,6 +13,9 @@
 //! `iloc` v0 single-extent into `mdat`, `infe` v2, `iref` v0), which is why [`write`] validates up
 //! front that the model fits them — see [`validate`].
 
+use std::collections::HashMap;
+use std::sync::Arc;
+
 use gamut_core::{Error, Result};
 
 use crate::boxes::BoxBuilder;
@@ -26,7 +29,8 @@ impl IsoBmffImage {
     /// [`TopLevelPosition`]).
     ///
     /// [`IsoBmffImage::parse`]`(&image.to_bytes()?)` reproduces `image` for any value this
-    /// method accepts.
+    /// method accepts. Items sharing one [`payload`](Item::payload) allocation share one copy of
+    /// its bytes in the file; equal payloads in separate allocations are written separately.
     ///
     /// # Errors
     ///
@@ -63,10 +67,21 @@ fn write(image: &IsoBmffImage) -> Result<Vec<u8>> {
 
     let mdat_start = bb.begin_box(b"mdat");
     let mut payload_positions = Vec::with_capacity(image.items.len());
+    // Items holding one allocation get one extent, so a file that shares a payload between many
+    // items (#1431) is not multiplied by being written back. Identity, not content, decides: hashing
+    // a shared payload once per item would cost the multiplication this avoids.
+    let mut written = HashMap::new();
     for item in &image.items {
         // `None` marks an empty payload, whose zero-length extent goes at the end of the file.
-        payload_positions.push((!item.payload.is_empty()).then(|| bb.len()));
-        bb.bytes(&item.payload);
+        payload_positions.push((!item.payload.is_empty()).then(|| {
+            *written
+                .entry(Arc::as_ptr(&item.payload))
+                .or_insert_with(|| {
+                    let position = bb.len();
+                    bb.bytes(&item.payload);
+                    position
+                })
+        }));
     }
     bb.end_box(mdat_start);
     write_top_level(&mut bb, &image.top_level_boxes, TopLevelPosition::Trailing);
