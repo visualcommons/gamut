@@ -44,38 +44,38 @@ proptest = { version = "1.11", default-features = false, features = ["std", "bit
 uniffi = { version = "0.33.0", default-features = false, features = ["macro-scaffolding"] }
 
 # Internal. Builds use `path`; crates.io requires `version`, which release-plz keeps up to date.
-gamut-core = { path = "crates/gamut-core", version = "4.0.0" }
-gamut-color = { path = "crates/gamut-color", version = "4.0.0" }
-gamut-dsp = { path = "crates/gamut-dsp", version = "3.0.0" }
-gamut-bitstream = { path = "crates/gamut-bitstream", version = "0.3.0" }
+gamut-core = { path = "crates/gamut-core", version = "4.0.1" }
+gamut-color = { path = "crates/gamut-color", version = "4.1.0" }
+gamut-dsp = { path = "crates/gamut-dsp", version = "3.1.0" }
+gamut-bitstream = { path = "crates/gamut-bitstream", version = "0.3.1" }
 gamut-codec-abi = { path = "crates/gamut-codec-abi", version = "1.0.0" }
-gamut-deflate = { path = "crates/gamut-deflate", version = "1.0.0" }
-gamut-png = { path = "crates/gamut-png", version = "1.0.0" }
-gamut-jpeg = { path = "crates/gamut-jpeg", version = "1.0.0" }
-gamut-isobmff = { path = "crates/gamut-isobmff", version = "4.0.0" }
-gamut-riff = { path = "crates/gamut-riff", version = "1.0.0" }
-gamut-av1 = { path = "crates/gamut-av1", version = "0.6.0" }
+gamut-deflate = { path = "crates/gamut-deflate", version = "1.0.1" }
+gamut-png = { path = "crates/gamut-png", version = "2.0.0" }
+gamut-jpeg = { path = "crates/gamut-jpeg", version = "2.0.0" }
+gamut-isobmff = { path = "crates/gamut-isobmff", version = "5.0.0" }
+gamut-riff = { path = "crates/gamut-riff", version = "1.0.1" }
+gamut-av1 = { path = "crates/gamut-av1", version = "0.6.1" }
 gamut-av2 = { path = "crates/gamut-av2", version = "0.2.0" }
-gamut-avif = { path = "crates/gamut-avif", version = "3.0.0" }
+gamut-avif = { path = "crates/gamut-avif", version = "4.0.0" }
 # Defaults are off so gamut-dng can avoid libjxl. Once the MSRV reaches 1.99, set this in the crates
 # that use gamut-jxl instead: older Cargo refuses to override a workspace default.
-gamut-jxl = { path = "crates/gamut-jxl", version = "1.0.0", default-features = false }
+gamut-jxl = { path = "crates/gamut-jxl", version = "2.0.0", default-features = false }
 gamut-jxl-sys = { path = "crates/gamut-jxl-sys", version = "0.3.0" }
-gamut-webp = { path = "crates/gamut-webp", version = "1.0.0" }
-gamut-heic = { path = "crates/gamut-heic", version = "0.3.0" }
-gamut-heif = { path = "crates/gamut-heif", version = "0.1.0" }
+gamut-webp = { path = "crates/gamut-webp", version = "2.0.0" }
+gamut-heic = { path = "crates/gamut-heic", version = "0.4.0" }
+gamut-heif = { path = "crates/gamut-heif", version = "0.2.0" }
 gamut-vvc = { path = "crates/gamut-vvc", version = "0.2.2" }
-gamut-tonemap = { path = "crates/gamut-tonemap", version = "1.1.0" }
-gamut-ifd = { path = "crates/gamut-ifd", version = "4.0.0" }
-gamut-icc = { path = "crates/gamut-icc", version = "3.0.0" }
-gamut-cmm = { path = "crates/gamut-cmm", version = "0.2.0" }
-gamut-xmp = { path = "crates/gamut-xmp", version = "3.0.0" }
-gamut-exif = { path = "crates/gamut-exif", version = "3.0.0" }
-gamut-iptc = { path = "crates/gamut-iptc", version = "3.0.0" }
-gamut-metadata = { path = "crates/gamut-metadata", version = "3.0.0" }
-gamut-tiff = { path = "crates/gamut-tiff", version = "2.0.0" }
-gamut-dng = { path = "crates/gamut-dng", version = "2.0.0" }
-gamut = { path = "crates/gamut", version = "0.4.0" }
+gamut-tonemap = { path = "crates/gamut-tonemap", version = "1.2.0" }
+gamut-ifd = { path = "crates/gamut-ifd", version = "4.0.1" }
+gamut-icc = { path = "crates/gamut-icc", version = "3.0.1" }
+gamut-cmm = { path = "crates/gamut-cmm", version = "0.2.1" }
+gamut-xmp = { path = "crates/gamut-xmp", version = "3.0.1" }
+gamut-exif = { path = "crates/gamut-exif", version = "4.0.0" }
+gamut-iptc = { path = "crates/gamut-iptc", version = "3.0.1" }
+gamut-metadata = { path = "crates/gamut-metadata", version = "4.0.0" }
+gamut-tiff = { path = "crates/gamut-tiff", version = "3.0.0" }
+gamut-dng = { path = "crates/gamut-dng", version = "3.0.0" }
+gamut = { path = "crates/gamut", version = "0.5.0" }
 
 # Little debug info, kept outside the binaries, so `target/` stays small.
 # To step through workspace crates in a debugger, set `CARGO_PROFILE_DEV_DEBUG=2`.

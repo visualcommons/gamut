@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.0.1](https://github.com/visualcommons/gamut/compare/gamut-ifd-v4.0.0...gamut-ifd-v4.0.1) - 2027-01-02
+
+### Fixed
+
+- *(gamut-ifd)* read files whose UTF8 fields are not UTF-8 ([#1551](https://github.com/visualcommons/gamut/pull/1551))
+- *(gamut-ifd)* read files whose ASCII fields are not UTF-8 ([#1549](https://github.com/visualcommons/gamut/pull/1549))
+
+### Other
+
+- cut every crate manifest's comments to one or two lines
+- stop calling the mutation gate blocking in source comments ([#1482](https://github.com/visualcommons/gamut/pull/1482))
+- correct stale docs and comments, and remove small leftovers ([#1415](https://github.com/visualcommons/gamut/pull/1415))
+
 ## [4.0.0](https://github.com/visualcommons/gamut/compare/gamut-ifd-v3.0.0...gamut-ifd-v4.0.0) - 2026-12-25
 
 ### Added

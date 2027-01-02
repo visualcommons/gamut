@@ -7,6 +7,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.0.0](https://github.com/visualcommons/gamut/compare/gamut-avif-v3.0.0...gamut-avif-v4.0.0) - 2027-01-02
+
+### Added
+
+- *(gamut-av1)* make variance delta-q the lossy default ([#1430](https://github.com/visualcommons/gamut/pull/1430))
+- *(gamut-avif)* add AvifDecoder::info ([#1424](https://github.com/visualcommons/gamut/pull/1424))
+- *(gamut-av1)* sharper deblocking by default and every partition at Thorough ([#1411](https://github.com/visualcommons/gamut/pull/1411))
+- *(gamut-av1)* tune the lossy quantisation on photographs ([#1400](https://github.com/visualcommons/gamut/pull/1400))
+- *(gamut-heif)* decode ICC-only colr items to RGBA
+- *(gamut-avif)* add AbiAv1Decoder, write pasp, clap and thumbnails, and honour chroma for RGBA
+
+### Fixed
+
+- *(gamut-isobmff)* [**breaking**] share one payload among items with identical extents ([#1544](https://github.com/visualcommons/gamut/pull/1544))
+- *(gamut-avif)* label an identity-matrix image full range ([#1511](https://github.com/visualcommons/gamut/pull/1511))
+- *(gamut-heif)* expand limited-range identity-matrix samples ([#1418](https://github.com/visualcommons/gamut/pull/1418))
+
+### Other
+
+- trim repeated encodes in the webp, png and avif slow suites ([#1528](https://github.com/visualcommons/gamut/pull/1528))
+- cut every crate manifest's comments to one or two lines
+- *(gamut-av1)* name the libaom cpu-used each effort preset compares with ([#1485](https://github.com/visualcommons/gamut/pull/1485))
+- stop calling the mutation gate blocking in source comments ([#1482](https://github.com/visualcommons/gamut/pull/1482))
+- *(gamut-av1)* sweep the rate-distortion multiplier per effort preset ([#1467](https://github.com/visualcommons/gamut/pull/1467))
+- correct stale docs and comments, and remove small leftovers ([#1415](https://github.com/visualcommons/gamut/pull/1415))
+- *(gamut-avif)* record the perceptual rate-distortion baseline on a photo corpus ([#1398](https://github.com/visualcommons/gamut/pull/1398))
+
 ## [3.0.0](https://github.com/visualcommons/gamut/compare/gamut-avif-v2.0.0...gamut-avif-v3.0.0) - 2026-12-25
 
 ### Added

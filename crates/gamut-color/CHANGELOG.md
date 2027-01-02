@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.1.0](https://github.com/visualcommons/gamut/compare/gamut-color-v4.0.0...gamut-color-v4.1.0) - 2027-01-02
+
+### Added
+
+- *(gamut-color)* convert OKLab to linear RGB in any RgbGamut ([#1535](https://github.com/visualcommons/gamut/pull/1535))
+- *(gamut-avif)* add AbiAv1Decoder, write pasp, clap and thumbnails, and honour chroma for RGBA
+
+### Fixed
+
+- *(gamut-jxl)* update libjxl to 0.13.0 and keep opaque alpha
+
+### Other
+
+- *(gamut-dsp,gamut-color)* vectorise JPEG chroma upsampling and colour conversion ([#1555](https://github.com/visualcommons/gamut/pull/1555))
+- cut every crate manifest's comments to one or two lines
+- stop calling the mutation gate blocking in source comments ([#1482](https://github.com/visualcommons/gamut/pull/1482))
+- speed up the shared colour and transform kernels
+- *(color)* cite the existing lcms2 Lab oracle tests
+- correct stale riff, isobmff and color STATUS rows and move the PNG bench re-run to #1363
+
 ## [4.0.0](https://github.com/visualcommons/gamut/compare/gamut-color-v3.0.0...gamut-color-v4.0.0) - 2026-12-25
 
 ### Added

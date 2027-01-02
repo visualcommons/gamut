@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [5.0.0](https://github.com/visualcommons/gamut/compare/gamut-isobmff-v4.0.0...gamut-isobmff-v5.0.0) - 2027-01-02
+
+### Added
+
+- *(gamut-isobmff)* add append_box, with the 64-bit size form
+
+### Fixed
+
+- *(gamut-isobmff)* [**breaking**] share one payload among items with identical extents ([#1544](https://github.com/visualcommons/gamut/pull/1544))
+- *(gamut-isobmff)* read and write `uri ` items instead of refusing the file ([#1529](https://github.com/visualcommons/gamut/pull/1529))
+
+### Other
+
+- correct stale riff, isobmff and color STATUS rows and move the PNG bench re-run to #1363
+
 ## [4.0.0](https://github.com/visualcommons/gamut/compare/gamut-isobmff-v3.0.0...gamut-isobmff-v4.0.0) - 2026-12-25
 
 ### Added

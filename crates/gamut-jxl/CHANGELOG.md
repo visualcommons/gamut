@@ -7,6 +7,46 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.0.0](https://github.com/visualcommons/gamut/compare/gamut-jxl-v1.0.0...gamut-jxl-v2.0.0) - 2027-01-02
+
+### Added
+
+- *(gamut-bitstream)* write shorter JPEG XL context maps ([#1540](https://github.com/visualcommons/gamut/pull/1540))
+- *(gamut-meridian)* fit all constants together, with tables, transforms and trees to match ([#1486](https://github.com/visualcommons/gamut/pull/1486))
+- *(gamut-meridian)* search coefficients and transforms at the coder's prices by default
+- *(gamut-jxl)* add the weighted predictor and more tree properties to Modular sub-streams
+- *(gamut-jxl)* share the pure encoder's codestream parts
+- *(gamut-jxl)* write the container around any encoder's codestream
+- *(gamut-jxl)* tell backends the pixel format and size, and signal Display P3 and Adobe RGB
+- *(gamut-jxl)* report custom colour, extra channels and gain maps in JxlInfo ([#1422](https://github.com/visualcommons/gamut/pull/1422))
+- *(gamut-jxl)* add a pure-Rust lossless encoder behind encode-pure ([#1425](https://github.com/visualcommons/gamut/pull/1425))
+- *(gamut-jxl)* report the signalled colour encoding from the header probe
+- *(gamut-jxl)* read EXIF and XMP from Brotli-compressed boxes
+- *(gamut-jxl)* expose the linked libjxl version as LIBJXL_VERSION
+- *(jxl)* expose group order, resampling, modular tuning and coding-tool frame settings
+
+### Fixed
+
+- *(gamut-jxl)* [**breaking**] refuse to narrow a stream unless the policy allows it ([#1545](https://github.com/visualcommons/gamut/pull/1545))
+- *(gamut-jxl)* honour the bit depth, alpha policy and ICC check in every combination ([#1515](https://github.com/visualcommons/gamut/pull/1515))
+- *(gamut-jxl)* wrap the weighted predictor's errors at 32 bits, as decoders do
+- *(gamut-jxl)* [**breaking**] let the image pick the framing, and refuse a bare codestream it cannot have
+- *(gamut-jxl)* keep lossless alpha exact from colour distance 10
+- *(gamut-jxl)* update libjxl to 0.13.0 and keep opaque alpha
+
+### Other
+
+- cut every crate manifest's comments to one or two lines
+- *(gamut-meridian)* record what stage M3 gains
+- *(tooling)* record that stage M3 beats libjxl effort 7 on the tuning photographs
+- *(gamut-jxl)* check every predictor and tree property against a decoder
+- bring the container writer under the first encoder stage
+- *(gamut-jxl)* close the gaps a mutation survey found in the shared parts
+- *(gamut-jxl)* pin the pure encoder's output by hash
+- correct stale docs and comments, and remove small leftovers ([#1415](https://github.com/visualcommons/gamut/pull/1415))
+- *(gamut-jxl)* decompress brob boxes in passes the limit bounds
+- *(gamut-jxl)* describe how lossless alpha now avoids downsampling
+
 ## [1.0.0](https://github.com/visualcommons/gamut/compare/gamut-jxl-v0.5.0...gamut-jxl-v1.0.0) - 2026-12-25
 
 ### Added

@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.0.0](https://github.com/visualcommons/gamut/compare/gamut-exif-v3.0.0...gamut-exif-v4.0.0) - 2027-01-02
+
+### Added
+
+- *(gamut-exif)* remove the Exif, GPS and Interoperability directories ([#1508](https://github.com/visualcommons/gamut/pull/1508))
+
+### Fixed
+
+- *(gamut-ifd)* read files whose UTF8 fields are not UTF-8 ([#1551](https://github.com/visualcommons/gamut/pull/1551))
+- *(gamut-ifd)* read files whose ASCII fields are not UTF-8 ([#1549](https://github.com/visualcommons/gamut/pull/1549))
+- *(gamut-exif)* [**breaking**] pass GPSAltitudeRef codes through to geocoordinates 0.16 ([#1399](https://github.com/visualcommons/gamut/pull/1399))
+
+### Other
+
+- cut every crate manifest's comments to one or two lines
+
 ## [3.0.0](https://github.com/visualcommons/gamut/compare/gamut-exif-v2.0.0...gamut-exif-v3.0.0) - 2026-12-25
 
 ### Added

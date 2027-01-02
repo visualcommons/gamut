@@ -7,6 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.0.0](https://github.com/visualcommons/gamut/compare/gamut-dng-v2.0.0...gamut-dng-v3.0.0) - 2027-01-02
+
+### Added
+
+- *(gamut-jxl)* expose the linked libjxl version as LIBJXL_VERSION
+- *(tiff,dng)* add JPEG-in-TIFF, separate planes, Group 3 2-D, 4-bit grey and DNG lossy JPEG
+
+### Fixed
+
+- *(gamut-ifd)* read files whose UTF8 fields are not UTF-8 ([#1551](https://github.com/visualcommons/gamut/pull/1551))
+- *(gamut-ifd)* read files whose ASCII fields are not UTF-8 ([#1549](https://github.com/visualcommons/gamut/pull/1549))
+- *(gamut-jxl)* [**breaking**] refuse to narrow a stream unless the policy allows it ([#1545](https://github.com/visualcommons/gamut/pull/1545))
+- *(gamut-jxl)* update libjxl to 0.13.0 and keep opaque alpha
+
+### Other
+
+- run the affected crates' tests on pull requests ([#1536](https://github.com/visualcommons/gamut/pull/1536))
+- cut every crate manifest's comments to one or two lines
+- read back the options that no test would have missed ([#1510](https://github.com/visualcommons/gamut/pull/1510))
+- correct stale docs and comments, and remove small leftovers ([#1415](https://github.com/visualcommons/gamut/pull/1415))
+- *(gamut-dng)* state which JPEG XL chunks are containers
+- *(deps)* update quick-xml to 0.43, md-5 to 0.11 and miniz_oxide to 0.9
+
 ### Changed
 
 - *(gamut-dng)* [**breaking**] `DngEncoder::new()` (and `DngCompression::default()`) now

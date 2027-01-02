@@ -7,6 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.0](https://github.com/visualcommons/gamut/compare/gamut-cli-v0.4.0...gamut-cli-v0.5.0) - 2027-01-02
+
+### Added
+
+- *(gamut-jxl)* write the container around any encoder's codestream
+- *(gamut-jxl)* add a pure-Rust lossless encoder behind encode-pure ([#1425](https://github.com/visualcommons/gamut/pull/1425))
+- *(gamut-avif)* add AbiAv1Decoder, write pasp, clap and thumbnails, and honour chroma for RGBA
+- *(gamut-cli)* expose every gamut-webp encoder option in gamut convert and compare lossless size with cwebp
+
+### Fixed
+
+- *(gamut-ifd)* read files whose UTF8 fields are not UTF-8 ([#1551](https://github.com/visualcommons/gamut/pull/1551))
+- *(gamut-ifd)* read files whose ASCII fields are not UTF-8 ([#1549](https://github.com/visualcommons/gamut/pull/1549))
+- *(gamut-isobmff)* [**breaking**] share one payload among items with identical extents ([#1544](https://github.com/visualcommons/gamut/pull/1544))
+- *(gamut-isobmff)* read and write `uri ` items instead of refusing the file ([#1529](https://github.com/visualcommons/gamut/pull/1529))
+- *(gamut-cli)* let the image pick the JPEG XL framing without --jxl-container
+
+### Other
+
+- cut every crate manifest's comments to one or two lines
+- cover encode-pure in the READMEs, and compile its fuzz target per pull request ([#1429](https://github.com/visualcommons/gamut/pull/1429))
+- *(gamut-webp)* quantize the predictor residual for near-lossless
+
 ## [0.4.0](https://github.com/visualcommons/gamut/compare/gamut-cli-v0.3.1...gamut-cli-v0.4.0) - 2026-10-12
 
 ### Added

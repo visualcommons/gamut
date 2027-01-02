@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.0.0](https://github.com/visualcommons/gamut/compare/gamut-tiff-v2.0.0...gamut-tiff-v3.0.0) - 2027-01-02
+
+### Added
+
+- *(gamut-tiff)* return stored alpha on request and report reduced images ([#1420](https://github.com/visualcommons/gamut/pull/1420))
+- *(tiff,dng)* add JPEG-in-TIFF, separate planes, Group 3 2-D, 4-bit grey and DNG lossy JPEG
+
+### Fixed
+
+- [**breaking**] raise the crates that expose gamut-exif or gamut-jxl types ([#1552](https://github.com/visualcommons/gamut/pull/1552))
+- *(gamut-ifd)* read files whose UTF8 fields are not UTF-8 ([#1551](https://github.com/visualcommons/gamut/pull/1551))
+- *(gamut-ifd)* read files whose ASCII fields are not UTF-8 ([#1549](https://github.com/visualcommons/gamut/pull/1549))
+
+### Other
+
+- cut every crate manifest's comments to one or two lines
+- read back the options that no test would have missed ([#1510](https://github.com/visualcommons/gamut/pull/1510))
+- correct stale docs and comments, and remove small leftovers ([#1415](https://github.com/visualcommons/gamut/pull/1415))
+- *(gamut-tiff)* decode strips straight into the page and widen samples cheaply
+- *(gamut-tiff)* let the compiler hold the LZW string table cap
+- *(gamut-tiff)* decode LZW without allocating per code
+
 ## [2.0.0](https://github.com/visualcommons/gamut/compare/gamut-tiff-v1.0.0...gamut-tiff-v2.0.0) - 2026-10-12
 
 ### Added

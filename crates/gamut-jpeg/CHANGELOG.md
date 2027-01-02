@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.0.0](https://github.com/visualcommons/gamut/compare/gamut-jpeg-v1.0.0...gamut-jpeg-v2.0.0) - 2027-01-02
+
+### Added
+
+- *(gamut-jpeg)* let the lossless encoder label its samples RGB ([#1550](https://github.com/visualcommons/gamut/pull/1550))
+- *(tiff,dng)* add JPEG-in-TIFF, separate planes, Group 3 2-D, 4-bit grey and DNG lossy JPEG
+
+### Fixed
+
+- [**breaking**] raise the crates that expose gamut-exif or gamut-jxl types ([#1552](https://github.com/visualcommons/gamut/pull/1552))
+- *(gamut-jpeg)* keep the density and refuse what the codec ABI cannot say ([#1514](https://github.com/visualcommons/gamut/pull/1514))
+
+### Other
+
+- *(gamut-dsp,gamut-color)* vectorise JPEG chroma upsampling and colour conversion ([#1555](https://github.com/visualcommons/gamut/pull/1555))
+- *(gamut-jpeg)* vectorise the inverse DCT and inline the entropy decoder's common path ([#1554](https://github.com/visualcommons/gamut/pull/1554))
+- cut every crate manifest's comments to one or two lines
+- correct stale docs and comments, and remove small leftovers ([#1415](https://github.com/visualcommons/gamut/pull/1415))
+- *(gamut-jpeg)* decode progressive streams 11% faster
+
 ## [1.0.0](https://github.com/visualcommons/gamut/compare/gamut-jpeg-v0.1.0...gamut-jpeg-v1.0.0) - 2026-12-25
 
 ### Added

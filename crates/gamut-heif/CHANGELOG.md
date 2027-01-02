@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0](https://github.com/visualcommons/gamut/compare/gamut-heif-v0.1.0...gamut-heif-v0.2.0) - 2027-01-02
+
+### Added
+
+- *(gamut-heif)* decode ICC-only colr items to RGBA
+
+### Fixed
+
+- *(gamut-isobmff)* [**breaking**] share one payload among items with identical extents ([#1544](https://github.com/visualcommons/gamut/pull/1544))
+- *(gamut-heif)* expand limited-range identity-matrix samples ([#1418](https://github.com/visualcommons/gamut/pull/1418))
+
+### Other
+
+- cut every crate manifest's comments to one or two lines
+- correct stale docs and comments, and remove small leftovers ([#1415](https://github.com/visualcommons/gamut/pull/1415))
+
 ## [0.1.0](https://github.com/visualcommons/gamut/releases/tag/gamut-heif-v0.1.0) - 2026-12-25
 
 ### Added
