@@ -115,8 +115,8 @@ Notes on reading them:
 - **`LivePhotoVideoIndex`** has no `Writable` in `Apple.pm`; the view reads it as the fixture stores
   it, one `SLONG`, and returns the number ExifTool prints.
 - **Text** fields return the text before the first NUL, which is what ExifTool reports; the raw value
-  with its padding stays in `ifd()`. As for Canon (`../canon/README.md`), a text field holding any
-  non-UTF-8 byte is unreadable through `gamut-ifd` and its accessor returns `None`.
+  with its padding stays in `ifd()`. As for Canon (`../canon/README.md`), stale non-UTF-8 bytes in
+  that padding do not hide the text, and text that is itself not UTF-8 reads as `None`.
 - **Offsets** count from the note's start, so a view built from the note's bytes alone
   (`MakerNote::apple`) reads every value a well-formed note holds, and `AppleMakerNote::read` reads
   the same view through the whole TIFF stream.

@@ -73,8 +73,8 @@ Notes on reading them:
   bodies, but exiv2 types it `undefined` and so does the view; the caller decodes it.
 - **Text** fields (`LensType`, `LensSerialNumber`) return the text before the first NUL, which is
   what exiv2 reports; the raw value with any padding stays in `ifd()`. As for Canon
-  (`../canon/README.md`), a text field holding any non-UTF-8 byte is unreadable through
-  `gamut-ifd` and its accessor returns `None` where exiv2 still reports the prefix.
+  (`../canon/README.md`), stale non-UTF-8 bytes in that padding do not hide the text, and text
+  that is itself not UTF-8 reads as `None` where exiv2 still reports its bytes.
 - **No next-IFD pointer.** The IFD ends at its last entry (`gamut_ifd::IfdReader::read_ifd_unterminated`);
   the 4 bytes after it are value data or the end of the note, never read as a pointer.
 - **Offsets** are file-absolute. A view built from the note's bytes alone (`MakerNote::panasonic`)

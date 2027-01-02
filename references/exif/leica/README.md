@@ -152,9 +152,8 @@ their tag lives in:
 | `0x3408` | `0x3400` | `ExternalSensorBrightnessValue` | `int32s` | `external_sensor_brightness_value` | 378880 | 3.7888 (`/ 1e5`) |
 
 Text accessors return the text before the first NUL; the raw value with its padding stays in
-`ifd()` or `subdirectory()`. As for Canon, `gamut-ifd` decodes an `ASCII` value whole and requires
-it to be UTF-8, so a text field with any non-UTF-8 byte is unreadable (named by
-`unreadable_tags()`) and its accessor returns `None`.
+`ifd()` or `subdirectory()`. As for Canon (`../canon/README.md`), stale non-UTF-8 bytes in
+that padding do not hide the text, and text that is itself not UTF-8 reads as `None`.
 
 Not decoded, and not promised: the interpretation of any value (lens names, the ExifTool scalings
 above, print conversions), `0x3900`'s `Data1`/`Data2` binary blocks, the tags ExifTool leaves

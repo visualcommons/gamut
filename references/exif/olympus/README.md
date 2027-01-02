@@ -166,9 +166,9 @@ Notes on reading them:
   `LensType` and `Extender` six `BYTE`s); the view does not enforce a count on them. The rest are
   scalars and need a count of one.
 - **Text** fields return the text before the first NUL, which is what exiv2 reports; the raw value
-  with any padding stays in `ifd()`. As for Canon (`../canon/README.md`), a text field holding any
-  non-UTF-8 byte is unreadable through `gamut-ifd` and its accessor returns `None` where exiv2
-  still reports the prefix.
+  with any padding stays in `ifd()`. As for Canon (`../canon/README.md`), stale non-UTF-8 bytes in
+  that padding do not hide the text, and text that is itself not UTF-8 reads as `None` where exiv2
+  still reports its bytes.
 - **Offsets.** An `Olympus2` or `OmSystem` note's offsets, its subdirectories' included, count
   from the note's start, so `MakerNote::olympus` reads it completely from the note's own bytes. An
   `Olympus1` note's are file-absolute: a view built from the note's bytes alone can read only

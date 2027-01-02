@@ -89,9 +89,9 @@ Notes on reading them:
 - **`WhiteBalanceFineTune`** is the whole `SLONG` array (two values, red then blue shift, in
   Fujifilm's bodies), unreordered; exiv2's `exif_print` scales it, and the view does not.
 - **Text** fields return the text before the first NUL, which is what exiv2 reports; the raw value
-  with any padding stays in `ifd()`. As for Canon (`../canon/README.md`), a text field holding any
-  non-UTF-8 byte is unreadable through `gamut-ifd` and its accessor returns `None` where exiv2
-  still reports the prefix.
+  with any padding stays in `ifd()`. As for Canon (`../canon/README.md`), stale non-UTF-8 bytes in
+  that padding do not hide the text, and text that is itself not UTF-8 reads as `None` where exiv2
+  still reports its bytes.
 - **Offsets** count from the note's start, so a view built from the note's bytes alone
   (`MakerNote::fujifilm`) reads every value a well-formed note holds, and
   `FujifilmMakerNote::read` reads the same view through the whole TIFF stream.

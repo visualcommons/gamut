@@ -127,9 +127,9 @@ Canon view to values the converter wrote elsewhere in the same DNG, from the sam
 | `0x0006` ImageType | `Canon EOS 5D Mark III` | the DNG's `Model` and `UniqueCameraModel` |
 | `0x0007` FirmwareVersion | `Firmware Version 1.2.3` | the DNG's XMP `aux:Firmware` `1.2.3` |
 | `0x0010` ModelID | `0x80000285` | exiv2's `canonmn_int.cpp` line 341, `EOS 5D Mark III` |
+| `0x0095` LensModel | `EF70-200mm f/2.8L IS II USM` | the DNG's `LensModel` |
 
-`0x0095` LensModel is in range but is among the view's unreadable tags. Its 74 bytes are
-`EF70-200mm f/2.8L IS II USM` (the DNG's `LensModel`), NUL padding, and the stale bytes
-`fd ff 48 cc`. That is the non-UTF-8 text divergence [`../canon/README.md`](../canon/README.md)
-records, not an offset problem. Read at the record's own DNG position (7562) instead of 996,
-`ImageType` is unreadable: the original offset is what places the note.
+The 74 bytes of `0x0095` LensModel are the name, NUL padding, and the stale bytes `fd ff 48 cc`. They
+are not UTF-8 as a whole, but the text before the first NUL is, so the view reads it
+([`../canon/README.md`](../canon/README.md)). Read at the record's own DNG position (7562) instead of
+996, `ImageType` is unreadable: the original offset is what places the note.
