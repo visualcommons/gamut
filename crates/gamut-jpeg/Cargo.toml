@@ -38,8 +38,9 @@ jpegli-oracle = { path = "../../tooling/jpegli-oracle" }
 lcms2-oracle = { path = "../../tooling/lcms2-oracle" }
 gamut-dng-oracle = { path = "../../tooling/gamut-dng-oracle" }
 divan.workspace = true
-# The decoder the benchmark compares speed against.
-zune-jpeg = "0.5.15"
+# The decoder the benchmark compares speed against, and a second reader of the lossless process's RGB
+# label (`tests/oracle.rs`), which needs a version that decodes SOF3.
+zune-jpeg = "0.5.19"
 rd-harness = { path = "../../tooling/rd-harness" }
 
 [[bench]]

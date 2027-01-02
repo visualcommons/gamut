@@ -189,7 +189,9 @@ The **lossless process** (SOF3, T.81 Annex H) ships as the separate `lossless` m
 the `lossless::LosslessEncoder` builder (`cjpeg -lossless psv,Pt`: any of the seven Table H.1
 predictors, the point transform, and a restart interval) and `lossless::decode`, over 2- to
 16-bit samples, the coder DNG's `Compression = 7` uses — differentially tested against the Adobe
-DNG SDK's codec and libjpeg-turbo's SOF3 decoder.
+DNG SDK's codec and libjpeg-turbo's SOF3 decoder. The stream names no colour space unless
+`LosslessEncoder::with_rgb` labels its three components RGB, which a standalone RGB file needs:
+without the label, readers guess, and some guess YCbCr.
 
 Containers that store one image as many JPEG streams share their tables between them (T.81 §B.5, the
 `JPEGTables` field of TIFF Technical Note 2). `JpegDecoder::with_tables` and
