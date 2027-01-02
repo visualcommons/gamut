@@ -13,7 +13,7 @@
 #   parts.csv                      -- the bytes of each part at equal SSIMULACRA 2, on the tuning set
 #
 # dissect.patch makes the decoder crate jxl 0.8.0 print the parts. EXPERIMENT_JOBS (default 1)
-# encodes run at once, at ~0.3 GB each. It takes about 1.5 CPU-hours.
+# encodes run at once, at ~0.3 GB each. It takes about 1 CPU-hour.
 set -euo pipefail
 
 cd "$(git rev-parse --show-toplevel)"

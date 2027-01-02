@@ -54,3 +54,20 @@ plan {
     "The settings that ship do not change on this experiment: these photographs are small and already scaled down. What passes stays in the encoder, off, until the photographs of experiment 1440 confirm it. What fails is removed"
   }
 }
+
+run = import("run.pkl")
+
+outcome {
+  verdict = "adopted"
+  summary = "On the held-out photographs all three together make files 0.7% smaller by SSIMULACRA 2 (0.0 to 1.5%), 0.5% by Butteraugli and 2.7% by ColorVideoVDP, so they stay in the encoder, off, until photographs of 2048 pixels confirm them. They gain nothing where jixel's lead is widest. That lead grows evenly as quality falls and lies mostly in Y's coefficients, and a pilot with the format's tables, fixed rounding thresholds and jixel's division into transforms took back 4.0 of 10.6% at its distance 1.4."
+  decided = "2027-01-02"
+  cpuHours = 1.0
+}
+
+heldOutUses {
+  new {
+    stage = "After M6, on the photographs of experiment 1216"
+    date = "2027-01-02"
+    purpose = "The settings of this plan, and jixel 0.6.0, against the settings that ship"
+  }
+}
