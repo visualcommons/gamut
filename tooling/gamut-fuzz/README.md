@@ -63,7 +63,7 @@ same rule `docs/testing.md` applies to a shrunk `proptest` counterexample, and t
   pin the build fails before reaching a target at all.
 - **This crate is workspace-excluded**, so `cargo test --workspace --all-features` never builds it.
   Nothing on the pull-request path would otherwise compile these targets at all, and an API change
-  in a driven crate would break them unnoticed until the next Extended run. CI's lint job therefore
+  in a driven crate would break them unnoticed until the next Extended run. CI's standalone job therefore
   runs `mise run check-fuzz` — Clippy under the workspace's `-D warnings`, which compiles every
   target and lints it too (#615); no nightly, no sanitizer, no engine — exactly as it already does
   for the excluded real-DNG conformance tier with `mise run check-dng-real`.

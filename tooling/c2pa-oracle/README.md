@@ -20,7 +20,7 @@ Being workspace-`exclude`d with no dependents, this crate is invisible to
 `cargo clippy --workspace` and `cargo test --workspace`, so CI calls the two tasks by name,
 mirroring `check-dng-real`/`test-dng-real`
 ([issue #541](https://github.com/visualcommons/gamut/issues/541)): `check-c2pa` runs on every pull
-request in `ci.yml`'s `lint` job, and `test-c2pa` runs nightly on `master`, or when started by hand,
+request in `ci.yml`'s `standalone` job, and `test-c2pa` runs nightly on `master`, or when started by hand,
 in `extended.yml`'s `c2pa` job. A pull request that touches any of the eight `gamut-*` crates this
 one dev-depends on (`gamut-avif`, `gamut-heic`, `gamut-png`, `gamut-webp`, `gamut-tiff`,
 `gamut-dng`, `gamut-core`, `gamut-metadata`) is therefore compile-checked against this crate,
@@ -389,7 +389,7 @@ for a version bump the diff is that one `version =` line. A bare `cargo update` 
 `cargo generate-lockfile` re-resolves the whole graph instead, which is exactly what the committed
 file exists to prevent.
 
-Since #541 the per-PR `lint` job runs `check-c2pa`, so a stale lockfile fails CI on the first pull
+Since #541 the per-PR `standalone` job runs `check-c2pa`, so a stale lockfile fails CI on the first pull
 request after the change that staled it. For release-plz version bumps the release workflow does
 the refresh itself (#839): after release-plz opens or updates the release PR, the `release-pr` job
 in `.github/workflows/release.yml` runs the same `cargo update --workspace` on that PR's branch and

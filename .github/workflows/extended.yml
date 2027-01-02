@@ -76,7 +76,7 @@ jobs:
           # cmake/ninja/meson) from source — this job needs none of them, just rustup + cargo.
           install: false
       - name: Clear pre-installed Rust toolchain
-        # Same rustup `bin/cargo-fmt` reinstall-conflict guard as ci.yml's check job.
+        # Same rustup `bin/cargo-fmt` reinstall-conflict guard as ci.yml's clippy job.
         run: rustup toolchain uninstall stable || true
       - uses: dtolnay/rust-toolchain@stable
         # Target install is owned by the `check-cross` mise task (`rustup target add`), so local
@@ -116,7 +116,7 @@ jobs:
           version: 7.0.5
           actions-cache-folder: emsdk-cache
       - name: Clear pre-installed Rust toolchain
-        # Same rustup `bin/cargo-fmt` reinstall-conflict guard as ci.yml's check job.
+        # Same rustup `bin/cargo-fmt` reinstall-conflict guard as ci.yml's clippy job.
         run: rustup toolchain uninstall stable || true
       - uses: dtolnay/rust-toolchain@stable
       # Cache the emscripten libjxl cmake build (~3-6 min cold) exactly like ci.yml caches the
@@ -217,7 +217,7 @@ jobs:
       - name: Install cargo-fuzz (needs the rustup toolchain installed above)
         # cargo-fuzz is a `cargo:` mise tool, so installing it needs a working cargo -- which is
         # why it cannot go in the mise-action step above, which runs before one exists. Exactly
-        # the ordering ci.yml's lint job documents for cbindgen. `MISE_TASK_RUN_AUTO_INSTALL` is
+        # the ordering ci.yml's standalone job documents for cbindgen. `MISE_TASK_RUN_AUTO_INSTALL` is
         # false for this job, so `mise run fuzz` below will not silently reinstall it either.
         run: mise install cargo:cargo-fuzz
       - name: Install cmake for the libjxl build
@@ -295,7 +295,7 @@ jobs:
     runs-on: ubuntu-latest
     env:
       MISE_TASK_RUN_AUTO_INSTALL: false
-      # Same cap and rationale as ci.yml's lint job: the vendored C/C++ oracles build via
+      # Same cap and rationale as ci.yml's clippy job: the vendored C/C++ oracles build via
       # `cmake --build --parallel`, which does not join cargo's jobserver, so the concurrent
       # compiler count is jobs x cores rather than jobs. This job builds them in release.
       CARGO_BUILD_JOBS: 2
@@ -386,7 +386,7 @@ jobs:
         with:
           install_args: cmake ninja meson
       - name: Clear pre-installed Rust toolchain
-        # Same rustup `bin/cargo-fmt` conflict guard as ci.yml's lint job.
+        # Same rustup `bin/cargo-fmt` conflict guard as ci.yml's clippy job.
         run: rustup toolchain uninstall stable || true
       - uses: dtolnay/rust-toolchain@stable
       - uses: mozilla-actions/sccache-action@v0.0.11
@@ -400,10 +400,10 @@ jobs:
         run: sccache --show-stats
 
   # The C2PA differential oracle (issues #447, #541): gamut-avif/gamut-heic manifest-store
-  # carriage cross-checked against c2pa-rs in both directions. The per-PR lint lane only compiles
-  # it (`check-c2pa`); this runs the assertions. A job of its own rather than a step in `real-dng`
-  # because it shares nothing with that one: c2pa-rs is built without OpenSSL, signing uses an
-  # in-memory `EphemeralSigner`, and the fixtures are encoded on the fly, so there is no
+  # carriage cross-checked against c2pa-rs in both directions. The per-PR standalone job only
+  # compiles it (`check-c2pa`); this runs the assertions. A job of its own rather than a step in
+  # `real-dng` because it shares nothing with that one: c2pa-rs is built without OpenSSL, signing
+  # uses an in-memory `EphemeralSigner`, and the fixtures are encoded on the fly, so there is no
   # submodule, no corpus, no network and no C oracle to build, and a DNG failure must not hide it.
   # The job is not pure Rust, though: the end-to-end `gamut inspect` test builds `gamut-cli`, whose
   # umbrella `all` feature statically builds libjxl's encoder through `gamut-jxl-sys`, so it uses
@@ -421,7 +421,7 @@ jobs:
           # Only put `mise` on PATH: the task needs rustup + cargo and none of the [tools] entries.
           install: false
       - name: Clear pre-installed Rust toolchain
-        # Same rustup `bin/cargo-fmt` reinstall-conflict guard as ci.yml's check job.
+        # Same rustup `bin/cargo-fmt` reinstall-conflict guard as ci.yml's clippy job.
         run: rustup toolchain uninstall stable || true
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
@@ -434,9 +434,9 @@ jobs:
         run: mise run test-c2pa
 
   # The ICC sandbox's tests (issue #1005): the UI-free model, the live conformance badge cross-checked
-  # against Little-CMS (`tests/conformance.rs`), and every tab drawn headlessly. The per-PR lint
-  # lane only lints it (`check-icc-sandbox`); this runs the assertions. A job of its own because it
-  # shares nothing with the others: it needs one submodule, `third_party/lcms2`, which
+  # against Little-CMS (`tests/conformance.rs`), and every tab drawn headlessly. The per-PR
+  # standalone job only lints it (`check-icc-sandbox`); this runs the assertions. A job of its own
+  # because it shares nothing with the others: it needs one submodule, `third_party/lcms2`, which
   # `tooling/lcms2-oracle` compiles with the `cc` crate and binds with bindgen, so the runner's own
   # C compiler and libclang suffice -- no CMake, no apt step, no other oracle. Nothing opens a
   # window, so no display server is needed.
@@ -454,7 +454,7 @@ jobs:
           # Only put `mise` on PATH: the task needs rustup + cargo and none of the [tools] entries.
           install: false
       - name: Clear pre-installed Rust toolchain
-        # Same rustup `bin/cargo-fmt` reinstall-conflict guard as ci.yml's check job.
+        # Same rustup `bin/cargo-fmt` reinstall-conflict guard as ci.yml's clippy job.
         run: rustup toolchain uninstall stable || true
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
