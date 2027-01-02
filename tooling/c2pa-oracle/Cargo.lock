@@ -1018,7 +1018,7 @@ dependencies = [
 
 [[package]]
 name = "gamut-av1"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "gamut-bitstream",
  "gamut-color",
@@ -1028,7 +1028,7 @@ dependencies = [
 
 [[package]]
 name = "gamut-avif"
-version = "3.0.0"
+version = "4.0.0"
 dependencies = [
  "gamut-av1",
  "gamut-bitstream",
@@ -1041,7 +1041,7 @@ dependencies = [
 
 [[package]]
 name = "gamut-bitstream"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "gamut-core",
 ]
@@ -1052,7 +1052,7 @@ version = "1.0.0"
 
 [[package]]
 name = "gamut-color"
-version = "4.0.0"
+version = "4.1.0"
 dependencies = [
  "gamut-core",
  "gamut-dsp",
@@ -1060,14 +1060,14 @@ dependencies = [
 
 [[package]]
 name = "gamut-core"
-version = "4.0.0"
+version = "4.0.1"
 dependencies = [
  "thiserror 2.0.24",
 ]
 
 [[package]]
 name = "gamut-deflate"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "gamut-core",
  "miniz_oxide",
@@ -1075,7 +1075,7 @@ dependencies = [
 
 [[package]]
 name = "gamut-dng"
-version = "2.0.0"
+version = "3.0.0"
 dependencies = [
  "gamut-bitstream",
  "gamut-color",
@@ -1090,11 +1090,11 @@ dependencies = [
 
 [[package]]
 name = "gamut-dsp"
-version = "3.0.0"
+version = "3.1.0"
 
 [[package]]
 name = "gamut-exif"
-version = "3.0.0"
+version = "4.0.0"
 dependencies = [
  "gamut-core",
  "gamut-ifd",
@@ -1103,7 +1103,7 @@ dependencies = [
 
 [[package]]
 name = "gamut-heic"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "gamut-bitstream",
  "gamut-codec-abi",
@@ -1115,7 +1115,7 @@ dependencies = [
 
 [[package]]
 name = "gamut-heif"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "gamut-codec-abi",
  "gamut-color",
@@ -1126,7 +1126,7 @@ dependencies = [
 
 [[package]]
 name = "gamut-icc"
-version = "3.0.0"
+version = "3.0.1"
 dependencies = [
  "gamut-color",
  "gamut-core",
@@ -1136,14 +1136,14 @@ dependencies = [
 
 [[package]]
 name = "gamut-ifd"
-version = "4.0.0"
+version = "4.0.1"
 dependencies = [
  "gamut-core",
 ]
 
 [[package]]
 name = "gamut-iptc"
-version = "3.0.0"
+version = "3.0.1"
 dependencies = [
  "gamut-core",
  "gamut-xmp",
@@ -1152,14 +1152,14 @@ dependencies = [
 
 [[package]]
 name = "gamut-isobmff"
-version = "4.0.0"
+version = "5.0.0"
 dependencies = [
  "gamut-core",
 ]
 
 [[package]]
 name = "gamut-jpeg"
-version = "1.0.0"
+version = "2.0.0"
 dependencies = [
  "gamut-bitstream",
  "gamut-codec-abi",
@@ -1170,7 +1170,7 @@ dependencies = [
 
 [[package]]
 name = "gamut-jxl"
-version = "1.0.0"
+version = "2.0.0"
 dependencies = [
  "brotli-decompressor 6.4.2",
  "gamut-codec-abi",
@@ -1182,7 +1182,7 @@ dependencies = [
 
 [[package]]
 name = "gamut-metadata"
-version = "3.0.0"
+version = "4.0.0"
 dependencies = [
  "gamut-core",
  "gamut-exif",
@@ -1194,7 +1194,7 @@ dependencies = [
 
 [[package]]
 name = "gamut-png"
-version = "1.0.0"
+version = "2.0.0"
 dependencies = [
  "crc32fast",
  "gamut-codec-abi",
@@ -1204,14 +1204,14 @@ dependencies = [
 
 [[package]]
 name = "gamut-riff"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "gamut-core",
 ]
 
 [[package]]
 name = "gamut-tiff"
-version = "2.0.0"
+version = "3.0.0"
 dependencies = [
  "gamut-bitstream",
  "gamut-core",
@@ -1223,7 +1223,7 @@ dependencies = [
 
 [[package]]
 name = "gamut-webp"
-version = "1.0.0"
+version = "2.0.0"
 dependencies = [
  "gamut-bitstream",
  "gamut-codec-abi",
@@ -1235,7 +1235,7 @@ dependencies = [
 
 [[package]]
 name = "gamut-xmp"
-version = "3.0.0"
+version = "3.0.1"
 dependencies = [
  "gamut-core",
  "quick-xml 0.43.0",
