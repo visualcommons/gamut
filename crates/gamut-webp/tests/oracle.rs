@@ -16,6 +16,9 @@ use gamut_webp::{ChromaUpsampling, NearLossless, WebpDecoder, WebpEncoder};
 use libwebp_oracle::fixtures::{LARGE_DIMENSIONS, pattern_rgba, photo_like_rgba};
 use libwebp_oracle::{libwebp_decode_rgba, libwebp_encode_lossless_rgba, libwebp_get_info};
 
+#[path = "oracle/slow.rs"]
+mod slow;
+
 /// The standard dimension matrix exercised by the differential tests, including the awkward
 /// single-row / single-column / non-power-of-two cases.
 const DIMENSIONS: &[(u32, u32)] = &[
@@ -112,10 +115,14 @@ fn gamut_decodes_libwebp_lossless_to_source() {
 
 #[test]
 fn libwebp_decodes_gamut_lossless_to_source() {
-    // The reverse direction: gamut encodes, libwebp (the reference) decodes and must recover the
-    // source — proving gamut emits a conformant lossless stream. Both content types over the small
-    // matrix and the large canvases that exercise gamut's entropy-image / long-back-reference encoder.
-    for &(w, h) in DIMENSIONS.iter().chain(LARGE_DIMENSIONS) {
+    // The reverse direction: gamut encodes, and libwebp (the reference) must recover the source, so
+    // the stream conforms. The large canvases are `slow`'s.
+    assert_libwebp_decodes_gamut_lossless(DIMENSIONS);
+}
+
+/// Encodes both content types at each size with gamut, and decodes them with libwebp.
+fn assert_libwebp_decodes_gamut_lossless(dimensions: &[(u32, u32)]) {
+    for &(w, h) in dimensions {
         for (label, rgba) in [
             ("pattern", pattern_rgba(w, h)),
             ("photo", photo_like_rgba(w, h, 0x9a1c)),

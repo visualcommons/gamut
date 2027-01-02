@@ -152,17 +152,22 @@ fn choices(base: Tuning) -> impl Strategy<Value = Tuning> {
         )
 }
 
-proptest! {
-    #![proptest_config(config())]
+/// The tests a pull request leaves to `coverage` (docs/testing.md, "Slow tests").
+mod slow {
+    use super::*;
 
-    #[test]
-    fn a_stream_of_noise_decodes_near_it(
-        image in image(),
-        color in prop_oneof![Just(ColorSpec::Srgb), Just(ColorSpec::DisplayP3), Just(ColorSpec::AdobeRgb)],
-        distance in 0.5f32..=2.0,
-        tuning in tuning(),
-    ) {
-        let meridian = MeridianEncoder::with_tuning(tuning);
-        prop_assert_eq!(a_stream_decodes_near_its_image(meridian, &image, color, distance, libjxl), Ok(()));
+    proptest! {
+        #![proptest_config(config())]
+
+        #[test]
+        fn a_stream_of_noise_decodes_near_it(
+            image in image(),
+            color in prop_oneof![Just(ColorSpec::Srgb), Just(ColorSpec::DisplayP3), Just(ColorSpec::AdobeRgb)],
+            distance in 0.5f32..=2.0,
+            tuning in tuning(),
+        ) {
+            let meridian = MeridianEncoder::with_tuning(tuning);
+            prop_assert_eq!(a_stream_decodes_near_its_image(meridian, &image, color, distance, libjxl), Ok(()));
+        }
     }
 }
