@@ -1,0 +1,59 @@
+amends "../schema/Experiment.pkl"
+
+issue = 1539
+title = "Why Meridian's search for coefficients loses to fixed thresholds, and whether one constant mends it"
+
+plan {
+  hypothesis = "The search loses to fixed thresholds because of its constants, and not because it weighs error against bits. They count a coefficient that is left out as less of an error than one that is made larger. With that turned round, `zeroed` at 0.5 instead of -0.074, the search makes files smaller than it does now and smaller than the thresholds do, by the mean of the three metrics, on photographs that did not choose the constant."
+  sources {
+    new {
+      reference = "Experiment 1484"
+      claim = "With the format's tables, fixed thresholds beat the search at every distance from 0.5 to 2 by SSIMULACRA 2 and ColorVideoVDP, on the small photographs of experiment 1216"
+    }
+    new {
+      reference = "Experiment 1463"
+      claim = "At 2048 pixels a higher price of bits in the search loses by ColorVideoVDP, as faint texture goes"
+    }
+    new {
+      reference = "Pilots at distances 0.5, 1 and 2 on the other 23 tuning photographs of experiment 1216, before this plan"
+      claim = "Against the settings that ship with halved blocks and a filter of 1.4 times the reach, `zeroed` at 0.5 changes files by -1.1, 0.1 and -1.5% by the three metrics, and the thresholds by -0.7, 0.9 and -0.5%. 0.3 and 0.8 are worse than 0.5"
+    }
+    new {
+      reference = "A pilot on all 45 tuning photographs of experiment 1216, those of `small` among them, before this plan"
+      claim = "Meridian's own tables are at least as good as the format's, with the search and with thresholds alike. No constant was chosen on it"
+    }
+  }
+  arms {
+    ["meridian:best"] = "The settings that ship"
+    ["meridian:best+zeroed=0.5"] = "An error that leaves nothing of a coefficient counts 1.18 times as much as one that makes it larger, and not 0.79 times"
+    ["meridian:best+rounding=0.52/0.75/0.05/0.45"] = "The thresholds of experiment 1484 in place of the search"
+    ["meridian:best+small+reach=1.4"] = "Halved blocks, and a filter that reaches 1.4 times as far"
+    ["meridian:best+small+reach=1.4+zeroed=0.5"] = "Those, with the constant"
+    ["meridian:best+small+reach=1.4+rounding=0.52/0.75/0.05/0.45"] = "Those, with the thresholds"
+    ["meridian:best+small+reach=1.4+format"] = "Those, with the format's tables"
+    ["meridian:best+small+reach=1.4+format+rounding=0.52/0.75/0.05/0.45"] = "Those, with the format's tables and the thresholds: the pilot of experiment 1484"
+    ["meridian:best+small+reach=1.4+b=3+zeroed=0.5"] = "All three remedies of experiment 1484, with the constant"
+    ["jixel-slow"] = "The opponent, jixel 0.6.0"
+  }
+  baseline = "meridian:best"
+  sets {
+    ["small"] = new { role = "check"; manifest = "experiments/1216/corpus.tsv"; images = 22 }
+    ["large"] = new { role = "check"; manifest = "experiments/1539/corpus.tsv"; images = 5 }
+  }
+  metrics {
+    ["ssimulacra2"] = new {
+      role = "primary"
+      definition = "BD-rate against the baseline by SSIMULACRA 2 at distances 0.5, 0.75, 1, 1.4 and 2, in 8-bit sRGB. Per image, then the mean, with a paired bootstrap 95% interval"
+    }
+    ["butteraugli"] = new { role = "guard"; definition = "The same by Butteraugli's 3-norm" }
+    ["cvvdp"] = new { role = "guard"; definition = "The same by ColorVideoVDP" }
+    ["mean"] = new { role = "context"; definition = "Half of the first, 35% of the second and 15% of the third, as in DESIGN.md" }
+  }
+  bar {
+    "Judged on `small`, for `meridian:best+zeroed=0.5`. The 95% interval of the primary metric lies wholly below 0%"
+    "There, neither guard gets worse by more than 1% in the mean"
+    "There, the mean of the three metrics is lower than that of the thresholds, both without the other remedies and with halved blocks and the longer reach"
+    "`large` has too few photographs to decide, and is reported beside it, whatever it says"
+    "The settings that ship do not change on this experiment. DESIGN.md decides them on the photographs of experiment 1440 at 2048 pixels, which could not be downloaded"
+  }
+}
