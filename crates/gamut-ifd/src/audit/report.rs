@@ -92,7 +92,8 @@ impl UnknownFieldType {
 ///
 /// Non-exhaustive (as are its variants): the diagnostic taxonomy grows with the deconstruct, and
 /// a codec builds each variant through its constructor ([`Anomaly::unknown_code`],
-/// [`Anomaly::unparsable_tag`], [`Anomaly::structure`], [`Anomaly::duplicate_tag`]). The `detail`
+/// [`Anomaly::unparsable_tag`], [`Anomaly::structure`], [`Anomaly::duplicate_tag`],
+/// [`Anomaly::non_utf8_ascii`]). The `detail`
 /// strings are human-readable diagnostics; their exact wording is not part of the API contract —
 /// match on the variant and its typed fields instead.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -159,6 +160,21 @@ pub enum Anomaly {
         /// breaking change to say so.
         severity: Severity,
     },
+    /// An `ASCII` field whose bytes are not UTF-8, kept verbatim as a
+    /// [`Value::NonUtf8Ascii`](crate::Value::NonUtf8Ascii).
+    ///
+    /// TIFF 6.0 §2 allows only 7-bit codes in an `ASCII` field. Named by directory offset, as
+    /// [`DuplicateTag`](Self::DuplicateTag) is and for the same reason.
+    #[non_exhaustive]
+    NonUtf8Ascii {
+        /// The file offset of the directory holding the field.
+        ifd: u64,
+        /// The field's tag.
+        tag: u16,
+        /// How serious the condition is — always [`Severity::Warning`]: the field is out of spec,
+        /// but it was read whole and no byte of it is lost.
+        severity: Severity,
+    },
 }
 
 impl Anomaly {
@@ -198,6 +214,17 @@ impl Anomaly {
             tag,
             entries,
             severity: Severity::Error,
+        }
+    }
+
+    /// An [`Anomaly::NonUtf8Ascii`]: the `ASCII` field `tag` of the directory at offset `ifd` is
+    /// not UTF-8. Its severity is [`Severity::Warning`], as the variant documents.
+    #[must_use]
+    pub fn non_utf8_ascii(ifd: u64, tag: u16) -> Self {
+        Self::NonUtf8Ascii {
+            ifd,
+            tag,
+            severity: Severity::Warning,
         }
     }
 }
@@ -373,6 +400,14 @@ mod tests {
                 tag: 330,
                 entries: 2,
                 severity: Severity::Error
+            }
+        );
+        assert_eq!(
+            Anomaly::non_utf8_ascii(8, 315),
+            Anomaly::NonUtf8Ascii {
+                ifd: 8,
+                tag: 315,
+                severity: Severity::Warning
             }
         );
     }

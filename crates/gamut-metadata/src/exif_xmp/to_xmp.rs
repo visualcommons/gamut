@@ -2,7 +2,7 @@
 
 use ExifTag as T;
 use WellKnownNs::Exif as ExifNs;
-use gamut_exif::{ByteOrder, Exif, ExifTag, Value, as_text};
+use gamut_exif::{ByteOrder, Exif, ExifTag, Value};
 use gamut_xmp::{WellKnownNs, XmpArray, XmpItem, XmpProperty, XmpValue};
 
 use super::records::record_to_xmp;
@@ -37,10 +37,11 @@ pub(super) fn to_xmp(exif: &Exif, row: &Row) -> Option<XmpValue> {
 
 /// A plain value in `shape`: its text, its per-value entries, or an `x-default` alternative.
 fn plain_to_xmp(value: &Value, shape: Shape) -> Option<XmpValue> {
-    let parts = match as_text(value) {
+    let parts = match value.first_str() {
         // Text ends at the first NUL: what follows is padding a writer reserved (`Software` of
-        // a fixed width), not text.
-        Some(text) => vec![text.split('\0').next().unwrap_or_default().to_owned()],
+        // a fixed width), not text, and need not be UTF-8. Text that is itself not UTF-8 converts
+        // to nothing: XMP is Unicode, and the file does not name the code page.
+        Some(text) => vec![text.to_owned()],
         None => numbers(value)?,
     };
     Some(match shape {
@@ -149,7 +150,7 @@ fn coord_to_xmp(value: &Value, reference: &Value) -> Option<String> {
     // Truncating toward zero, as exiv2's `static_cast<int>` does.
     let degrees = (minutes / 60.0) as i64;
     minutes -= (degrees * 60) as f64;
-    let letter = as_text(reference)?.chars().next()?;
+    let letter = reference.first_str()?.chars().next()?;
     Some(format!("{degrees},{minutes:.7}{letter}"))
 }
 
@@ -199,7 +200,7 @@ fn utf16_to_string(body: &[u8], order: ByteOrder) -> Option<String> {
 /// `SubSecTime*` digits appended as the fraction when they are a number, and the companion
 /// `OffsetTime*` appended as the zone designator when it reads `±hh:mm` (DC-010 Table 12 note c).
 fn date_to_xmp(exif: &Exif, value: &Value, subsec: ExifTag, offset: ExifTag) -> Option<String> {
-    let [year, month, day, hour, min, sec] = scan_ints(as_text(value)?, b":: ::")?;
+    let [year, month, day, hour, min, sec] = scan_ints(value.first_str()?, b":: ::")?;
     let fraction = exif
         .get_tag(subsec)
         .and_then(subsec_fraction)
@@ -215,7 +216,7 @@ fn date_to_xmp(exif: &Exif, value: &Value, subsec: ExifTag, offset: ExifTag) -> 
 /// §4.6.6.6.3), the text before any NUL. The blanks of an unknown offset, or anything else, name
 /// none.
 fn zone(value: &Value) -> Option<&str> {
-    let text = as_text(value)?.split('\0').next()?;
+    let text = value.first_str()?;
     let [sign, h1, h2, b':', m1, m2] = *text.as_bytes() else {
         return None;
     };
@@ -278,7 +279,7 @@ fn gps_time_to_xmp(exif: &Exif, value: &Value) -> Option<String> {
     let date = [T::GpsDateStamp, T::DateTimeOriginal, T::DateTimeDigitized]
         .into_iter()
         .find_map(|tag| exif.get_tag(tag))?;
-    let [year, month, day] = scan_ints(as_text(date)?, b"::")?;
+    let [year, month, day] = scan_ints(date.first_str()?, b"::")?;
     Some(iso_date(
         [year, month, day, h, m, s],
         truncate_fraction(fraction),
@@ -340,6 +341,62 @@ mod tests {
         assert_eq!(
             items.iter().filter_map(XmpItem::text).collect::<Vec<_>>(),
             ["8", "8", "8"]
+        );
+    }
+
+    #[test]
+    fn a_non_utf8_ascii_value_maps_only_when_its_text_is_utf8() {
+        // Stale bytes after the NUL are padding; Latin-1 text has no XMP form without its code page.
+        let padded = Value::NonUtf8Ascii(b"Ada\0\xFF\xFE".to_vec());
+        assert_eq!(
+            plain_to_xmp(&padded, Text),
+            Some(XmpValue::Simple("Ada".into()))
+        );
+        let latin1 = Value::NonUtf8Ascii(b"Jos\xE9\0".to_vec());
+        assert_eq!(plain_to_xmp(&latin1, Text), None);
+    }
+
+    /// `text` and its NUL, then stale bytes that are not UTF-8.
+    fn stale(text: &str) -> Value {
+        Value::NonUtf8Ascii([text.as_bytes(), b"\0\xFD\xFF"].concat())
+    }
+
+    #[test]
+    fn a_coordinate_letter_survives_stale_bytes_after_its_nul() {
+        let coord = Value::Rational(vec![(40, 1), (26, 1), (0, 1)]);
+        assert_eq!(
+            coord_to_xmp(&coord, &stale("S")).as_deref(),
+            Some("40,26.0000000S")
+        );
+    }
+
+    #[test]
+    fn a_date_survives_stale_bytes_after_its_nul() {
+        assert_eq!(
+            date_to_xmp(
+                &exif(),
+                &stale("2020:01:02 03:04:05"),
+                T::SubSecTime,
+                T::OffsetTime
+            )
+            .as_deref(),
+            Some("2020-01-02T03:04:05")
+        );
+    }
+
+    #[test]
+    fn a_zone_survives_stale_bytes_after_its_nul() {
+        assert_eq!(zone(&stale("+09:00")), Some("+09:00"));
+    }
+
+    #[test]
+    fn a_gps_date_survives_stale_bytes_after_its_nul() {
+        let mut source = exif();
+        source.set_tag(T::GpsDateStamp, stale("2008:07:19"));
+        let time = Value::Rational(vec![(13, 1), (58, 1), (15, 1)]);
+        assert_eq!(
+            gps_time_to_xmp(&source, &time).as_deref(),
+            Some("2008-07-19T13:58:15.000000000")
         );
     }
 

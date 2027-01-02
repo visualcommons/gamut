@@ -69,9 +69,9 @@ Notes on reading them:
   interpreted: exiv2's `exif_print` strips a label such as `Expo:` from `0x000c`–`0x0012`,
   `0x0014` and `0x0016` (`printStripLabel`) and names the first letter of `ExposureMode` and
   `MeteringMode` (`print0x0008`, `print0x0009`); the view returns the text as stored, label
-  included. As for Canon (`../canon/README.md`), a text field holding any non-UTF-8 byte is
-  unreadable through `gamut-ifd` and its accessor returns `None` where exiv2 still reports the
-  prefix.
+  included. As for Canon (`../canon/README.md`), stale non-UTF-8 bytes in that padding do not
+  hide the text, and text that is itself not UTF-8 reads as `None` where exiv2 still reports its
+  bytes.
 - **Types.** exiv2 types every tag `asciiString`, and the view's accessors accept only `ASCII`.
   ExifTool's `Sigma::Main` table records that later bodies write `0x000c`–`0x0012` as one
   `rational64s` and `0x0014` as three, instead of labelled text. Such an entry is kept in `ifd()`

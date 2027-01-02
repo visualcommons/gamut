@@ -20,7 +20,7 @@ use gamut_core::ErrorKind;
 use gamut_ifd::{AuditFinding, ByteOrder, Ifd, IfdReader, RawIfd, ReadAt, Rebased, Value, Variant};
 
 use crate::error::Result;
-use crate::value::{Rational, SRational, as_text};
+use crate::value::{Rational, SRational};
 
 /// The bytes a one-entry IFD occupies before its next-IFD pointer: a 2-byte entry count plus one
 /// 12-byte entry. A note shorter than its header plus this holds no IFD to decode.
@@ -832,12 +832,11 @@ pub(crate) fn slongs(ifd: &Ifd, tag: u16) -> Option<&[i32]> {
 }
 
 /// `tag` of `ifd` as text up to its first NUL. Vendors write fixed-width, NUL-padded text fields
-/// and exiv2 and ExifTool report the same prefix; the padding stays in the raw value. The prefix
-/// is taken from the decoded value, so a field holding any non-UTF-8 byte — padding after the NUL
-/// included — is already among a view's unreadable tags and reads as `None`, where exiv2 still
-/// reports the prefix (the divergence `references/exif/canon/README.md` records).
+/// and exiv2 and ExifTool report the same prefix; the padding stays in the raw value, and stale
+/// non-UTF-8 bytes in it do not hide the text. A prefix that is itself not UTF-8 reads as `None`,
+/// where exiv2 reports its bytes (the divergence `references/exif/canon/README.md` records).
 pub(crate) fn text(ifd: &Ifd, tag: u16) -> Option<&str> {
-    as_text(ifd.get(tag)?)?.split('\0').next()
+    ifd.get(tag)?.first_str()
 }
 
 /// A MakerNote vendor dialect.

@@ -117,9 +117,9 @@ Notes on reading them:
 - **Arrays** (`Version`, `ISOSpeed`, `WhiteBalanceBias`, `WB_RBLevels`, `Lens`) come back whole;
   exiv2 types them with count `-1`, so the view does not enforce a count either.
 - **Text** fields return the text before the first NUL, which is what exiv2 reports; the raw value
-  with any padding stays in `ifd()`. As for Canon (`../canon/README.md`), a text field holding any
-  non-UTF-8 byte is unreadable through `gamut-ifd` and its accessor returns `None` where exiv2
-  still reports the prefix.
+  with any padding stays in `ifd()`. As for Canon (`../canon/README.md`), stale non-UTF-8 bytes in
+  that padding do not hide the text, and text that is itself not UTF-8 reads as `None` where exiv2
+  still reports its bytes.
 - **Offsets.** A `Nikon3` note's are note-relative (from its embedded TIFF header), so
   `MakerNote::nikon` reads it completely from the note's own bytes. A `Nikon1` or `Nikon2` note's
   are file-absolute: a view built from the note's bytes alone can read only values that lie inside

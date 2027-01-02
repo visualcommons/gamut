@@ -110,9 +110,9 @@ Notes on reading them:
   second. `shutter_count` is returned as stored: newer bodies encipher it with `Date` and `Time`,
   which exiv2's `printShutterCount` undoes for display; the view does not.
 - **Text** (`SerialNumber`) returns the text before the first NUL, which is what exiv2 reports;
-  the raw value with any padding stays in `ifd()`. As for Canon (`../canon/README.md`), a text
-  field holding any non-UTF-8 byte is unreadable through `gamut-ifd` and its accessor returns
-  `None` where exiv2 still reports the prefix.
+  the raw value with any padding stays in `ifd()`. As for Canon (`../canon/README.md`), stale
+  non-UTF-8 bytes in that padding do not hide the text, and text that is itself not UTF-8 reads
+  as `None` where exiv2 still reports its bytes.
 - **Offsets** are file-absolute in a `Pentax` note and note-relative in a `PentaxDng` one. A view
   built from the note's bytes alone (`MakerNote::pentax`) reads every value of a `PentaxDng`
   note, and of a `Pentax` note only the values that lie inside the note itself;

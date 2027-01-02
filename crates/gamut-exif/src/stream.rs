@@ -1358,7 +1358,7 @@ mod tests {
         }
     }
 
-    /// The `ASCII` text a poisoned entry carries before [`poisoned_blob`] breaks its UTF-8.
+    /// The text a poisoned `UTF8` entry carries before [`poisoned_blob`] breaks its encoding.
     const POISON: &[u8] = b"POISONED-VALUE";
 
     /// One directory of a blob with every directory present, the entry each test poisons there,
@@ -1372,10 +1372,10 @@ mod tests {
     ];
 
     /// A marked blob with all five directories, where `kind`'s directory also carries `tag` as an
-    /// out-of-line `ASCII` value whose first byte is then overwritten with `0xFF` — no longer
+    /// out-of-line `UTF8` value whose first byte is then overwritten with `0xFF` — no longer
     /// UTF-8, so that one entry is unreadable while its directory's body is intact.
     fn poisoned_blob(kind: IfdKind, tag: u16) -> Vec<u8> {
-        let poison = Value::Ascii(String::from_utf8(POISON.to_vec()).expect("ascii"));
+        let poison = Value::Utf8(String::from_utf8(POISON.to_vec()).expect("ascii"));
         let mut dirs: [Ifd; 5] = Default::default();
         let [image, thumb, exif, gps, interop] = &mut dirs;
         image.set(0x010F, Value::Ascii("Canon".into()));
@@ -1640,7 +1640,7 @@ mod tests {
         let mut trailing = Ifd::new();
         trailing.set(
             0x0131,
-            Value::Ascii(String::from_utf8(POISON.to_vec()).expect("ascii")),
+            Value::Utf8(String::from_utf8(POISON.to_vec()).expect("ascii")),
         );
         let mut tiff = write(&TiffFile::new(
             ByteOrder::LittleEndian,

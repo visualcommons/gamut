@@ -139,8 +139,8 @@ Notes on reading them:
 - **Text** fields (`FirmwareDate`, `HometownCity`) return the text before the first NUL, which is
   what exiv2's `exif_get` reports; the raw value with any padding stays in `ifd()`. exiv2's
   `exif_print` reformats `FirmwareDate` as a date (`print0x0015`, `print0x2001`); the view does
-  not. As for Canon (`../canon/README.md`), a text field holding any non-UTF-8 byte is unreadable
-  through `gamut-ifd` and its accessor returns `None` where exiv2 still reports the prefix.
+  not. As for Canon (`../canon/README.md`), stale non-UTF-8 bytes in that padding do not hide the
+  text, and text that is itself not UTF-8 reads as `None` where exiv2 still reports its bytes.
 - **Byte order.** A type 1 note inherits the outer stream's order; a type 2 note is big-endian
   even inside a little-endian stream.
 - **Offsets** are file-absolute in both dialects. A view built from the note's bytes alone

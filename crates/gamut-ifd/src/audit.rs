@@ -159,8 +159,9 @@ pub enum AuditFinding {
         offset: u64,
     },
     /// A directory entry whose value could not be read — its count overflows, its value offset
-    /// or span lies outside the source, or its bytes do not decode as its field type (a non-UTF-8
-    /// `ASCII` string) — so a recovering decode skipped it and kept the rest of the directory.
+    /// or span lies outside the source, or its bytes do not decode as its field type (a `UTF8`
+    /// field that is not UTF-8) — so a recovering decode skipped it and kept the rest of the
+    /// directory.
     ///
     /// Emitted only by [`IfdReader::decode_ifd_lenient`](crate::IfdReader::decode_ifd_lenient);
     /// every other decode fails the whole directory on such an entry, and the [`audit`] walk
@@ -176,6 +177,26 @@ pub enum AuditFinding {
         /// [`SpanKind::IfdBody`] uses.
         ifd: u64,
         /// The entry's tag.
+        tag: u16,
+        /// The offset of the entry's own record within that directory
+        /// ([`RawEntry::offset`](crate::RawEntry::offset)).
+        offset: u64,
+    },
+    /// An `ASCII` field of a decoded directory whose bytes are not UTF-8. TIFF 6.0 §2 allows only
+    /// 7-bit codes there, so the file is out of spec; the field is kept verbatim, as
+    /// [`Value::NonUtf8Ascii`](crate::Value::NonUtf8Ascii), and the walk goes on.
+    ///
+    /// Recorded only by the [`audit`] walks. A plain decode says the same through the value itself,
+    /// and [`DecodedIfd::findings`](crate::DecodedIfd::findings) names only entries the directory
+    /// does *not* hold. An entry that a later duplicate shadows is a
+    /// [`ShadowedEntry`](Self::ShadowedEntry) alone.
+    ///
+    /// **Round trip.** Nothing is lost: writing the [`Ifd`] back emits the field byte for byte.
+    NonUtf8Ascii {
+        /// The offset of the directory carrying the field — the identity [`SpanKind::IfdBody`]
+        /// uses.
+        ifd: u64,
+        /// The field's tag.
         tag: u16,
         /// The offset of the entry's own record within that directory
         /// ([`RawEntry::offset`](crate::RawEntry::offset)).
@@ -285,7 +306,8 @@ impl<S: ReadAt> Auditor<S> {
 
     /// Walks the main structure — header, top-level chain, the spec's sub-IFD graph, and its
     /// declared data extents — returning the resolved tree. Every directory it decodes reports
-    /// its shadowed duplicate-tag entries as [`AuditFinding::ShadowedEntry`].
+    /// its shadowed duplicate-tag entries as [`AuditFinding::ShadowedEntry`], and its `ASCII`
+    /// fields that are not UTF-8 as [`AuditFinding::NonUtf8Ascii`].
     ///
     /// # Errors
     ///
@@ -329,8 +351,8 @@ impl<S: ReadAt> Auditor<S> {
     /// are relative to its own start (a DNG camera profile after its 8-byte header, a vendor
     /// maker-note mini-IFD) — claiming every directory body and value at its physical position.
     /// `first_ifd` is the chain's first directory offset *within* the stream. The chain's
-    /// [`AuditFinding::ShadowedEntry`] findings are recorded at physical positions too, and — like
-    /// its claims — only when the whole chain parses.
+    /// [`AuditFinding::ShadowedEntry`] and [`AuditFinding::NonUtf8Ascii`] findings are recorded at
+    /// physical positions too, and — like its claims — only when the whole chain parses.
     ///
     /// # Errors
     ///
@@ -353,12 +375,12 @@ impl<S: ReadAt> Auditor<S> {
             .with_budget(self.spent, self.file_len);
         let walked = embedded_chain(&mut reader, first_ifd, &mut sub, base);
         self.spent = reader.spent();
-        let (ifds, mut shadowed) = walked?;
+        let (ifds, mut found) = walked?;
         // Like the claims, the chain's findings land only once the whole chain parsed — and they
         // were recorded at physical offsets, since a stream-relative offset names nothing in the
         // file being audited.
         self.map.merge_shifted(sub, base);
-        self.findings.append(&mut shadowed);
+        self.findings.append(&mut found);
         Ok(ifds)
     }
 

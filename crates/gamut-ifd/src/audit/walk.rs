@@ -18,7 +18,7 @@ use crate::{Ifd, TiffFile};
 const MAX_SUBIFD_DEPTH: usize = 16;
 
 /// The chain [`Auditor::walk_embedded`](super::Auditor::walk_embedded) reads from `first_ifd`,
-/// its claims into `sub`, and the shadowed entries it found, at `base` plus their offset.
+/// its claims into `sub`, and the entry findings of its directories, at `base` plus their offset.
 pub(super) fn embedded_chain<S: ReadAt>(
     reader: &mut IfdReader<S>,
     first_ifd: u64,
@@ -27,15 +27,15 @@ pub(super) fn embedded_chain<S: ReadAt>(
 ) -> Result<(Vec<Ifd>, Vec<AuditFinding>)> {
     let mut guard = crate::reader::ChainGuard::new();
     let mut ifds = Vec::new();
-    let mut shadowed = Vec::new();
+    let mut found = Vec::new();
     let mut offset = first_ifd;
     while offset != 0 {
         guard.admit(offset)?;
-        let chained = reader.read_ifd_at_reporting(offset, sub, &mut shadowed, base)?;
+        let chained = reader.read_ifd_at_reporting(offset, sub, &mut found, base)?;
         ifds.push(chained.ifd);
         offset = chained.next;
     }
-    Ok((ifds, shadowed))
+    Ok((ifds, found))
 }
 
 /// The tree [`Auditor::walk`](super::Auditor::walk) reads: the top-level chain, then every page's
@@ -48,9 +48,9 @@ pub(super) fn walk_tree<S: ReadAt>(
 ) -> Result<TiffFile> {
     let mut file = reader.read_chain(Some(map), Some(findings))?;
     // A pointer tag may name a top-level directory, which the walk then decodes a second
-    // time as a sub-IFD (`visited` holds only sub-IFD targets). The directory's shadowed
-    // entries were already recorded by the chain read, so that second decode records none.
-    let reported = shadowing_directories(findings);
+    // time as a sub-IFD (`visited` holds only sub-IFD targets). The directory's entry findings
+    // were already recorded by the chain read, so that second decode records none.
+    let reported = reported_directories(findings);
     let mut visited = BTreeSet::new();
     for (page, ifd) in file.ifds.iter_mut().enumerate() {
         declare_extents(spec, ifd, map);
@@ -76,12 +76,15 @@ fn declare_extents(spec: &dyn AuditSpec, ifd: &Ifd, map: &mut SegmentMap) {
     });
 }
 
-/// The directories `findings` already holds [`AuditFinding::ShadowedEntry`] findings for.
-fn shadowing_directories(findings: &[AuditFinding]) -> BTreeSet<u64> {
+/// The directories `findings` already holds entry findings for: [`AuditFinding::ShadowedEntry`] or
+/// [`AuditFinding::NonUtf8Ascii`].
+fn reported_directories(findings: &[AuditFinding]) -> BTreeSet<u64> {
     findings
         .iter()
         .filter_map(|finding| match finding {
-            AuditFinding::ShadowedEntry { ifd, .. } => Some(*ifd),
+            AuditFinding::ShadowedEntry { ifd, .. } | AuditFinding::NonUtf8Ascii { ifd, .. } => {
+                Some(*ifd)
+            }
             _ => None,
         })
         .collect()
@@ -91,8 +94,9 @@ fn shadowing_directories(findings: &[AuditFinding]) -> BTreeSet<u64> {
 /// (its extents declared, its own pointers followed recursively); an unparseable, cyclic,
 /// too-deep, or over-budget target becomes a [`AuditFinding::SkippedSubIfd`]; a non-zero next-IFD link on a
 /// target is followed as [`AuditFinding::ChainedSubIfd`]. A target's
-/// [`AuditFinding::ShadowedEntry`] findings are recorded unless `reported` says the directory's
-/// were recorded already, so each directory reports its shadowed entries once.
+/// [`AuditFinding::ShadowedEntry`] and [`AuditFinding::NonUtf8Ascii`] findings are recorded unless
+/// `reported` says the directory's were recorded already, so each directory reports its entries
+/// once.
 ///
 /// `visited` is a set for the reason `resolve_pointers_with` gives: a pointer array's breadth is
 /// chosen by the file, so a linear membership scan would make the audit quadratic in it. It is
@@ -139,11 +143,11 @@ fn follow_subifds<S: ReadAt>(
                     });
                     break;
                 }
-                let mut shadowed = Vec::new();
+                let mut found = Vec::new();
                 let crate::ChainedIfd {
                     ifd: mut child,
                     next,
-                } = match reader.read_ifd_at_reporting(offset, map, &mut shadowed, 0) {
+                } = match reader.read_ifd_at_reporting(offset, map, &mut found, 0) {
                     Ok(parsed) => parsed,
                     // Transport failures abort the audit; file defects are findings.
                     Err(error) if error.kind() == ErrorKind::Io => return Err(error),
@@ -158,7 +162,7 @@ fn follow_subifds<S: ReadAt>(
                     }
                 };
                 if !reported.contains(&offset) {
-                    findings.append(&mut shadowed);
+                    findings.append(&mut found);
                 }
                 declare_extents(spec, &child, map);
                 follow_subifds(
@@ -185,4 +189,113 @@ fn follow_subifds<S: ReadAt>(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::audit::{AuditFinding, Auditor, StandardAuditSpec, audit};
+    use crate::{ByteOrder, Value, Variant};
+
+    /// A directory with one `ASCII` field (`Artist`, 315) holding the inline Latin-1 bytes `É` and a
+    /// NUL, as a bare classic stream: header, then the directory @ 8 with its entry record @ 10.
+    const LATIN1_STREAM: &[u8] = &[
+        b'I', b'I', 0x2a, 0x00, 0x08, 0x00, 0x00, 0x00, // header, IFD0 @ 8
+        0x01, 0x00, // 1 entry
+        0x3b, 0x01, 0x02, 0x00, 0x02, 0x00, 0x00, 0x00, 0xC9, 0x00, 0x00, 0x00, // 315
+        0x00, 0x00, 0x00, 0x00, // next = 0
+    ];
+
+    /// A non-UTF-8 `ASCII` field is a finding and not a failure: the walk returns it verbatim, and
+    /// its bytes stay classified.
+    #[test]
+    fn a_non_utf8_ascii_field_is_a_finding() {
+        let out = audit(LATIN1_STREAM, &StandardAuditSpec).expect("audit");
+        assert_eq!(
+            out.findings,
+            vec![AuditFinding::NonUtf8Ascii {
+                ifd: 8,
+                tag: 315,
+                offset: 10,
+            }]
+        );
+        assert_eq!(
+            out.file.ifds[0].get(315),
+            Some(&Value::NonUtf8Ascii(vec![0xC9, 0]))
+        );
+        assert!(out.report.is_fully_classified(), "report: {:?}", out.report);
+    }
+
+    /// Only the entry the directory holds is named as non-UTF-8: the one a later duplicate shadows
+    /// is a shadowed entry and nothing else, whichever of the two is not UTF-8.
+    #[test]
+    fn a_shadowed_non_utf8_ascii_entry_is_only_shadowed() {
+        let stream = |first: u8, second: u8| {
+            let mut data = vec![b'I', b'I', 0x2a, 0, 8, 0, 0, 0, 2, 0];
+            for byte in [first, second] {
+                data.extend_from_slice(&[0x3b, 1, 2, 0, 2, 0, 0, 0, byte, 0, 0, 0]);
+            }
+            data.extend_from_slice(&[0; 4]);
+            audit(&data[..], &StandardAuditSpec)
+                .expect("audit")
+                .findings
+        };
+        let shadowed = AuditFinding::ShadowedEntry {
+            ifd: 8,
+            tag: 315,
+            offset: 10,
+        };
+        let non_utf8 = AuditFinding::NonUtf8Ascii {
+            ifd: 8,
+            tag: 315,
+            offset: 22,
+        };
+        assert_eq!(stream(0xC9, b'E'), vec![shadowed]);
+        assert_eq!(stream(b'E', 0xC9), vec![shadowed, non_utf8]);
+    }
+
+    /// A top-level directory that a pointer tag names too is decoded twice, and its non-UTF-8 field
+    /// is reported once.
+    #[test]
+    fn a_non_utf8_field_of_a_top_level_directory_reached_as_a_subifd_is_reported_once() {
+        let data: &[u8] = &[
+            b'I', b'I', 0x2a, 0x00, 0x08, 0x00, 0x00, 0x00, // header, IFD0 @ 8
+            0x01, 0x00, // IFD0: 1 entry
+            0x4a, 0x01, 0x04, 0x00, 0x01, 0x00, 0x00, 0x00, 0x1a, 0x00, 0x00,
+            0x00, // 330 -> 26
+            0x1a, 0x00, 0x00, 0x00, // next = 26: IFD1 is also top-level
+            0x01, 0x00, // IFD1 @ 26: 1 entry
+            0x3b, 0x01, 0x02, 0x00, 0x02, 0x00, 0x00, 0x00, 0xC9, 0x00, 0x00, 0x00, // @28
+            0x00, 0x00, 0x00, 0x00, // next = 0
+        ];
+        let out = audit(data, &StandardAuditSpec).expect("audit");
+        assert_eq!(
+            out.findings,
+            vec![AuditFinding::NonUtf8Ascii {
+                ifd: 26,
+                tag: 315,
+                offset: 28,
+            }]
+        );
+    }
+
+    /// An embedded chain's non-UTF-8 field is reported at its **physical** offsets.
+    #[test]
+    fn walk_embedded_reports_a_non_utf8_field_at_physical_offsets() {
+        let base = 1000u64;
+        let mut outer = vec![0u8; base as usize];
+        outer.extend_from_slice(LATIN1_STREAM);
+        let mut auditor = Auditor::new(&outer[..]).expect("new");
+        auditor
+            .walk_embedded(base, 8, ByteOrder::LittleEndian, Variant::Classic)
+            .expect("walk_embedded");
+        let findings = auditor.finish().expect("finish").findings;
+        assert_eq!(
+            findings,
+            vec![AuditFinding::NonUtf8Ascii {
+                ifd: base + 8,
+                tag: 315,
+                offset: base + 10,
+            }]
+        );
+    }
 }

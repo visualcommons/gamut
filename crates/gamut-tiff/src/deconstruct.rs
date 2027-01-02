@@ -222,6 +222,9 @@ impl Findings {
                 AuditFinding::ShadowedEntry { ifd, tag, .. } => {
                     *shadowed.entry((ifd, tag)).or_default() += 1;
                 }
+                AuditFinding::NonUtf8Ascii { ifd, tag, .. } => {
+                    self.anomalies.push(Anomaly::non_utf8_ascii(ifd, tag));
+                }
                 // The finding taxonomy may grow; unrecognised findings are not anomalies.
                 _ => {}
             }
@@ -687,6 +690,36 @@ mod tests {
         assert!(report.segments.conflicts.is_empty(), "{report:?}");
         assert_eq!(report.segments.shared.len(), 1, "{report:?}");
         assert!(report.segments.is_fully_classified(), "{report:?}");
+    }
+
+    /// A Latin-1 field is a warning that names its directory, and not a failed deconstruct — in a
+    /// metadata sub-IFD too, whose tags the codec does not check itself.
+    #[test]
+    fn flags_a_non_utf8_ascii_field_as_a_warning() {
+        let mut exif = Ifd::new();
+        exif.set(42032, Value::NonUtf8Ascii(b"Jos\xE9\0".to_vec())); // CameraOwnerName
+        let mut ifd = image_ifd();
+        ifd.set(tags::ARTIST, Value::NonUtf8Ascii(b"Jos\xE9\0".to_vec()));
+        ifd.set_sub_ifd(tags::EXIF_IFD, vec![exif]);
+        let bytes = write_image(
+            ByteOrder::LittleEndian,
+            Variant::Classic,
+            &ifd,
+            &[vec![0u8; 4]],
+        )
+        .expect("write");
+        let exif_at = gamut_ifd::read(&bytes).expect("read").ifds[0]
+            .get_u32(tags::EXIF_IFD)
+            .expect("the Exif pointer");
+        let report = deconstruct(&bytes).expect("deconstruct");
+        assert_clean_coverage(&report);
+        assert_eq!(
+            report.anomalies,
+            [
+                Anomaly::non_utf8_ascii(8, tags::ARTIST),
+                Anomaly::non_utf8_ascii(exif_at.into(), 42032),
+            ]
+        );
     }
 
     #[test]

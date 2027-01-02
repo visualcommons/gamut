@@ -64,9 +64,9 @@ Notes on reading them:
   count of one). Anything else reads as `None` and stays in `ifd()`. `FlashExposureComp` is the raw
   `SRATIONAL` numerator/denominator pair, not a float.
 - **Text** fields return the text before the first NUL, which is what exiv2 reports; the raw value
-  with any padding stays in `ifd()`. As for Canon (`../canon/README.md`), a text field holding any
-  non-UTF-8 byte is unreadable through `gamut-ifd` and its accessor returns `None` where exiv2
-  still reports the prefix.
+  with any padding stays in `ifd()`. As for Canon (`../canon/README.md`), stale non-UTF-8 bytes in
+  that padding do not hide the text, and text that is itself not UTF-8 reads as `None` where exiv2
+  still reports its bytes.
 - **Arrays** (`FileFormat`, `LensSpec`, `FullImageSize`) come back whole. ExifTool documents
   `FullImageSize` as height then width; the view does not reorder or name the elements.
 - **Offsets** are file-absolute. A view built from the note's bytes alone (`MakerNote::sony`) can

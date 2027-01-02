@@ -54,7 +54,7 @@ impl ExifReader {
     }
 
     /// Recovers per **entry** rather than per directory: an entry whose value cannot be read (its
-    /// count overflows, its value lies outside the stream, or an `ASCII` value is not UTF-8) is
+    /// count overflows, its value lies outside the stream, or a `UTF8` value is not UTF-8) is
     /// skipped, and the directory it sat in — the 0th or 1st IFD, or an Exif/GPS/Interop sub-IFD —
     /// survives without it. Each skip is named in
     /// [`ReadReport::dropped_entries`](crate::ReadReport::dropped_entries).
@@ -239,6 +239,26 @@ mod tests {
         assert_eq!(exif.get(IfdKind::Image, EXIF_IFD_POINTER), None);
         assert_eq!(exif.get(IfdKind::Image, GPS_IFD_POINTER), None);
         assert_eq!(exif.get(IfdKind::Exif, INTEROP_IFD_POINTER), None);
+    }
+
+    /// A Latin-1 field costs nothing, even in strict mode: the parse keeps it and everything beside
+    /// it, and writes the same blob back. The text accessors do not guess its code page.
+    #[test]
+    fn a_latin1_ascii_field_round_trips_byte_for_byte() {
+        let make = Value::NonUtf8Ascii(b"Soci\xE9t\xE9\0".to_vec());
+        let mut source = Exif::new(ByteOrder::BigEndian);
+        source.set_tag(ExifTag::Make, make.clone());
+        source.set_tag(ExifTag::Orientation, Value::Short(vec![6]));
+        let blob = source.to_bytes().expect("write");
+
+        let parsed = ExifReader::new()
+            .with_strict(true)
+            .parse(&blob)
+            .expect("parse");
+        assert_eq!(parsed.get_tag(ExifTag::Make), Some(&make));
+        assert_eq!(parsed.make(), None);
+        assert_eq!(parsed.orientation(), Some(6));
+        assert_eq!(parsed.to_bytes().expect("rewrite"), blob);
     }
 
     #[test]

@@ -28,7 +28,7 @@ pub(super) fn decode_profile(ifd0: &TrackedIfd) -> Result<Option<CameraProfile>>
     {
         return Ok(None);
     }
-    let model = ascii_value(ifd0.get(tags::UNIQUE_CAMERA_MODEL)).ok_or_else(|| {
+    let model = ascii_value(ifd0, tags::UNIQUE_CAMERA_MODEL).ok_or_else(|| {
         Error::invalid_input(env!("CARGO_PKG_NAME"), "DNG: missing UniqueCameraModel")
     })?;
     let color_matrix1 = matrix9(ifd0, tags::COLOR_MATRIX1)?;
@@ -85,7 +85,7 @@ pub(super) fn decode_profile(ifd0: &TrackedIfd) -> Result<Option<CameraProfile>>
     if let Some(be) = f64_vec(ifd0.get(tags::BASELINE_EXPOSURE)).and_then(|v| v.first().copied()) {
         profile = profile.with_baseline_exposure(be);
     }
-    if let Some(name) = ascii_value(ifd0.get(tags::PROFILE_NAME)) {
+    if let Some(name) = ascii_value(ifd0, tags::PROFILE_NAME) {
         profile = profile.with_profile_name(name);
     }
     if let Some(policy) = ifd0
@@ -126,8 +126,18 @@ pub(super) fn bytes_value(value: Option<&Value>) -> Option<Vec<u8>> {
 }
 
 /// Extracts an `ASCII` (or Exif 3.0 `UTF8`) string value.
-pub(super) fn ascii_value(value: Option<&Value>) -> Option<String> {
-    value?.as_str().map(ToOwned::to_owned)
+///
+/// An `ASCII` value that is not UTF-8 is read with `U+FFFD` for each malformed sequence, so that a
+/// name in another code page does not fail the file. The bytes that replaces are not lost: the tag
+/// is un-marked as consumed and still reaches the extras verbatim.
+pub(super) fn ascii_value(ifd: &TrackedIfd, tag: u16) -> Option<String> {
+    let value = ifd.get(tag)?;
+    if let Value::NonUtf8Ascii(field) = value {
+        ifd.untouch(tag);
+        let text = field.strip_suffix(&[0]).unwrap_or(field);
+        return Some(String::from_utf8_lossy(text).into_owned());
+    }
+    value.as_str().map(ToOwned::to_owned)
 }
 
 /// Divides a rational's parts, mapping a zero denominator to `0.0` (the numeric policy is this
@@ -200,6 +210,29 @@ mod tests {
             Some(vec![0.5])
         );
         assert_eq!(unsigned_f64s(&Value::Byte(vec![7])), None);
+    }
+
+    /// A string that is not UTF-8 is read lossily without its terminator, and its tag stays in the
+    /// extras with the file's own bytes; a string that is UTF-8 is consumed.
+    #[test]
+    fn ascii_value_keeps_the_bytes_of_a_non_utf8_string_in_the_extras() {
+        let field = Value::NonUtf8Ascii(b"Cam\xE9ra\0".to_vec());
+        let mut ifd = Ifd::new();
+        ifd.set(tags::UNIQUE_CAMERA_MODEL, field.clone());
+        ifd.set(tags::PROFILE_NAME, Value::Ascii("plain".into()));
+        let tracked = TrackedIfd::new(&ifd);
+        assert_eq!(
+            ascii_value(&tracked, tags::UNIQUE_CAMERA_MODEL).as_deref(),
+            Some("Cam\u{FFFD}ra")
+        );
+        assert_eq!(
+            ascii_value(&tracked, tags::PROFILE_NAME).as_deref(),
+            Some("plain")
+        );
+        let extras = tracked.remaining();
+        assert_eq!(extras.len(), 1);
+        assert_eq!(extras[0].tag, tags::UNIQUE_CAMERA_MODEL);
+        assert_eq!(extras[0].value, field);
     }
 
     /// A colour profile needs all three of `ColorMatrix1`, `CalibrationIlluminant1` and an as-shot

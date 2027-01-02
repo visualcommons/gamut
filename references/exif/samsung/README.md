@@ -98,9 +98,9 @@ Notes on reading them:
   65535 as "Neutral"; the view does neither.
 - **`Version`** comes back whole, as stored (four ASCII digits, e.g. `0100`).
 - **Text** fields return the text before the first NUL, which is what exiv2 reports; the raw value
-  with any padding stays in `ifd()`. As for Canon (`../canon/README.md`), a text field holding any
-  non-UTF-8 byte is unreadable through `gamut-ifd` and its accessor returns `None` where exiv2
-  still reports the prefix.
+  with any padding stays in `ifd()`. As for Canon (`../canon/README.md`), stale non-UTF-8 bytes in
+  that padding do not hide the text, and text that is itself not UTF-8 reads as `None` where exiv2
+  still reports its bytes.
 - **`Preview`** is followed: the IFD at the `LONG` or `IFD` offset it holds, counted from the
   note's start, is read leniently and returned whole by `preview()`; its entries
   (`0x0201`/`0x0202`, the preview JPEG's offset and length, also note-relative) are not

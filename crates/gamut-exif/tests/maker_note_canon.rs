@@ -55,7 +55,8 @@ const SHOT_INFO: [u16; 6] = [12, 0, 160, 192, 0, 31];
 
 /// A Canon note as a body writes it: a bare IFD at byte 0, a zero next-IFD pointer, and every
 /// out-of-line value after it, addressed from the TIFF header with the note standing at
-/// `note_at`. `OwnerName` is fixed-width and NUL-padded, as Canon writes it.
+/// `note_at`. `OwnerName` is fixed-width and NUL-padded, as Canon writes it, and `LensModel` has the
+/// stale non-UTF-8 bytes in its padding that a real EOS 5D Mark III note has.
 fn canon_note(order: ByteOrder, note_at: u32) -> Vec<u8> {
     let entries = [
         shorts(0x0001, &CAMERA_SETTINGS, order),
@@ -70,7 +71,7 @@ fn canon_note(order: ByteOrder, note_at: u32) -> Vec<u8> {
         ),
         long(0x000c, 22_334_455, order),
         long(0x0010, 0x8000_0421, order),
-        ascii(0x0095, b"RF24-105mm F4 L IS USM\0"),
+        ascii(0x0095, b"RF24-105mm F4 L IS USM\0\0\xfd\xff\x48\xcc"),
         ascii(0x0096, b"XA1234567\0"),
     ];
     let count = entries.len() as u32;
@@ -210,7 +211,9 @@ fn every_entry_agrees_with_exiv2() {
                 Value::Short(_) if matches!(field.tag, 0x0001 | 0x0004) => continue,
                 Value::Short(values) => joined(values),
                 Value::Long(values) => joined(values),
-                Value::Ascii(text) => text.split('\0').next().unwrap_or_default().to_owned(),
+                Value::Ascii(_) | Value::NonUtf8Ascii(_) => {
+                    field.value.first_str().expect("UTF-8 text").to_owned()
+                }
                 other => panic!("unexpected value {other:?}"),
             };
             let key = format!("Exif.Canon.0x{:04x}", field.tag);

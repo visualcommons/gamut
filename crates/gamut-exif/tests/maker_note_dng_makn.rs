@@ -38,12 +38,12 @@ fn the_5d3_note_reads_completely_at_its_original_offset() {
         .canon(moved.byte_order, moved.original_offset)
         .expect("reads")
         .expect("a Canon note");
-    // Every value offset lands inside the note once it stands where the CR2 had it. The one
-    // unreadable entry is `LensModel` (0x0095): its 74 bytes hold `EF70-200mm f/2.8L IS II USM`,
-    // NUL padding, then the stale non-UTF-8 bytes `fd ff 48 cc`, the text divergence
-    // `references/exif/canon/README.md` records. It is in range; only its decoding refuses it.
-    assert_eq!(canon.unreadable_tags(), &[0x0095]);
-    assert_eq!(canon.ifd().fields().len(), 41);
+    // Every value offset lands inside the note once it stands where the CR2 had it. `LensModel`
+    // (0x0095) is the one text field that is not UTF-8: its 74 bytes hold the name, NUL padding,
+    // then the stale bytes `fd ff 48 cc`, which do not hide the name.
+    assert!(canon.unreadable_tags().is_empty());
+    assert_eq!(canon.ifd().fields().len(), 42);
+    assert_eq!(canon.lens_model(), Some("EF70-200mm f/2.8L IS II USM"));
     assert_eq!(canon.image_type(), Some("Canon EOS 5D Mark III"));
     assert_eq!(canon.firmware_version(), Some("Firmware Version 1.2.3"));
     assert_eq!(canon.model_id(), Some(0x8000_0285));
