@@ -88,6 +88,7 @@ run. Each is a hypothesis; a rejected one is archived like the others. Sizes are
 | 15 | M5 | Does the finished encoder pass on held-out photographs? | libjxl effort 7 | Not by Butteraugli, by the other two everywhere (1477) |
 | 16 | M6 | Do constants fitted together on squares hold on whole photographs? | Those of Gate 2 | Yes: 6.9% smaller (1480) |
 | 17 | M6 | Do they hold on the held-out photographs? | libjxl effort 7 | Yes, by all three metrics: 18 to 23% smaller (1483) |
+| 18 | M6 | Do half blocks, a filter that reaches further and a finer B close the gap to `jixel`? | The fitted constants | A little: 0.7% smaller on small held-out photographs (1484) |
 
 ## A second look, after Gate 2
 
@@ -108,8 +109,9 @@ them:
 | A context stayed in the cluster it was first put in | Contexts move for as long as that saves bits |
 
 Still built in: one set of histograms for the whole image, the default map of block contexts, one split of
-integers into tokens, no transforms smaller than 8 × 8, no choice that sees the decoded picture, one
-strength of the edge-preserving filter for all blocks, and the same constants at every distance.
+integers into tokens, no choice that sees the decoded picture, one strength of the edge-preserving filter for
+all blocks, and the same constants at every distance. Transforms of half a block and how far that filter
+reaches can be set since #1484, and are off.
 
 **What was tried?** The 15 experiments above. Each changed one thing and left the rest at libjxl's values.
 
@@ -147,7 +149,29 @@ some ideas failed for want of what they need: 64 × 64 transforms were tried onl
   back to libjxl's by hand.
 - **Tried, and of no use:** steps and prices by how busy a block is (0.1% at most), several steps tried for each
   transform, and smoothing the LF image at the larger distances. Each on squares only.
-- **Open:** why `jixel` pulls ahead from its distance 1.4 (#1484).
+- **Open:** what closes the gap to `jixel`. The next section has what is known.
+
+### Why `jixel` pulls ahead
+
+Experiment 1484 took the files of both apart at equal score, on the 45 tuning photographs of experiment 1216:
+512 pixels a side, and none of them fitted a constant before. The gap is wider there than at 2048 pixels, so its
+shape counts and not its size.
+
+- **There is no distance at which it starts.** By SSIMULACRA 2 it grows evenly as quality falls, from 4.4% at
+  `jixel`'s distance 0.5 to 14.0% at its 2. At 1.4 it grew past the noise on the large photographs.
+- **One step is real.** From distance 1.25 `jixel` quantises X 1.25 times finer, and its lead by ColorVideoVDP jumps
+  from 6.7 to 11.7%. That trades one metric for another and is no gain.
+- **By part, at its distance 1.4:** Meridian's files are 8.7% larger in all. Y's coefficients are 5.5 of it, the tables
+  and histograms 2.9 and the LF image 2.5, while X, B and the headers are smaller. Most of the 2.9 is the context map
+  (#1537), which weighs about eight times less at 2048 pixels.
+- **Two of Meridian's own choices lose there.** The format's tables with fixed rounding thresholds, which is what
+  `jixel`'s files show, beat the fitted tables with the coefficient search at every distance, by all three metrics.
+  With `jixel`'s division into transforms too, that takes back 4.0 of 10.6% at its distance 1.4. This was a pilot. On
+  large photographs both choices were confirmed (1463, 1480), so they are not yet undone (#1539).
+- **Constants by distance are of no use.** Every one tried gained or lost alike at 0.6, 1 and 1.9.
+- **Transforms of half a block are worth it with a table of their own.** 1466 tried them with the format's and found
+  nothing. With a filter that reaches 1.5 times as far and a finer B they save 0.7% on held-out photographs, less than
+  on those the table was fitted on, and nothing where the gap is widest. They are off.
 
 ## How it is measured
 

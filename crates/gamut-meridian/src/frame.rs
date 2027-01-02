@@ -7,7 +7,7 @@ use gamut_jxl::codestream::{Channel, ContextTree, Predictor, TreeProperty, table
 use crate::chroma::{Shares, TILE};
 use crate::coded::{Area, Coded, Divided};
 use crate::orders;
-use crate::quant::Quantizer;
+use crate::quant::{Quantizer, to_half};
 use crate::search::Search;
 use crate::shape::SIZES;
 use crate::sharpen::sharpen;
@@ -176,8 +176,16 @@ fn write_header(w: &mut BitWriter, tuning: &Tuning) {
     }
     w.put(tuning.edge_passes, 2);
     if tuning.edge_passes > 0 {
-        // The default strengths, channel weights and noise levels.
-        w.put(0, 3);
+        // The default strengths and channel weights.
+        w.put(0, 2);
+        let reaches = tuning.edge_reach != 1.0;
+        w.put(u32::from(reaches), 1);
+        if reaches {
+            // The noise levels: what a step is taken for, and the rest as it is by default.
+            for level in [0.46 * tuning.edge_reach, 0.9, 6.5, 2.0 / 3.0] {
+                w.put(u32::from(to_half(level)), 16);
+            }
+        }
     }
     // No extensions of the filters.
     w.put(0, 2);
@@ -346,5 +354,32 @@ mod tests {
         w.put(1, 1);
         let expected = 3u32 << 8 | 2 << 11 | 1 << 19 | 1 << 30;
         assert_eq!(w.finish(), expected.to_le_bytes());
+    }
+
+    /// Four numbers of 16 bits more, of which the first is the reach times 0.46, and the format's default is
+    /// not stated.
+    #[test]
+    fn a_filter_that_reaches_further_states_its_noise_levels() {
+        let header = |edge_reach: f32| {
+            let mut w = BitWriter::default();
+            let tuning = Tuning {
+                edge_passes: 1,
+                edge_reach,
+                ..Tuning::PLAIN
+            };
+            write_header(&mut w, &tuning);
+            (w.bit_len(), w.finish())
+        };
+        let (usual, _) = header(1.0);
+        let (bits, bytes) = header(2.0);
+        assert_eq!(bits, usual + 4 * 16);
+        let all = bytes
+            .iter()
+            .rev()
+            .fold(0u128, |all, byte| all << 8 | u128::from(*byte));
+        // Only the 4 bits for no extensions come after them.
+        let level = |i: usize| (all >> (bits - 4 - 64 + 16 * i)) as u16;
+        // 0.92, 0.9, 6.5 and 2 / 3 as 16-bit floats.
+        assert_eq!([0, 1, 2, 3].map(level), [0x3B5C, 0x3B33, 0x4680, 0x3955]);
     }
 }

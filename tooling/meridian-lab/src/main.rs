@@ -11,13 +11,13 @@
 //!   each colour space does not hold, and the SHA-256 of the samples of every variant.
 //! - `reach --dir DIR [--jobs N]` prints how far each image, at a long edge of 2048 pixels so that
 //!   noise is averaged out, gets from the edge of sRGB to that of each wider gamut (`src/reach.rs`).
-//! - `measure --dir DIR [--jobs N] [--images LIST] [--size S] [--variant V] [--arm A]` codes every
-//!   image in every size, variant and arm at every distance, and scores it. `LIST` is a file that
+//! - `measure --dir DIR [--jobs N] [--images LIST] [--size S] [--variant V] [--arm A]
+//!   [--distances D,D]` codes every image in every size, variant and arm at every distance, and scores it. `LIST` is a file that
 //!   names the images to take, one per line; those of another directory are passed over. The other
 //!   filters take a comma-separated list of names. `bytes` is the bare codestream and `cpu_ms` what Linux charged the encoding thread.
 //!   Take times from a run with `--jobs 1` on an idle machine.
-//! - `encode --dir DIR --out OUT [--jobs N] [--images LIST] [--size S] [--variant V] [--arm A]` writes
-//!   the codestreams that `measure` would score.
+//! - `encode --dir DIR --out OUT [--jobs N] [--images LIST] [--size S] [--variant V] [--arm A]
+//!   [--distances D,D]` writes the codestreams that `measure` would score.
 //! - `serve --dir DIR [--jobs N] [--side PIXELS] [--distances D,D]` answers each arm's name on stdin with
 //!   the sizes and scores of a square of every image, for searches over many arms.
 //! - `time --dir DIR [--rounds N] [--images LIST] [--size S] [--variant V] [--arm A]` prints the least
@@ -236,6 +236,7 @@ struct Selection {
     sizes: Vec<(&'static str, usize)>,
     variants: Vec<Variant>,
     arms: Vec<Arm>,
+    distances: Vec<f32>,
 }
 
 /// Calls `on` with the samples of every selected size and variant of the image, one at a time since a
@@ -276,7 +277,7 @@ fn measure(path: &Path, selection: &Selection, scorer: &mut Scorer) -> Result<St
     sources(path, selection, |size, variant, dims, source| {
         let reference = little_endian(&source.to_sixteen());
         for arm in selection.arms.iter().filter(|a| a.codes(variant.space)) {
-            for distance in DISTANCES {
+            for &distance in &selection.distances {
                 let start = thread_cpu_ms();
                 let stream = arm.encode(&source, dims, variant.space, distance);
                 let cpu_ms = thread_cpu_ms() - start;
@@ -303,7 +304,7 @@ fn encode(path: &Path, selection: &Selection, out: &Path) -> Result<String, Stri
     let mut failed = None;
     sources(path, selection, |size, variant, dims, source| {
         for arm in selection.arms.iter().filter(|a| a.codes(variant.space)) {
-            for distance in DISTANCES {
+            for &distance in &selection.distances {
                 let stream = arm.encode(&source, dims, variant.space, distance);
                 let (image, variant) = (name(path), variant.name);
                 let arm = arm.name.replace('/', "-");
@@ -347,13 +348,22 @@ fn serve(paths: &[PathBuf], jobs: usize, side: usize, distances: &[f32]) -> Resu
                 loop {
                     let i = next.fetch_add(1, Ordering::Relaxed);
                     let Some(path) = paths.get(i) else { break };
-                    let light = Master::load(path).map(|m| m.light().shrink(SIZES[1].1));
-                    let square = light.map(|light| {
-                        let Samples::Eight(all) = light.convert(Space::Srgb, false) else {
+                    let selection = Selection {
+                        sizes: vec![
+                            SIZES[usize::from(path.extension().is_some_and(|e| e == "tif"))],
+                        ],
+                        variants: vec![VARIANTS[0]],
+                        arms: Vec::new(),
+                        distances: Vec::new(),
+                    };
+                    let mut square = None;
+                    let read = sources(path, &selection, |_, _, dims, samples| {
+                        let Samples::Eight(all) = samples else {
                             unreachable!("8 bits were asked for")
                         };
-                        cut(all, (light.width, light.height), side, i)
+                        square = Some(cut(all, dims, side, i));
                     });
+                    let square = read.and(square.ok_or_else(|| "no samples".to_owned()));
                     loaded
                         .lock()
                         .expect("no worker panicked")
@@ -470,6 +480,15 @@ fn option<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
     args.get(at + 1).map(String::as_str)
 }
 
+/// The distances the option names, or those of `usual`.
+fn distances(args: &[String], usual: &[f32]) -> Result<Vec<f32>, String> {
+    let Some(list) = option(args, "--distances") else {
+        return Ok(usual.to_vec());
+    };
+    let distances: Option<_> = list.split(',').map(|d| d.parse().ok()).collect();
+    distances.ok_or_else(|| "--distances takes numbers".to_owned())
+}
+
 /// The members of `all` the option names, or all of them without it.
 fn select<T: Copy>(
     args: &[String],
@@ -514,13 +533,8 @@ fn run(args: &[String]) -> Result<String, String> {
         "serve" => {
             let side = option(args, "--side").unwrap_or("512");
             let side = side.parse().map_err(|_| "--side takes a count of pixels")?;
-            let distances: Option<Vec<f32>> = option(args, "--distances")
-                .unwrap_or("0.6,1,1.7")
-                .split(',')
-                .map(|d| d.parse().ok())
-                .collect();
-            let distances = distances.ok_or("--distances takes numbers")?;
-            serve(&paths(&["tif"])?, jobs, side, &distances)?;
+            let distances = distances(args, &[0.6, 1.0, 1.7])?;
+            serve(&paths(&["png", "tif"])?, jobs, side, &distances)?;
             Ok(String::new())
         }
         "measure" | "time" | "encode" => {
@@ -534,6 +548,7 @@ fn run(args: &[String]) -> Result<String, String> {
                         .collect::<Result<_, _>>()?,
                     None => ARMS.to_vec(),
                 },
+                distances: distances(args, &DISTANCES)?,
             };
             let mut images = paths(&["png", "tif"])?;
             if let Some(list) = option(args, "--images") {
@@ -607,6 +622,17 @@ fn main() -> ExitCode {
 mod tests {
     use super::*;
 
+    #[test]
+    fn distances_are_those_asked_for_or_the_usual() {
+        let of = |args: &[&str]| {
+            let args: Vec<String> = args.iter().map(ToString::to_string).collect();
+            distances(&args, &[1.0])
+        };
+        assert_eq!(of(&["--arm", "meridian"]), Ok(vec![1.0]));
+        assert_eq!(of(&["--distances", "0.5,2"]), Ok(vec![0.5, 2.0]));
+        assert!(of(&["--distances", "0.5,far"]).is_err());
+    }
+
     /// An sRGB PNG is given to the encoders as it is, and only where that is what was asked for.
     #[test]
     fn a_png_is_one_source_with_its_own_samples() {
@@ -623,6 +649,7 @@ mod tests {
                 sizes: sizes.to_vec(),
                 variants: variants.to_vec(),
                 arms: Vec::new(),
+                distances: Vec::new(),
             };
             let mut seen = Vec::new();
             sources(&path, &selection, |size, variant, dims, samples| {

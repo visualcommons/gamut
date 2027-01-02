@@ -2,7 +2,7 @@
 
 use gamut_bitstream::jxl::{BitWriter, EntropyCode, Histogram, Symbol};
 
-use crate::shape::{SIZES, Shape};
+use crate::shape::{SIZES, Shape, Split};
 use crate::tokens::{self, CONTEXTS, Orders, Transform};
 
 /// The contexts of the numbers that state an order.
@@ -41,6 +41,7 @@ pub fn choose(transforms: &[Transform]) -> Orders {
 fn one_of_each_size() -> [Shape; SIZES] {
     [
         Shape::ONE,
+        Shape::split(Split::Above),
         Shape::new(1, 1),
         Shape::new(2, 2),
         Shape::new(0, 1),
@@ -177,6 +178,12 @@ pub fn write(w: &mut BitWriter, orders: &Orders) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_sizes_come_in_the_order_of_their_numbers() {
+        let numbers = one_of_each_size().map(Shape::order);
+        assert!(numbers.into_iter().eq(0..SIZES));
+    }
 
     #[test]
     fn an_order_is_stated_by_what_it_skips() {

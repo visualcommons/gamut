@@ -76,10 +76,10 @@ fn balance() -> impl Strategy<Value = Balance> {
     };
     (
         (0.5f32..2.0, 0u32..=7, 0u32..=7),
-        gains(8 * 3 * 8),
+        gains(9 * 3 * 8),
         gains(3),
         gains(3 * 8),
-        gains(8),
+        gains(9),
     )
         .prop_map(|((lf, x, b), steps, lf_steps, weights, sizes)| Balance {
             steps: array::from_fn(|size| {
@@ -118,7 +118,7 @@ fn choices(base: Tuning) -> impl Strategy<Value = Tuning> {
         0usize..=1,
         proptest::bool::ANY,
         balance(),
-        proptest::bool::ANY,
+        (proptest::bool::ANY, proptest::bool::ANY, 0.5f32..3.0),
     )
         .prop_map(
             move |(
@@ -132,7 +132,7 @@ fn choices(base: Tuning) -> impl Strategy<Value = Tuning> {
                 searches,
                 divide_again,
                 balance,
-                weighted,
+                (weighted, small, edge_reach),
             )| {
                 Tuning {
                     smoothing,
@@ -146,6 +146,8 @@ fn choices(base: Tuning) -> impl Strategy<Value = Tuning> {
                     divide_again,
                     balance,
                     weighted,
+                    small,
+                    edge_reach,
                     ..base
                 }
             },
@@ -170,6 +172,35 @@ proptest! {
     fn a_few_streams_of_noise_decode_near_it((image, color, distance, tuning) in case()) {
         let meridian = MeridianEncoder::with_tuning(tuning);
         prop_assert_eq!(a_stream_decodes_near_its_image(meridian, &image, color, distance, libjxl), Ok(()));
+    }
+}
+
+/// Each kind of halves covers the picture by itself, so that decoders read nothing else.
+#[test]
+fn a_picture_of_halved_blocks_decodes_near_it() {
+    let (width, height) = (70, 45);
+    let samples = (0..height * width)
+        .flat_map(|i| {
+            let (x, y) = (i % width, i / width);
+            [x * 3, y * 4, 40 + (x * y) % 90].map(|v| v as u16)
+        })
+        .collect();
+    let image = Raster {
+        width,
+        height,
+        channels: 3,
+        sixteen_bit: false,
+        samples,
+    };
+    for kind in [12, 13] {
+        let tuning = Tuning {
+            small: true,
+            only: Some(kind),
+            ..Tuning::default()
+        };
+        let meridian = MeridianEncoder::with_tuning(tuning);
+        let near = a_stream_decodes_near_its_image(meridian, &image, ColorSpec::Srgb, 1.0, libjxl);
+        assert_eq!(near, Ok(()), "{kind}");
     }
 }
 

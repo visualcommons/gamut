@@ -34,8 +34,8 @@ pub fn default_orders() -> Orders {
 /// How many block contexts the default map has.
 const BLOCK_CONTEXTS: usize = 15;
 /// The default map: the block context of each size, for Y and for the other two.
-const OF_LUMA: [usize; SIZES] = [0, 2, 2, 3, 3, 4, 5, 6];
-const OF_CHROMA: [usize; SIZES] = [7, 9, 9, 10, 11, 12, 13, 14];
+const OF_LUMA: [usize; SIZES] = [0, 2, 2, 3, 3, 4, 5, 6, 1];
+const OF_CHROMA: [usize; SIZES] = [7, 9, 9, 10, 11, 12, 13, 14, 8];
 /// The contexts of a block's number of non-zero coefficients, for each block context.
 const COUNT_CONTEXTS: usize = 37;
 /// The contexts of a coefficient, for each block context.

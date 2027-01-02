@@ -12,10 +12,14 @@ pub struct Tuning {
     pub edge_passes: u32,
     /// The strength of that filter, 0 to 7.
     pub edge_strength: i32,
+    /// How far that filter reaches, against what the format takes by default.
+    pub edge_reach: f32,
     /// Whether the part of X and B that follows Y is searched for, or the format's default taken.
     pub chroma: bool,
     /// The longest side of a transform, in blocks: 1, 2, 4 or 8.
     pub longest: usize,
+    /// Whether a block of 8 × 8 pixels may be two transforms, of 8 × 4 or 4 × 8.
+    pub small: bool,
     /// What a bit costs when transforms are chosen, in squared steps of error.
     pub bit_price: f32,
     /// Whether coefficient orders are made for the image.
@@ -62,8 +66,10 @@ impl Tuning {
         smoothing: false,
         edge_passes: 0,
         edge_strength: 0,
+        edge_reach: 1.0,
         chroma: false,
         longest: 1,
+        small: false,
         bit_price: 0.12,
         orders: false,
         weighted: false,
