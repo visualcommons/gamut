@@ -14,8 +14,9 @@ Median of 50 decodes of a 6000x4000 stream to RGB, in ms:
 
 Every condition of the plan holds. The bar was 10% on `baseline-420` and no loss on the others. Each stream has
 one output fingerprint across the three gamut arms. The control, zune-jpeg from the binaries of `before` and
-`head`, moves by at most 1.2%, where 3% was allowed. The 1.3% on `baseline-444` is no larger than that noise, so
-it shows no loss but not a gain either.
+`head`, moves by at most 1.2% on any stream (`baseline-420`) and by 0.2% on `baseline-444`, where 3% was allowed.
+The 1.3% that gamut gains on `baseline-444` is about the size of the control's largest movement, which is too small
+to claim as a gain.
 
 ## What changed
 

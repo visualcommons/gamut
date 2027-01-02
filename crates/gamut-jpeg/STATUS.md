@@ -374,7 +374,7 @@ progressive-stream walker (scan script, per-scan DHTs, restart cadence, EOBn-run
   | --- | ---: | ---: | ---: | ---: |
   | `baseline-420` | 190.8 | **139.7** | −26.8% | 1.99 |
   | `baseline-422` | 224.5 | **184.2** | −17.9% | 2.43 |
-  | `baseline-444` | 238.3 | **235.2** | −1.3% (noise) | 2.57 |
+  | `baseline-444` | 238.3 | **235.2** | −1.3% (too small to claim) | 2.57 |
   | `progressive-420` | 331.8 | **279.5** | −15.8% | 1.66 |
 
   #1553 vectorised the chroma upsampling (`gamut-dsp`) and the full-range conversion to RGB (`gamut-color`).
