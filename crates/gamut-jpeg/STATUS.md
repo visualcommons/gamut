@@ -367,19 +367,21 @@ progressive-stream walker (scan script, per-scan DHTs, restart cadence, EOBn-run
   **provided every component received its DC first pass** (§G.1.1.1.1); otherwise the frame has no
   baseline and is rejected as `InvalidInput`. A stream truncated mid-scan (EOF with no terminating
   marker) is an `InvalidInput` error, never a panic.
-- **Decode speed (issue #169).** Median of 50 decodes to RGB in ms, 24 MP streams on one machine, so the
-  ratios are the result:
+- **Decode speed (issues #169 and #1553).** Median of 50 decodes to RGB in ms, 24 MP streams on one machine, so
+  the ratios are the result. "Before" and "now" are either side of #1553, measured in one run:
 
   | stream | before | now | change | now / zune-jpeg |
   | --- | ---: | ---: | ---: | ---: |
-  | `baseline-420` | 230.7 | **192.3** | −16.7% | 2.66 |
-  | `baseline-422` | 276.8 | **224.3** | −19.0% | 2.90 |
-  | `baseline-444` | 306.1 | **242.9** | −20.7% | 2.60 |
-  | `progressive-420` | 367.6 | **328.8** | −10.6% | 1.95 |
+  | `baseline-420` | 190.8 | **139.7** | −26.8% | 1.99 |
+  | `baseline-422` | 224.5 | **184.2** | −17.9% | 2.43 |
+  | `baseline-444` | 238.3 | **235.2** | −1.3% (too small to claim) | 2.57 |
+  | `progressive-420` | 331.8 | **279.5** | −15.8% | 1.66 |
 
-  `gamut-dsp`'s integer inverse DCT does eight columns at a time, and the entropy decoder's common path is
-  inlined. The output is identical. Presentation is the next target (#1553).
-  [`experiments/169/RESULTS.md`](../../experiments/169/RESULTS.md) has the method and what did not help.
+  #1553 vectorised the chroma upsampling (`gamut-dsp`) and the full-range conversion to RGB (`gamut-color`).
+  Before it, #169 took 16.7–20.7% off the baseline streams and 10.6% off the progressive one: `gamut-dsp`'s
+  integer inverse DCT does eight columns at a time, and the entropy decoder's common path is inlined. The output
+  is identical throughout. [`experiments/1553/RESULTS.md`](../../experiments/1553/RESULTS.md) and
+  [`experiments/169/RESULTS.md`](../../experiments/169/RESULTS.md) have the method and what did not help.
 - **Progressive decode speed (issue #1396).** Progressive decoding is 10.9% faster than before the
   change, and baseline decoding 2.7–3.0% slower, with identical output (24 MP streams, one machine).
   With gamut alone in its process the figures are 11.4% faster and 1.8–2.5% slower. A per-block word
