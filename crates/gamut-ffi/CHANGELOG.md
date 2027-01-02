@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0](https://github.com/visualcommons/gamut/compare/gamut-ffi-v0.2.0...gamut-ffi-v0.3.0) - 2027-01-02
+
+### Added
+
+- *(gamut-jxl)* write the container around any encoder's codestream
+- *(gamut-jxl)* add a pure-Rust lossless encoder behind encode-pure ([#1425](https://github.com/visualcommons/gamut/pull/1425))
+- *(gamut-avif)* add AbiAv1Decoder, write pasp, clap and thumbnails, and honour chroma for RGBA
+
+### Fixed
+
+- *(gamut-isobmff)* [**breaking**] share one payload among items with identical extents ([#1544](https://github.com/visualcommons/gamut/pull/1544))
+
+### Other
+
+- cut every crate manifest's comments to one or two lines
+- *(gamut-ffi)* state why AVIF decode is not in the C API
+
 ## [0.2.0](https://github.com/visualcommons/gamut/compare/gamut-ffi-v0.1.3...gamut-ffi-v0.2.0) - 2026-10-12
 
 ### Added

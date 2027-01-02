@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.1](https://github.com/visualcommons/gamut/compare/gamut-bitstream-v0.3.0...gamut-bitstream-v0.3.1) - 2027-01-02
+
+### Added
+
+- *(gamut-bitstream)* write shorter JPEG XL context maps ([#1540](https://github.com/visualcommons/gamut/pull/1540))
+- *(gamut-meridian)* fit all constants together, with tables, transforms and trees to match ([#1486](https://github.com/visualcommons/gamut/pull/1486))
+- *(gamut-meridian)* search for coefficients at the entropy coder's prices, off
+- *(gamut-jxl)* share the pure encoder's codestream parts
+
+### Fixed
+
+- *(gamut-bitstream)* write a JPEG XL context map in its shorter form
+
+### Other
+
+- Merge branch 'feat/meridian-m2' into feat/meridian-m3
+- *(gamut-bitstream)* pin the length at which a context map changes form
+- *(gamut-jxl)* close the gaps a mutation survey found in the shared parts
+- *(gamut-bitstream)* read bit fields from a loaded word
+
 ## [0.3.0](https://github.com/visualcommons/gamut/compare/gamut-bitstream-v0.2.4...gamut-bitstream-v0.3.0) - 2026-12-25
 
 ### Fixed

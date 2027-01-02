@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.0](https://github.com/visualcommons/gamut/compare/gamut-v0.4.0...gamut-v0.5.0) - 2027-01-02
+
+### Added
+
+- *(gamut-png)* convert gamut_core::Cicp to and from PNG's Cicp ([#1509](https://github.com/visualcommons/gamut/pull/1509))
+- *(gamut-jxl)* add a pure-Rust lossless encoder behind encode-pure ([#1425](https://github.com/visualcommons/gamut/pull/1425))
+- *(tonemap)* add HdrToSdr, a linearize, map and re-encode helper
+
+### Fixed
+
+- [**breaking**] raise the crates that expose gamut-exif or gamut-jxl types ([#1552](https://github.com/visualcommons/gamut/pull/1552))
+
+### Other
+
+- cut every crate manifest's comments to one or two lines
+- *(gamut)* run six whole use cases with only the features they declare ([#1503](https://github.com/visualcommons/gamut/pull/1503))
+- cover encode-pure in the READMEs, and compile its fuzz target per pull request ([#1429](https://github.com/visualcommons/gamut/pull/1429))
+
 ## [0.4.0](https://github.com/visualcommons/gamut/compare/gamut-v0.3.2...gamut-v0.4.0) - 2026-10-12
 
 ### Added

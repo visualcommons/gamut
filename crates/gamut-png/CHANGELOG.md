@@ -7,6 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.0.0](https://github.com/visualcommons/gamut/compare/gamut-png-v1.0.0...gamut-png-v2.0.0) - 2027-01-02
+
+### Added
+
+- *(gamut-png)* convert gamut_core::Cicp to and from PNG's Cicp ([#1509](https://github.com/visualcommons/gamut/pull/1509))
+
+### Fixed
+
+- [**breaking**] raise the crates that expose gamut-exif or gamut-jxl types ([#1552](https://github.com/visualcommons/gamut/pull/1552))
+
+### Other
+
+- run the affected crates' tests on pull requests ([#1536](https://github.com/visualcommons/gamut/pull/1536))
+- trim repeated encodes in the webp, png and avif slow suites ([#1528](https://github.com/visualcommons/gamut/pull/1528))
+- cut every crate manifest's comments to one or two lines
+- read back the options that no test would have missed ([#1510](https://github.com/visualcommons/gamut/pull/1510))
+- correct stale docs and comments, and remove small leftovers ([#1415](https://github.com/visualcommons/gamut/pull/1415))
+- *(gamut-png)* race a palette that loses the raw estimate ([#1410](https://github.com/visualcommons/gamut/pull/1410))
+- *(gamut-png)* race a palette against a colour key ([#1407](https://github.com/visualcommons/gamut/pull/1407))
+- *(deps)* update quick-xml to 0.43, md-5 to 0.11 and miniz_oxide to 0.9
+- *(png)* re-measure the concurrent brute-force trials with eight candidates
+- correct stale riff, isobmff and color STATUS rows and move the PNG bench re-run to #1363
+
 ## [1.0.0](https://github.com/visualcommons/gamut/compare/gamut-png-v0.1.0...gamut-png-v1.0.0) - 2026-12-25
 
 ### Added

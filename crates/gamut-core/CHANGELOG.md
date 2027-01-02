@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.0.1](https://github.com/visualcommons/gamut/compare/gamut-core-v4.0.0...gamut-core-v4.0.1) - 2027-01-02
+
+### Other
+
+- cut every crate manifest's comments to one or two lines
+- stop calling the mutation gate blocking in source comments ([#1482](https://github.com/visualcommons/gamut/pull/1482))
+- *(gamut-tiff)* decode strips straight into the page and widen samples cheaply
+
 ## [4.0.0](https://github.com/visualcommons/gamut/compare/gamut-core-v3.0.0...gamut-core-v4.0.0) - 2026-12-25
 
 ### Added

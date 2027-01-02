@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.1](https://github.com/visualcommons/gamut/compare/gamut-av1-v0.6.0...gamut-av1-v0.6.1) - 2027-01-02
+
+### Added
+
+- *(gamut-av1)* make variance delta-q the lossy default ([#1430](https://github.com/visualcommons/gamut/pull/1430))
+- *(gamut-av1)* sharper deblocking by default and every partition at Thorough ([#1411](https://github.com/visualcommons/gamut/pull/1411))
+- *(gamut-av1)* tune the lossy quantisation on photographs ([#1400](https://github.com/visualcommons/gamut/pull/1400))
+
+### Other
+
+- run the affected crates' tests on pull requests ([#1536](https://github.com/visualcommons/gamut/pull/1536))
+- *(gamut-av1)* remove duplicate and oversized encodes from the oracle suites ([#1526](https://github.com/visualcommons/gamut/pull/1526))
+- cut every crate manifest's comments to one or two lines
+- read back the options that no test would have missed ([#1510](https://github.com/visualcommons/gamut/pull/1510))
+- *(gamut-av1)* name the libaom cpu-used each effort preset compares with ([#1485](https://github.com/visualcommons/gamut/pull/1485))
+- *(gamut-av1)* sweep the rate-distortion multiplier per effort preset ([#1467](https://github.com/visualcommons/gamut/pull/1467))
+- *(gamut-av1)* survey the decoder's tile and predictor mutants
+
 ## [0.6.0](https://github.com/visualcommons/gamut/compare/gamut-av1-v0.5.0...gamut-av1-v0.6.0) - 2026-12-25
 
 ### Added

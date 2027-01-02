@@ -7,6 +7,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.0.0](https://github.com/visualcommons/gamut/compare/gamut-webp-v1.0.0...gamut-webp-v2.0.0) - 2027-01-02
+
+### Added
+
+- *(gamut-cli)* expose every gamut-webp encoder option in gamut convert and compare lossless size with cwebp
+
+### Fixed
+
+- [**breaking**] raise the crates that expose gamut-exif or gamut-jxl types ([#1552](https://github.com/visualcommons/gamut/pull/1552))
+- *(gamut-webp)* keep an encode a backend cannot be told about built in ([#1513](https://github.com/visualcommons/gamut/pull/1513))
+- *(gamut-webp)* encode lossy frames whose modes outgrow the control partition
+- *(gamut-webp)* bound the VP8L LZ77 match distance to 2^20 - 120
+
+### Other
+
+- run the affected crates' tests on pull requests ([#1536](https://github.com/visualcommons/gamut/pull/1536))
+- trim repeated encodes in the webp, png and avif slow suites ([#1528](https://github.com/visualcommons/gamut/pull/1528))
+- cut every crate manifest's comments to one or two lines
+- correct stale docs and comments, and remove small leftovers ([#1415](https://github.com/visualcommons/gamut/pull/1415))
+- *(gamut-webp)* catch the control-partition fit's surviving mutants
+- *(gamut-webp)* quantize the predictor residual for near-lossless
+- *(gamut-webp)* shrink lossless screenshots with unpredicted plans and a cost-model parse
+- *(gamut-webp)* cluster lossless block histograms by cost
+
 ## [1.0.0](https://github.com/visualcommons/gamut/compare/gamut-webp-v0.3.1...gamut-webp-v1.0.0) - 2026-12-25
 
 ### Added

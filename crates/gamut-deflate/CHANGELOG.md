@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.1](https://github.com/visualcommons/gamut/compare/gamut-deflate-v1.0.0...gamut-deflate-v1.0.1) - 2027-01-02
+
+### Other
+
+- cut every crate manifest's comments to one or two lines
+- correct stale docs and comments, and remove small leftovers ([#1415](https://github.com/visualcommons/gamut/pull/1415))
+- *(gamut-tiff)* decode strips straight into the page and widen samples cheaply
+- *(deps)* update quick-xml to 0.43, md-5 to 0.11 and miniz_oxide to 0.9
+
 ## [1.0.0](https://github.com/visualcommons/gamut/compare/gamut-deflate-v0.1.1...gamut-deflate-v1.0.0) - 2026-12-25
 
 ### Added
