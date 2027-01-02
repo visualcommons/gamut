@@ -242,7 +242,7 @@ exclude_re = [
     # equal at the x = 1/32 breakpoint (both 2^-9), so the curve is continuous and `x < 1/32` vs
     # `x <= 1/32` choose between two identical values there — unobservable. (`1.0/32.0 → 1.0%32.0`
     # *is* observable and is killed by a test at x = 0.5.)
-    '^crates/gamut-color/src/transfer\.rs:112:10: replace < with <= in prophoto_rgb_eotf_standard$',
+    '^crates/gamut-color/src/transfer\.rs:142:10: replace < with <= in prophoto_rgb_eotf_standard$',
     # gamut-avif `AvifEncoder::lossless` is again `Self::default()` (#1085): the default
     # configuration *is* lossless, and `Default::default` builds the encoder itself. While
     # `lossless` built the struct and `Default` called it, the replacement recursed; once the

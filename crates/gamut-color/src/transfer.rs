@@ -91,6 +91,21 @@ pub fn adobe_rgb_eotf(x: f64) -> f64 {
     x.powf(2.2)
 }
 
+/// Adobe RGB inverse EOTF, **encoder-exact** simplification: pure `x^(1/2.2)`, the inverse of
+/// [`adobe_rgb_eotf`] and not of [`adobe_rgb_eotf_standard`].
+///
+/// # Examples
+///
+/// ```
+/// use gamut_color::transfer::{adobe_rgb_eotf, adobe_rgb_oetf};
+/// assert!((adobe_rgb_oetf(0.5) - 0.729_740).abs() < 1e-6);
+/// assert!((adobe_rgb_eotf(adobe_rgb_oetf(0.5)) - 0.5).abs() < 1e-12);
+/// ```
+#[must_use]
+pub fn adobe_rgb_oetf(x: f64) -> f64 {
+    x.powf(1.0 / 2.2)
+}
+
 /// Adobe RGB EOTF, **standard** curve: `x^(563/256)` = `x^2.19921875`.
 #[must_use]
 pub fn adobe_rgb_eotf_standard(x: f64) -> f64 {
@@ -103,6 +118,21 @@ pub fn adobe_rgb_eotf_standard(x: f64) -> f64 {
 #[must_use]
 pub fn prophoto_rgb_eotf(x: f64) -> f64 {
     x.powf(1.8)
+}
+
+/// ProPhoto RGB inverse EOTF, **encoder-exact** simplification: pure `x^(1/1.8)` (no toe), the
+/// inverse of [`prophoto_rgb_eotf`] and not of [`prophoto_rgb_eotf_standard`].
+///
+/// # Examples
+///
+/// ```
+/// use gamut_color::transfer::{prophoto_rgb_eotf, prophoto_rgb_oetf};
+/// assert!((prophoto_rgb_oetf(0.5) - 0.680_395).abs() < 1e-6);
+/// assert!((prophoto_rgb_eotf(prophoto_rgb_oetf(0.5)) - 0.5).abs() < 1e-12);
+/// ```
+#[must_use]
+pub fn prophoto_rgb_oetf(x: f64) -> f64 {
+    x.powf(1.0 / 1.8)
 }
 
 /// ProPhoto RGB EOTF, **standard** ROMM curve: linear toe of slope 16 below
@@ -478,6 +508,22 @@ mod tests {
         // Pin the *exact* standard exponent: a mutated `563 / 256` (e.g. `563 % 256` or `563 * 256`)
         // still "differs" from x^2.2, so the inequality above can't see it.
         assert!((adobe_rgb_eotf_standard(0.5) - 0.5_f64.powf(563.0 / 256.0)).abs() < 1e-15);
+    }
+
+    #[test]
+    fn adobe_rgb_oetf_inverts_the_encoder_exact_eotf() {
+        for &x in &[0.0, 0.001, 0.1, 0.5, 0.9, 1.0] {
+            let back = adobe_rgb_eotf(adobe_rgb_oetf(x));
+            assert!((back - x).abs() < 1e-12, "at {x}: {back}");
+        }
+    }
+
+    #[test]
+    fn prophoto_rgb_oetf_inverts_the_encoder_exact_eotf() {
+        for &x in &[0.0, 0.001, 0.1, 0.5, 0.9, 1.0] {
+            let back = prophoto_rgb_eotf(prophoto_rgb_oetf(x));
+            assert!((back - x).abs() < 1e-12, "at {x}: {back}");
+        }
     }
 
     #[test]
