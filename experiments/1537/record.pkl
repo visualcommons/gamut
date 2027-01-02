@@ -1,0 +1,39 @@
+amends "../schema/Experiment.pkl"
+
+issue = 1537
+title = "What shorter context maps save"
+
+plan {
+  hypothesis = "Context maps with the move-to-front transform, and contexts that leave the cluster of the one before only for more bits than naming another takes, make every file of Meridian's smaller without changing its picture."
+  sources {
+    new {
+      reference = "Issue 1484"
+      claim = "On photographs of 512 pixels the tables of the coefficients take about 8,900 bits, where jixel 0.6.0's take about 3,800"
+    }
+    new {
+      reference = "ISO/IEC 18181-1, C.2.2"
+      claim = "A context map may be stated as positions in a list whose last used entry is moved to the front, so that a repeated cluster is a zero"
+    }
+  }
+  arms {
+    ["before"] = "Meridian with its shipped settings, one commit before the change"
+    ["after"] = "The same with the change, which is in gamut-bitstream alone"
+  }
+  baseline = "before"
+  sets {
+    ["tuning"] = new { role = "tuning"; manifest = "experiments/1216/corpus.tsv"; images = 45 }
+    ["held-out"] = new { role = "held-out"; manifest = "experiments/1216/corpus.tsv"; images = 21 }
+    ["large"] = new { role = "check"; manifest = "experiments/1537/corpus.tsv"; images = 4 }
+  }
+  metrics {
+    ["size"] = new {
+      role = "primary"
+      definition = "The change of each codestream's bytes at distances 0.5, 0.75, 1, 1.4 and 2 in 8-bit sRGB, in percent, and its mean over a set"
+    }
+    ["picture"] = new { role = "guard"; definition = "Whether both files decode to the same 8-bit pixels with jxl-rs" }
+  }
+  bar {
+    "No file of any set is larger"
+    "Every pair decodes to the same pixels"
+  }
+}
