@@ -1,0 +1,48 @@
+amends "../schema/Experiment.pkl"
+
+issue = 169
+title = "A vectorised integer inverse DCT and an inlined entropy path in the JPEG decoder"
+
+plan {
+  hypothesis = "Running the integer inverse DCT eight columns at a time in 32 bits, and inlining the common path of the entropy decoder, makes gamut-jpeg decode baseline streams at least 10% faster, with the same output."
+  sources {
+    new {
+      reference = "Experiment 1396"
+      claim = "Alone in its process, gamut takes 3.4 to 3.8 times as long as zune-jpeg on baseline streams and 2.15 times on a progressive one"
+    }
+    new {
+      reference = "libjpeg-turbo, simd/x86_64/jidctint-sse2.asm"
+      claim = "The same transform fits 16-bit inputs and 32-bit sums, and gives the scalar code's output for 8-bit images"
+    }
+    new {
+      reference = "Pilots on these streams, before this plan, 32 decodes per arm"
+      claim = "The transform takes about 5 to 11% off the decode time and the inlining as much again. Lookup tables of 10 to 12 bits instead of 9, a copy of the reader per block, and one step for a code and its value gained nothing clear and were dropped"
+    }
+  }
+  arms {
+    ["before"] = "crates/gamut-dsp/src and crates/gamut-jpeg/src as on master at 84d2a9fd"
+    ["transform"] = "The new gamut-dsp with the old gamut-jpeg"
+    ["head"] = "Both changes"
+    ["zune-before"] = "zune-jpeg, from the binary of `before`"
+    ["zune-head"] = "zune-jpeg, from the binary of `head`: the same code, so a difference is noise"
+  }
+  baseline = "before"
+  sets {
+    ["streams"] = new { role = "check"; manifest = "experiments/169/corpus.tsv"; images = 4 }
+  }
+  metrics {
+    ["time"] = new {
+      role = "primary"
+      definition = "Median time of 50 decodes to RGB, in ten rounds over all arms, each in a process of its own after one warm-up"
+    }
+    ["output"] = new { role = "guard"; definition = "FNV-1a fingerprint of the decoded samples" }
+    ["control"] = new { role = "guard"; definition = "The change in zune-jpeg's median between its two binaries" }
+    ["ratio"] = new { role = "context"; definition = "The median of gamut over the median of `zune-before`" }
+  }
+  bar {
+    "The median of `head` is at least 10% below that of `before` on each of the three baseline streams"
+    "On the progressive stream `head` is not slower than `before`"
+    "Every gamut arm has the same output on a stream"
+    "The control moves by less than 3% on every stream"
+  }
+}
