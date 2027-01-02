@@ -2,7 +2,7 @@
 
 use core::f64::consts::{PI, SQRT_2};
 
-use crate::shape::Shape;
+use crate::shape::{Shape, Split};
 use crate::xyb::BLOCK;
 
 /// What one length of transform needs, a power of two times 8.
@@ -59,6 +59,17 @@ fn turned<const W: usize, const H: usize>(rows: &[[f32; W]; H]) -> [[f32; H]; W]
             out[x][y] = *v;
         }
     }
+    out
+}
+
+/// The coefficients of both halves of a block line by line in turn, with the means replaced by the mean of
+/// both and half of what the first has more.
+fn halves(first: &[f32], second: &[f32]) -> Vec<f32> {
+    let lines = first.chunks(BLOCK).zip(second.chunks(BLOCK));
+    let mut out: Vec<f32> = lines.flat_map(|(a, b)| [a, b].concat()).collect();
+    let (a, b) = (out[0], out[BLOCK]);
+    out[0] = (a + b) / 2.0;
+    out[BLOCK] = (a - b) / 2.0;
     out
 }
 
@@ -119,6 +130,21 @@ impl Dct {
     /// the format's layout: lines of the frequencies along the longer side, or the height if equal.
     pub fn forward(&self, shape: Shape, plane: &[f32], start: usize, stride: usize) -> Vec<f32> {
         let pixels = &plane[start..];
+        match shape.division() {
+            Split::Whole => {}
+            Split::Above => {
+                return halves(
+                    &self.rectangle::<8, 4>(pixels, stride),
+                    &self.rectangle::<8, 4>(&pixels[4 * stride..], stride),
+                );
+            }
+            Split::Beside => {
+                return halves(
+                    &self.rectangle::<4, 8>(pixels, stride),
+                    &self.rectangle::<4, 8>(&pixels[4..], stride),
+                );
+            }
+        }
         match (shape.columns(), shape.rows()) {
             (1, 1) => self.rectangle::<8, 8>(pixels, stride),
             (1, 2) => self.rectangle::<8, 16>(pixels, stride),
@@ -198,7 +224,8 @@ mod tests {
     #[test]
     fn a_wave_is_one_coefficient_in_its_place() {
         let dct = Dct::new();
-        for shape in Shape::ALL {
+        let whole = |shape: &Shape| shape.division() == Split::Whole;
+        for shape in Shape::ALL.into_iter().filter(whole) {
             let stride = shape.columns() * BLOCK + 1;
             for (u, v, size) in [(0, 0, 1.0), (3, 0, 0.5f32.sqrt()), (2, 5, 0.5)] {
                 let out = dct.forward(shape, &wave(shape, u, v), stride + 1, stride);
@@ -215,6 +242,35 @@ mod tests {
                         "{shape:?} {u} {v} {place}: {value}"
                     );
                 }
+            }
+        }
+    }
+
+    /// The halves of a block have means of 1 and 5, and the second a wave too: 1 across and 2 down.
+    #[test]
+    fn the_halves_of_a_block_take_turns() {
+        let dct = Dct::new();
+        // Along the lines go the frequencies of the longer side, and the second half has the odd lines.
+        for (split, (width, height), place) in [
+            (Split::Above, (8, 4), (2 * 2 + 1) * 8 + 1),
+            (Split::Beside, (4, 8), (2 + 1) * 8 + 2),
+        ] {
+            let at = |i: usize, n: usize, frequency: usize| {
+                ((2 * (i % n) + 1) as f64 * frequency as f64 * PI / (2 * n) as f64).cos() as f32
+            };
+            let block: Vec<f32> = (0..64)
+                .map(|i| match (i % 8, i / 8) {
+                    (x, y) if x < width && y < height => 1.0,
+                    (x, y) => 5.0 + at(x, width, 1) * at(y, height, 2),
+                })
+                .collect();
+            let mut expected = [0.0; 64];
+            expected[0] = 3.0;
+            expected[8] = -2.0;
+            expected[place] = 0.5;
+            let out = dct.forward(Shape::split(split), &block, 0, BLOCK);
+            for (i, (value, wanted)) in out.iter().zip(expected).enumerate() {
+                assert!((value - wanted).abs() < 1e-5, "{split:?} {i}: {value}");
             }
         }
     }

@@ -8,7 +8,7 @@ use core::f64::consts::SQRT_2;
 
 use gamut_bitstream::jxl::BitWriter;
 
-use crate::shape::{SIZES, Shape};
+use crate::shape::{SIZES, Shape, Split};
 use crate::xyb::BLOCK;
 
 /// The first band and the fall from each band to the next, for X, Y and B, of the table of each size. A
@@ -167,6 +167,12 @@ const BANDS: [[&[f64]; 3]; SIZES] = [
         ],
         &[0.65 * 4_492.248_645, 1.2, 1.2, 0.8, 0.7, 0.7, 0.4, 0.5],
     ],
+    // 8 × 4.
+    [
+        &[2_198.050_6, 0.962_696_2, 0.761_942_5, 0.655_114_1],
+        &[764.365_52, 0.926_302, 0.967_523, 0.278_452_9],
+        &[527.107_57, 1.459_438_6, 1.450_082_1, 1.584_372_3],
+    ],
 ];
 /// Steps per unit of the LF image, for X, Y and B.
 const LF_WEIGHTS: [f32; 3] = [4096.0, 512.0, 256.0];
@@ -177,7 +183,9 @@ const BIAS_NUMERATOR: f32 = 0.145;
 /// The most bands that a table of [`BANDS`] has.
 pub const MOST_BANDS: usize = 8;
 /// The format's place for the table of each size among its 17.
-const PLACES: [usize; SIZES] = [0, 4, 5, 6, 7, 8, 11, 12];
+const PLACES: [usize; SIZES] = [0, 4, 5, 6, 7, 8, 11, 12, OF_HALVES];
+/// The place of the table for the halves of a block.
+const OF_HALVES: usize = 9;
 
 /// How finely the parts of the image are quantised against each other. Each gain is a base-2 logarithm,
 /// 0 for what is usual.
@@ -256,6 +264,11 @@ impl Balance {
                 [0.924, 0.232, -0.231, -0.464, -0.466, -0.239, 0.217, 0.904],
                 [0.355, 0.024, -0.239, -0.435, -0.562, -0.622, -0.614, -0.538],
             ],
+            [
+                [0.3, 0.3, 0.3, 0.3, 0.0, 0.0, 0.0, 0.0],
+                [-0.325, -0.547, -0.547, -0.325, 0.0, 0.0, 0.0, 0.0],
+                [-1.15, -1.15, -1.15, -1.15, 0.0, 0.0, 0.0, 0.0],
+            ],
         ],
         lf_steps: [-0.99, 0.158, 0.084],
         weights: [
@@ -263,7 +276,7 @@ impl Balance {
             [0.853, 0.211, -0.173, -0.299, -0.169, 0.22, 0.0, 0.0],
             [-0.492, -0.126, 0.062, 0.072, -0.096, -0.442, 0.0, 0.0],
         ],
-        sizes: [0.0, 0.333, 0.237, 0.027, 0.173, 0.123, 0.132, 0.164],
+        sizes: [0.0, 0.333, 0.237, 0.027, 0.173, 0.123, 0.132, 0.164, 0.0],
         // As good as libjxl's effort 7 at distance 1 by SSIMULACRA 2, on the tuning photographs.
         all: 1.12,
         lf: 1.4,
@@ -323,7 +336,7 @@ pub struct Quantizer {
 
 /// The 16-bit float nearest to `value`, which is below the largest there is. 0 stands for those too small to
 /// have full precision.
-fn to_half(value: f32) -> u16 {
+pub fn to_half(value: f32) -> u16 {
     if value.abs() < 1.0 / 16_384.0 {
         return 0;
     }
@@ -405,9 +418,11 @@ const LAST_BAND: f64 = 1.414_214_562_373_095;
 /// The table of a size, in the format's layout.
 fn weights(shape: Shape, bands: &[f64]) -> Vec<f64> {
     let (long, short) = (shape.long() * BLOCK, shape.short() * BLOCK);
+    // The lines of the two halves of a divided block take turns.
+    let halves = 1 + usize::from(shape.division() != Split::Whole);
     (0..shape.area())
         .map(|i| {
-            let line = (i / long) as f64 / (short - 1) as f64;
+            let line = (i / long / halves) as f64 / (short / halves - 1) as f64;
             let at = (i % long) as f64 / (long - 1) as f64;
             weight(bands, line.hypot(at) / LAST_BAND)
         })
@@ -489,8 +504,16 @@ impl Quantizer {
                 w.put(0, 3);
                 continue;
             };
-            // Bands by distance, the same number for each channel.
-            w.put(6, 3);
+            if place == OF_HALVES {
+                // Bands by distance in each half, and no step of its own for how much the halves differ.
+                w.put(4, 3);
+                for _ in 0..3 {
+                    w.put(u32::from(to_half(1.0)), 16);
+                }
+            } else {
+                // Bands by distance, the same number for each channel.
+                w.put(6, 3);
+            }
             w.put(table[0].len() as u32 - 1, 4);
             for band in table.iter().flatten() {
                 w.put(u32::from(*band), 16);
@@ -574,16 +597,25 @@ impl Quantizer {
 
     /// The steps the 8 × 8 transform has at the frequency of each coefficient of `shape`, at a multiple
     /// of 1: a measure of how visible an error is that does not depend on the shape, but for the gains of
-    /// [`Balance`].
+    /// [`Balance`] and the area the error covers.
     pub fn like_the_smallest(&self, shape: Shape, c: usize) -> Vec<f32> {
         let scale = self.scales[c] * self.balance.sizes[shape.size()].exp2();
         let bands = weighted_bands(BANDS[0][c], &self.balance.weights[c]);
         let (long, short) = (shape.long(), shape.short());
         (0..shape.area())
             .map(|i| {
-                let line = (i / (long * BLOCK)) as f64 / (short * (BLOCK - 1)) as f64;
-                let at = (i % (long * BLOCK)) as f64 / (long * (BLOCK - 1)) as f64;
-                weight(&bands, line.hypot(at) / SQRT_2) as f32 * scale
+                let (line, at) = (i / (long * BLOCK), i % (long * BLOCK));
+                // A wave of half a block is as fine as one of a block with twice the number, and an error in it
+                // covers half the area. How much the halves differ is a wave of the whole block.
+                let halved = shape.division() != Split::Whole && i != BLOCK;
+                let (line, area) = if halved {
+                    (line / 2 * 2, 0.5)
+                } else {
+                    (line, 1.0)
+                };
+                let line = line as f64 / (short * (BLOCK - 1)) as f64;
+                let at = at as f64 / (long * (BLOCK - 1)) as f64;
+                weight(&bands, line.hypot(at) / SQRT_2) as f32 * scale * f32::sqrt(area)
             })
             .collect()
     }
@@ -775,6 +807,9 @@ mod tests {
         assert_eq!(bits([false; SIZES]), 1);
         let first = core::array::from_fn(|size| size == 0);
         assert_eq!(bits(first), 1 + 17 * 3 + 4 + 3 * 6 * 16);
+        // 4 bands in the one of the halves of a block, and another number of 16 bits for each channel.
+        let halves = core::array::from_fn(|size| size == Shape::split(Split::Above).size());
+        assert_eq!(bits(halves), 1 + 17 * 3 + 3 * 16 + 4 + 3 * 4 * 16);
     }
 
     /// The corners by hand: the first band at the lowest frequency, and the last at the highest, where
@@ -832,6 +867,25 @@ mod tests {
             assert!((like / steps - 1.0).abs() < 1e-4, "{i}: {like} {steps}");
             let like = four[i / 8 * 4 * 32 + i % 8 * 4];
             assert!((like / steps - 1.0).abs() < 1e-4, "{i}: {like} {steps}");
+        }
+    }
+
+    /// The lines of the halves take turns, each with every other frequency of the block, over half its area.
+    #[test]
+    fn an_error_in_half_a_block_is_half_as_visible() {
+        let q = Quantizer::new(1.0, &[1.0], Balance::USUAL).0;
+        let whole = q.like_the_smallest(Shape::ONE, 1);
+        for split in [Split::Above, Split::Beside] {
+            let halves = q.like_the_smallest(Shape::split(split), 1);
+            for (i, like) in halves.iter().enumerate().skip(1) {
+                let (place, area) = match i {
+                    // How much the halves differ.
+                    8 => (8, 1.0),
+                    _ => (i / 16 * 16 + i % 8, 0.5f32),
+                };
+                let squares = (like / whole[place]).powi(2);
+                assert!((squares / area - 1.0).abs() < 1e-4, "{split:?} {i}");
+            }
         }
     }
 
