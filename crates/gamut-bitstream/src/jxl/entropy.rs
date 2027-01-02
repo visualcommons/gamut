@@ -692,7 +692,9 @@ mod tests {
         histograms.extend(vec![high; 20]);
         histograms.extend([last.clone()]);
         // The one between starts out with the second half, and the last with the first.
-        let map: Vec<usize> = (0..42).map(|i| usize::from(i >= 20 && i < 41)).collect();
+        let map: Vec<usize> = (0..42)
+            .map(|i| usize::from((20..41).contains(&i)))
+            .collect();
         Tables::new(&histograms, map).smoothed(&histograms).map
     }
 
