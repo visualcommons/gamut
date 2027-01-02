@@ -12,8 +12,8 @@
 
 mod common;
 
-use common::{gen_u8, gen_u16};
-use gamut_core::convert::{AlphaPolicy, ConvertPolicy, LumaPolicy};
+use common::{DecodedSamples, gen_u8, gen_u16};
+use gamut_core::convert::{AlphaPolicy, ConvertPolicy, DepthPolicy, LumaPolicy, convert};
 use gamut_core::{
     DecodeImage, Dimensions, EncodeImage, ErrorKind, Gray8, Gray16, GrayAlpha8, GrayAlpha16,
     ImageBuf, ImageRef, Pixel, Rgb8, Rgb16, Rgba8, Rgba16,
@@ -218,37 +218,118 @@ fn color_stream_requested_as_gray8_is_unsupported() {
     assert_eq!(err.kind(), gamut_core::ErrorKind::Unsupported);
 }
 
-#[test]
-fn sixteen_bit_stream_requested_as_rgb8_downscales() {
-    // Decoding a 16-bit lossless stream into an 8-bit request exercises jxl-rs's bit-depth
-    // reduction. jxl-rs does *not* truncate the high byte (`>> 8`); it renormalises through f32 to
-    // the full-range `x = v / 65535 * 255`, adds libjxl's 32×32 ordered dither (each offset strictly
-    // inside ±0.5, since jxl 0.8) and rounds. So every sample is `x` rounded down or up — which of
-    // the two is the dither's choice — and we assert exactly that bracket, and separately that it
-    // stays within ±1 of a plain high-byte truncation (a coarse sanity bound).
-    let (w, h) = (16, 16);
-    let dims = Dimensions::new(w, h).unwrap();
-    let px16 = gen_u16(w, h, Rgb16::CHANNELS);
-    let img = ImageRef::<Rgb16>::new(&px16, dims).unwrap();
-    let bytes = JxlEncoder::lossless().encode_to_vec(img).unwrap();
+/// The policy that permits narrowing and no other loss.
+const RESCALE: ConvertPolicy = ConvertPolicy::lossless().with_depth(DepthPolicy::Rescale);
 
-    let out8: ImageBuf<Rgb8> = JxlDecoder::new().decode_image(&bytes).unwrap();
-    assert_eq!(out8.dimensions(), dims);
-    for (i, &s16) in px16.iter().enumerate() {
-        let got = out8.as_samples()[i];
-        let x = f32::from(s16) / 65535.0 * 255.0;
-        let (below, above) = (x.floor() as u8, x.ceil() as u8);
-        assert!(
-            got == below || got == above,
-            "16->8 rule mismatch at sample {i}: 0x{s16:04X} -> {got} (want {below} or {above})"
-        );
-        // Sanity: never more than one code off a naive high-byte truncation.
-        let truncated = (s16 >> 8) as u8;
-        assert!(
-            got.abs_diff(truncated) <= 1,
-            "16->8 at sample {i}: {got} vs truncation {truncated} differ by >1"
-        );
+/// Asserts that `decoded` is this crate's own refusal to narrow, not the error of a later stage.
+fn assert_depth_refused<T>(decoded: gamut_core::Result<T>) {
+    let error = decoded
+        .err()
+        .expect("the narrowing must not happen silently");
+    assert_eq!(error.kind(), ErrorKind::Unsupported);
+    assert_eq!(
+        error.static_message(),
+        Some("JXL: target layout is narrower than the stream; set a DepthPolicy")
+    );
+}
+
+/// Asserts that a 16-bit `D` stream decodes as the 8-bit `S` only under [`RESCALE`], and then as
+/// [`convert`] narrows the source.
+fn assert_narrows_only_when_asked<D, S>()
+where
+    D: Pixel<Sample = u16>,
+    S: Pixel<Sample = u8>,
+    JxlEncoder: EncodeImage<D>,
+    JxlDecoder: DecodeImage<S>,
+{
+    // Larger than the 32×32 dither of jxl-rs, which the narrowed samples must not carry.
+    let (w, h) = (40, 36);
+    let dims = Dimensions::new(w, h).unwrap();
+    let samples = gen_u16(w, h, D::CHANNELS);
+    let source = ImageRef::<D>::new(&samples, dims).unwrap();
+    let bytes = JxlEncoder::lossless().encode_to_vec(source).unwrap();
+
+    let decoder = JxlDecoder::new();
+    assert_depth_refused(DecodeImage::<S>::decode_image(&decoder, &bytes));
+    let mut into = ImageBuf::<S>::zeroed(dims).unwrap();
+    assert_depth_refused(decoder.decode_image_into(&bytes, &mut into));
+    // Half a stream is refused alike, so the refusal needs no pixels.
+    let half = &bytes[..bytes.len() / 2];
+    assert_depth_refused(DecodeImage::<S>::decode_image(&decoder, half));
+
+    let want = convert::<D, S>(source, RESCALE).unwrap();
+    let decoder = decoder.with_convert_policy(RESCALE);
+    let narrowed: ImageBuf<S> = decoder.decode_image(&bytes).unwrap();
+    assert_eq!(narrowed.dimensions(), dims);
+    assert_eq!(narrowed.as_samples(), want.as_samples());
+    decoder.decode_image_into(&bytes, &mut into).unwrap();
+    assert_eq!(into.as_samples(), want.as_samples());
+}
+
+#[test]
+fn a_sixteen_bit_stream_narrows_only_when_asked_and_as_gamut_core_does() {
+    assert_narrows_only_when_asked::<Gray16, Gray8>();
+    assert_narrows_only_when_asked::<GrayAlpha16, GrayAlpha8>();
+    assert_narrows_only_when_asked::<Rgb16, Rgb8>();
+    assert_narrows_only_when_asked::<Rgba16, Rgba8>();
+    // Together with a change of the channels.
+    assert_narrows_only_when_asked::<Gray16, Rgba8>();
+}
+
+/// The coded range of a stream deeper than the layout does not fit it, so the setting changes
+/// neither the refusal nor the range the narrowed samples fill.
+#[test]
+fn the_codestream_bit_depth_does_not_permit_narrowing() {
+    let dims = Dimensions::new(3, 1).unwrap();
+    let bytes = JxlEncoder::lossless()
+        .with_bit_depth(BitDepth::Twelve)
+        .encode_to_vec(ImageRef::<Gray16>::new(&[0, 2048, 4095], dims).unwrap())
+        .unwrap();
+
+    let decoder = JxlDecoder::new().with_codestream_bit_depth(true);
+    assert_depth_refused(DecodeImage::<Gray8>::decode_image(&decoder, &bytes));
+    let narrowed: ImageBuf<Gray8> = decoder
+        .with_convert_policy(RESCALE)
+        .decode_image(&bytes)
+        .unwrap();
+    assert_eq!(narrowed.as_samples(), [0, 128, 255]);
+}
+
+/// A lossless 4 × 1 grayscale image of the 32-bit floats 0.0, 0.1, 0.7 and 1.0, which
+/// `JxlEncoder` cannot write. Encoded once by the libjxl of `gamut-jxl-sys` through its C API
+/// (`bits_per_sample` 32, `exponent_bits_per_sample` 8, `JXL_TYPE_FLOAT` samples, sRGB gray).
+#[rustfmt::skip]
+const FLOAT_GRAY: [u8; 86] = [
+    0x00, 0x00, 0x00, 0x0C, 0x4A, 0x58, 0x4C, 0x20, 0x0D, 0x0A, 0x87, 0x0A, 0x00, 0x00, 0x00, 0x14,
+    0x66, 0x74, 0x79, 0x70, 0x6A, 0x78, 0x6C, 0x20, 0x00, 0x00, 0x00, 0x00, 0x6A, 0x78, 0x6C, 0x20,
+    0x00, 0x00, 0x00, 0x09, 0x6A, 0x78, 0x6C, 0x6C, 0x0A, 0x00, 0x00, 0x00, 0x2D, 0x6A, 0x78, 0x6C,
+    0x63, 0xFF, 0x0A, 0x00, 0x00, 0x06, 0x90, 0x03, 0x8A, 0x1B, 0x01, 0x08, 0x00, 0x01, 0x00, 0x54,
+    0x00, 0x4B, 0x18, 0x8B, 0x15, 0x42, 0xFA, 0x06, 0x58, 0x7F, 0xC3, 0x9A, 0x99, 0x99, 0x7B, 0x98,
+    0x99, 0xB1, 0xD5, 0xCC, 0xCC, 0x00,
+];
+
+#[test]
+fn a_float_stream_needs_rescale_for_every_layout() {
+    let decoder = JxlDecoder::new();
+    assert!(decoder.info(&FLOAT_GRAY).unwrap().is_float);
+    assert_depth_refused(DecodeImage::<Gray16>::decode_image(&decoder, &FLOAT_GRAY));
+    assert_depth_refused(DecodeImage::<Gray8>::decode_image(&decoder, &FLOAT_GRAY));
+
+    // A float has no coded range to keep, so the setting for it changes nothing.
+    for coded in [false, true] {
+        let decoder = decoder
+            .clone()
+            .with_codestream_bit_depth(coded)
+            .with_convert_policy(RESCALE);
+        let deep: ImageBuf<Gray16> = decoder.decode_image(&FLOAT_GRAY).unwrap();
+        assert_eq!(deep.as_samples(), [0, 6554, 45874, 65535]);
+        let narrow: ImageBuf<Gray8> = decoder.decode_image(&FLOAT_GRAY).unwrap();
+        assert_eq!(narrow, convert(deep.as_ref(), RESCALE).unwrap());
     }
+    let DecodedSamples::U16(reference) = common::decode(&FLOAT_GRAY).samples else {
+        panic!("libjxl reads the fixture at 16 bits");
+    };
+    assert_eq!(reference, [0, 6554, 45874, 65535]);
 }
 
 /// A 12-bit image carried in u16 buffers: `with_bit_depth(12)` declares the coded depth on

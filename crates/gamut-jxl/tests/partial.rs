@@ -31,6 +31,7 @@
 mod common;
 
 use common::{gen_u8, gen_u16};
+use gamut_core::convert::{ConvertPolicy, DepthPolicy, convert};
 use gamut_core::{
     DecodeImage, Dimensions, EncodeImage, ErrorKind, Gray8, Gray16, GrayAlpha8, GrayAlpha16,
     ImageBuf, ImageRef, Pixel, Rgb8, Rgb16, Rgba8, Rgba16,
@@ -154,6 +155,27 @@ fn the_codestream_bit_depth_policy_flows_through_the_partial_path() {
         px.as_slice(),
         "full-range output should not equal the coded 10-bit values"
     );
+}
+
+#[test]
+fn the_depth_policy_holds_on_the_partial_path() {
+    // A truncated stream, which only this path accepts: the last byte is missing.
+    let (w, h) = SMALL;
+    let px = gen_u16(w, h, Rgb16::CHANNELS);
+    let img = ImageRef::<Rgb16>::new(&px, Dimensions::new(w, h).unwrap()).unwrap();
+    let bytes = JxlEncoder::lossless().encode_to_vec(img).unwrap();
+    let cut = &bytes[..bytes.len() - 1];
+
+    let refused = JxlDecoder::new().decode_partial::<Rgb8>(cut).unwrap_err();
+    assert_eq!(refused.kind(), ErrorKind::Unsupported);
+
+    let policy = ConvertPolicy::lossless().with_depth(DepthPolicy::Rescale);
+    let rescaling = JxlDecoder::new().with_convert_policy(policy);
+    let partial = rescaling.decode_partial::<Rgb8>(cut).unwrap();
+    assert!(!partial.report.is_complete());
+    let whole = rescaling.decode_partial::<Rgb8>(&bytes).unwrap();
+    assert!(whole.report.is_complete());
+    assert_eq!(whole.image, convert(img, policy).unwrap());
 }
 
 /// The prefix lengths swept over `len` bytes: a dense band across the head, where the image and
