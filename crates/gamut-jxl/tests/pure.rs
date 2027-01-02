@@ -137,7 +137,8 @@ fn fnv(files: &[Vec<u8>]) -> u64 {
 }
 
 /// The encoder's choices, pinned to the byte: a decoder accepts a worse table or context as readily
-/// as the best one. Recorded before its entropy coder moved to `gamut-bitstream` (issue #1439).
+/// as the best one. Last recorded when the context maps
+/// became shorter (issue #1537).
 #[test]
 fn the_streams_are_the_ones_recorded() {
     fn all_8<P: Pixel<Sample = u8>>(encoder: &JxlEncoder) -> u64
@@ -177,17 +178,17 @@ fn the_streams_are_the_ones_recorded() {
         all_16::<Gray16>(&signalled.with_color(ColorSpec::Pq)),
     ];
     let expected = [
-        0x1ADC_B985_9AE3_188B,
-        0xAE89_5BF6_B780_9B3C,
-        0x679C_2EFC_64FD_53AC,
-        0xEBB2_4C79_2423_062A,
-        0x526D_5408_00E4_68CE,
-        0xFD28_F40E_A284_11B8,
-        0x7251_F5D7_6086_D4D3,
-        0xFB53_0EF0_6B50_95DB,
-        0x6230_F55A_649C_E39E,
-        0x0E3E_EFBE_534B_9DDB,
-        0x8115_7F1B_4BD8_D73B,
+        0x9088_3AF7_703C_1714,
+        0x5238_89E1_7C51_42ED,
+        0xEF5F_1B26_C3B0_61F9,
+        0x003B_DA6E_3431_1509,
+        0xCCFD_0E53_60A8_5F26,
+        0x2C0E_CF39_CDD5_6532,
+        0x05AB_EAB8_5881_480D,
+        0xB33E_EF08_AAA9_D7EF,
+        0x9051_E06B_F6C2_ACDD,
+        0xADEC_2B66_1A01_B2BC,
+        0x1B6F_93E0_3AF7_AF43,
     ];
     assert_eq!(recorded, expected, "{recorded:#018X?}");
 }
