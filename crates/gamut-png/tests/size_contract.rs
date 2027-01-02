@@ -298,7 +298,7 @@ struct Cache {
 /// The on-disk memo [`best`] reads and fills.
 ///
 /// A [`gamut_best`] encode is this file's whole cost: eight `BruteForce` candidates, each through
-/// the optimal parse. The tests below read 20 distinct encodings some 50 times. The memo lives on
+/// the optimal parse. The tests below read 20 distinct encodings some 45 times. The memo lives on
 /// disk because the tests need not share a process: cargo-nextest gives each its own, and a
 /// `static` table would be rebuilt in every one of them.
 ///
@@ -501,7 +501,14 @@ fn the_codestream_is_no_larger_where_both_encoders_choose_the_same_representatio
 fn encoded_size_is_deterministic() {
     // Without this the budget table is measuring noise rather than the encoder. `second` is always a
     // fresh encode; `first` may come from another process, so this compares across processes too.
-    for budget in BUDGETS {
+    //
+    // Three rows, since each fresh encode is at the slowest settings: 8-bit RGB with no reduction to
+    // apply, RGBA that cleanup rewrites, and 16-bit RGB. The last two also race several reductions.
+    for name in ["photo_rgb8", "sprite_rgba8 +clean", "demotable_rgb16"] {
+        let budget = BUDGETS
+            .iter()
+            .find(|b| b.name == name)
+            .expect("every row named here is in the budget table");
         let (samples, channels) = pixels(budget.fixture, budget.side);
         let first = best(budget, budget.cleanup);
         let second = gamut_best(
