@@ -21,7 +21,8 @@ security-sensitive `iloc` offset machinery. It is:
   `hvc1`/`hvcC` with no container changes.
 - **Memory-safe on hostile input.** `#![forbid(unsafe_code)]` — ISOBMFF is offset-driven, a classic
   parser-exploit surface (truncation, overruns, out-of-range indices, amplification), so every read
-  is bounds-checked and the total resolved payload is capped at the input size.
+  is bounds-checked and the distinct resolved payloads together are capped at the input size. Items
+  with identical extents share one payload, charged once.
 - **Validating on output.** `to_bytes` returns a typed error for a model that cannot round-trip or
   does not fit the still-image box versions, instead of silently truncating fields.
 - **Dependency-light.** Builds only on [`gamut-core`](../gamut-core).
