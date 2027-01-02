@@ -1,0 +1,158 @@
+Makes the decoder crate jxl 0.8.0 (BSD-3-Clause, the JPEG XL Project Authors) print what a file is made of,
+in bits. Applied by run.sh.
+
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -111,3 +111,9 @@
+ 
+ [lints.rust]
+ unsafe_op_in_unsafe_fn = "deny"
++
++[[example]]
++name = "dissect"
++path = "examples/dissect.rs"
++
++[workspace]
+--- a/examples/dissect.rs
++++ b/examples/dissect.rs
+@@ -0,0 +1,28 @@
++//! Decodes the JPEG XL file it is given, so that the patched decoder prints what the file is made of.
++use jxl::api::{Event, JxlColorType, JxlDataFormat, JxlDecoder, JxlDecoderOptions, JxlOutputBuffer, JxlPixelFormat};
++
++fn main() {
++    let path = std::env::args().nth(1).expect("a file");
++    let data = std::fs::read(path).expect("the file");
++    println!("bytes,{}", data.len());
++    let mut input = &data[..];
++    let mut decoder = JxlDecoder::new(JxlDecoderOptions::default());
++    assert_eq!(decoder.process(&mut input, None, None).unwrap(), Event::BasicInfo);
++    let (width, height) = decoder.basic_info().unwrap().size;
++    decoder
++        .set_pixel_format(JxlPixelFormat {
++            color_type: JxlColorType::Rgb,
++            color_data_format: Some(JxlDataFormat::U8 { bit_depth: 8 }),
++            extra_channel_format: vec![],
++        })
++        .unwrap();
++    assert_eq!(decoder.process(&mut input, None, None).unwrap(), Event::FrameHeader);
++    let mut pixels = vec![0; width * height * 3];
++    let buffer = JxlOutputBuffer::new(&mut pixels, height, width * 3);
++    let event = decoder.process(&mut input, Some(&mut [buffer]), None);
++    assert!(matches!(event.unwrap(), Event::FrameComplete { .. }));
++    // The pixels too, if a second file is named.
++    if let Some(out) = std::env::args().nth(2) {
++        std::fs::write(out, pixels).expect("the pixels");
++    }
++}
+--- a/src/frame/decode.rs
++++ b/src/frame/decode.rs
+@@ -330,7 +330,7 @@
+ 
+     #[instrument(level = "debug", skip_all)]
+     pub fn decode_lf_global(&mut self, br: &mut BitReader, allow_partial: bool) -> Result<()> {
+-        debug!(section_size = br.total_bits_available());
++        let whole = br.total_bits_available();
+ 
+         if let Some(lfg) = &self.lf_global {
+             br.skip_bits(lfg.total_bits_read)?;
+@@ -441,6 +441,8 @@
+                 self.decoder_state.level5_limits,
+             )?;
+ 
++            println!("lf_global,{whole}");
++            println!("x_factor,{}", self.header.x_qm_scale);
+             // Ensure that, if we call this function again, we resume from just after
+             // reading modular global data (excluding section 0 channels).
+             let total_bits_read = br.total_bits_read();
+@@ -488,7 +490,7 @@
+         };
+ 
+         if header.encoding == Encoding::VarDCT && !header.has_lf_frame() {
+-            info!("decoding VarDCT LF with group id {}", group);
++            let before = br.total_bits_read();
+             let splitter_lf = lf_splitter.as_ref().unwrap();
+             let splitter_hf = hf_meta_splitter.as_ref().unwrap();
+             let mut lf_views = [
+@@ -513,6 +515,7 @@
+                 lf_global.modular_global.recycler(),
+                 decoder_state.level5_limits,
+             )?;
++            println!("lf_image,{}", br.total_bits_read() - before);
+         }
+ 
+         lf_global.modular_global.read_stream(
+@@ -523,7 +526,7 @@
+             None,
+         )?;
+         if header.encoding == Encoding::VarDCT {
+-            info!("decoding HF metadata with group id {}", group);
++            let before = br.total_bits_read();
+             let splitter_hf = hf_meta_splitter.as_ref().unwrap();
+             let mut hf_views = HfMetaViews {
+                 ytox_map: splitter_hf.ytox_map.borrow_typed_rect::<i8>(cr),
+@@ -543,6 +546,7 @@
+                 lf_global.modular_global.recycler(),
+                 decoder_state.level5_limits,
+             )?;
++            println!("hf_metadata,{}", br.total_bits_read() - before);
+         }
+         Ok(())
+     }
+@@ -555,7 +559,7 @@
+ 
+     #[instrument(level = "debug", skip_all)]
+     pub fn decode_hf_global(&mut self, br: &mut BitReader) -> Result<()> {
+-        debug!(section_size = br.total_bits_available());
++        println!("hf_global,{}", br.total_bits_available());
+         if self.header.encoding == Encoding::VarDCT {
+             let lf_global = self.lf_global.as_mut().unwrap();
+             let dequant_matrices = DequantMatrices::decode(&self.header, lf_global, br)?;
+--- a/src/frame/group.rs
++++ b/src/frame/group.rs
+@@ -895,6 +895,8 @@
+         ]
+     };
+ 
++    // For each transform and channel: blocks, bits, and coefficients that are not 0.
++    let mut seen = std::collections::BTreeMap::<(u8, usize), [u64; 3]>::new();
+     for by in 0..block_group_rect.size.1 {
+         let sby = [by >> vshift[0], by >> vshift[1], by >> vshift[2]];
+         let ty = by / COLOR_TILE_DIM_IN_BLOCKS;
+@@ -972,6 +974,7 @@
+                         "Decoding block ({},{}) channel {} with {}x{} block transform {} (shape id {})",
+                         sbx[c], sby[c], c, cx, cy, transform_id, shape_id
+                     );
++                    let start = br.total_bits_read();
+                     let predicted_nzeros = predict_num_nonzeros(&num_nzeros[c], sbx[c], sby[c]);
+                     let block_context =
+                         block_context_map.block_context(quant_lf, raw_quant, shape_id, c);
+@@ -990,6 +993,11 @@
+                     if nonzeros + num_blocks > num_coeffs {
+                         return Err(Error::InvalidNumNonZeros(nonzeros, num_blocks));
+                     }
++                    let of = seen.entry((transform_id, c)).or_default();
++                    of[0] += num_blocks as u64;
++                    of[1] += (br.total_bits_read() - start) as u64;
++                    of[2] += nonzeros as u64;
++                    let start = br.total_bits_read();
+                     let val = nonzeros.shrc(log_num_blocks) as u8;
+                     num_nzeros[c][sbx[c]..sbx[c] + cx].fill(val);
+                     if nonzeros == 0 {
+@@ -1016,6 +1024,7 @@
+                         &pass_info.histograms,
+                         br,
+                     )?;
++                    seen.entry((transform_id, c)).or_default()[1] += (br.total_bits_read() - start) as u64;
+                 }
+             }
+             if let Some(pixels) = pixels {
+@@ -1053,6 +1062,9 @@
+             }
+         }
+     }
++    for ((kind, c), [blocks, bits, nonzero]) in seen {
++        println!("hf,{kind},{c},{blocks},{bits},{nonzero}");
++    }
+     for (
+         PassInfo {
+             pass, br, reader, ..

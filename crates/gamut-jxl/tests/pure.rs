@@ -137,8 +137,7 @@ fn fnv(files: &[Vec<u8>]) -> u64 {
 }
 
 /// The encoder's choices, pinned to the byte: a decoder accepts a worse table or context as readily
-/// as the best one. Last recorded when the context maps
-/// became shorter (issue #1537).
+/// as the best one. Last recorded when the context maps became shorter (issue #1537).
 #[test]
 fn the_streams_are_the_ones_recorded() {
     fn all_8<P: Pixel<Sample = u8>>(encoder: &JxlEncoder) -> u64

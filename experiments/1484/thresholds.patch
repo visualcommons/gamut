@@ -1,0 +1,128 @@
+A pilot of experiment 1484, not part of the encoder: what Meridian gives with the choices jixel's files show.
+
+`+library` in the name of an arm takes the format's own tables, but for 32 x 8 and for B of the halves, which
+are as in jixel's files. MERIDIAN_DEAD=0.52,0.75,0.45,0.05 replaces the coefficient search by thresholds: where
+a coefficient becomes 1, at the lowest and the highest frequency; how much less than a half rounds a larger one
+up; and how much higher the first two are in X and B. MERIDIAN_MAP names a file with the transforms to take, a
+line `column row kind` for each.
+
+diff --git a/crates/gamut-meridian/src/coded.rs b/crates/gamut-meridian/src/coded.rs
+index e2df59c9..7358eeed 100644
+--- a/crates/gamut-meridian/src/coded.rs
++++ b/crates/gamut-meridian/src/coded.rs
+@@ -123,18 +123,36 @@ impl Divided {
+                 let spectra: Vec<Spectrum> = placed.into_iter().map(|p| p.spectrum).collect();
+                 let shares = fit(&spectra);
+                 placed = Vec::new();
+-                for square in areas(tile.xs.len(), tile.ys.len(), SQUARE) {
+-                    let (x, y) = (left + square.xs.start, top + square.ys.start);
+-                    let divided = judge.divide(
+-                        (square.xs.len(), square.ys.len()),
+-                        shares,
+-                        &|shape, dx, dy| spectrum(shape, x + dx, y + dy),
+-                    );
+-                    placed.extend(divided.into_iter().map(|p| Placed {
+-                        x: x + p.x,
+-                        y: y + p.y,
+-                        spectrum: p.spectrum,
+-                    }));
++                if let Ok(path) = std::env::var("MERIDIAN_MAP") {
++                    for line in std::fs::read_to_string(path).unwrap_or_default().lines() {
++                        let v: Vec<usize> =
++                            line.split(' ').filter_map(|v| v.parse().ok()).collect();
++                        if tile.xs.contains(&v[0]) && tile.ys.contains(&v[1]) {
++                            let shape = Shape::ALL
++                                .into_iter()
++                                .find(|s| s.code() == v[2] as i32)
++                                .unwrap_or(Shape::ONE);
++                            placed.push(Placed {
++                                x: v[0],
++                                y: v[1],
++                                spectrum: spectrum(shape, v[0], v[1]),
++                            });
++                        }
++                    }
++                } else {
++                    for square in areas(tile.xs.len(), tile.ys.len(), SQUARE) {
++                        let (x, y) = (left + square.xs.start, top + square.ys.start);
++                        let divided = judge.divide(
++                            (square.xs.len(), square.ys.len()),
++                            shares,
++                            &|shape, dx, dy| spectrum(shape, x + dx, y + dy),
++                        );
++                        placed.extend(divided.into_iter().map(|p| Placed {
++                            x: x + p.x,
++                            y: y + p.y,
++                            spectrum: p.spectrum,
++                        }));
++                    }
+                 }
+             }
+             let (places, spectra): (Vec<_>, Vec<_>) =
+@@ -167,6 +185,11 @@ impl Divided {
+         lf_price: f32,
+     ) -> Coded {
+         let dct = Dct::new();
++        let dead: Vec<f32> = std::env::var("MERIDIAN_DEAD")
++            .unwrap_or_default()
++            .split(',')
++            .filter_map(|v| v.parse().ok())
++            .collect();
+         let visible = quantizer.visibilities();
+         let mut lf_means = vec![[0.0; 3]; self.columns * self.rows];
+         let mut transforms = Vec::new();
+@@ -187,6 +210,28 @@ impl Divided {
+             // The cost and the steps of the three channels at a multiple of the global scale.
+             let code = |tried: u32| {
+                 let round = |c: usize, exact: Vec<f32>| match search {
++                    Some(_) if !dead.is_empty() => {
++                        let (long, short) = (shape.long() * 8, shape.short() * 8);
++                        let steps = exact
++                            .iter()
++                            .enumerate()
++                            .map(|(i, v)| {
++                                let f = ((i / long) as f32 / short as f32)
++                                    .hypot((i % long) as f32 / long as f32)
++                                    / 1.414;
++                                let t = dead[0] + (dead[1] - dead[0]) * f;
++                                let first = if c == 1 { t } else { t + dead[3] };
++                                let a = v.abs();
++                                let n = if a < first {
++                                    0.0
++                                } else {
++                                    (a + 1.0 - dead[2]).floor().max(1.0)
++                                };
++                                (n * v.signum()) as i32
++                            })
++                            .collect();
++                        (0.0, steps)
++                    }
+                     Some(search) => {
+                         // An error in steps of `tried` weighs less if they are finer.
+                         let finer = hf as f32 / tried as f32;
+diff --git a/tooling/meridian-lab/src/arms.rs b/tooling/meridian-lab/src/arms.rs
+index e57c5882..af2ddb33 100644
+--- a/tooling/meridian-lab/src/arms.rs
++++ b/tooling/meridian-lab/src/arms.rs
+@@ -159,6 +159,21 @@ pub fn arm(name: &str) -> Option<Arm> {
+             "lf" => tuning.balance.lf = value.parse().ok()?,
+             "x" => tuning.balance.x = value.parse().ok()?,
+             "b" => tuning.balance.b = value.parse().ok()?,
++            // The format's own tables, but that of 32 x 8, which is as coarse as jixel has it, and B's of the halves.
++            "library" => {
++                let fitted = tuning.balance.steps;
++                tuning.balance.steps = Balance::USUAL.steps;
++                tuning.balance.steps[8][2] = fitted[8][2];
++                tuning.balance.steps[4] = [
++                    [-0.669, 0.151, 0.89, 1.548, 2.21, 2.75, 3.405, 4.065],
++                    [
++                        -1.313, -1.414, -1.478, -1.598, -1.274, -0.914, -0.555, -0.102,
++                    ],
++                    [
++                        -2.245, -2.925, -2.866, -2.507, -2.082, -1.794, -2.053, -2.819,
++                    ],
++                ];
++            }
+             "orders" => tuning.orders = true,
+             "longest" => tuning.longest = value.parse().ok()?,
+             "search" => {

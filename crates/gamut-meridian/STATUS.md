@@ -19,15 +19,19 @@ On the tuning photographs, at 2048 pixels in 8-bit sRGB, with the 95% interval (
 - **Time:** 5.0 times the CPU time of effort 7, and 4.0 to 6.6 times by photograph; the limit is 10. On 11 of the
   tuning photographs at 2048 pixels and distance 1, on an otherwise quiet machine. Beside other work the busiest
   photograph, `1342-polar-bear`, took 8.8 times. Its files decode as fast as effort 7's (experiment 1480).
-- **`jixel` is still ahead** by two metrics, on both sets of photographs, mostly from its distance 1.4. Why is not
-  known (#1484).
+- **`jixel` is still ahead** by two metrics, on both sets of photographs, and by more the lower the quality. Y's
+  coefficients make up most of that, then the LF image and the tables ([`DESIGN.md`](DESIGN.md#why-jixel-pulls-ahead)).
+- **Off for now:** transforms of half a block with a table of their own, an edge-preserving filter that reaches
+  further, and a finer B. Together they save 0.7% by SSIMULACRA 2 on small photographs (experiment 1484). On small
+  photographs the format's tables with plain rounding thresholds also beat the fitted tables and the search. Both
+  wait for photographs of 2048 pixels (#1539).
 - **The photographs in Display P3 and Adobe RGB** are approved for now, and may be replaced.
 - **Not known:** whether it looks better, since no person has compared the pictures.
 - **Weak on the finest saturated detail.** A chessboard of single pixels in magenta and green loses its colours
-  at distance 2, where libjxl keeps most of them for far more bytes. Whether photographs show it is not known
-  (#1484).
+  at distance 2, where libjxl keeps most of them for far more bytes. Photographs do not show it: where theirs
+  have the finest colours, Meridian's files are as near to them as effort 7's (experiment 1484).
 - **Tried and off:** Gaborish, masking, context maps made for the image, transforms that divide a block of
-  8 × 8, and feedback from Butteraugli (experiments 1450, 1452, 1461, 1465, 1466 and 1473).
+  8 × 8 with the format's tables, and feedback from Butteraugli (experiments 1450, 1452, 1461, 1465, 1466 and 1473).
 
 ## Scope
 

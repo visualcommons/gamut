@@ -16,7 +16,7 @@ plan {
     }
   }
   arms {
-    ["before"] = "Meridian with its shipped settings, one commit before the change"
+    ["before"] = "Meridian with its shipped settings, on the commit of master that run.pkl names"
     ["after"] = "The same with the change, which is in gamut-bitstream alone"
   }
   baseline = "before"

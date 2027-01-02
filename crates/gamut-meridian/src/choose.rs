@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use crate::chroma::{Shares, Spectrum, factors};
 use crate::quant::{Factors, Quantizer, error, nearest};
 use crate::search::Search;
-use crate::shape::{SIZES, Shape};
+use crate::shape::{SIZES, Shape, Split};
 use crate::tokens::expected;
 use crate::tuning::Tuning;
 
@@ -44,6 +44,8 @@ pub struct Judge<'a> {
     visible: [[Vec<f32>; 3]; SIZES],
     /// The longest side allowed, in blocks.
     longest: usize,
+    /// Whether a block may be two transforms.
+    small: bool,
     bit_price: f32,
     /// The estimated bits of a coefficient of each number of steps; the last is for all from there on.
     bits: Vec<f32>,
@@ -62,6 +64,7 @@ impl<'a> Judge<'a> {
             quantizer,
             visible: quantizer.visibilities(),
             longest: tuning.longest,
+            small: tuning.small,
             bit_price: tuning.bit_price,
             bits: core::iter::once(0.0)
                 .chain((1..1024).map(|size| BITS_FOR_ONE + BITS_FOR_DOUBLE * (size as f32).log2()))
@@ -192,6 +195,7 @@ impl<'a> Judge<'a> {
         let mut division = Division {
             size: (width, height),
             longest: self.longest,
+            small: self.small,
             price,
             known: HashMap::new(),
         };
@@ -199,10 +203,10 @@ impl<'a> Judge<'a> {
         let mut parts = vec![((0, 0), WHOLE)];
         while let Some((at, part)) = parts.pop() {
             match division.cheapest(at, part).1 {
-                Some(Cut::None) => placed.push(Placed {
+                Some(Cut::None(shape)) => placed.push(Placed {
                     x: at.0,
                     y: at.1,
-                    spectrum: transform(part, at.0, at.1),
+                    spectrum: transform(shape, at.0, at.1),
                 }),
                 Some(cut) => {
                     let (half, second) = halves(at, part, cut);
@@ -222,7 +226,7 @@ const WHOLE: Shape = Shape::new(3, 3);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Cut {
     /// One transform.
-    None,
+    None(Shape),
     /// A left and a right half.
     Across,
     /// An upper and a lower half.
@@ -249,6 +253,8 @@ struct Division<F> {
     /// The size of what is divided, which may be less than a square.
     size: (usize, usize),
     longest: usize,
+    /// Whether a block may be two transforms.
+    small: bool,
     /// The cost of a transform at a place, or anything above a limit if it is more than that.
     price: F,
     /// What was found for each rectangle.
@@ -284,9 +290,17 @@ impl<F: Fn(Shape, usize, usize, f32) -> f32> Division<F> {
         // A part cut by the image's edge can only be divided further.
         let inside = x + part.columns() <= width && y + part.rows() <= height;
         if inside && part.long() <= self.longest && Shape::ALL.contains(&part) {
-            let cost = (self.price)(part, x, y, best.0);
-            if cost < best.0 {
-                best = (cost, Some(Cut::None));
+            let halved = [Split::Above, Split::Beside].map(Shape::split);
+            let more = if part == Shape::ONE && self.small {
+                &halved[..]
+            } else {
+                &[]
+            };
+            for shape in core::iter::once(&part).chain(more) {
+                let cost = (self.price)(*shape, x, y, best.0);
+                if cost < best.0 {
+                    best = (cost, Some(Cut::None(*shape)));
+                }
             }
         }
         self.known.insert(key, best);
@@ -306,13 +320,12 @@ mod tests {
 
     const SIDE: usize = SQUARE * BLOCK;
 
-    /// The shapes, with their places, that `tuning` divides a grey picture of Y into, `width` by
-    /// `height` blocks in size.
-    fn divided(
+    /// What `tuning` divides a grey picture of Y into, `width` by `height` blocks in size.
+    fn placed(
         tuning: &Tuning,
         (width, height): (usize, usize),
         pixel: impl Fn(usize, usize) -> f32,
-    ) -> Vec<(usize, usize, usize, usize)> {
+    ) -> Vec<Placed> {
         let quantizer = Quantizer::new(1.0, &[1.0], Balance::USUAL).0;
         let dct = Dct::new();
         let y: Vec<f32> = (0..SIDE * SIDE)
@@ -332,6 +345,15 @@ mod tests {
         let mut placed = judge.divide((width, height), [0; 2], &transform);
         placed.sort_by_key(|p| (p.y, p.x));
         placed
+    }
+
+    /// The same, as the place and the size in blocks of each transform.
+    fn divided(
+        tuning: &Tuning,
+        size: (usize, usize),
+        pixel: impl Fn(usize, usize) -> f32,
+    ) -> Vec<(usize, usize, usize, usize)> {
+        placed(tuning, size, pixel)
             .iter()
             .map(|p| {
                 (
@@ -531,6 +553,26 @@ mod tests {
             [(0, 0, 2, 2), (2, 0, 2, 2), (0, 2, 2, 2), (2, 2, 2, 2)]
         );
         assert_eq!(of(1).len(), 16);
+    }
+
+    /// The edge between two flat halves takes one number where a transform ends at it.
+    #[test]
+    fn a_block_is_divided_at_an_edge_if_that_is_allowed() {
+        for (split, edge) in [
+            (Split::Above, (|_, y| y >= 4) as fn(usize, usize) -> bool),
+            (Split::Beside, |x, _| x >= 4),
+        ] {
+            let pixel = |x, y| if edge(x, y) { 0.6 } else { 0.4 };
+            for (small, expected) in [(false, Shape::ONE), (true, Shape::split(split))] {
+                let tuning = Tuning {
+                    small,
+                    ..Tuning::PLAIN
+                };
+                let found = placed(&tuning, (1, 1), pixel);
+                assert_eq!(found.len(), 1);
+                assert_eq!(found[0].spectrum.shape, expected);
+            }
+        }
     }
 
     /// Two columns and three rows of blocks: the last row's transforms cannot be higher than it.

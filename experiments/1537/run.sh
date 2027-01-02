@@ -8,8 +8,8 @@
 set -euo pipefail
 
 cd "$(git rev-parse --show-toplevel)"
-# The last commit before the change.
-before=8958713e114e91f88183152ded974198eed71b83
+# The commit of master the change is measured against.
+before=5099e51f31a17a6bbd71dc009ac3069996ecf75a
 exp=experiments/1537
 work=$PWD/target/experiments/1537
 jobs=${EXPERIMENT_JOBS:-1}
@@ -29,7 +29,7 @@ grep -v '^#' "$exp/corpus.tsv" | while IFS=$'\t' read -r _ name hash url; do
   file=$work/$name
   [ -f "$file" ] || curl -sfL --retry 3 -A corpus-fetch/1.0 -o "$file" "$url"
   echo "$hash  $file" | sha256sum --quiet -c -
-  "$gamut" convert "$file" "$work/large/${name%.*}.png" >/dev/null
+  "$gamut" convert --overwrite "$file" "$work/large/${name%.*}.png" >/dev/null
 done
 
 # The same lab, built from both commits.
