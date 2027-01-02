@@ -113,15 +113,25 @@ pub mod libjpeg {
             replicate(src, out);
             return;
         }
-        for (x, o) in out.iter_mut().enumerate() {
-            let c = x / 2;
-            let this = 3 * u16::from(src[c]);
-            *o = if x.is_multiple_of(2) {
-                (this + u16::from(src[c.saturating_sub(1)]) + 1) >> 2
-            } else {
-                (this + u16::from(src[(c + 1).min(last)]) + 2) >> 2
-            } as u8;
+        let src = &src[..width];
+        // The two samples under column `s`, between its neighbours `l` and `r`. Only the edge
+        // columns repeat themselves as a neighbour; the loop between them has no case to decide,
+        // so the compiler vectorises it.
+        let pair = |l: u8, s: u8, r: u8| {
+            let this = 3 * u16::from(s);
+            [
+                ((this + u16::from(l) + 1) >> 2) as u8,
+                ((this + u16::from(r) + 2) >> 2) as u8,
+            ]
+        };
+        let (interior, tail) = out.split_at_mut(2 * last);
+        let (pairs, _) = interior.as_chunks_mut::<2>();
+        pairs[0] = pair(src[0], src[0], src[1]);
+        for (o, s) in pairs[1..].iter_mut().zip(src.windows(3)) {
+            *o = pair(s[0], s[1], s[2]);
         }
+        let end = pair(src[last - 1], src[last], src[last]);
+        tail.copy_from_slice(&end[..tail.len()]);
     }
 
     /// Upsamples a component at half the resolution in both directions (`h2v2_fancy_upsample`)
@@ -145,16 +155,32 @@ pub mod libjpeg {
             replicate(near, out);
             return;
         }
-        let sum = |c: usize| 3 * u16::from(near[c]) + u16::from(far[c]);
-        for (x, o) in out.iter_mut().enumerate() {
-            let c = x / 2;
-            let this = 3 * sum(c);
-            *o = if x.is_multiple_of(2) {
-                (this + sum(c.saturating_sub(1)) + 8) >> 4
-            } else {
-                (this + sum((c + 1).min(last)) + 7) >> 4
-            } as u8;
+        let (near, far) = (&near[..width], &far[..width]);
+        // The two samples under the middle of three columns, given the `near` and `far` samples
+        // of all three. The edge columns stand apart from the loop as in `h2v1`.
+        let pair = |n: [u8; 3], f: [u8; 3]| {
+            let sum = |i: usize| 3 * u16::from(n[i]) + u16::from(f[i]);
+            let this = 3 * sum(1);
+            [
+                ((this + sum(0) + 8) >> 4) as u8,
+                ((this + sum(2) + 7) >> 4) as u8,
+            ]
+        };
+        let at = |l: usize, c: usize, r: usize| {
+            pair([near[l], near[c], near[r]], [far[l], far[c], far[r]])
+        };
+        let (interior, tail) = out.split_at_mut(2 * last);
+        let (pairs, _) = interior.as_chunks_mut::<2>();
+        pairs[0] = at(0, 0, 1);
+        for ((o, n), f) in pairs[1..]
+            .iter_mut()
+            .zip(near.windows(3))
+            .zip(far.windows(3))
+        {
+            *o = pair([n[0], n[1], n[2]], [f[0], f[1], f[2]]);
         }
+        let end = at(last - 1, last, last);
+        tail.copy_from_slice(&end[..tail.len()]);
     }
 
     /// Upsamples a component at half the vertical resolution (`h1v2_fancy_upsample`) into `out`,
@@ -345,6 +371,47 @@ mod tests {
         let mut out = [0u8; 6];
         libjpeg::h2v2(&[0, 2, 0], &[0, 2, 0], &mut out);
         assert_eq!(out, [0, 0, 2, 1, 1, 0]);
+    }
+
+    #[test]
+    fn libjpeg_h2v_matches_the_per_sample_definition_at_every_width() {
+        // Widths from the first interpolated one past several vectors, odd and even, over rows that
+        // are noise and run on past `ceil(n / 2)`, where nothing may be read from.
+        let noise = |seed: u32| -> Vec<u8> {
+            (0..100u32)
+                .map(|i| ((i * 31 + seed).wrapping_mul(0x9E37_79B1) >> 24) as u8)
+                .collect()
+        };
+        let (near, far) = (noise(1), noise(2));
+        for n in 5..=150usize {
+            let last = n.div_ceil(2) - 1;
+            // The column over sample `x`, and the neighbour it interpolates towards.
+            let columns = |x: usize| match x % 2 {
+                0 => (x / 2, (x / 2).saturating_sub(1)),
+                _ => (x / 2, (x / 2 + 1).min(last)),
+            };
+            let of = |row: &[u8], c: usize| u32::from(row[c]);
+            let h2v1: Vec<u8> = (0..n)
+                .map(|x| {
+                    let (c, a) = columns(x);
+                    let bias = [1, 2][x % 2];
+                    ((3 * of(&near, c) + of(&near, a) + bias) >> 2) as u8
+                })
+                .collect();
+            let h2v2: Vec<u8> = (0..n)
+                .map(|x| {
+                    let (c, a) = columns(x);
+                    let sum = |c: usize| 3 * of(&near, c) + of(&far, c);
+                    let bias = [8, 7][x % 2];
+                    ((3 * sum(c) + sum(a) + bias) >> 4) as u8
+                })
+                .collect();
+            let mut out = vec![0u8; n];
+            libjpeg::h2v1(&near, &mut out);
+            assert_eq!(out, h2v1, "h2v1, n {n}");
+            libjpeg::h2v2(&near, &far, &mut out);
+            assert_eq!(out, h2v2, "h2v2, n {n}");
+        }
     }
 
     #[test]
