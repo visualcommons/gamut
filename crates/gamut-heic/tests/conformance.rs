@@ -381,7 +381,8 @@ fn t1_structure_conformance_matches_libheif() {
         .find(|m| m.item_type == "Exif")
         .expect("libheif reports an Exif block");
     assert_eq!(
-        our_exif, oracle_exif.data,
+        our_exif[..],
+        oracle_exif.data,
         "Exif item payload disagrees with libheif's metadata block"
     );
     // Convention (references/heif §9): libheif KEEPS the 4-byte big-endian exif_tiff_header_offset as
@@ -413,10 +414,11 @@ fn t1_structure_conformance_matches_libheif() {
         .find(|m| m.content_type == "application/rdf+xml")
         .expect("libheif reports an XMP block");
     assert_eq!(
-        our_xmp, oracle_xmp.data,
+        our_xmp[..],
+        oracle_xmp.data,
         "XMP payload disagrees with libheif"
     );
-    assert_eq!(our_xmp, xmp_input(), "XMP stored verbatim");
+    assert_eq!(our_xmp[..], *xmp_input(), "XMP stored verbatim");
 
     eprintln!(
         "t1: primary={primary_id} items={} thumbs={:?} exif_offset={offset}",

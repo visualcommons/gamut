@@ -288,12 +288,12 @@ fn the_crate_reads_back_what_it_wrote() {
     let mut want_exif = 0u32.to_be_bytes().to_vec();
     want_exif.extend_from_slice(&exif);
     assert_eq!(
-        image.exif().map(|i| i.as_isobmff_item().payload.as_slice()),
+        image.exif().map(|i| &i.as_isobmff_item().payload[..]),
         Some(want_exif.as_slice()),
         "the raw payload keeps the HEIF offset prefix libavif strips"
     );
     assert_eq!(
-        image.xmp().map(|i| i.as_isobmff_item().payload.as_slice()),
+        image.xmp().map(|i| &i.as_isobmff_item().payload[..]),
         Some(xmp.as_slice())
     );
 }

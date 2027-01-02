@@ -106,14 +106,14 @@ impl AvifImage {
     pub fn exif(&self) -> Option<Vec<u8>> {
         self.inner
             .exif()
-            .map(|item| item.as_isobmff_item().payload.clone())
+            .map(|item| item.as_isobmff_item().payload.to_vec())
     }
 
     /// The XMP packet describing the primary image, if any.
     pub fn xmp(&self) -> Option<Vec<u8>> {
         self.inner
             .xmp()
-            .map(|item| item.as_isobmff_item().payload.clone())
+            .map(|item| item.as_isobmff_item().payload.to_vec())
     }
 
     /// The primary image's ICC profile, if any.
@@ -175,7 +175,7 @@ mod tests {
         let container = AvifContainer::parse(&file).unwrap();
         let primary = container.image().primary_item();
         let alpha = container.image().alpha_auxiliary_of(primary.id()).unwrap();
-        let payload = |item: HeifItem<'_>| item.as_isobmff_item().payload.clone();
+        let payload = |item: HeifItem<'_>| item.as_isobmff_item().payload.to_vec();
         assert_ne!(payload(primary), payload(alpha));
 
         let image = AvifImage::parse(file.clone()).unwrap();

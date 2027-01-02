@@ -294,7 +294,10 @@ fn iloc_extent_resolves_to_the_item_payload() {
     let payload = vec![1u8, 2, 3, 4, 5, 6, 7, 8, 9, 10];
     let f = IsoBmffImage::to_bytes(&image(vec![av01_item(1, payload.clone())])).unwrap();
     // The reader resolves the iloc extent against the file; the recovered payload must be exact.
-    assert_eq!(IsoBmffImage::parse(&f).unwrap().items[0].payload, payload);
+    assert_eq!(
+        IsoBmffImage::parse(&f).unwrap().items[0].payload[..],
+        payload
+    );
 }
 
 #[test]

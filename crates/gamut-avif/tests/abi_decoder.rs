@@ -46,7 +46,7 @@ fn coded(avif: &[u8]) -> (Av1Config, Vec<u8>) {
     let container = AvifContainer::parse(avif).unwrap();
     let primary = container.image().primary_item();
     let config = container.av1_config(primary.id()).unwrap();
-    (config, primary.as_isobmff_item().payload.clone())
+    (config, primary.as_isobmff_item().payload.to_vec())
 }
 
 /// How [`Probe`] finishes a decode it accepted.

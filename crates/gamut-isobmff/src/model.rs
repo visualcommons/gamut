@@ -300,7 +300,12 @@ pub struct Item {
     /// the Exif block for an `Exif` item. Opaque to this crate. [`IsoBmffImage::parse`] concatenates multi-extent payloads
     /// and resolves `idat`-stored data; [`IsoBmffImage::to_bytes`] always places payloads in `mdat` as a
     /// single extent.
-    pub payload: Vec<u8>,
+    ///
+    /// The bytes are shared, not owned: items whose `iloc` extents are identical (the repeated
+    /// tiles of a `grid`) come back from [`IsoBmffImage::parse`] holding one allocation, and
+    /// [`IsoBmffImage::to_bytes`] writes an allocation several items hold once. Two items still
+    /// compare by their bytes, not by pointer. Read it as a `&[u8]`; an edited payload is a new one.
+    pub payload: Arc<[u8]>,
 }
 
 impl Item {
@@ -319,7 +324,7 @@ impl Item {
             hidden: false,
             references: Vec::new(),
             properties: Vec::new(),
-            payload: Vec::new(),
+            payload: Arc::default(),
         }
     }
 
@@ -372,10 +377,12 @@ impl Item {
         self
     }
 
-    /// Sets the item's payload bytes.
+    /// Sets the item's payload bytes. Takes a `Vec<u8>` or a slice, which are copied into a shared
+    /// allocation, or an `Arc<[u8]>`, which is not: items given clones of one `Arc` share it, and
+    /// [`IsoBmffImage::to_bytes`] writes its bytes once.
     #[must_use]
-    pub fn with_payload(mut self, payload: Vec<u8>) -> Self {
-        self.payload = payload;
+    pub fn with_payload(mut self, payload: impl Into<Arc<[u8]>>) -> Self {
+        self.payload = payload.into();
         self
     }
 
@@ -400,7 +407,7 @@ impl Item {
                 "ISOBMFF: item is not an Exif item",
             ));
         }
-        let [o0, o1, o2, o3, rest @ ..] = self.payload.as_slice() else {
+        let [o0, o1, o2, o3, rest @ ..] = &self.payload[..] else {
             return Err(Error::invalid_input(
                 env!("CARGO_PKG_NAME"),
                 "ISOBMFF: Exif item payload is shorter than its tiff-header offset field",
@@ -648,7 +655,7 @@ mod tests {
                 hidden: false,
                 references: vec![],
                 properties: vec![],
-                payload: vec![],
+                payload: Arc::default(),
             }
         );
         let reference = ItemReference::new(*b"cdsc", vec![1]);
@@ -673,7 +680,7 @@ mod tests {
                 hidden: true,
                 references: vec![reference],
                 properties: vec![property],
-                payload: vec![9],
+                payload: Arc::from([9]),
                 ..bare
             }
         );

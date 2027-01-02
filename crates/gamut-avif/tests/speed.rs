@@ -71,8 +71,8 @@ fn payloads(avif: &[u8]) -> (Vec<u8>, Option<Vec<u8>>) {
     let colour = img.primary_item();
     let alpha = img
         .alpha_auxiliary_of(colour.id())
-        .map(|item| item.as_isobmff_item().payload.clone());
-    (colour.as_isobmff_item().payload.clone(), alpha)
+        .map(|item| item.as_isobmff_item().payload.to_vec());
+    (colour.as_isobmff_item().payload.to_vec(), alpha)
 }
 
 fn encode_rgba8(encoder: &AvifEncoder) -> Vec<u8> {

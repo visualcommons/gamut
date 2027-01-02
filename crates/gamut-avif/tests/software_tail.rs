@@ -35,6 +35,10 @@ fn planes_equal_libavifs_at_every_coded_depth_and_layout_of_the_corpus() {
         ("seine_sdr_gainmap_srgb_icc.avif", 8, Cs444),
         // A five-tile `grid`, so the tail runs once per tile.
         ("sofa_grid1x5_420.avif", 8, Cs420),
+        // `grid`s whose tiles all name one extent, so the items' payloads sum to more than the
+        // file (#1431).
+        ("color_grid_alpha_grid_gainmap_nogrid.avif", 10, Cs444),
+        ("color_grid_gainmap_different_grid.avif", 10, Cs444),
     ] {
         let data = corpus(name);
         let oracle = libavif_oracle::decode_primary_item(&data)
@@ -86,6 +90,27 @@ fn rgba8_matches_libavifs_default_conversion() {
                 "{name}: pixel {i}: {a:?}, libavif {b:?}"
             );
         }
+    }
+}
+
+#[test]
+fn an_alpha_grid_whose_tiles_share_one_extent_matches_libavif() {
+    // #1431: the alpha grid's tiles name one extent, as the colour grid's do.
+    for name in [
+        "color_grid_alpha_grid_gainmap_nogrid.avif",
+        "color_grid_gainmap_different_grid.avif",
+    ] {
+        let data = corpus(name);
+        let (width, height, oracle) =
+            libavif_oracle::decode_rgba(&data).unwrap_or_else(|e| panic!("{name}: libavif: {e}"));
+        let ours: ImageBuf<Rgba8> = AvifDecoder::new()
+            .with_narrow_to_8bit(true)
+            .decode_image(&data)
+            .unwrap_or_else(|e| panic!("{name}: gamut: {e}"));
+        assert_eq!((ours.width(), ours.height()), (width, height), "{name}");
+        let alpha = |rgba: &[u8]| rgba.iter().skip(3).step_by(4).copied().collect::<Vec<_>>();
+        // `assert!`, not `assert_eq!`: a failure would print whole planes.
+        assert!(alpha(ours.as_samples()) == alpha(&oracle), "{name}");
     }
 }
 
