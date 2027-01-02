@@ -3,7 +3,7 @@
 use gamut_core::{Dimensions, EncodeImage, ImageRef, Rgb8, Rgb16};
 use gamut_jxl::{ColorSpec, Distance, JxlEncoder};
 use gamut_meridian::MeridianEncoder;
-use gamut_meridian::tuning::{Balance, Tuning};
+use gamut_meridian::tuning::{Balance, Thresholds, Tuning};
 use jixel::{
     ColorEncoding, EncodeConfig, Primaries, RenderingIntent, Speed, TransferFunction, WhitePoint,
 };
@@ -87,6 +87,23 @@ pub const ARMS: [Arm; 5] = [
     },
 ];
 
+/// The gains under which every table is the format's own, but for two that are coarser: that of 32 × 8, and that
+/// of the halves of a block, whose default was made for 4 × 4. Both are about what jixel 0.6.0 writes.
+fn format_steps() -> [[[f32; 8]; 3]; 9] {
+    let mut steps = Balance::USUAL.steps;
+    steps[4] = [
+        [-0.669, 0.151, 0.89, 1.548, 2.21, 2.75, 3.405, 4.065],
+        [
+            -1.313, -1.414, -1.478, -1.598, -1.274, -0.914, -0.555, -0.102,
+        ],
+        [
+            -2.245, -2.925, -2.866, -2.507, -2.082, -1.794, -2.053, -2.819,
+        ],
+    ];
+    steps[8][2] = Balance::FITTED.steps[8][2];
+    steps
+}
+
 /// The gain of Meridian's [`Balance`](gamut_meridian::tuning::Balance) called `key`, from the digits of its
 /// indices: `s213` is `steps[2][1][3]`, `w13` is `weights[1][3]`, `z2` is `sizes[2]` and `l0` is
 /// `lf_steps[0]`.
@@ -160,6 +177,26 @@ pub fn arm(name: &str) -> Option<Arm> {
             "x" => tuning.balance.x = value.parse().ok()?,
             "b" => tuning.balance.b = value.parse().ok()?,
             "orders" => tuning.orders = true,
+            // The format's own tables, and its 8 × 8 table alone as the measure of what is visible.
+            "format" => tuning.balance.steps = format_steps(),
+            "even" => {
+                tuning.balance.weights = Balance::USUAL.weights;
+                tuning.balance.sizes = Balance::USUAL.sizes;
+            }
+            // Thresholds: for 1 at the lowest and the highest frequency, more in X and B, and for larger ones.
+            "rounding" => {
+                let mut values = value.split('/').map(str::parse);
+                let mut next = || values.next()?.ok();
+                tuning.thresholds = Some(Thresholds {
+                    low: next()?,
+                    high: next()?,
+                    chroma: next()?,
+                    larger: next()?,
+                });
+                if values.next().is_some() {
+                    return None;
+                }
+            }
             "longest" => tuning.longest = value.parse().ok()?,
             "search" => {
                 tuning.searches = 1;
@@ -310,6 +347,29 @@ mod tests {
         expected.balance.b = 3;
         assert_eq!(tuning, expected);
         assert!(super::arm("meridian:best+none-such=1").is_none());
+    }
+
+    #[test]
+    fn a_name_sets_the_tables_and_the_rounding() {
+        let arm = arm("meridian:best+format+even+rounding=0.5/0.7/0.1/0.4").unwrap();
+        let Encoder::Meridian(Some(tuning)) = arm.encoder else {
+            panic!("not Meridian with choices")
+        };
+        let mut expected = Tuning {
+            thresholds: Some(Thresholds {
+                low: 0.5,
+                high: 0.7,
+                chroma: 0.1,
+                larger: 0.4,
+            }),
+            ..Tuning::default()
+        };
+        expected.balance.steps = format_steps();
+        expected.balance.weights = Balance::USUAL.weights;
+        expected.balance.sizes = Balance::USUAL.sizes;
+        assert_eq!(tuning, expected);
+        assert!(super::arm("meridian:best+rounding=0.5/0.7/0.1").is_none());
+        assert!(super::arm("meridian:best+rounding=0.5/0.7/0.1/0.4/9").is_none());
     }
 
     #[test]
