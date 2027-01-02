@@ -10,11 +10,13 @@
 //! — the SDK requests pixel-format depth from libjxl, and real writers depend on it (an Apple
 //! ProRAW declares `BitsPerSample = 10` yet sets `WhiteLevel = 65535`). A JXL IFD's
 //! `BitsPerSample` therefore records the codestream's stored precision, not the decoded
-//! representation; encode likewise treats input as full-range 16-bit.
+//! representation; encode likewise treats input as full-range 16-bit. An integer stream declaring
+//! more than 16 bits is rounded to 16, not refused.
 //!
 //! Floating-point JPEG XL raws (fp16, `SampleFormat = 3`) are detected here and rejected with a
 //! typed error — float sample support is deferred crate-wide (see `STATUS.md`).
 
+use gamut_core::convert::{ConvertPolicy, DepthPolicy};
 use gamut_core::{DecodeImage, Error, Gray16, Result, Rgb16};
 use gamut_jxl::{DecodeLimits, Distance, Effort, JxlDecoder};
 
@@ -113,13 +115,17 @@ pub(crate) fn decode_chunk(bytes: &[u8], cols: usize, rows: usize, spp: usize) -
     let side = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
     let pixels = cols.saturating_mul(rows);
     let budget = pixels.saturating_mul(spp).saturating_mul(2);
-    let decoder = JxlDecoder::new().with_limits(
-        DecodeLimits::new()
-            .with_max_width(side(cols))
-            .with_max_height(side(rows))
-            .with_max_pixels(u64::try_from(pixels).unwrap_or(u64::MAX))
-            .with_max_image_bytes(budget),
-    );
+    // `Rescale` because a chunk is full-range 16-bit at any declared precision (see the module
+    // docs); the default policy refuses an integer stream of more than 16 bits.
+    let decoder = JxlDecoder::new()
+        .with_convert_policy(ConvertPolicy::lossless().with_depth(DepthPolicy::Rescale))
+        .with_limits(
+            DecodeLimits::new()
+                .with_max_width(side(cols))
+                .with_max_height(side(rows))
+                .with_max_pixels(u64::try_from(pixels).unwrap_or(u64::MAX))
+                .with_max_image_bytes(budget),
+        );
     let info = decoder.info(bytes)?;
     if info.is_float {
         return Err(Error::unsupported(
@@ -254,6 +260,33 @@ mod tests {
                 "{cols}x{rows}"
             );
         }
+    }
+
+    /// A stream declaring more than 16 bits rounds to full-range 16-bit codes. The encoder writes at
+    /// most 16 bits, so the test patches the header: `BitDepth` codes 16 as the 6-bit field
+    /// `bits_per_sample - 1` = 15, and 16 in it declares 17 bits over the same coded samples.
+    #[test]
+    fn decode_chunk_rounds_a_stream_of_more_than_16_bits() {
+        let samples: Vec<u16> = (0..64u32).map(|i| (i * 1039) as u16).collect();
+        let settings = JxlSettings::lossless().with_effort(Effort::Lightning);
+        let mut bytes = encode_chunk(&samples, 8, 8, 1, settings).unwrap();
+        let bits = |bytes: &[u8]| {
+            JxlDecoder::new()
+                .info(bytes)
+                .map(|info| info.bits_per_sample)
+        };
+        assert_eq!(bits(&bytes).unwrap(), 16);
+        // The field starts at codestream bit 30: after the signature (16 bits), the 8 x 8 size (9),
+        // `all_default`, `extra_fields`, `float_sample` and the 2-bit selector of `BitDepth`.
+        let codestream = bytes.windows(4).position(|w| w == b"jxlc").unwrap() + 4;
+        bytes[codestream + 3] &= 0b0011_1111;
+        bytes[codestream + 4] = bytes[codestream + 4] & 0b1111_0000 | 0b0000_0100;
+        assert_eq!(bits(&bytes).unwrap(), 17);
+        let expected: Vec<u16> = samples
+            .iter()
+            .map(|&s| ((u64::from(s) * 65535 + 65535) / 131_071) as u16)
+            .collect();
+        assert_eq!(decode_chunk(&bytes, 8, 8, 1).unwrap(), expected);
     }
 
     #[test]

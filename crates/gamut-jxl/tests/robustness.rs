@@ -20,6 +20,7 @@
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 
+use gamut_core::convert::{ConvertPolicy, DepthPolicy};
 use gamut_core::{DecodeImage, Rgba8};
 use gamut_jxl::{DecodeLimits, JxlDecoder, JxlRender};
 
@@ -296,10 +297,17 @@ const FRAME_SIZE_DISAGREES_WITH_HEADER: [u8; 194] = [
 
 #[test]
 fn a_frame_size_mismatch_inside_jxl_rs_is_invalid_input_on_both_paths() {
-    let strict = decode_rgba8(&FRAME_SIZE_DISAGREES_WITH_HEADER)
-        .map(|_| ())
-        .expect_err("the stream is malformed");
-    let partial = partial_error(&JxlDecoder::new(), &FRAME_SIZE_DISAGREES_WITH_HEADER);
+    // The stream declares 12 bits, so the default policy refuses an 8-bit layout from the header,
+    // before jxl-rs reaches the frame.
+    let decoder = JxlDecoder::new()
+        .with_convert_policy(ConvertPolicy::lossless().with_depth(DepthPolicy::Rescale));
+    let strict = <JxlDecoder as DecodeImage<Rgba8>>::decode_image(
+        &decoder,
+        &FRAME_SIZE_DISAGREES_WITH_HEADER,
+    )
+    .map(|_| ())
+    .expect_err("the stream is malformed");
+    let partial = partial_error(&decoder, &FRAME_SIZE_DISAGREES_WITH_HEADER);
     for error in [strict, partial] {
         assert_eq!(error.kind(), gamut_core::ErrorKind::InvalidInput);
         assert_eq!(

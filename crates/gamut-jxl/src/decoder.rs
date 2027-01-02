@@ -308,8 +308,9 @@ fn exif_box_tiff_stream(payload: &[u8]) -> Result<&[u8]> {
 /// [`gamut_core::convert`] reconciles them: grayscale expands to RGB and a missing alpha channel is
 /// padded opaque, since neither loses anything.
 ///
-/// Anything **lossy** — dropping a present alpha channel, reducing colour to grayscale — is refused
-/// by default and needs [`JxlDecoder::with_convert_policy`]. Animated input and premultiplied
+/// Anything **lossy** — dropping a present alpha channel, reducing colour to grayscale, narrowing a
+/// stream to a layout that holds fewer bits — is refused by default and needs
+/// [`JxlDecoder::with_convert_policy`]. Animated input and premultiplied
 /// (associated) alpha are rejected outright, each an
 /// [`ErrorKind::Unsupported`](gamut_core::ErrorKind::Unsupported) error a later version may relax.
 ///
@@ -455,9 +456,12 @@ impl JxlDecoder {
     /// A JPEG XL stream declares its samples' bit depth N (e.g. 10-bit). By default a
     /// 16-bit decode scales samples to full-range `0 ..= 65535`; with this set, samples keep
     /// their coded range `0 ..= 2^N - 1` — the reading a raw-code-value consumer (e.g. an N-bit
-    /// DNG tile) needs. Streams with a float sample type are unaffected. An 8-bit layout holds at
-    /// most 8 bits, so a deeper stream fills its range, as it does by default. An alpha channel the
-    /// stream does not have is opaque at `2^N - 1` too. Returns the updated decoder for chaining.
+    /// DNG tile) needs. An alpha channel the stream does not have is opaque at `2^N - 1` too.
+    ///
+    /// A stream the layout cannot hold, which is one with more bits or with float samples, has no
+    /// coded range to keep there. It is refused as it is without this setting, and where
+    /// [`JxlDecoder::with_convert_policy`] permits the narrowing, the samples fill the layout's range.
+    /// Returns the updated decoder for chaining.
     #[must_use]
     pub fn with_codestream_bit_depth(mut self, enabled: bool) -> Self {
         self.codestream_bit_depth = enabled;
@@ -475,13 +479,19 @@ impl JxlDecoder {
     /// from the requested one.
     ///
     /// Defaults to [`ConvertPolicy::lossless`]: a stream carrying alpha cannot be decoded as an
-    /// alpha-less layout, and a colour stream cannot be decoded as grayscale. Grayscale still
-    /// widens into RGB and opaque alpha is still added, since neither loses anything. Returns the
-    /// updated decoder for chaining.
+    /// alpha-less layout, a colour stream cannot be decoded as grayscale, and a stream cannot be
+    /// decoded as a layout that holds fewer bits than it declares. Grayscale still widens into RGB and
+    /// opaque alpha is still added, since neither loses anything. Returns the updated decoder for
+    /// chaining.
     ///
-    /// The policy's [`depth`](ConvertPolicy::depth) is **not consulted**: samples are always scaled
-    /// to the width of the requested type, so a 16-bit stream decodes as [`Rgb8`](gamut_core::Rgb8)
-    /// without being asked twice. Compare [`JxlDecoder::info`] first if that matters.
+    /// A stream with **float** samples needs
+    /// [`DepthPolicy::Rescale`](gamut_core::convert::DepthPolicy::Rescale) for every layout, the
+    /// 16-bit ones included, as they all hold integers. Samples outside the range `0.0 ..= 1.0` clamp
+    /// to it.
+    ///
+    /// The depth compared is the one the stream declares for its colour (`JxlInfo::bits_per_sample`).
+    /// An alpha channel may declare its own, which the built-in decoder does not see: alpha deeper than
+    /// the colour narrows with it, whatever the policy.
     ///
     /// A stream that needs one of these conversions is decoded by the built-in decoder, not by a
     /// [backend](Self::with_backend), which could not be told the policy. Without the `decode`
@@ -635,7 +645,7 @@ impl JxlDecoder {
     }
 
     /// The stream's dimensions when the built-in header parser can determine them, else `None`, and
-    /// whether decoding it to `format` loses alpha or colour, which only
+    /// whether decoding it to `format` loses alpha, colour or depth, which only
     /// [`JxlDecoder::with_convert_policy`] decides.
     ///
     /// The dimensions are used for two things: the pre-dispatch `check_limits` call, which refuses an over-limit header
@@ -649,7 +659,9 @@ impl JxlDecoder {
                 return (None, false);
             };
             let loses = backend::layout_of(format).is_some_and(|(color, alpha, _)| {
-                (info.has_alpha && !alpha) || u32::from(info.color_channels) > color
+                (info.has_alpha && !alpha)
+                    || u32::from(info.color_channels) > color
+                    || crate::jxlrs::narrows_depth(info.bits_per_sample, info.is_float, format)
             });
             (Some(info.dimensions), loses)
         }
@@ -713,9 +725,9 @@ impl JxlDecoder {
     /// The mirror of [`DecodeImage::decode_image`] for input that may be cut short — a
     /// partly-downloaded file, a stream still in flight, a salvage attempt on a damaged one.
     /// [`DecodeImage::decode_image`] still rejects every truncation; this is the opt-in relaxation,
-    /// and it relaxes **truncation only**: animation, premultiplied alpha, colour-as-grayscale, the
-    /// pixel limit and the caller's [`DecodeLimits`] stay the same typed refusals. `P` is any of
-    /// the eight layouts [`DecodeImage`] decodes.
+    /// and it relaxes **truncation only**: animation, premultiplied alpha, colour-as-grayscale, a
+    /// layout narrower than the stream, the pixel limit and the caller's [`DecodeLimits`] stay the
+    /// same typed refusals. `P` is any of the eight layouts [`DecodeImage`] decodes.
     ///
     /// # What you actually get
     ///

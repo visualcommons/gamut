@@ -84,6 +84,28 @@ let decoded: ImageBuf<Rgb8> = JxlDecoder::new().decode_image(&stream).expect("de
 assert_eq!(decoded.as_samples(), pixels.as_slice());
 ```
 
+A decode never loses part of the file unless asked to. Decoding a stream deeper than 8 bits as an
+8-bit layout is an `ErrorKind::Unsupported` error, as is dropping alpha or reducing colour to gray.
+`with_convert_policy` permits each loss by name:
+
+```rust
+use gamut_core::convert::{ConvertPolicy, DepthPolicy};
+use gamut_core::{DecodeImage, Dimensions, EncodeImage, ImageBuf, ImageRef, Rgb8, Rgb16};
+use gamut_jxl::{JxlDecoder, JxlEncoder};
+
+let image = ImageRef::<Rgb16>::new(&[0, 40000, 65535], Dimensions::new(1, 1)?)?;
+let stream = JxlEncoder::lossless().encode_to_vec(image)?;
+
+let refused: Result<ImageBuf<Rgb8>, _> = JxlDecoder::new().decode_image(&stream);
+assert!(refused.is_err());
+
+// Rounds to nearest. A float stream needs this for the 16-bit layouts too.
+let policy = ConvertPolicy::lossless().with_depth(DepthPolicy::Rescale);
+let rgb: ImageBuf<Rgb8> = JxlDecoder::new().with_convert_policy(policy).decode_image(&stream)?;
+assert_eq!(rgb.as_samples(), [0, 156, 255]);
+# Ok::<(), gamut_core::Error>(())
+```
+
 Encode a lossy stream with a chosen effort, coding tool and ISO BMFF container framing:
 
 ```rust
