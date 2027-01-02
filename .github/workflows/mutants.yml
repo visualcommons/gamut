@@ -60,7 +60,7 @@ jobs:
       # 14 GiB of the runner's 16: the runner needs the rest, and the runner script derives
       # MUTANTS_JOBS, CARGO_BUILD_JOBS, CMAKE_BUILD_PARALLEL_LEVEL and RUST_TEST_THREADS from
       # this one number. On a four-core runner it yields CARGO_BUILD_JOBS=2, the value ci.yml's
-      # lint and coverage lanes already proved on this hardware.
+      # clippy job and coverage.yml already proved on this hardware.
       GAMUT_MUTANTS_BUDGET_GB: 14
       # The mise tasks are already installed below; never build a missing one mid-run.
       MISE_TASK_RUN_AUTO_INSTALL: false
@@ -180,7 +180,7 @@ jobs:
       # 14 GiB of the runner's 16: the runner needs the rest, and the runner script derives
       # MUTANTS_JOBS, CARGO_BUILD_JOBS, CMAKE_BUILD_PARALLEL_LEVEL and RUST_TEST_THREADS from
       # this one number. On a four-core runner it yields CARGO_BUILD_JOBS=2, the value ci.yml's
-      # lint and coverage lanes already proved on this hardware.
+      # clippy job and coverage.yml already proved on this hardware.
       GAMUT_MUTANTS_BUDGET_GB: 14
       # The mise tasks are already installed below; never build a missing one mid-run.
       MISE_TASK_RUN_AUTO_INSTALL: false

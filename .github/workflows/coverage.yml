@@ -6,7 +6,7 @@ name: Coverage
 #
 # Not run per pull request (issue #956). The job takes ~2 h, and gamut-av1's oracle sweeps are
 # ~90 min of that. As a PR check it held every merge for that long, and again for every master
-# merge-in. PRs now gate on ci.yml's fast lanes (format and metadata, Clippy, doctests, rustdoc).
+# merge-in. PRs now gate on ci.yml's parallel jobs (format and metadata, Clippy, doctests, rustdoc).
 # Tests run here, after the merge:
 #
 #   * push to master — once master has been quiet for an hour (`tooling/ci-quiet/run.sh wait`),
@@ -84,7 +84,7 @@ jobs:
     timeout-minutes: 355
     env:
       MISE_TASK_RUN_AUTO_INSTALL: false
-      # Same jobs × cores OOM as ci.yml's lint job: this one also builds every C++ oracle
+      # Same jobs × cores OOM as ci.yml's clippy job: this one also builds every C++ oracle
       # (`--workspace --all-features`), and instrumented builds are heavier still.
       CARGO_BUILD_JOBS: 2
       # See the sccache rationale above ci.yml's `jobs:` key.
@@ -110,7 +110,7 @@ jobs:
       - name: Fetch the AV1 oracle submodules
         run: mise run fetch-av1-oracles
       - name: Clear pre-installed Rust toolchain
-        # Same rustup `bin/cargo-fmt` conflict guard as ci.yml's lint job.
+        # Same rustup `bin/cargo-fmt` conflict guard as ci.yml's clippy job.
         run: rustup toolchain uninstall stable || true
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -153,7 +153,7 @@ jobs:
         with:
           install_args: jq
       - name: Clear pre-installed Rust toolchain
-        # Same rustup `bin/cargo-fmt` conflict guard as ci.yml's lint job.
+        # Same rustup `bin/cargo-fmt` conflict guard as ci.yml's clippy job.
         run: rustup toolchain uninstall stable || true
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2

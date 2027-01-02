@@ -67,7 +67,7 @@ jobs:
         with:
           submodules: recursive
       - name: Install system build deps (pkg-config, GNU time; nasm is vendored, rest via mise)
-        # Same third-party apt-source guard as ci.yml's `lint` job (issue #517): a broken
+        # Same third-party apt-source guard as ci.yml's `clippy` job (issue #517): a broken
         # Chrome/Microsoft source on the runner image makes `apt-get update` exit 100, so drop
         # the entries this project does not consume, then update and install unmasked. Full
         # rationale, and why classification is per source entry, is in ci.yml.
@@ -138,7 +138,7 @@ jobs:
       - name: Fetch the AV1 oracle submodules
         run: mise run fetch-av1-oracles
       - name: Clear pre-installed Rust toolchain
-        # Same rustup `bin/cargo-fmt` conflict guard as ci.yml's lint job.
+        # Same rustup `bin/cargo-fmt` conflict guard as ci.yml's clippy job.
         run: rustup toolchain uninstall stable || true
       - uses: dtolnay/rust-toolchain@stable
         with:

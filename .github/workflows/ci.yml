@@ -1,9 +1,10 @@
 name: CI
 
 # The pull-request gate, and the only workflow release.yml waits on for master: format and
-# metadata guards, then Clippy, doctests and rustdoc over everything. Tests and coverage are NOT
-# here; they run in coverage.yml after the merge, once master is quiet, and on release PRs
-# (issue #956).
+# metadata guards beside Clippy, doctests and rustdoc over everything. The jobs run in parallel, so a
+# pull request waits for the longest one, and each stops after 20 minutes (issue #1518). Tests and
+# coverage are NOT here; they run in coverage.yml after the merge, once master is quiet, and on
+# release PRs (issue #956).
 
 on:
   push:
@@ -30,7 +31,7 @@ concurrency:
 # is no cache key for a future change to under-specify, so a stale oracle — tests silently passing
 # against the wrong reference implementation — is not a reachable state. The GHA backend is one
 # store shared by every job and workflow, which matters because coverage.yml's `cargo llvm-cov`
-# builds into its own `target/llvm-cov-target/` and can share nothing with the lint lane through
+# builds into its own `target/llvm-cov-target/` and can share nothing with these jobs through
 # rust-cache.
 #
 # `CC`/`CXX` carry the launcher; `tooling/build-env` moves it to `CMAKE_{C,CXX}_COMPILER_LAUNCHER`
@@ -44,6 +45,7 @@ jobs:
   fast:
     name: Format & Metadata
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     permissions:
       actions: read # whether GitHub turned a schedule off
       contents: read
@@ -71,7 +73,7 @@ jobs:
         run: mise run fmt-check
       - name: Workflow lint
         # Static: actionlint over .github/workflows/, with shellcheck over every `run:` block and
-        # over the ci-apt and ci-quiet scripts those blocks call.
+        # over the ci-apt, ci-quiet and ci-gate scripts those blocks call.
         # Builds nothing and needs no apt deps, so a broken workflow script fails here in seconds
         # instead of as a red heavy job.
         run: mise run lint-workflows
@@ -134,7 +136,7 @@ jobs:
         # matrix of extended.yml's fuzz job. Nothing reconciled them, and the failure mode of the
         # third is silent -- a target that is written and committed but never run, with no check
         # anywhere reporting it. Pure text, no cargo, sub-second, which is why it is here and not
-        # in lint.
+        # in the standalone job.
         run: mise run check-fuzz-matrix
       - name: § citations name real spec clauses
         # Static, like the guards above: awk over the committed references/*/clauses.tsv indexes
@@ -149,13 +151,17 @@ jobs:
         run: mise run check-spec-clauses
       - name: spec-clauses extractor tests and Clippy
         # tooling/spec-clauses is workspace-excluded and nothing depends on it, so neither
-        # `test --workspace` nor the lint job ever builds its tests or lints it; without this step
+        # `test --workspace` nor the clippy job ever builds its tests or lints it; without this step
         # they run nowhere.
         run: mise run test-spec-clauses
       - name: Release gate fixtures
         # Static: a stubbed `gh` and jq, sub-second. What stands between an ordinary push and
         # crates.io is tooling/release-gate/run.sh, and nothing else exercises its refusals.
         run: mise run check-release-gate
+      - name: Required check fixtures
+        # Static, like the step above. Holds the script behind `Clippy & Doctests` to failing on a
+        # failed, cancelled or skipped job, and this file to what that script relies on.
+        run: mise run check-ci-gate
       - name: Nightly schedule fixtures
         # Static, like the step above, a second or two. Holds the script that makes Coverage wait
         # and Extended skip an unchanged master to its answers, and extended.yml and mutants.yml to
@@ -192,6 +198,7 @@ jobs:
   msrv:
     name: MSRV
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
       - uses: jdx/mise-action@v5
@@ -210,9 +217,10 @@ jobs:
           MISE_TASK_RUN_AUTO_INSTALL: false
         run: mise run check-msrv
 
-  lint:
-    name: Clippy & Doctests
+  clippy:
+    name: Clippy
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     env:
       # Run the same mise tasks CI and the git hooks share, but keep this job lean:
       # without this, `mise run` would build every mise.toml tool (convco, cargo-edit,
@@ -261,35 +269,120 @@ jobs:
           components: clippy
       - uses: mozilla-actions/sccache-action@v0.0.11
       # Cache target/ and the cargo registry for the Rust half; sccache (above) covers the native
-      # half, which rust-cache structurally cannot. Precedent: mutants.yml. (Same as coverage.yml.)
-      # The ICC sandbox is workspace-excluded and builds into its own target dir; it is listed so
-      # the egui/eframe tree `check-icc-sandbox` lints is cached rather than rebuilt per run.
+      # half, which rust-cache structurally cannot. Each job here has a cache of its own, and only
+      # master saves one: the repository's 10 GB of cache would otherwise hold a set per pull
+      # request, each evicting the others. A pull request restores master's.
       - uses: Swatinem/rust-cache@v2
         with:
+          save-if: ${{ github.ref == 'refs/heads/master' }}
+      # Clippy and the doctests go through the shared mise tasks (single source of truth with the
+      # git hooks). The full test suite is NOT run here, nor anywhere on a pull request (#956):
+      # coverage.yml runs it instrumented after the merge, once master is quiet, and on release
+      # PRs, failing on any test failure.
+      - name: Clippy
+        run: mise run lint
+      - name: Rustdoc (warnings as errors)
+        # Broken intra-doc links are rustdoc warnings, which nothing else reads (issue #549). Here
+        # because it reuses the dependency metadata Clippy has just produced.
+        run: mise run doc
+      - name: gamut-ffi seam manifest
+        run: mise run check-ffi-seams
+      - name: sccache stats
+        if: always()
+        run: sccache --show-stats
+
+  # The tests `cargo llvm-cov` cannot instrument on stable, so coverage.yml never runs them: the
+  # doctests, and the use cases beside them. The setup is the clippy job's, whose comments explain it.
+  doctests:
+    name: Doctests
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      MISE_TASK_RUN_AUTO_INSTALL: false
+      CARGO_BUILD_JOBS: 2
+      SCCACHE_GHA_ENABLED: "true"
+      CC: sccache gcc
+      CXX: sccache g++
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+      - name: Install system build deps (pkg-config; nasm is vendored, rest via mise)
+        run: tooling/ci-apt/run.sh pkg-config
+      - uses: jdx/mise-action@v5
+        with:
+          install_args: cmake ninja meson
+      - name: Fetch the AV1 oracle submodules
+        # `cargo test --doc` builds the dev-dependencies too, the AV1/AVIF oracles among them.
+        run: mise run fetch-av1-oracles
+      - name: Clear pre-installed Rust toolchain
+        run: rustup toolchain uninstall stable || true
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: mozilla-actions/sccache-action@v0.0.11
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/master' }}
+      - name: Doctests
+        # Includes every crate README's code blocks: each `lib.rs` pulls its README in under
+        # `#[cfg(doctest)]`, so a README example that stops compiling fails here.
+        run: mise run test-doc
+      - name: Use cases
+        # The one step on a pull request that builds the umbrella as a dependent does, with a few
+        # features instead of all of them, and runs the result. Keep it under three minutes.
+        run: mise run test-use-cases
+      - name: sccache stats
+        if: always()
+        run: sccache --show-stats
+
+  # The crates no workspace command reaches, each built by its own manifest into its own target
+  # directory, and the generated C header. None of them builds libaom or dav1d, so this job fetches
+  # neither; the rest of the setup is the clippy job's, whose comments explain it.
+  standalone:
+    name: Standalone crates
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      MISE_TASK_RUN_AUTO_INSTALL: false
+      CARGO_BUILD_JOBS: 2
+      SCCACHE_GHA_ENABLED: "true"
+      CC: sccache gcc
+      CXX: sccache g++
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+      - name: Install system build deps (pkg-config; nasm is vendored, rest via mise)
+        run: tooling/ci-apt/run.sh pkg-config
+      - uses: jdx/mise-action@v5
+        with:
+          install_args: cmake
+      - name: Clear pre-installed Rust toolchain
+        run: rustup toolchain uninstall stable || true
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: mozilla-actions/sccache-action@v0.0.11
+      # Lists the target directories with large registry dependency trees. The root one is not among
+      # them: nothing here builds into it.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/master' }}
           workspaces: |
-            . -> target
+            tooling/gamut-dng-real-conformance -> target
+            tooling/c2pa-oracle -> target
             examples/icc-sandbox -> target
       # cbindgen is a `cargo:` mise tool, so it needs a working cargo — which the runner's
-      # baked-in `stable` toolchain is not (see the uninstall step above: rustup reports
+      # baked-in `stable` toolchain is not (see the clippy job's uninstall step: rustup reports
       # "the 'cargo' binary … is not applicable to the 'stable-…' toolchain"). Installing it
       # in the mise-action step above therefore fails before the real toolchain exists, so
       # it is installed here instead, after dtolnay/rust-toolchain and the cargo cache.
       - name: Install cbindgen (needs the rustup toolchain installed above)
         run: mise install cargo:cbindgen
-      # Clippy and the doctests go through the shared mise tasks (single source of truth with the
-      # git hooks). The full test suite is NOT run here, nor anywhere on a pull request (#956):
-      # coverage.yml runs it instrumented after the merge, once master is quiet, and on release
-      # PRs, failing on any test failure. `test-doc` adds back the doctests, which
-      # `cargo llvm-cov` cannot instrument on stable, so they stay on the PR path.
-      - name: Clippy
-        run: mise run lint
       # `mise run lint` cannot reach the real-camera DNG conformance tier: it is excluded from the
       # workspace and nothing depends on it, so no workspace command compiles it, and a gamut-dng
-      # API change breaks it unnoticed until the extended run on master. Its expensive half — the
-      # Adobe DNG SDK — is already built by this job for gamut-dng's own dev-dependency on
-      # `gamut-dng-oracle`, so what is added here is the tier's own Rust targets. Clippy needs no
-      # corpus, so this job does not grow the ~228 MiB fetch that `test-dng-real` requires, and it
-      # holds the tier to the same `-D warnings` as the workspace (#615).
+      # API change breaks it unnoticed until the extended run on master. Clippy needs no corpus, so
+      # this job does not grow the ~228 MiB fetch that `test-dng-real` requires, and it holds the
+      # tier to the same `-D warnings` as the workspace (#615).
       - name: Real-DNG conformance tier compiles and lints
         run: mise run check-dng-real
       # Same hole again (issue #541): `tooling/c2pa-oracle` is workspace-excluded and nothing
@@ -326,26 +419,30 @@ jobs:
       # crate a target drives (the `[dependencies]` of tooling/gamut-fuzz/Cargo.toml) breaks them
       # unnoticed until the next nightly Extended run. This is build-only: no nightly, no sanitizer, no engine,
       # so it stays bounded and reproducible and does not put a coverage-guided run on the PR path
-      # (docs/testing.md, "Why fuzzing is not in the coverage gate"). The driven crates are already
-      # built by the Clippy step above, so the marginal cost is the targets themselves. It is Clippy
-      # under `-D warnings`, not `cargo check` (#615), so the targets are linted as well as compiled.
+      # (docs/testing.md, "Why fuzzing is not in the coverage gate"). It is Clippy under
+      # `-D warnings`, not `cargo check` (#615), so the targets are linted as well as compiled.
       - name: Fuzz tier compiles and lints
         run: mise run check-fuzz
       - name: gamut-ffi header sync
         run: mise run check-ffi-header
-      - name: gamut-ffi seam manifest
-        run: mise run check-ffi-seams
-      - name: Doctests
-        # Includes every crate README's code blocks: each `lib.rs` pulls its README in under
-        # `#[cfg(doctest)]`, so a README example that stops compiling fails here.
-        run: mise run test-doc
-      - name: Use cases
-        # The one step on a pull request that builds the umbrella as a dependent does, with a few
-        # features instead of all of them, and runs the result. Keep it under three minutes.
-        run: mise run test-use-cases
-      - name: Rustdoc (warnings as errors)
-        # Broken intra-doc links are rustdoc warnings, which nothing else reads (issue #549).
-        run: mise run doc
       - name: sccache stats
         if: always()
         run: sccache --show-stats
+
+  # The check the master ruleset requires, by this exact name: it stands for the three jobs above.
+  # `always()` is what makes it one. Without it a failed dependency would skip this job, and GitHub
+  # counts a skipped required check as passed.
+  gate:
+    name: Clippy & Doctests
+    needs: [clippy, doctests, standalone]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: tooling/ci-gate
+      - name: Every job passed
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: tooling/ci-gate/run.sh
