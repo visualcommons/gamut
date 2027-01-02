@@ -109,8 +109,8 @@ jobs:
       # `tooling/c2pa-oracle` and `examples/icc-sandbox` are excluded from the workspace,
       # so release-plz never touches their lockfiles, yet each records the version of every
       # `gamut-*` crate it reaches by path, and `mise run check-c2pa` and
-      # `mise run check-icc-sandbox` (both per-PR `lint`) read them `--locked`. Any bump in
-      # the release PR would stale them and turn `lint` red (issues #839, #1009), so the
+      # `mise run check-icc-sandbox` (both per-PR `standalone`) read them `--locked`. Any bump
+      # in the release PR would stale them and turn `standalone` red (issues #839, #1009), so the
       # bump and the refresh land on the same branch. release-plz has no setting for an
       # extra lockfile, hence this step.
       #
