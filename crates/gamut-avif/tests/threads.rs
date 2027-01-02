@@ -13,7 +13,7 @@ use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex};
 
 use gamut_av1::{Av1Color, Av1EncodeConfig, Tiling};
-use gamut_avif::{Av1CodestreamEncoder, Av1EncodeRequest, AvifEncoder};
+use gamut_avif::{Av1CodestreamEncoder, Av1EncodeRequest, AvifEncoder, Effort};
 use gamut_color::{
     BitDepth, ChromaSubsampling, ColorRange, MatrixCoefficients, Planar8, Planar16, RgbToYcbcr,
 };
@@ -233,14 +233,17 @@ impl Av1CodestreamEncoder for Recorder {
     }
 }
 
-/// The colour share a backend is offered for `encoder`'s encode of `px`.
+/// The colour share a backend is offered for `encoder`'s encode of `px`, at the fastest effort: the
+/// share is settled before the built-in encoder, which codes the file after the backend declines,
+/// starts its search.
 fn offered<P: Pixel>(encoder: AvifEncoder, px: &[P::Sample]) -> Vec<usize>
 where
     AvifEncoder: EncodeImage<P>,
 {
     let seen = Arc::new(Mutex::new(Vec::new()));
-    let mut encoder = encoder;
-    encoder = encoder.with_backend(Recorder(Arc::clone(&seen)));
+    let encoder = encoder
+        .with_effort(Effort::Fastest)
+        .with_backend(Recorder(Arc::clone(&seen)));
     encode::<P>(&encoder, px);
     seen.lock().unwrap().clone()
 }

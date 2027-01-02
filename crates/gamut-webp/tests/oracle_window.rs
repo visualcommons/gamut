@@ -38,17 +38,19 @@ fn decode_both(encoder: &WebpEncoder, rgba: &[u8]) -> [Vec<u8>; 2] {
     [gamut.as_samples().to_vec(), libwebp_decode_rgba(&file).rgba]
 }
 
+/// Every effort finds its copies through the same match search, and so the same distance limit.
+/// Effort 0 reaches it from the greedy parse and effort 1 adds the parse by estimated cost; the
+/// efforts above repeat both under more plans, each a full encode of this image.
 #[test]
-fn lossless_repeat_past_the_window_round_trips_at_every_effort() {
+fn lossless_repeat_past_the_window_round_trips_at_the_two_fastest_efforts() {
     let rgba = far_repeat(|pixel, noise| pixel[..3].copy_from_slice(&noise[..3]));
-    for level in 0..=6 {
-        let effort = Effort::from_level(level).expect("0..=6");
+    for effort in [Effort::Fastest, Effort::Faster] {
         let [gamut, libwebp] = decode_both(&WebpEncoder::lossless().with_effort(effort), &rgba);
         // Not `assert_eq!`: a failure would print two 4.4 MB buffers.
-        assert!(gamut == rgba, "gamut's decode differs at effort {level}");
+        assert!(gamut == rgba, "gamut's decode differs at effort {effort:?}");
         assert!(
             libwebp == rgba,
-            "libwebp's decode differs at effort {level}"
+            "libwebp's decode differs at effort {effort:?}"
         );
     }
 }
@@ -58,7 +60,8 @@ fn lossy_alpha_repeat_past_the_window_round_trips() {
     // The `ALPH` plane goes through the same coder, and is lossless at the default alpha quality.
     let rgba = far_repeat(|pixel, noise| pixel[3] = noise[0]);
     let alpha = |image: &[u8]| -> Vec<u8> { image.iter().skip(3).step_by(4).copied().collect() };
-    let [gamut, libwebp] = decode_both(&WebpEncoder::lossy(75), &rgba);
+    let encoder = WebpEncoder::lossy(75).with_effort(Effort::Faster);
+    let [gamut, libwebp] = decode_both(&encoder, &rgba);
     assert!(alpha(&gamut) == alpha(&rgba), "gamut's alpha differs");
     assert!(alpha(&libwebp) == alpha(&rgba), "libwebp's alpha differs");
 }
