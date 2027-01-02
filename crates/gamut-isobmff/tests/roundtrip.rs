@@ -86,6 +86,16 @@ fn exif_and_xmp_metadata_items() {
 }
 
 #[test]
+fn uri_metadata_item() {
+    // The item recent iPhones add to each photo.
+    let styles = item(2, *b"uri ", b"bplist00".to_vec())
+        .with_name("metadata")
+        .with_uri_type("tag:apple.com,2023:photo:metadata:styles")
+        .with_references(vec![ItemReference::new(*b"cdsc", vec![1])]);
+    assert_roundtrips(&image(vec![av01_item(1, vec![5; 16]), styles]));
+}
+
+#[test]
 fn icc_colour_profiles() {
     for icc in [
         ColourInformation::RestrictedIcc(vec![0x61, 0x63, 0x73, 0x70]),

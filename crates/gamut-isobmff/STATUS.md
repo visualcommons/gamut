@@ -296,8 +296,6 @@ with `clap.width_n`.
   other files; a still image is self-contained).
 - **`iloc` `construction_method` 2** (offsets into another item's payload) — unused by any known
   still-image encoder.
-- **`uri ` items** (23008-12 URI-typed metadata) — unused by AVIF/HEIC; `Exif` and `mime`
-  (XMP/MPEG-7) items cover real metadata.
 - **64-bit `to_bytes` emission and files at or beyond 4 GiB** — the parser accepts `largesize` and
   `append_box` writes it, but the normalising writer deliberately emits 32-bit sizes and rejects payload/file offsets that do not
   fit `u32`.

@@ -280,6 +280,11 @@ pub struct Item {
     /// [`content_type`](Self::content_type). `None` and an absent field are equivalent; an empty
     /// string does not round-trip.
     pub content_encoding: Option<String>,
+    /// The `infe` URI type (`item_uri_type`, ISO/IEC 14496-12 §8.11.6) — required iff
+    /// [`item_type`](Self::item_type) is `uri `. An absolute URI that names the format of the
+    /// payload, which stays opaque here (e.g. `tag:apple.com,2023:photo:metadata:styles` in the
+    /// photos of recent iPhones).
+    pub uri_type: Option<String>,
     /// The `infe` hidden flag (`flags & 1`): the item is not intended for standalone display
     /// (e.g. `grid` tiles).
     pub hidden: bool,
@@ -299,8 +304,8 @@ pub struct Item {
 }
 
 impl Item {
-    /// An item with the given id and type and nothing else: an empty name, no content type or
-    /// encoding, not hidden, and no references, properties or payload. Fill the rest with the
+    /// An item with the given id and type and nothing else: an empty name, no content type,
+    /// encoding or URI type, not hidden, and no references, properties or payload. Fill the rest with the
     /// `with_*` builders or by assigning the public fields.
     #[must_use]
     pub fn new(id: u32, item_type: [u8; 4]) -> Self {
@@ -310,6 +315,7 @@ impl Item {
             name: String::new(),
             content_type: None,
             content_encoding: None,
+            uri_type: None,
             hidden: false,
             references: Vec::new(),
             properties: Vec::new(),
@@ -335,6 +341,13 @@ impl Item {
     #[must_use]
     pub fn with_content_encoding(mut self, content_encoding: impl Into<String>) -> Self {
         self.content_encoding = Some(content_encoding.into());
+        self
+    }
+
+    /// Sets the `infe` URI type (required for, and only for, a `uri ` item).
+    #[must_use]
+    pub fn with_uri_type(mut self, uri_type: impl Into<String>) -> Self {
+        self.uri_type = Some(uri_type.into());
         self
     }
 
@@ -631,6 +644,7 @@ mod tests {
                 name: String::new(),
                 content_type: None,
                 content_encoding: None,
+                uri_type: None,
                 hidden: false,
                 references: vec![],
                 properties: vec![],
@@ -644,6 +658,7 @@ mod tests {
             .with_name("xmp")
             .with_content_type("application/rdf+xml")
             .with_content_encoding("deflate")
+            .with_uri_type("urn:example:a")
             .with_hidden(true)
             .with_references(vec![reference.clone()])
             .with_properties(vec![property.clone()])
@@ -654,6 +669,7 @@ mod tests {
                 name: "xmp".into(),
                 content_type: Some("application/rdf+xml".into()),
                 content_encoding: Some("deflate".into()),
+                uri_type: Some("urn:example:a".into()),
                 hidden: true,
                 references: vec![reference],
                 properties: vec![property],
