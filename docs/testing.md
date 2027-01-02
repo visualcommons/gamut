@@ -247,10 +247,10 @@ for.
 
 ## Slow tests
 
-A test that takes more than five seconds on its own on a development machine, which is some fifteen
-on a CI runner, goes in a module named `slow`. A pull request runs the tests of the crates it
-affects except those (`mise run test-quick`, which passes `-- --skip slow::`), so a break in one
-shows up only after the merge. `mise run test` and the `coverage` gate run them.
+A test that takes more than five seconds on its own on a development machine, which is about ten on
+a CI runner, goes in a module named `slow`. A pull request runs the tests of the crates it affects
+except those (`mise run test-quick`, which passes `-- --skip slow::`), so a break in one shows up
+only after the merge. `mise run test` and the `coverage` gate run them.
 
 - Make the test cheaper first: a smaller frame, fewer rungs, one encode shared by two tests. Move it
   only when what makes it slow is what it checks.
