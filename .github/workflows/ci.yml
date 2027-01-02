@@ -75,7 +75,7 @@ jobs:
         run: mise run fmt-check
       - name: Workflow lint
         # Static: actionlint over .github/workflows/, with shellcheck over every `run:` block and
-        # over the ci-apt, ci-quiet, ci-gate and affected scripts those blocks call.
+        # over the ci-apt, ci-quiet, ci-gate and affected scripts those blocks call, and release-majors.
         # Builds nothing and needs no apt deps, so a broken workflow script fails here in seconds
         # instead of as a red heavy job.
         run: mise run lint-workflows
@@ -85,6 +85,20 @@ jobs:
         run: mise run check-ffi-features
       - name: Release dependency graph
         run: mise run check-release-deps
+      - name: Breaking releases reach the crates that expose them
+        # Static, like the step above: `cargo metadata --no-deps` and the release tags fetch-depth 0
+        # brings. Only the release PR has the versions of the next release, so it alone must pass.
+        env:
+          BRANCH: ${{ github.head_ref || github.ref_name }}
+        run: |
+          case "$BRANCH" in
+            release-plz-*) mise run check-release-majors ;;
+            *) mise run check-release-majors --report ;;
+          esac
+      - name: Breaking release fixtures
+        # Static, like the step above, a few seconds. What the check wants matters only at a release,
+        # so a wrong answer would otherwise show up as a crate published with the wrong version.
+        run: mise run check-release-majors-fixtures
       - name: README crates table
         # Static: `cargo metadata --no-deps` (the same call the step above makes) plus awk over
         # README.md. Nothing is built and nothing is fetched. A drift guard that runs nowhere

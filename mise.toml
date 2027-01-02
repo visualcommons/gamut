@@ -727,14 +727,14 @@ run = "./tooling/check-agents-edges/run.sh"
 # `run:` block — which is why shellcheck is a pinned tool above rather than whatever the PATH holds:
 # actionlint silently skips that half when shellcheck is absent, so the task refuses to run
 # without it. actionlint does not follow a `run:` block into the script it calls, so the four
-# scripts that only workflows run go to shellcheck here. Static, a few
+# scripts that only workflows run go to shellcheck here, with release-majors'. Static, a few
 # seconds, builds nothing; CI runs it in the Format & Metadata job.
 [tasks.lint-workflows]
-description = "Lint the GitHub Actions workflows with actionlint (schema, expressions, and shellcheck over every run: block) and the ci-apt, ci-quiet, ci-gate and affected scripts with shellcheck"
+description = "Lint the GitHub Actions workflows with actionlint (schema, expressions, and shellcheck over every run: block) and the ci-apt, ci-quiet, ci-gate, affected and release-majors scripts with shellcheck"
 run = """
 command -v shellcheck >/dev/null || { echo "shellcheck not found: run 'mise install' (actionlint skips run: blocks without it)"; exit 1; }
 actionlint -color
-shellcheck tooling/ci-apt/run.sh tooling/ci-quiet/run.sh tooling/ci-gate/run.sh tooling/affected/*.sh
+shellcheck tooling/ci-apt/run.sh tooling/ci-quiet/run.sh tooling/ci-gate/run.sh tooling/affected/*.sh tooling/release-majors/*.sh
 """
 
 # The experiment records (issue #1440): the schema's own tests, then every record.pkl against it. A
@@ -866,6 +866,17 @@ run = '''cargo metadata --no-deps --format-version 1 | jq -r -e '
     else error("publishable dev-only workspace dependencies are invisible to release-plz:\n\($violations | join("\n"))")
     end
 ' '''
+
+# release-plz raises a crate only for the commits that touch it, so a crate that breaks through a
+# dependency whose types it exposes needs a breaking commit of its own (issue #1546). CI enforces this
+# on the release PR. Static: `cargo metadata --no-deps` and the release tags.
+[tasks.check-release-majors]
+description = "Fail where a release breaks a crate and a crate exposing its types gets a compatible version (`--report` only says so)"
+run = "./tooling/release-majors/run.sh"
+
+[tasks.check-release-majors-fixtures]
+description = "Run the check that breaking releases reach the crates exposing them against its fixture battery, and hold ci.yml to it"
+run = "./tooling/release-majors/fixtures.sh"
 
 # `tooling/release-gate/run.sh` decides whether a push to master publishes and whether master is
 # green enough to offer a release PR (issue #826). Both answers are only ever seen for real at a
