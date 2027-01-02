@@ -104,7 +104,7 @@ run = "fail=0; for m in tooling/*/Cargo.toml examples/*/Cargo.toml; do cargo +ni
 # `--all-features` always compiles the decoder in, so an item only the decoder reads is dead code
 # that the first command cannot see. Library target only, so it builds no C oracle. It runs whenever
 # gamut-av1 is among the crates to lint. Naming crates is how a pull request checks only those it
-# affects (tooling/affected/run.sh); `doc` and `test-doc` take them too.
+# affects (tooling/affected/run.sh); `doc`, `test-doc` and `test-quick` take them too.
 [tasks.lint]
 description = "Lint the workspace, or only the named crates, with Clippy (warnings as errors)"
 usage = 'arg "[crate]" var=#true help="A workspace crate to check; none means all of them"'
@@ -216,6 +216,17 @@ run = "cargo install --path crates/gamut-cli"
 [tasks.test]
 description = "Run tests (workspace, all features)"
 run = "cargo test --workspace --all-features"
+
+# What ci.yml's `tests` job runs, on the crates a pull request affects (issue #1523). It leaves out the
+# tests in modules named `slow` (docs/testing.md says which belong there); `test` and `coverage` run
+# them, and `check-test-skip` holds those to it. `--no-fail-fast` so that one run names every break.
+[tasks.test-quick]
+description = "Run the tests and doctests of the workspace, or of the named crates, except those in modules named `slow`"
+usage = 'arg "[crate]" var=#true help="A workspace crate to test; none means all of them"'
+run = '''
+packages=${usage_crate:+$(printf -- '-p %s ' $usage_crate)}
+cargo test ${packages:---workspace} --all-features --no-fail-fast -- --skip slow::
+'''
 
 # The AV1 reference codecs (issue #378). `aom` and `dav1d` are `update = none` in `.gitmodules`,
 # so `git submodule update --init --recursive` skips them and a git consumer of any gamut crate
@@ -507,8 +518,8 @@ echo "check-iim-names: $committed matches the table derived from references/iptc
 
 # Doctests only. On stable, `cargo llvm-cov` cannot instrument doctests (that needs nightly), so
 # the coverage gate — which CI uses as its green-test gate — silently skips them. This task is the
-# missing slice: ci.yml's `doctests` job runs it. Locally, prefer plain `test` above; it covers
-# these too.
+# missing slice. ci.yml's `tests` job runs it as part of `test-quick`. Locally, prefer plain `test`
+# above; it covers these too.
 [tasks.test-doc]
 description = "Run doctests only, of the workspace or the named crates (the slice `coverage` cannot instrument on stable)"
 usage = 'arg "[crate]" var=#true help="A workspace crate with a library; none means all of them"'
@@ -643,6 +654,13 @@ run = "./tooling/mutants/run.sh --crate"
 [tasks.check-tests]
 description = "Enforce the mechanical test conventions in docs/testing.md"
 run = "./tooling/check-tests/run.sh"
+
+# `test-quick` leaves out the tests in modules named `slow`, and only `test` and the coverage gate run
+# them (issue #1523). This fails if `--skip` reaches one of those three tasks or coverage.yml, after
+# the guard has passed its own fixtures. Static, under a second.
+[tasks.check-test-skip]
+description = "Fail if `test`, `coverage` or `coverage-lcov` skips a test (after the guard's own fixture battery)"
+run = "./tooling/check-test-skip/fixtures.sh && ./tooling/check-test-skip/run.sh"
 
 # A line-anchored mutation exclusion stops matching when code above it moves, and an exclusion that
 # matches nothing fails nowhere: 29 of 44 had drifted off their operator, and bare function names
