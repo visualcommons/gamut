@@ -52,6 +52,10 @@ pub struct Arm {
 }
 
 #[derive(Debug, Clone, Copy)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "there are few, and a box would not be `Copy`"
+)]
 enum Encoder {
     Libjxl {
         effort: i64,
@@ -143,6 +147,7 @@ pub fn arm(name: &str) -> Option<Arm> {
                 tuning.edge_passes = passes.parse().ok()?;
                 tuning.edge_strength = strength.parse().ok()?;
             }
+            "reach" => tuning.edge_reach = value.parse().ok()?,
             "weighted" => tuning.weighted = true,
             // What `meridian:best` has on, off.
             "no-chroma" => tuning.chroma = false,
@@ -161,6 +166,7 @@ pub fn arm(name: &str) -> Option<Arm> {
                 tuning.coefficient_price = value.parse().ok()?;
             }
             "again" => tuning.divide_again = true,
+            "small" => tuning.small = true,
             "shrunk" => tuning.loss.shrunk = value.parse().ok()?,
             "zeroed" => tuning.loss.zeroed = value.parse().ok()?,
             "lf-price" => tuning.lf_price = value.parse().ok()?,
@@ -288,6 +294,22 @@ mod tests {
                 assert!(mean < 0.006, "{} {}: {mean}", arm.name, variant.name);
             }
         }
+    }
+
+    #[test]
+    fn a_name_sets_the_choices_it_lists() {
+        let arm = arm("meridian:best+small+reach=1.5+b=3").unwrap();
+        let Encoder::Meridian(Some(tuning)) = arm.encoder else {
+            panic!("not Meridian with choices")
+        };
+        let mut expected = Tuning {
+            small: true,
+            edge_reach: 1.5,
+            ..Tuning::default()
+        };
+        expected.balance.b = 3;
+        assert_eq!(tuning, expected);
+        assert!(super::arm("meridian:best+none-such=1").is_none());
     }
 
     #[test]

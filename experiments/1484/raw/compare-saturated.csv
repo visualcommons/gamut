@@ -1,0 +1,4 @@
+size,variant,arm,metric,images,mean_pct,ci95_lo,ci95_hi,median_pct,min_pct,max_pct,worst_image,cpu_ratio
+full,srgb-8,meridian:best+s002=-0.524+s003=-0.464+s004=-0.148+s005=0.422+s022=0.283+s023=0.304+s024=0.202+s025=-0.024,ssimulacra2,12,0.03,-0.13,0.19,0.06,-0.48,0.64,pexels-photo-2802032,1.00
+full,srgb-8,meridian:best+s002=-0.524+s003=-0.464+s004=-0.148+s005=0.422+s022=0.283+s023=0.304+s024=0.202+s025=-0.024,butteraugli,12,-0.12,-0.24,0.00,-0.14,-0.42,0.29,pexels-photo-2802032,1.00
+full,srgb-8,meridian:best+s002=-0.524+s003=-0.464+s004=-0.148+s005=0.422+s022=0.283+s023=0.304+s024=0.202+s025=-0.024,cvvdp,12,-0.01,-0.32,0.29,0.11,-0.87,0.77,7062219,1.00
