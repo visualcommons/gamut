@@ -523,10 +523,10 @@ impl DngDecoder {
 
     /// Decodes `data` (a DNG file) into its raw image, profile, and version.
     ///
-    /// An `ASCII` field that is not UTF-8 does not fail the file. Where the decoder models the
-    /// string (`UniqueCameraModel`, `ProfileName`, `SemanticName`, `SemanticInstanceID`), the model
-    /// holds it with `U+FFFD` for each malformed sequence, and the field's own bytes are in the
-    /// extras of its directory as [`Value::NonUtf8Ascii`].
+    /// An `ASCII` or `UTF8` field that is not UTF-8 does not fail the file. Where the decoder models
+    /// the string (`UniqueCameraModel`, `ProfileName`, `SemanticName`, `SemanticInstanceID`), the
+    /// model holds it with `U+FFFD` for each malformed sequence, and the field's own bytes are in
+    /// the extras of its directory as [`Value::NonUtf8Ascii`] or [`Value::InvalidUtf8`].
     ///
     /// # Errors
     ///

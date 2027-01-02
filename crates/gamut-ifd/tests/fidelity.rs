@@ -56,6 +56,12 @@ fn every_type_ifd(order: ByteOrder, variant: Variant) -> Ifd {
     next(Value::Double(vec![1.5, -0.062_5]), &mut ifd);
     next(Value::Ifd(vec![0]), &mut ifd); // a (dangling) typed IFD pointer value
     next(Value::Utf8("café — 日本語".to_owned()), &mut ifd);
+    // The same Latin-1 bytes in a `UTF8` field keep the type 129.
+    next(
+        Value::InvalidUtf8(b"Jos\xE9 \xC1lvarez\0".to_vec()),
+        &mut ifd,
+    );
+    next(Value::InvalidUtf8(b"\xC9".to_vec()), &mut ifd);
     let word: &[u8] = match variant {
         Variant::Classic => &[0xDE, 0xAD, 0xBE, 0xEF],
         // BigTIFF's 8-byte word (`Variant` is non-exhaustive, so the arm is a wildcard).

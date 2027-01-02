@@ -137,7 +137,22 @@ fn summarize(report: gamut::tiff::DeconstructReport) -> Summary {
             ),
             Anomaly::NonUtf8Ascii {
                 ifd, tag, severity, ..
-            } => anomaly_non_utf8_ascii(*ifd, *tag, severity_level(*severity)),
+            } => anomaly_not_utf8(
+                "non_utf8_ascii",
+                "ASCII",
+                *ifd,
+                *tag,
+                severity_level(*severity),
+            ),
+            Anomaly::InvalidUtf8 {
+                ifd, tag, severity, ..
+            } => anomaly_not_utf8(
+                "invalid_utf8",
+                "UTF8",
+                *ifd,
+                *tag,
+                severity_level(*severity),
+            ),
             // `Anomaly` is non-exhaustive; render future categories generically.
             other => anomaly_other(format!("{other:?}")),
         })
@@ -282,15 +297,22 @@ fn anomaly_duplicate_tag(
     }
 }
 
-/// An `Anomaly::NonUtf8Ascii`, shared by TIFF and DNG.
-fn anomaly_non_utf8_ascii(ifd: u64, tag: u16, severity: Level) -> Listed {
+/// An `Anomaly::NonUtf8Ascii` or `Anomaly::InvalidUtf8`, shared by TIFF and DNG: `kind` is its JSON
+/// name and `field_type` the string type of the field.
+fn anomaly_not_utf8(
+    kind: &'static str,
+    field_type: &str,
+    ifd: u64,
+    tag: u16,
+    severity: Level,
+) -> Listed {
     Listed {
         line: format!(
-            "[{}] IFD at {ifd}: ASCII field is not UTF-8 (tag {tag:#06x})",
+            "[{}] IFD at {ifd}: {field_type} field is not UTF-8 (tag {tag:#06x})",
             severity.text()
         ),
         json: Json::Object(vec![
-            ("kind", Json::from("non_utf8_ascii")),
+            ("kind", Json::from(kind)),
             ("severity", Json::from(severity.json())),
             ("ifd_offset", Json::from(ifd)),
             ("tag", Json::from(tag)),

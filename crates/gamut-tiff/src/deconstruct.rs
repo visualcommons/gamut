@@ -225,6 +225,9 @@ impl Findings {
                 AuditFinding::NonUtf8Ascii { ifd, tag, .. } => {
                     self.anomalies.push(Anomaly::non_utf8_ascii(ifd, tag));
                 }
+                AuditFinding::InvalidUtf8 { ifd, tag, .. } => {
+                    self.anomalies.push(Anomaly::invalid_utf8(ifd, tag));
+                }
                 // The finding taxonomy may grow; unrecognised findings are not anomalies.
                 _ => {}
             }
@@ -693,11 +696,12 @@ mod tests {
     }
 
     /// A Latin-1 field is a warning that names its directory, and not a failed deconstruct — in a
-    /// metadata sub-IFD too, whose tags the codec does not check itself.
+    /// metadata sub-IFD too, whose tags the codec does not check itself — and in both string types.
     #[test]
-    fn flags_a_non_utf8_ascii_field_as_a_warning() {
+    fn flags_a_string_field_that_is_not_utf8_as_a_warning() {
         let mut exif = Ifd::new();
         exif.set(42032, Value::NonUtf8Ascii(b"Jos\xE9\0".to_vec())); // CameraOwnerName
+        exif.set(42036, Value::InvalidUtf8(b"Jos\xE9\0".to_vec())); // LensModel
         let mut ifd = image_ifd();
         ifd.set(tags::ARTIST, Value::NonUtf8Ascii(b"Jos\xE9\0".to_vec()));
         ifd.set_sub_ifd(tags::EXIF_IFD, vec![exif]);
@@ -718,6 +722,7 @@ mod tests {
             [
                 Anomaly::non_utf8_ascii(8, tags::ARTIST),
                 Anomaly::non_utf8_ascii(exif_at.into(), 42032),
+                Anomaly::invalid_utf8(exif_at.into(), 42036),
             ]
         );
     }

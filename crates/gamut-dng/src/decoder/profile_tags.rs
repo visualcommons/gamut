@@ -127,12 +127,12 @@ pub(super) fn bytes_value(value: Option<&Value>) -> Option<Vec<u8>> {
 
 /// Extracts an `ASCII` (or Exif 3.0 `UTF8`) string value.
 ///
-/// An `ASCII` value that is not UTF-8 is read with `U+FFFD` for each malformed sequence, so that a
-/// name in another code page does not fail the file. The bytes that replaces are not lost: the tag
+/// A value of either type that is not UTF-8 is read with `U+FFFD` for each malformed sequence, so
+/// that a name in another code page does not fail the file. The bytes that replaces are not lost: the tag
 /// is un-marked as consumed and still reaches the extras verbatim.
 pub(super) fn ascii_value(ifd: &TrackedIfd, tag: u16) -> Option<String> {
     let value = ifd.get(tag)?;
-    if let Value::NonUtf8Ascii(field) = value {
+    if let Value::NonUtf8Ascii(field) | Value::InvalidUtf8(field) = value {
         ifd.untouch(tag);
         let text = field.strip_suffix(&[0]).unwrap_or(field);
         return Some(String::from_utf8_lossy(text).into_owned());
@@ -216,23 +216,25 @@ mod tests {
     /// extras with the file's own bytes; a string that is UTF-8 is consumed.
     #[test]
     fn ascii_value_keeps_the_bytes_of_a_non_utf8_string_in_the_extras() {
-        let field = Value::NonUtf8Ascii(b"Cam\xE9ra\0".to_vec());
-        let mut ifd = Ifd::new();
-        ifd.set(tags::UNIQUE_CAMERA_MODEL, field.clone());
-        ifd.set(tags::PROFILE_NAME, Value::Ascii("plain".into()));
-        let tracked = TrackedIfd::new(&ifd);
-        assert_eq!(
-            ascii_value(&tracked, tags::UNIQUE_CAMERA_MODEL).as_deref(),
-            Some("Cam\u{FFFD}ra")
-        );
-        assert_eq!(
-            ascii_value(&tracked, tags::PROFILE_NAME).as_deref(),
-            Some("plain")
-        );
-        let extras = tracked.remaining();
-        assert_eq!(extras.len(), 1);
-        assert_eq!(extras[0].tag, tags::UNIQUE_CAMERA_MODEL);
-        assert_eq!(extras[0].value, field);
+        for not_utf8 in [Value::NonUtf8Ascii, Value::InvalidUtf8] {
+            let field = not_utf8(b"Cam\xE9ra\0".to_vec());
+            let mut ifd = Ifd::new();
+            ifd.set(tags::UNIQUE_CAMERA_MODEL, field.clone());
+            ifd.set(tags::PROFILE_NAME, Value::Ascii("plain".into()));
+            let tracked = TrackedIfd::new(&ifd);
+            assert_eq!(
+                ascii_value(&tracked, tags::UNIQUE_CAMERA_MODEL).as_deref(),
+                Some("Cam\u{FFFD}ra")
+            );
+            assert_eq!(
+                ascii_value(&tracked, tags::PROFILE_NAME).as_deref(),
+                Some("plain")
+            );
+            let extras = tracked.remaining();
+            assert_eq!(extras.len(), 1);
+            assert_eq!(extras[0].tag, tags::UNIQUE_CAMERA_MODEL);
+            assert_eq!(extras[0].value, field);
+        }
     }
 
     /// A colour profile needs all three of `ColorMatrix1`, `CalibrationIlluminant1` and an as-shot

@@ -29,6 +29,8 @@ const SHORT: u16 = 3;
 const LONG: u16 = 4;
 /// TIFF field type `BYTE`.
 const BYTE: u16 = 1;
+/// Field type `UTF8` (Exif 3.0, CIPA DC-008 §4.6.2).
+const UTF8: u16 = 129;
 
 /// One directory entry: tag, field type, count, and its inline value field.
 type Entry = (u16, u16, u32, [u8; 4]);
@@ -205,6 +207,14 @@ fn a_tiff_non_utf8_ascii_field_renders_as_a_warning() {
     assert_golden(
         "inspect-tiff-non-utf8-ascii",
         &tiff(plus(baseline(), (315, ASCII, 2, [0xC9, 0, 0, 0]))),
+    );
+}
+
+#[test]
+fn a_tiff_utf8_field_that_is_not_utf8_renders_as_a_warning() {
+    assert_golden(
+        "inspect-tiff-invalid-utf8",
+        &tiff(plus(baseline(), (315, UTF8, 2, [0xC9, 0, 0, 0]))),
     );
 }
 

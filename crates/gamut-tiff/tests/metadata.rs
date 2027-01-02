@@ -596,7 +596,17 @@ fn two_pages_naming_one_exif_directory_do_not_trip_the_loop_guard() {
 #[test]
 fn a_latin1_artist_decodes_and_is_written_back_byte_for_byte() {
     // TIFF 6.0 §2 wants 7-bit codes in an `ASCII` field; writers put Latin-1 there all the same.
-    let artist = Value::NonUtf8Ascii(b"Jos\xE9 \xC1lvarez\0".to_vec());
+    assert_written_back(Value::NonUtf8Ascii(b"Jos\xE9 \xC1lvarez\0".to_vec()));
+}
+
+#[test]
+fn a_utf8_artist_that_is_not_utf8_decodes_and_is_written_back_byte_for_byte() {
+    assert_written_back(Value::InvalidUtf8(b"Jos\xE9 \xC1lvarez\0".to_vec()));
+}
+
+/// A file whose `Artist` is `artist`, a value holding the bytes `Jos\xE9 \xC1lvarez\0`, decodes, and
+/// its metadata carries that value and writes the same file again.
+fn assert_written_back(artist: Value) {
     let mut fields = Ifd::new();
     fields.set(tags::ARTIST, artist.clone());
     let pixels = rgb(8, 4);

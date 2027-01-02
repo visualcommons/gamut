@@ -63,9 +63,9 @@ further entry points:
   strictness rejects *malformed* regions, while a trailing directory and a shadowed duplicate are
   both fully read and merely unrepresentable, so they are reported in both modes.
 - **`with_entry_recovery(true)`** makes the lenient reader recover per *entry*: a directory with one
-  unreadable entry (a value outside the stream, a `UTF8` value that is not UTF-8) survives minus
-  that entry, which `ReadReport::dropped_entries` names (`EntryDropReason::Unreadable`), instead
-  of failing whole. Off by default.
+  unreadable entry (a value outside the stream) survives minus that entry, which
+  `ReadReport::dropped_entries` names (`EntryDropReason::Unreadable`), instead of failing whole.
+  Off by default.
 - **`with_byte_audit(true)`** adds `ReadReport::byte_audit`, `gamut-ifd`'s byte-completeness verdict
   over the TIFF stream: every byte classified, or the unclaimed ones named by offset. Off by
   default — it is a second, whole-structure walk of the source.

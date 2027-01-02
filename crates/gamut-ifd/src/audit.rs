@@ -158,10 +158,9 @@ pub enum AuditFinding {
         /// ([`RawEntry::offset`](crate::RawEntry::offset)).
         offset: u64,
     },
-    /// A directory entry whose value could not be read — its count overflows, its value offset
-    /// or span lies outside the source, or its bytes do not decode as its field type (a `UTF8`
-    /// field that is not UTF-8) — so a recovering decode skipped it and kept the rest of the
-    /// directory.
+    /// A directory entry whose value could not be read — its count overflows, or its value offset
+    /// or span lies outside the source — so a recovering decode skipped it and kept the rest of
+    /// the directory.
     ///
     /// Emitted only by [`IfdReader::decode_ifd_lenient`](crate::IfdReader::decode_ifd_lenient);
     /// every other decode fails the whole directory on such an entry, and the [`audit`] walk
@@ -193,6 +192,21 @@ pub enum AuditFinding {
     ///
     /// **Round trip.** Nothing is lost: writing the [`Ifd`] back emits the field byte for byte.
     NonUtf8Ascii {
+        /// The offset of the directory carrying the field — the identity [`SpanKind::IfdBody`]
+        /// uses.
+        ifd: u64,
+        /// The field's tag.
+        tag: u16,
+        /// The offset of the entry's own record within that directory
+        /// ([`RawEntry::offset`](crate::RawEntry::offset)).
+        offset: u64,
+    },
+    /// A `UTF8` field (type 129) of a decoded directory whose bytes are not UTF-8, which Exif 3.0
+    /// (CIPA DC-008 §4.6.2) requires. It is kept verbatim, as
+    /// [`Value::InvalidUtf8`](crate::Value::InvalidUtf8), and recorded as
+    /// [`NonUtf8Ascii`](Self::NonUtf8Ascii) is: by the [`audit`] walks only, and not for a shadowed
+    /// entry. Writing the [`Ifd`] back emits the field byte for byte.
+    InvalidUtf8 {
         /// The offset of the directory carrying the field — the identity [`SpanKind::IfdBody`]
         /// uses.
         ifd: u64,
@@ -306,8 +320,8 @@ impl<S: ReadAt> Auditor<S> {
 
     /// Walks the main structure — header, top-level chain, the spec's sub-IFD graph, and its
     /// declared data extents — returning the resolved tree. Every directory it decodes reports
-    /// its shadowed duplicate-tag entries as [`AuditFinding::ShadowedEntry`], and its `ASCII`
-    /// fields that are not UTF-8 as [`AuditFinding::NonUtf8Ascii`].
+    /// its shadowed duplicate-tag entries as [`AuditFinding::ShadowedEntry`], and its string fields
+    /// that are not UTF-8 as [`AuditFinding::NonUtf8Ascii`] or [`AuditFinding::InvalidUtf8`].
     ///
     /// # Errors
     ///
@@ -351,8 +365,9 @@ impl<S: ReadAt> Auditor<S> {
     /// are relative to its own start (a DNG camera profile after its 8-byte header, a vendor
     /// maker-note mini-IFD) — claiming every directory body and value at its physical position.
     /// `first_ifd` is the chain's first directory offset *within* the stream. The chain's
-    /// [`AuditFinding::ShadowedEntry`] and [`AuditFinding::NonUtf8Ascii`] findings are recorded at
-    /// physical positions too, and — like its claims — only when the whole chain parses.
+    /// [`AuditFinding::ShadowedEntry`], [`AuditFinding::NonUtf8Ascii`] and
+    /// [`AuditFinding::InvalidUtf8`] findings are recorded at physical positions too, and — like
+    /// its claims — only when the whole chain parses.
     ///
     /// # Errors
     ///
