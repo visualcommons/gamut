@@ -72,7 +72,9 @@ impl From<SRational> for (i32, i32) {
 /// Borrows a tag value as text, covering both `ASCII` (type 2) and Exif 3.0 `UTF8` (type 129)
 /// string fields.
 ///
-/// Returns `None` for any non-text value.
+/// Returns `None` for any non-text value, and for an `ASCII` field whose bytes are not UTF-8
+/// ([`Value::NonUtf8Ascii`]): the file does not say which code page they are in. Match on that
+/// variant for the bytes, or use [`Value::first_str`] for a first string that is UTF-8.
 #[must_use]
 pub fn as_text(value: &Value) -> Option<&str> {
     match value {
@@ -108,5 +110,6 @@ mod tests {
         assert_eq!(as_text(&Value::Ascii("NIKON".into())), Some("NIKON"));
         assert_eq!(as_text(&Value::Utf8("café".into())), Some("café"));
         assert_eq!(as_text(&Value::Short(vec![1])), None);
+        assert_eq!(as_text(&Value::NonUtf8Ascii(b"caf\xE9\0".to_vec())), None);
     }
 }

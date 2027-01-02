@@ -467,9 +467,9 @@ fn an_olympus1_note_has_no_subdirectories_and_absolute_offsets() {
     let layout = MakerNoteLayout::detect(MakerNoteVendor::Olympus, &bytes, o).expect("layout");
     let read = OlympusMakerNote::read(&stream[..], 300, layout).expect("reads");
     assert_eq!(read, Some(note));
-    // Placed past where its values stand, every out-of-line value reads before the note.
+    // Placed past where its values stand, an out-of-line value reads other bytes of the note.
     let misplaced = view(bytes, o, 400);
-    assert!(!misplaced.unreadable_tags().is_empty());
+    assert_ne!(misplaced.tags().camera_id(), Some("OLYMPUS DIGITAL"));
 }
 
 /// An `OmSystem` note reads like an `Olympus2` one, its subdirectories counted from the note's

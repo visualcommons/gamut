@@ -150,6 +150,13 @@ Beyond the twelve TIFF 6.0 field types, `FieldType::Utf8` (`Value::Utf8`, on-dis
 the Exif 3.0 UTF-8 string type (CIPA DC-008 §4.6.2) — like `Ascii` but NUL-terminated UTF-8, so
 internationalised EXIF text round-trips. It is always available (not gated behind `bigtiff`).
 
+An `ASCII` field whose bytes are not UTF-8 — Latin-1 in `Artist`, say — reads as
+`Value::NonUtf8Ascii`, which holds the whole field verbatim and is written back byte for byte. TIFF
+6.0 §2 allows only 7-bit codes there, so the audit reports the field
+(`AuditFinding::NonUtf8Ascii`) and carries on. The crate does not guess the code page:
+`Value::first_str` borrows the text before the first NUL only where that is UTF-8. A `UTF8` field
+that is not UTF-8 is still an error.
+
 ### BigTIFF
 
 The `bigtiff` cargo feature adds BigTIFF (`references/tiff/bigtiff.html`): the `Variant::Big`

@@ -37,10 +37,11 @@ pub(super) fn to_xmp(exif: &Exif, row: &Row) -> Option<XmpValue> {
 
 /// A plain value in `shape`: its text, its per-value entries, or an `x-default` alternative.
 fn plain_to_xmp(value: &Value, shape: Shape) -> Option<XmpValue> {
-    let parts = match as_text(value) {
+    let parts = match value.first_str() {
         // Text ends at the first NUL: what follows is padding a writer reserved (`Software` of
-        // a fixed width), not text.
-        Some(text) => vec![text.split('\0').next().unwrap_or_default().to_owned()],
+        // a fixed width), not text, and need not be UTF-8. Text that is itself not UTF-8 converts
+        // to nothing: XMP is Unicode, and the file does not name the code page.
+        Some(text) => vec![text.to_owned()],
         None => numbers(value)?,
     };
     Some(match shape {
@@ -341,6 +342,18 @@ mod tests {
             items.iter().filter_map(XmpItem::text).collect::<Vec<_>>(),
             ["8", "8", "8"]
         );
+    }
+
+    #[test]
+    fn a_non_utf8_ascii_value_maps_only_when_its_text_is_utf8() {
+        // Stale bytes after the NUL are padding; Latin-1 text has no XMP form without its code page.
+        let padded = Value::NonUtf8Ascii(b"Ada\0\xFF\xFE".to_vec());
+        assert_eq!(
+            plain_to_xmp(&padded, Text),
+            Some(XmpValue::Simple("Ada".into()))
+        );
+        let latin1 = Value::NonUtf8Ascii(b"Jos\xE9\0".to_vec());
+        assert_eq!(plain_to_xmp(&latin1, Text), None);
     }
 
     #[test]

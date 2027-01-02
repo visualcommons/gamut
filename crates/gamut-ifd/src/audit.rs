@@ -159,8 +159,9 @@ pub enum AuditFinding {
         offset: u64,
     },
     /// A directory entry whose value could not be read — its count overflows, its value offset
-    /// or span lies outside the source, or its bytes do not decode as its field type (a non-UTF-8
-    /// `ASCII` string) — so a recovering decode skipped it and kept the rest of the directory.
+    /// or span lies outside the source, or its bytes do not decode as its field type (a `UTF8`
+    /// field that is not UTF-8) — so a recovering decode skipped it and kept the rest of the
+    /// directory.
     ///
     /// Emitted only by [`IfdReader::decode_ifd_lenient`](crate::IfdReader::decode_ifd_lenient);
     /// every other decode fails the whole directory on such an entry, and the [`audit`] walk
@@ -176,6 +177,26 @@ pub enum AuditFinding {
         /// [`SpanKind::IfdBody`] uses.
         ifd: u64,
         /// The entry's tag.
+        tag: u16,
+        /// The offset of the entry's own record within that directory
+        /// ([`RawEntry::offset`](crate::RawEntry::offset)).
+        offset: u64,
+    },
+    /// An `ASCII` field of a decoded directory whose bytes are not UTF-8. TIFF 6.0 §2 allows only
+    /// 7-bit codes there, so the file is out of spec; the field is kept verbatim, as
+    /// [`Value::NonUtf8Ascii`](crate::Value::NonUtf8Ascii), and the walk goes on.
+    ///
+    /// Recorded only by the [`audit`] walks. A plain decode says the same through the value itself,
+    /// and [`DecodedIfd::findings`](crate::DecodedIfd::findings) names only entries the directory
+    /// does *not* hold. An entry that a later duplicate shadows is a
+    /// [`ShadowedEntry`](Self::ShadowedEntry) alone.
+    ///
+    /// **Round trip.** Nothing is lost: writing the [`Ifd`] back emits the field byte for byte.
+    NonUtf8Ascii {
+        /// The offset of the directory carrying the field — the identity [`SpanKind::IfdBody`]
+        /// uses.
+        ifd: u64,
+        /// The field's tag.
         tag: u16,
         /// The offset of the entry's own record within that directory
         /// ([`RawEntry::offset`](crate::RawEntry::offset)).
@@ -285,7 +306,8 @@ impl<S: ReadAt> Auditor<S> {
 
     /// Walks the main structure — header, top-level chain, the spec's sub-IFD graph, and its
     /// declared data extents — returning the resolved tree. Every directory it decodes reports
-    /// its shadowed duplicate-tag entries as [`AuditFinding::ShadowedEntry`].
+    /// its shadowed duplicate-tag entries as [`AuditFinding::ShadowedEntry`], and its `ASCII`
+    /// fields that are not UTF-8 as [`AuditFinding::NonUtf8Ascii`].
     ///
     /// # Errors
     ///
@@ -329,8 +351,8 @@ impl<S: ReadAt> Auditor<S> {
     /// are relative to its own start (a DNG camera profile after its 8-byte header, a vendor
     /// maker-note mini-IFD) — claiming every directory body and value at its physical position.
     /// `first_ifd` is the chain's first directory offset *within* the stream. The chain's
-    /// [`AuditFinding::ShadowedEntry`] findings are recorded at physical positions too, and — like
-    /// its claims — only when the whole chain parses.
+    /// [`AuditFinding::ShadowedEntry`] and [`AuditFinding::NonUtf8Ascii`] findings are recorded at
+    /// physical positions too, and — like its claims — only when the whole chain parses.
     ///
     /// # Errors
     ///
@@ -353,12 +375,12 @@ impl<S: ReadAt> Auditor<S> {
             .with_budget(self.spent, self.file_len);
         let walked = embedded_chain(&mut reader, first_ifd, &mut sub, base);
         self.spent = reader.spent();
-        let (ifds, mut shadowed) = walked?;
+        let (ifds, mut found) = walked?;
         // Like the claims, the chain's findings land only once the whole chain parsed — and they
         // were recorded at physical offsets, since a stream-relative offset names nothing in the
         // file being audited.
         self.map.merge_shifted(sub, base);
-        self.findings.append(&mut shadowed);
+        self.findings.append(&mut found);
         Ok(ifds)
     }
 
@@ -713,6 +735,109 @@ mod tests {
             vec![AuditFinding::ShadowedEntry {
                 ifd: base + 8,
                 tag: 256,
+                offset: base + 10,
+            }]
+        );
+    }
+
+    /// A directory with one `ASCII` field (`Artist`, 315) holding the inline Latin-1 bytes `É` and a
+    /// NUL, as a bare classic stream: header, then the directory @ 8 with its entry record @ 10.
+    const LATIN1_STREAM: &[u8] = &[
+        b'I', b'I', 0x2a, 0x00, 0x08, 0x00, 0x00, 0x00, // header, IFD0 @ 8
+        0x01, 0x00, // 1 entry
+        0x3b, 0x01, 0x02, 0x00, 0x02, 0x00, 0x00, 0x00, 0xC9, 0x00, 0x00, 0x00, // 315
+        0x00, 0x00, 0x00, 0x00, // next = 0
+    ];
+
+    /// A non-UTF-8 `ASCII` field is a finding and not a failure: the walk returns it verbatim, and
+    /// its bytes stay classified.
+    #[test]
+    fn a_non_utf8_ascii_field_is_a_finding() {
+        let out = audit(LATIN1_STREAM, &StandardAuditSpec).expect("audit");
+        assert_eq!(
+            out.findings,
+            vec![AuditFinding::NonUtf8Ascii {
+                ifd: 8,
+                tag: 315,
+                offset: 10,
+            }]
+        );
+        assert_eq!(
+            out.file.ifds[0].get(315),
+            Some(&Value::NonUtf8Ascii(vec![0xC9, 0]))
+        );
+        assert!(out.report.is_fully_classified(), "report: {:?}", out.report);
+    }
+
+    /// Only the entry the directory holds is named as non-UTF-8: the one a later duplicate shadows
+    /// is a shadowed entry and nothing else, whichever of the two is not UTF-8.
+    #[test]
+    fn a_shadowed_non_utf8_ascii_entry_is_only_shadowed() {
+        let stream = |first: u8, second: u8| {
+            let mut data = vec![b'I', b'I', 0x2a, 0, 8, 0, 0, 0, 2, 0];
+            for byte in [first, second] {
+                data.extend_from_slice(&[0x3b, 1, 2, 0, 2, 0, 0, 0, byte, 0, 0, 0]);
+            }
+            data.extend_from_slice(&[0; 4]);
+            audit(&data[..], &StandardAuditSpec)
+                .expect("audit")
+                .findings
+        };
+        let shadowed = AuditFinding::ShadowedEntry {
+            ifd: 8,
+            tag: 315,
+            offset: 10,
+        };
+        let non_utf8 = AuditFinding::NonUtf8Ascii {
+            ifd: 8,
+            tag: 315,
+            offset: 22,
+        };
+        assert_eq!(stream(0xC9, b'E'), vec![shadowed]);
+        assert_eq!(stream(b'E', 0xC9), vec![shadowed, non_utf8]);
+    }
+
+    /// A top-level directory that a pointer tag names too is decoded twice, and its non-UTF-8 field
+    /// is reported once.
+    #[test]
+    fn a_non_utf8_field_of_a_top_level_directory_reached_as_a_subifd_is_reported_once() {
+        let data: &[u8] = &[
+            b'I', b'I', 0x2a, 0x00, 0x08, 0x00, 0x00, 0x00, // header, IFD0 @ 8
+            0x01, 0x00, // IFD0: 1 entry
+            0x4a, 0x01, 0x04, 0x00, 0x01, 0x00, 0x00, 0x00, 0x1a, 0x00, 0x00,
+            0x00, // 330 -> 26
+            0x1a, 0x00, 0x00, 0x00, // next = 26: IFD1 is also top-level
+            0x01, 0x00, // IFD1 @ 26: 1 entry
+            0x3b, 0x01, 0x02, 0x00, 0x02, 0x00, 0x00, 0x00, 0xC9, 0x00, 0x00, 0x00, // @28
+            0x00, 0x00, 0x00, 0x00, // next = 0
+        ];
+        let out = audit(data, &StandardAuditSpec).expect("audit");
+        assert_eq!(
+            out.findings,
+            vec![AuditFinding::NonUtf8Ascii {
+                ifd: 26,
+                tag: 315,
+                offset: 28,
+            }]
+        );
+    }
+
+    /// An embedded chain's non-UTF-8 field is reported at its **physical** offsets.
+    #[test]
+    fn walk_embedded_reports_a_non_utf8_field_at_physical_offsets() {
+        let base = 1000u64;
+        let mut outer = vec![0u8; base as usize];
+        outer.extend_from_slice(LATIN1_STREAM);
+        let mut auditor = Auditor::new(&outer[..]).expect("new");
+        auditor
+            .walk_embedded(base, 8, ByteOrder::LittleEndian, Variant::Classic)
+            .expect("walk_embedded");
+        let findings = auditor.finish().expect("finish").findings;
+        assert_eq!(
+            findings,
+            vec![AuditFinding::NonUtf8Ascii {
+                ifd: base + 8,
+                tag: 315,
                 offset: base + 10,
             }]
         );

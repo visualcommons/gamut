@@ -78,6 +78,10 @@ The API was frozen after a full-surface review; the additions and breaks:
 
 - **Spec fix** — multi-string ASCII/UTF-8 values (TIFF 6.0 §2) round-trip: decode strips exactly
   the terminating NUL and preserves interior separators.
+- **Non-UTF-8 `ASCII` fields (issue #1505)** — one no longer fails its directory: it reads as
+  `Value::NonUtf8Ascii`, the whole field verbatim, writes back byte for byte, and is an
+  `AuditFinding::NonUtf8Ascii` (`Anomaly::NonUtf8Ascii`, a warning) in the audit. Out of scope:
+  guessing the code page.
 - **Fallible `write`** — classic-width overflow (entry count > `u16::MAX`, layout > 4 GiB) is a
   typed error instead of silent truncation; the layout contract (word alignment, structural
   determinism) is documented API.

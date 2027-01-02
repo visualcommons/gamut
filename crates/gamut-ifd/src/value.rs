@@ -132,6 +132,9 @@ pub enum Value {
     /// A field may hold multiple NUL-separated strings (TIFF 6.0 §2); they are kept as one
     /// `String` with interior `\0` separators (`"a\0b"` is the two strings `a` and `b`), so the
     /// on-disk bytes round-trip exactly.
+    ///
+    /// Any UTF-8 is accepted here, though TIFF 6.0 §2 allows only 7-bit codes; a field whose bytes
+    /// are not UTF-8 decodes to [`Value::NonUtf8Ascii`].
     Ascii(String),
     /// `SHORT` — unsigned 16-bit integers.
     Short(Vec<u16>),
@@ -162,6 +165,19 @@ pub enum Value {
     /// here). Like [`Value::Ascii`] but the field's on-disk type is `129`, preserving non-ASCII
     /// text — including its multi-string form with interior `\0` separators.
     Utf8(String),
+    /// An `ASCII` field whose bytes are not UTF-8, so [`Value::Ascii`] cannot hold them: text in
+    /// Latin-1 or another code page, or stale bytes in the padding after a terminator.
+    ///
+    /// TIFF 6.0 §2 allows only 7-bit codes, so the file does not conform, but writers do produce
+    /// it. The payload is the **whole field verbatim, terminating NUL included** where the file has
+    /// one (unlike `Ascii`, which strips it), so it is written back byte for byte. Which code page
+    /// the bytes are in is not recorded in the file, so none is guessed:
+    /// [`as_str`](Value::as_str) is `None`, and [`first_str`](Value::first_str) still borrows a
+    /// first string that is UTF-8. The [`audit`](crate::audit) reports the field as
+    /// [`AuditFinding::NonUtf8Ascii`](crate::AuditFinding::NonUtf8Ascii).
+    ///
+    /// Bytes that *are* UTF-8 belong in `Ascii`: written from here they read back as that variant.
+    NonUtf8Ascii(Vec<u8>),
     /// `LONG8` — BigTIFF 64-bit unsigned integers.
     #[cfg(feature = "bigtiff")]
     Long8(Vec<u64>),
@@ -180,7 +196,7 @@ impl Value {
     pub fn field_type(&self) -> Option<FieldType> {
         Some(match self {
             Value::Byte(_) => FieldType::Byte,
-            Value::Ascii(_) => FieldType::Ascii,
+            Value::Ascii(_) | Value::NonUtf8Ascii(_) => FieldType::Ascii,
             Value::Short(_) => FieldType::Short,
             Value::Long(_) => FieldType::Long,
             Value::Rational(_) => FieldType::Rational,
@@ -220,7 +236,8 @@ impl Value {
     #[must_use]
     pub fn count(&self) -> u64 {
         let n = match self {
-            Value::Byte(v) | Value::Undefined(v) => v.len(),
+            // `NonUtf8Ascii` holds the whole field, so its terminator is already counted.
+            Value::Byte(v) | Value::Undefined(v) | Value::NonUtf8Ascii(v) => v.len(),
             // ASCII and UTF-8 both count the trailing NUL (Exif 3.0 / CIPA DC-008).
             Value::Ascii(s) | Value::Utf8(s) => s.len() + 1,
             Value::Short(v) => v.len(),
@@ -392,13 +409,29 @@ impl Value {
     /// Borrows a string value (`ASCII` or `UTF8`).
     ///
     /// A multi-string field keeps its interior `\0` separators — split on `'\0'` to enumerate
-    /// the strings.
+    /// the strings. A [`Value::NonUtf8Ascii`] is `None`: its bytes are not a `str`.
     #[must_use]
     pub fn as_str(&self) -> Option<&str> {
         match self {
             Value::Ascii(s) | Value::Utf8(s) => Some(s),
             _ => None,
         }
+    }
+
+    /// Borrows the first string of a string value (`ASCII` or `UTF8`): the text before its first
+    /// NUL, or all of it where there is none.
+    ///
+    /// This is the text of a fixed-width, NUL-padded field. It is `Some` for a
+    /// [`Value::NonUtf8Ascii`] whose bytes before the first NUL are UTF-8, so stale bytes in the
+    /// padding do not hide the text; it is `None` where the text itself is not UTF-8.
+    #[must_use]
+    pub fn first_str(&self) -> Option<&str> {
+        let field = match self {
+            Value::Ascii(s) | Value::Utf8(s) => s.as_bytes(),
+            Value::NonUtf8Ascii(bytes) => bytes,
+            _ => return None,
+        };
+        core::str::from_utf8(field.split(|&byte| byte == 0).next()?).ok()
     }
 
     /// Borrows a raw byte value (`BYTE` or `UNDEFINED`).
@@ -442,7 +475,9 @@ impl Value {
         };
         let mut out = Vec::with_capacity(cap);
         match self {
-            Value::Byte(v) | Value::Undefined(v) => out.extend_from_slice(v),
+            Value::Byte(v) | Value::Undefined(v) | Value::NonUtf8Ascii(v) => {
+                out.extend_from_slice(v);
+            }
             Value::Unknown(u) => out.extend_from_slice(u.word()),
             // ASCII and UTF-8 serialise identically: the string bytes then a NUL terminator.
             Value::Ascii(s) | Value::Utf8(s) => {
@@ -523,10 +558,12 @@ impl Value {
     /// Parses `count` values of `ty` from `bytes` (which must hold at least `count * ty.size()`
     /// bytes) in `order`.
     ///
+    /// An `ASCII` field that is not UTF-8 decodes to [`Value::NonUtf8Ascii`], its bytes verbatim.
+    ///
     /// # Errors
     ///
     /// Returns an [`ErrorKind::InvalidInput`](gamut_core::ErrorKind::InvalidInput) error if
-    /// `bytes` is too short for the declared count.
+    /// `bytes` is too short for the declared count, or a `UTF8` field is not UTF-8.
     pub fn decode(ty: FieldType, count: usize, bytes: &[u8], order: ByteOrder) -> Result<Value> {
         let need = count.checked_mul(ty.size()).ok_or_else(|| {
             Error::invalid_input(env!("CARGO_PKG_NAME"), "TIFF: field length overflow")
@@ -565,10 +602,12 @@ impl Value {
                 // keep everything before it: an ASCII field may hold *multiple* NUL-separated
                 // strings (TIFF 6.0 §2), so interior NULs are data, not terminators.
                 let body = bytes.strip_suffix(&[0]).unwrap_or(bytes);
-                let s = core::str::from_utf8(body).map_err(|_| {
-                    Error::invalid_input(env!("CARGO_PKG_NAME"), "TIFF: non-UTF-8 ASCII field")
-                })?;
-                Value::Ascii(s.to_owned())
+                match core::str::from_utf8(body) {
+                    Ok(s) => Value::Ascii(s.to_owned()),
+                    // `bytes`, not `body`: whether the file had a terminator is part of what is
+                    // written back.
+                    Err(_) => Value::NonUtf8Ascii(bytes.to_vec()),
+                }
             }
             FieldType::Utf8 => {
                 let body = bytes.strip_suffix(&[0]).unwrap_or(bytes);
@@ -1012,7 +1051,41 @@ mod tests {
         assert_eq!(padded, Value::Ascii("a\0\0".to_owned()));
         let unterminated = Value::decode(FieldType::Ascii, 2, b"ab", order).expect("lenient");
         assert_eq!(unterminated, Value::Ascii("ab".to_owned()));
-        // Non-UTF-8 bytes anywhere in the field are a typed error, not a panic or silent drop.
-        assert!(Value::decode(FieldType::Ascii, 3, b"a\0\xFF", order).is_err());
+    }
+
+    /// An `ASCII` field that is not UTF-8 keeps every byte, whether or not the file terminated it,
+    /// and encodes to exactly those bytes with the same type and count.
+    #[test]
+    fn non_utf8_ascii_keeps_the_field_verbatim() {
+        let order = ByteOrder::LittleEndian;
+        for field in [&b"Jos\xE9\0"[..], b"Jos\xE9", b"Ada\0\xFF\xFE\0\0", b"\xFF"] {
+            let value = Value::decode(FieldType::Ascii, field.len(), field, order).expect("decode");
+            assert_eq!(value, Value::NonUtf8Ascii(field.to_vec()));
+            assert_eq!(value.type_code(), FieldType::Ascii.code());
+            assert_eq!(value.count(), field.len() as u64);
+            assert_eq!(value.encode(order), field);
+            assert_eq!(value.as_str(), None);
+        }
+    }
+
+    /// The Exif 3.0 `UTF8` type promises UTF-8, so a field that breaks the promise is still refused.
+    #[test]
+    fn a_utf8_field_that_is_not_utf8_is_an_error() {
+        let order = ByteOrder::LittleEndian;
+        assert!(Value::decode(FieldType::Utf8, 2, b"\xFF\0", order).is_err());
+    }
+
+    /// `first_str` stops at the first NUL of each string variant, and only the text before it has
+    /// to be UTF-8.
+    #[test]
+    fn first_str_is_the_text_before_the_first_nul() {
+        assert_eq!(Value::Ascii("a\0b".into()).first_str(), Some("a"));
+        assert_eq!(Value::Ascii(String::new()).first_str(), Some(""));
+        assert_eq!(Value::Utf8("é\0".into()).first_str(), Some("é"));
+        let padded = Value::NonUtf8Ascii(b"Ada\0\xFF\xFE\0".to_vec());
+        assert_eq!(padded.first_str(), Some("Ada"));
+        let latin1 = Value::NonUtf8Ascii(b"Jos\xE9\0".to_vec());
+        assert_eq!(latin1.first_str(), None);
+        assert_eq!(Value::Byte(b"a\0".to_vec()).first_str(), None);
     }
 }

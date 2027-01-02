@@ -35,6 +35,12 @@ fn every_type_ifd(order: ByteOrder, variant: Variant) -> Ifd {
     };
     next(Value::Byte(vec![1, 2, 3]), &mut ifd);
     next(Value::Ascii("first\0second".to_owned()), &mut ifd);
+    // Latin-1 bytes in an `ASCII` field, terminated and out of line, then unterminated and inline.
+    next(
+        Value::NonUtf8Ascii(b"Jos\xE9 \xC1lvarez\0".to_vec()),
+        &mut ifd,
+    );
+    next(Value::NonUtf8Ascii(b"\xC9".to_vec()), &mut ifd);
     next(Value::Short(vec![0xABCD, 1]), &mut ifd);
     next(Value::Long(vec![0xDEAD_BEEF]), &mut ifd);
     next(Value::Rational(vec![(300, 1), (72, 1)]), &mut ifd);

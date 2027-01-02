@@ -17,7 +17,7 @@
 //! `tests/robustness.rs` still drives both entry points over the hostile corpus as a
 //! regression gate on the wrappers.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use gamut_core::{Error, ErrorKind, Result};
 
@@ -668,8 +668,8 @@ impl<S: ReadAt> IfdReader<S> {
     }
 
     /// [`read_ifd_at_audited`](Self::read_ifd_at_audited) for the [`audit`](crate::audit) walk,
-    /// which also records the directory's shadowed entries into `findings` — at `base` plus their
-    /// offset, so a chain read through a [`Rebased`](crate::Rebased) view reports physical
+    /// which also records the directory's shadowed entries and non-UTF-8 `ASCII` fields into
+    /// `findings` — at `base` plus their offset, so a chain read through a [`Rebased`](crate::Rebased) view reports physical
     /// positions. Nothing is recorded for a directory that fails to decode.
     pub(crate) fn read_ifd_at_reporting(
         &mut self,
@@ -681,6 +681,7 @@ impl<S: ReadAt> IfdReader<S> {
         let raw = self.read_ifd(offset)?;
         let ifd = self.decode_ifd_inner(&raw, Some(map), None)?;
         report_shadowed(raw.offset, raw.entries.iter(), base, findings);
+        report_non_utf8_ascii(&raw, &ifd, base, findings);
         Ok(ChainedIfd {
             ifd,
             next: raw.next,
@@ -701,7 +702,7 @@ impl<S: ReadAt> IfdReader<S> {
 
     /// The eager top-level walk behind [`read_file`](Self::read_file), its audited variant
     /// (header, per-directory body, and value-span claims), and the [`audit`](crate::audit) walk,
-    /// which also asks for each directory's shadowed entries.
+    /// which also asks for each directory's shadowed entries and non-UTF-8 `ASCII` fields.
     pub(crate) fn read_chain(
         &mut self,
         mut map: Option<&mut SegmentMap>,
@@ -724,6 +725,7 @@ impl<S: ReadAt> IfdReader<S> {
             let ifd = self.decode_ifd_inner(&raw, map.as_deref_mut(), None)?;
             if let Some(sink) = findings.as_deref_mut() {
                 report_shadowed(raw.offset, raw.entries.iter(), 0, sink);
+                report_non_utf8_ascii(&raw, &ifd, 0, sink);
             }
             ifds.push(ifd);
             offset = raw.next;
@@ -918,6 +920,32 @@ fn report_shadowed<'r>(
         }
     }
     findings[start..].reverse();
+}
+
+/// Appends an [`AuditFinding::NonUtf8Ascii`] for every [`Value::NonUtf8Ascii`] in `ifd`, the whole
+/// decode of `raw`, in tag order, with both offsets shifted by `base`.
+///
+/// The entry named is the last one under its tag, the one [`Ifd::set`]'s last-wins keeps. The
+/// offsets are collected in one pass, and only when there is a field to name, so a directory full
+/// of them costs no scan per field.
+fn report_non_utf8_ascii(raw: &RawIfd, ifd: &Ifd, base: u64, findings: &mut Vec<AuditFinding>) {
+    let mut tags = ifd
+        .fields()
+        .iter()
+        .filter(|field| matches!(field.value, Value::NonUtf8Ascii(_)))
+        .map(|field| field.tag)
+        .peekable();
+    if tags.peek().is_none() {
+        return;
+    }
+    let kept: BTreeMap<u16, u64> = raw.entries.iter().map(|e| (e.tag, e.offset)).collect();
+    findings.extend(tags.filter_map(|tag| {
+        kept.get(&tag).map(|&offset| AuditFinding::NonUtf8Ascii {
+            ifd: base + raw.offset,
+            tag,
+            offset: base + offset,
+        })
+    }));
 }
 
 /// Iterator over a top-level IFD chain, from [`IfdReader::ifds`]. Yields each directory raw;

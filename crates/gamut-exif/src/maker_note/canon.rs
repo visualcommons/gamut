@@ -181,10 +181,10 @@ impl CanonMakerNote {
 
     /// `tag` as text up to its first NUL. Canon writes its text fields fixed-width and NUL-padded
     /// (`OwnerName` is 32 bytes), and exiv2 reports the same prefix; the padding stays in
-    /// [`ifd`](Self::ifd). The prefix is taken from the decoded value, so a field holding any
-    /// non-UTF-8 byte — padding after the NUL included — is already in
-    /// [`unreadable_tags`](Self::unreadable_tags) and reads as `None`, where exiv2 still reports
-    /// the prefix (the divergence `references/exif/canon/README.md` records).
+    /// [`ifd`](Self::ifd), stale non-UTF-8 bytes included. A prefix that is itself not UTF-8 (a
+    /// Latin-1 `OwnerName`) reads as `None` while [`ifd`](Self::ifd) keeps its bytes as
+    /// [`Value::NonUtf8Ascii`]; exiv2 reports those bytes (the divergence
+    /// `references/exif/canon/README.md` records).
     fn text(&self, tag: u16) -> Option<&str> {
         text(&self.ifd, tag)
     }
@@ -336,26 +336,28 @@ mod tests {
         );
     }
 
-    /// The recorded divergence from exiv2 (`references/exif/canon/README.md`): `gamut-ifd` decodes
-    /// an `ASCII` value whole, so a byte that is not UTF-8 anywhere in the field — even in the
-    /// padding after the first NUL — makes the entry unreadable rather than yielding the prefix.
+    /// A text field that is not UTF-8 is read and kept verbatim. Its accessor yields the prefix
+    /// where that is UTF-8 (stale bytes in the padding), and `None` where the text itself is not:
+    /// the recorded divergence from exiv2 (`references/exif/canon/README.md`).
     #[test]
-    fn non_utf8_padding_makes_the_text_entry_unreadable() {
+    fn a_non_utf8_text_field_is_kept_and_reads_up_to_its_first_nul() {
         let order = LE;
         let note = maker(canon_note(
             &[
                 ascii(OWNER_NAME, b"Ada\0\xff\xfe\0\0"),
-                long(FILE_NUMBER, 1, order),
+                ascii(LENS_MODEL, b"Jos\xe9\0"),
             ],
             order,
             0,
         ));
         let view = note.canon(order, 0).expect("reads").expect("is Canon");
-        assert_eq!(view.owner_name(), None);
-        assert_eq!(view.unreadable_tags(), &[OWNER_NAME]);
-        assert_eq!(view.ifd().get(OWNER_NAME), None);
-        // The rest of the note is still read.
-        assert_eq!(view.file_number(), Some(1));
+        assert!(view.unreadable_tags().is_empty());
+        assert_eq!(view.owner_name(), Some("Ada"));
+        assert_eq!(view.lens_model(), None);
+        assert_eq!(
+            view.ifd().get(LENS_MODEL),
+            Some(&Value::NonUtf8Ascii(b"Jos\xe9\0".to_vec()))
+        );
     }
 
     #[test]

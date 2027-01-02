@@ -18,7 +18,7 @@ use crate::{Ifd, TiffFile};
 const MAX_SUBIFD_DEPTH: usize = 16;
 
 /// The chain [`Auditor::walk_embedded`](super::Auditor::walk_embedded) reads from `first_ifd`,
-/// its claims into `sub`, and the shadowed entries it found, at `base` plus their offset.
+/// its claims into `sub`, and the entry findings of its directories, at `base` plus their offset.
 pub(super) fn embedded_chain<S: ReadAt>(
     reader: &mut IfdReader<S>,
     first_ifd: u64,
@@ -27,15 +27,15 @@ pub(super) fn embedded_chain<S: ReadAt>(
 ) -> Result<(Vec<Ifd>, Vec<AuditFinding>)> {
     let mut guard = crate::reader::ChainGuard::new();
     let mut ifds = Vec::new();
-    let mut shadowed = Vec::new();
+    let mut found = Vec::new();
     let mut offset = first_ifd;
     while offset != 0 {
         guard.admit(offset)?;
-        let chained = reader.read_ifd_at_reporting(offset, sub, &mut shadowed, base)?;
+        let chained = reader.read_ifd_at_reporting(offset, sub, &mut found, base)?;
         ifds.push(chained.ifd);
         offset = chained.next;
     }
-    Ok((ifds, shadowed))
+    Ok((ifds, found))
 }
 
 /// The tree [`Auditor::walk`](super::Auditor::walk) reads: the top-level chain, then every page's
@@ -48,9 +48,9 @@ pub(super) fn walk_tree<S: ReadAt>(
 ) -> Result<TiffFile> {
     let mut file = reader.read_chain(Some(map), Some(findings))?;
     // A pointer tag may name a top-level directory, which the walk then decodes a second
-    // time as a sub-IFD (`visited` holds only sub-IFD targets). The directory's shadowed
-    // entries were already recorded by the chain read, so that second decode records none.
-    let reported = shadowing_directories(findings);
+    // time as a sub-IFD (`visited` holds only sub-IFD targets). The directory's entry findings
+    // were already recorded by the chain read, so that second decode records none.
+    let reported = reported_directories(findings);
     let mut visited = BTreeSet::new();
     for (page, ifd) in file.ifds.iter_mut().enumerate() {
         declare_extents(spec, ifd, map);
@@ -76,12 +76,15 @@ fn declare_extents(spec: &dyn AuditSpec, ifd: &Ifd, map: &mut SegmentMap) {
     });
 }
 
-/// The directories `findings` already holds [`AuditFinding::ShadowedEntry`] findings for.
-fn shadowing_directories(findings: &[AuditFinding]) -> BTreeSet<u64> {
+/// The directories `findings` already holds entry findings for: [`AuditFinding::ShadowedEntry`] or
+/// [`AuditFinding::NonUtf8Ascii`].
+fn reported_directories(findings: &[AuditFinding]) -> BTreeSet<u64> {
     findings
         .iter()
         .filter_map(|finding| match finding {
-            AuditFinding::ShadowedEntry { ifd, .. } => Some(*ifd),
+            AuditFinding::ShadowedEntry { ifd, .. } | AuditFinding::NonUtf8Ascii { ifd, .. } => {
+                Some(*ifd)
+            }
             _ => None,
         })
         .collect()
@@ -91,8 +94,9 @@ fn shadowing_directories(findings: &[AuditFinding]) -> BTreeSet<u64> {
 /// (its extents declared, its own pointers followed recursively); an unparseable, cyclic,
 /// too-deep, or over-budget target becomes a [`AuditFinding::SkippedSubIfd`]; a non-zero next-IFD link on a
 /// target is followed as [`AuditFinding::ChainedSubIfd`]. A target's
-/// [`AuditFinding::ShadowedEntry`] findings are recorded unless `reported` says the directory's
-/// were recorded already, so each directory reports its shadowed entries once.
+/// [`AuditFinding::ShadowedEntry`] and [`AuditFinding::NonUtf8Ascii`] findings are recorded unless
+/// `reported` says the directory's were recorded already, so each directory reports its entries
+/// once.
 ///
 /// `visited` is a set for the reason `resolve_pointers_with` gives: a pointer array's breadth is
 /// chosen by the file, so a linear membership scan would make the audit quadratic in it. It is
@@ -139,11 +143,11 @@ fn follow_subifds<S: ReadAt>(
                     });
                     break;
                 }
-                let mut shadowed = Vec::new();
+                let mut found = Vec::new();
                 let crate::ChainedIfd {
                     ifd: mut child,
                     next,
-                } = match reader.read_ifd_at_reporting(offset, map, &mut shadowed, 0) {
+                } = match reader.read_ifd_at_reporting(offset, map, &mut found, 0) {
                     Ok(parsed) => parsed,
                     // Transport failures abort the audit; file defects are findings.
                     Err(error) if error.kind() == ErrorKind::Io => return Err(error),
@@ -158,7 +162,7 @@ fn follow_subifds<S: ReadAt>(
                     }
                 };
                 if !reported.contains(&offset) {
-                    findings.append(&mut shadowed);
+                    findings.append(&mut found);
                 }
                 declare_extents(spec, &child, map);
                 follow_subifds(

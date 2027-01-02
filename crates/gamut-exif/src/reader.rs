@@ -54,7 +54,7 @@ impl ExifReader {
     }
 
     /// Recovers per **entry** rather than per directory: an entry whose value cannot be read (its
-    /// count overflows, its value lies outside the stream, or an `ASCII` value is not UTF-8) is
+    /// count overflows, its value lies outside the stream, or a `UTF8` value is not UTF-8) is
     /// skipped, and the directory it sat in — the 0th or 1st IFD, or an Exif/GPS/Interop sub-IFD —
     /// survives without it. Each skip is named in
     /// [`ReadReport::dropped_entries`](crate::ReadReport::dropped_entries).
