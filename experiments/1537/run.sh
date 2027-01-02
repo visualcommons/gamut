@@ -4,7 +4,7 @@
 #
 # Regenerates raw/sizes.csv, the bytes of every file before and after the change; raw/summary.csv, their
 # means; and run.pkl. Fails if any pair decodes to different pixels. EXPERIMENT_JOBS (default 1) images
-# are coded at once. Takes about two minutes with 8.
+# are coded at once. Takes about ten minutes with 8, most of them to build.
 set -euo pipefail
 
 cd "$(git rev-parse --show-toplevel)"
@@ -29,7 +29,7 @@ grep -v '^#' "$exp/corpus.tsv" | while IFS=$'\t' read -r _ name hash url; do
   file=$work/$name
   [ -f "$file" ] || curl -sfL --retry 3 -A corpus-fetch/1.0 -o "$file" "$url"
   echo "$hash  $file" | sha256sum --quiet -c -
-  "$gamut" convert --overwrite "$file" "$work/large/${name%.*}.png" >/dev/null
+  [ -f "$work/large/${name%.*}.png" ] || "$gamut" convert "$file" "$work/large/${name%.*}.png" >/dev/null
 done
 
 # The same lab, built from both commits.
@@ -58,9 +58,9 @@ pair() {
   local set=$1 stream=$2 image distance pixels
   pixels=$(mktemp -d)
   for arm in before after; do
-    "$gamut" convert "$streams/$set/$arm/$stream" "$pixels/$arm.png" >/dev/null
+    "$gamut" convert "$streams/$set/$arm/$stream" "$pixels/$arm.tiff" >/dev/null
   done
-  cmp "$pixels"/{before,after}.png
+  cmp "$pixels"/{before,after}.tiff
   rm -r "$pixels"
   IFS=, read -r image _ _ _ distance <<<"${stream%.jxl}"
   echo "$set,$image,$distance,$(stat -c %s "$streams/$set/before/$stream"),$(stat -c %s "$streams/$set/after/$stream")"
