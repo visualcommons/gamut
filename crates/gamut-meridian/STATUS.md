@@ -20,7 +20,9 @@ On the tuning photographs, at 2048 pixels in 8-bit sRGB, with the 95% interval (
   tuning photographs at 2048 pixels and distance 1, on an otherwise quiet machine. Beside other work the busiest
   photograph, `1342-polar-bear`, took 8.8 times. Its files decode as fast as effort 7's (experiment 1480).
 - **`jixel` is still ahead** by two metrics, on both sets of photographs, and by more the lower the quality. Y's
-  coefficients make up most of that, then the LF image and the tables ([`DESIGN.md`](DESIGN.md#why-jixel-pulls-ahead)).
+  coefficients make up most of that, then the LF image ([`DESIGN.md`](DESIGN.md#why-jixel-pulls-ahead)). The tables
+  were a part too, until shorter context maps (#1537) saved 1.4% of a file at 512 pixels and 0.28% at 2048 to 2500,
+  nearly all that the tables had cost beyond `jixel`'s at 512. The table above is from before that.
 - **Off for now:** transforms of half a block with a table of their own, an edge-preserving filter that reaches
   further, and a finer B. Together they save 0.7% by SSIMULACRA 2 on small photographs (experiment 1484). On small
   photographs the format's tables with plain rounding thresholds also beat the fitted tables and the search. Both
