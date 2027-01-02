@@ -431,6 +431,13 @@ mod tests {
             [(1, 1), (2, 2), (2, 2), (3, 3)]
         );
         assert_eq!(ones(1, -1.41), (-2, -2));
+        // What passes the first threshold is 1 even where a larger one would not go up.
+        let early = Thresholds {
+            low: 0.3,
+            larger: 0.6,
+            ..THRESHOLDS
+        };
+        assert_eq!(early.round(Shape::ONE, 1, &[0.35; 64])[0], 1);
     }
 
     /// In place of the search, and at the cost of what is then coded.
