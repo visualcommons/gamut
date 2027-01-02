@@ -1,0 +1,73 @@
+name: CodeQL
+
+# GitHub's code scanning. It replaces the repository's default setup, which has to stay off: GitHub
+# rejects what a workflow uploads while it is on.
+#
+# The default setup scanned Rust on every pull request, which took 22 to 141 minutes, longer than
+# every required check (#1521). So Rust is scanned nightly on master and when started by hand
+# (Actions → CodeQL → Run workflow), and an alert in Rust shows up to a day after its merge. The
+# other languages take under a minute each and are scanned on pull requests and after every merge.
+#
+# The Rust scan runs on a night when master has not moved too: CodeQL's queries change without it.
+# `mise run check-ci-quiet` holds this file to its triggers and to which job scans Rust.
+on:
+  push:
+    branches: [master]
+  pull_request:
+  schedule:
+    # Nightly, off the top of the hour and clear of when extended.yml starts.
+    - cron: "47 5 * * *"
+  workflow_dispatch:
+
+# A push to a pull request supersedes the scan of the one before it. The event is part of the group so
+# that a merge neither waits for the nightly Rust scan nor takes its place in the queue.
+concurrency:
+  group: codeql-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions: {}
+
+# Both jobs keep the default setup's categories, `/language:<language>`, so that its alerts carry on
+# here instead of being reported a second time. Nothing is built, as the default setup built nothing.
+jobs:
+  quick:
+    name: Analyze (${{ matrix.language }})
+    if: github.event_name == 'push' || github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      security-events: write # upload the results
+    strategy:
+      fail-fast: false
+      matrix:
+        language: [actions, c-cpp, python]
+    steps:
+      # No submodules: third_party/ is other projects' code.
+      - uses: actions/checkout@v7
+      - uses: github/codeql-action/init@v4
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: none
+      - uses: github/codeql-action/analyze@v4
+        with:
+          category: /language:${{ matrix.language }}
+
+  rust:
+    name: Analyze (rust)
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    # The same scan has taken anywhere from 22 to 154 minutes.
+    timeout-minutes: 240
+    permissions:
+      contents: read
+      security-events: write # upload the results
+    steps:
+      - uses: actions/checkout@v7
+      - uses: github/codeql-action/init@v4
+        with:
+          languages: rust
+          build-mode: none
+      - uses: github/codeql-action/analyze@v4
+        with:
+          category: /language:rust

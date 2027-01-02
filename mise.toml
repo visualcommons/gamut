@@ -876,9 +876,10 @@ run = "./tooling/release-gate/fixtures.sh"
 
 # `tooling/ci-quiet/run.sh` decides when Coverage starts and whether a nightly Extended run has
 # anything to build (issues #956, #1457). A wrong answer is a night that silently checked nothing, so
-# the fixtures hold the answers, the job names they rest on, and what may start Extended and Mutants.
+# the fixtures hold the answers, the job names they rest on, and what may start Extended, Mutants and
+# CodeQL, whose Rust scan is too slow for a pull request (issue #1521).
 [tasks.check-ci-quiet]
-description = "Run the script that schedules Coverage and Extended against its fixture battery, and hold Extended and Mutants to their triggers"
+description = "Run the script that schedules Coverage and Extended against its fixture battery, and hold Extended, Mutants and CodeQL to their triggers"
 run = "./tooling/ci-quiet/fixtures.sh"
 
 # `tooling/ci-gate/run.sh` is the whole of the required check `Clippy & Doctests` (issue #1518). If it
