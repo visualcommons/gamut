@@ -169,8 +169,8 @@ const ODD: [[i32; 4]; 4] = [
 /// Eight [`llm_1d`]s side by side, [`descale`]d by `SHIFT`: column `i` of the result is the transform
 /// of column `i` of `s`.
 ///
-/// Nothing overflows. The absolute values of the weights of one output add up to 61 213 at most, so a
-/// sum of eight weighted `i16`s is at most 2 005 827 584, and `i32` leaves room for the rounding
+/// Nothing overflows. The absolute values of the weights of one output add up to 61 214 at most, so a
+/// sum of eight weighted `i16`s is at most 2 005 860 352, and `i32` leaves room for the rounding
 /// term above that.
 fn llm_lanes<const SHIFT: u32>(s: &[i16; 64]) -> [i32; 64] {
     let mut out = [0i32; 64];
@@ -379,10 +379,10 @@ mod tests {
     }
 
     /// Every single-coefficient block — each of the 64 positions at both signs and three
-    /// magnitudes — lands within one code of the rounded ideal value. A lone AC term is exactly
-    /// the input that must *not* take a column or row shortcut, so a shortcut test that looked at
-    /// the wrong coefficient (or accepted a nonzero one) flattens that block and fails here, as
-    /// does a butterfly that misroutes one input.
+    /// magnitudes — lands within one code of the rounded ideal value. All of them fit `i16`, so this
+    /// checks the weights of `llm_lanes`: one with the wrong sign, or on the wrong input, fails
+    /// here. The shortcuts of `inverse_wide` are left to
+    /// [`int_narrow_path_equals_the_wide_one`] and [`int_blocks_outside_i16_take_the_wide_path`].
     #[test]
     fn int_impulses_are_within_one_code_of_the_ideal() {
         for pos in 0..64 {
@@ -403,9 +403,9 @@ mod tests {
         }
     }
 
-    /// Blocks dense in AC energy — every coefficient nonzero, so no column or row may shortcut —
-    /// stay within one code of the rounded ideal value: the case where a shortcut test that
-    /// fired on nonzero terms would discard the whole AC content.
+    /// Blocks dense in AC energy — every coefficient nonzero — stay within one code of the rounded
+    /// ideal value: every weight of `llm_lanes` contributes at once, so the sums are checked and not
+    /// only each input alone. These blocks fit `i16` too, and never reach `inverse_wide`.
     #[test]
     fn int_dense_blocks_are_within_one_code_of_the_ideal() {
         let mut rng = Lcg::new(0x5eed_1180_0000_0001);
