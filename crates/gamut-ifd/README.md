@@ -155,7 +155,8 @@ An `ASCII` field whose bytes are not UTF-8 — Latin-1 in `Artist`, say — read
 6.0 §2 allows only 7-bit codes there, so the audit reports the field
 (`AuditFinding::NonUtf8Ascii`) and carries on. The crate does not guess the code page:
 `Value::first_str` borrows the text before the first NUL only where that is UTF-8. A `UTF8` field
-that is not UTF-8 is still an error.
+that is not UTF-8 is kept and reported the same way, as `Value::InvalidUtf8` and
+`AuditFinding::InvalidUtf8`, with its on-disk type 129.
 
 ### BigTIFF
 

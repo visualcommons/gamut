@@ -345,15 +345,17 @@ mod tests {
     }
 
     #[test]
-    fn a_non_utf8_ascii_value_maps_only_when_its_text_is_utf8() {
+    fn a_string_value_that_is_not_utf8_maps_only_when_its_text_is() {
         // Stale bytes after the NUL are padding; Latin-1 text has no XMP form without its code page.
-        let padded = Value::NonUtf8Ascii(b"Ada\0\xFF\xFE".to_vec());
-        assert_eq!(
-            plain_to_xmp(&padded, Text),
-            Some(XmpValue::Simple("Ada".into()))
-        );
-        let latin1 = Value::NonUtf8Ascii(b"Jos\xE9\0".to_vec());
-        assert_eq!(plain_to_xmp(&latin1, Text), None);
+        for not_utf8 in [Value::NonUtf8Ascii, Value::InvalidUtf8] {
+            let padded = not_utf8(b"Ada\0\xFF\xFE".to_vec());
+            assert_eq!(
+                plain_to_xmp(&padded, Text),
+                Some(XmpValue::Simple("Ada".into()))
+            );
+            let latin1 = not_utf8(b"Jos\xE9\0".to_vec());
+            assert_eq!(plain_to_xmp(&latin1, Text), None);
+        }
     }
 
     /// `text` and its NUL, then stale bytes that are not UTF-8.

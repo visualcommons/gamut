@@ -402,10 +402,9 @@ fn an_unreadable_subdirectory_is_named_and_the_rest_still_read() {
 #[test]
 fn a_subdirectory_s_unreadable_entries_are_named() {
     let order = LE;
-    // A `UTF8` field that is not UTF-8 does not decode.
-    let text = b"\xff\xfeNot UTF-8\0";
     let settings = [
-        entry(0x3038, FieldType::Utf8, text.len() as u32, text.to_vec()),
+        // A count that runs far past the end of the note.
+        entry(0x3038, FieldType::Ascii, u32::MAX, vec![0; 4]),
         long(0x3034, 97, order),
     ];
     let bytes = leica4_note(order, [&settings, &[], &[], &[]]);

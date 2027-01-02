@@ -650,7 +650,7 @@ fn maker_note_offset<S: ReadAt>(
 mod tests {
     use std::io::Cursor;
 
-    use gamut_ifd::{ByteOrder, StreamSource, TiffFile, Value, Variant, write};
+    use gamut_ifd::{ByteOrder, FieldType, StreamSource, TiffFile, Value, Variant, write};
 
     use super::*;
     use crate::exif::{GPS_IFD_POINTER, INTEROP_IFD_POINTER};
@@ -1358,8 +1358,27 @@ mod tests {
         }
     }
 
-    /// The text a poisoned `UTF8` entry carries before [`poisoned_blob`] breaks its encoding.
-    const POISON: &[u8] = b"POISONED-VALUE";
+    /// The `ASCII` text a poisoned entry carries. With its NUL it fits the entry's value field, so
+    /// [`poison`] leaves no orphaned value bytes behind for a byte audit to find.
+    const POISON: &str = "BAD";
+
+    /// Makes the entry of `tiff` that holds [`POISON`] under `tag` unreadable, by raising its count
+    /// far past the end of the stream. The directory's body stays intact.
+    fn poison(tiff: &mut [u8], tag: u16) {
+        let mut record = tag.to_le_bytes().to_vec();
+        record.extend(FieldType::Ascii.code().to_le_bytes());
+        record.extend(4u32.to_le_bytes());
+        record.extend(POISON.as_bytes());
+        record.push(0);
+        let hits: Vec<usize> = tiff
+            .windows(record.len())
+            .enumerate()
+            .filter(|(_, w)| *w == record)
+            .map(|(i, _)| i)
+            .collect();
+        assert_eq!(hits.len(), 1, "exactly one entry carries the poison");
+        tiff[hits[0] + 4..hits[0] + 8].fill(0xFF);
+    }
 
     /// One directory of a blob with every directory present, the entry each test poisons there,
     /// and a field that must survive beside it.
@@ -1372,10 +1391,8 @@ mod tests {
     ];
 
     /// A marked blob with all five directories, where `kind`'s directory also carries `tag` as an
-    /// out-of-line `UTF8` value whose first byte is then overwritten with `0xFF` — no longer
-    /// UTF-8, so that one entry is unreadable while its directory's body is intact.
+    /// entry made unreadable by [`poison`].
     fn poisoned_blob(kind: IfdKind, tag: u16) -> Vec<u8> {
-        let poison = Value::Utf8(String::from_utf8(POISON.to_vec()).expect("ascii"));
         let mut dirs: [Ifd; 5] = Default::default();
         let [image, thumb, exif, gps, interop] = &mut dirs;
         image.set(0x010F, Value::Ascii("Canon".into()));
@@ -1387,7 +1404,7 @@ mod tests {
             .iter()
             .position(|&(k, _, _)| k == kind)
             .expect("a poison site");
-        dirs[at].set(tag, poison);
+        dirs[at].set(tag, Value::Ascii(POISON.into()));
         let [mut image, thumb, mut exif, gps, interop] = dirs;
         exif.set_sub_ifd(INTEROP_IFD_POINTER, vec![interop]);
         image.set_sub_ifd(EXIF_IFD_POINTER, vec![exif]);
@@ -1398,14 +1415,7 @@ mod tests {
             vec![image, thumb],
         ))
         .expect("write");
-        let hits: Vec<usize> = tiff
-            .windows(POISON.len())
-            .enumerate()
-            .filter(|(_, w)| *w == POISON)
-            .map(|(i, _)| i)
-            .collect();
-        assert_eq!(hits.len(), 1, "exactly one value carries the poison");
-        tiff[hits[0]] = 0xFF;
+        poison(&mut tiff, tag);
         let mut out = MARKER.to_vec();
         out.extend(tiff);
         out
@@ -1638,24 +1648,14 @@ mod tests {
         let mut thumb = Ifd::new();
         thumb.set(0x0103, Value::Short(vec![6]));
         let mut trailing = Ifd::new();
-        trailing.set(
-            0x0131,
-            Value::Utf8(String::from_utf8(POISON.to_vec()).expect("ascii")),
-        );
+        trailing.set(0x0131, Value::Ascii(POISON.into()));
         let mut tiff = write(&TiffFile::new(
             ByteOrder::LittleEndian,
             Variant::Classic,
             vec![image, thumb, trailing],
         ))
         .expect("write");
-        let hits: Vec<usize> = tiff
-            .windows(POISON.len())
-            .enumerate()
-            .filter(|(_, w)| *w == POISON)
-            .map(|(i, _)| i)
-            .collect();
-        assert_eq!(hits.len(), 1, "exactly one value carries the poison");
-        tiff[hits[0]] = 0xFF;
+        poison(&mut tiff, 0x0131);
         let mut data = MARKER.to_vec();
         data.extend(tiff);
 

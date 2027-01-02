@@ -93,7 +93,7 @@ impl UnknownFieldType {
 /// Non-exhaustive (as are its variants): the diagnostic taxonomy grows with the deconstruct, and
 /// a codec builds each variant through its constructor ([`Anomaly::unknown_code`],
 /// [`Anomaly::unparsable_tag`], [`Anomaly::structure`], [`Anomaly::duplicate_tag`],
-/// [`Anomaly::non_utf8_ascii`]). The `detail`
+/// [`Anomaly::non_utf8_ascii`], [`Anomaly::invalid_utf8`]). The `detail`
 /// strings are human-readable diagnostics; their exact wording is not part of the API contract —
 /// match on the variant and its typed fields instead.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -175,6 +175,21 @@ pub enum Anomaly {
         /// but it was read whole and no byte of it is lost.
         severity: Severity,
     },
+    /// A `UTF8` field (type 129) whose bytes are not UTF-8, kept verbatim as a
+    /// [`Value::InvalidUtf8`](crate::Value::InvalidUtf8).
+    ///
+    /// Exif 3.0 (CIPA DC-008 §4.6.2) requires UTF-8 there. Otherwise as
+    /// [`NonUtf8Ascii`](Self::NonUtf8Ascii).
+    #[non_exhaustive]
+    InvalidUtf8 {
+        /// The file offset of the directory holding the field.
+        ifd: u64,
+        /// The field's tag.
+        tag: u16,
+        /// How serious the condition is — always [`Severity::Warning`], for the reason
+        /// [`NonUtf8Ascii`](Self::NonUtf8Ascii) gives.
+        severity: Severity,
+    },
 }
 
 impl Anomaly {
@@ -222,6 +237,17 @@ impl Anomaly {
     #[must_use]
     pub fn non_utf8_ascii(ifd: u64, tag: u16) -> Self {
         Self::NonUtf8Ascii {
+            ifd,
+            tag,
+            severity: Severity::Warning,
+        }
+    }
+
+    /// An [`Anomaly::InvalidUtf8`]: the `UTF8` field `tag` of the directory at offset `ifd` is not
+    /// UTF-8. Its severity is [`Severity::Warning`], as the variant documents.
+    #[must_use]
+    pub fn invalid_utf8(ifd: u64, tag: u16) -> Self {
+        Self::InvalidUtf8 {
             ifd,
             tag,
             severity: Severity::Warning,
@@ -405,6 +431,14 @@ mod tests {
         assert_eq!(
             Anomaly::non_utf8_ascii(8, 315),
             Anomaly::NonUtf8Ascii {
+                ifd: 8,
+                tag: 315,
+                severity: Severity::Warning
+            }
+        );
+        assert_eq!(
+            Anomaly::invalid_utf8(8, 315),
+            Anomaly::InvalidUtf8 {
                 ifd: 8,
                 tag: 315,
                 severity: Severity::Warning

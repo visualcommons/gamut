@@ -668,9 +668,10 @@ impl<S: ReadAt> IfdReader<S> {
     }
 
     /// [`read_ifd_at_audited`](Self::read_ifd_at_audited) for the [`audit`](crate::audit) walk,
-    /// which also records the directory's shadowed entries and non-UTF-8 `ASCII` fields into
-    /// `findings` — at `base` plus their offset, so a chain read through a [`Rebased`](crate::Rebased) view reports physical
-    /// positions. Nothing is recorded for a directory that fails to decode.
+    /// which also records the directory's shadowed entries and its string fields that are not UTF-8
+    /// into `findings` — at `base` plus their offset, so a chain read through a
+    /// [`Rebased`](crate::Rebased) view reports physical positions. Nothing is recorded for a
+    /// directory that fails to decode.
     pub(crate) fn read_ifd_at_reporting(
         &mut self,
         offset: u64,
@@ -681,7 +682,7 @@ impl<S: ReadAt> IfdReader<S> {
         let raw = self.read_ifd(offset)?;
         let ifd = self.decode_ifd_inner(&raw, Some(map), None)?;
         report_shadowed(raw.offset, raw.entries.iter(), base, findings);
-        report_non_utf8_ascii(&raw, &ifd, base, findings);
+        report_non_utf8_text(&raw, &ifd, base, findings);
         Ok(ChainedIfd {
             ifd,
             next: raw.next,
@@ -702,7 +703,7 @@ impl<S: ReadAt> IfdReader<S> {
 
     /// The eager top-level walk behind [`read_file`](Self::read_file), its audited variant
     /// (header, per-directory body, and value-span claims), and the [`audit`](crate::audit) walk,
-    /// which also asks for each directory's shadowed entries and non-UTF-8 `ASCII` fields.
+    /// which also asks for each directory's shadowed entries and string fields that are not UTF-8.
     pub(crate) fn read_chain(
         &mut self,
         mut map: Option<&mut SegmentMap>,
@@ -725,7 +726,7 @@ impl<S: ReadAt> IfdReader<S> {
             let ifd = self.decode_ifd_inner(&raw, map.as_deref_mut(), None)?;
             if let Some(sink) = findings.as_deref_mut() {
                 report_shadowed(raw.offset, raw.entries.iter(), 0, sink);
-                report_non_utf8_ascii(&raw, &ifd, 0, sink);
+                report_non_utf8_text(&raw, &ifd, 0, sink);
             }
             ifds.push(ifd);
             offset = raw.next;
@@ -923,27 +924,29 @@ fn report_shadowed<'r>(
 }
 
 /// Appends an [`AuditFinding::NonUtf8Ascii`] for every [`Value::NonUtf8Ascii`] in `ifd`, the whole
-/// decode of `raw`, in tag order, with both offsets shifted by `base`.
+/// decode of `raw`, and an [`AuditFinding::InvalidUtf8`] for every [`Value::InvalidUtf8`], in tag
+/// order, with both offsets shifted by `base`.
 ///
 /// The entry named is the last one under its tag, the one [`Ifd::set`]'s last-wins keeps. The
 /// offsets are collected in one pass, and only when there is a field to name, so a directory full
 /// of them costs no scan per field.
-fn report_non_utf8_ascii(raw: &RawIfd, ifd: &Ifd, base: u64, findings: &mut Vec<AuditFinding>) {
-    let mut tags = ifd
+fn report_non_utf8_text(raw: &RawIfd, ifd: &Ifd, base: u64, findings: &mut Vec<AuditFinding>) {
+    let mut fields = ifd
         .fields()
         .iter()
-        .filter(|field| matches!(field.value, Value::NonUtf8Ascii(_)))
-        .map(|field| field.tag)
+        .filter(|field| matches!(field.value, Value::NonUtf8Ascii(_) | Value::InvalidUtf8(_)))
         .peekable();
-    if tags.peek().is_none() {
+    if fields.peek().is_none() {
         return;
     }
     let kept: BTreeMap<u16, u64> = raw.entries.iter().map(|e| (e.tag, e.offset)).collect();
-    findings.extend(tags.filter_map(|tag| {
-        kept.get(&tag).map(|&offset| AuditFinding::NonUtf8Ascii {
-            ifd: base + raw.offset,
-            tag,
-            offset: base + offset,
+    let ifd = base + raw.offset;
+    findings.extend(fields.filter_map(|field| {
+        let tag = field.tag;
+        let offset = base + kept.get(&tag)?;
+        Some(match field.value {
+            Value::InvalidUtf8(_) => AuditFinding::InvalidUtf8 { ifd, tag, offset },
+            _ => AuditFinding::NonUtf8Ascii { ifd, tag, offset },
         })
     }));
 }

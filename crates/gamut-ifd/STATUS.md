@@ -82,6 +82,8 @@ The API was frozen after a full-surface review; the additions and breaks:
   `Value::NonUtf8Ascii`, the whole field verbatim, writes back byte for byte, and is an
   `AuditFinding::NonUtf8Ascii` (`Anomaly::NonUtf8Ascii`, a warning) in the audit. Out of scope:
   guessing the code page.
+- **`UTF8` fields that are not UTF-8 (issue #1548)** — kept, written back and reported the same way,
+  as `Value::InvalidUtf8`, `AuditFinding::InvalidUtf8` and `Anomaly::InvalidUtf8`.
 - **Fallible `write`** — classic-width overflow (entry count > `u16::MAX`, layout > 4 GiB) is a
   typed error instead of silent truncation; the layout contract (word alignment, structural
   determinism) is documented API.
