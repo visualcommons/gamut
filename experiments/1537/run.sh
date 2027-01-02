@@ -34,8 +34,9 @@ done
 
 # The same lab, built from both commits.
 rm -rf "${work:?}"/{before,after,streams}
-mkdir -p "$work/before"
-git archive "$before" | tar -x -C "$work/before"
+# `git archive` would leave out tooling/.
+GIT_INDEX_FILE=$work/index git read-tree "$before"
+GIT_INDEX_FILE=$work/index git checkout-index --all --prefix="$work/before/"
 build() { cargo build --release --locked --quiet --manifest-path "$1/tooling/meridian-lab/Cargo.toml" --target-dir "$2"; }
 build "$work/before" "$work/build-before"
 build . "$work/build-after"
