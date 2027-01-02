@@ -1,13 +1,14 @@
 name: Coverage
 
 # The workspace's test gate: `cargo llvm-cov` runs the whole suite instrumented, fails on any test
-# failure, and enforces the 80% line floor. It is the only workflow that runs the tests; the
+# failure, and enforces the 80% line floor. It is the only workflow that runs all the tests; the
 # `bindings` job adds the Swift and Kotlin ones, which `cargo test` does not reach.
 #
 # Not run per pull request (issue #956). The job takes ~2 h, and gamut-av1's oracle sweeps are
 # ~90 min of that. As a PR check it held every merge for that long, and again for every master
-# merge-in. PRs now gate on ci.yml's parallel jobs (format and metadata, Clippy, doctests, rustdoc).
-# Tests run here, after the merge:
+# merge-in. PRs now gate on ci.yml's parallel jobs: format and metadata, Clippy, rustdoc, and the tests
+# of the crates they affect, except the ones in modules named `slow` (issue #1523). Every test runs
+# here, after the merge:
 #
 #   * push to master — once master has been quiet for an hour (`tooling/ci-quiet/run.sh wait`),
 #     at the head it settled on. A newer push cancels the older run's wait through the `quiet`

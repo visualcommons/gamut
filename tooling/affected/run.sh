@@ -30,10 +30,13 @@
 # Writes these outputs to $GITHUB_OUTPUT (stdout without it), and to $GITHUB_STEP_SUMMARY (likewise)
 # which file selected each crate:
 #   selected        every selected crate, workspace or not, as a JSON array
-#   clippy, doctests, standalone   whether that job of ci.yml has anything to check
-#   crates, doctest_crates   the workspace crates to check, and those with doctests. EMPTY MEANS THE
-#                            WHOLE WORKSPACE, as it does for the mise tasks they are passed to, so
-#                            read them only where the job's own output is true.
+#   clippy, tests, standalone   whether that job of ci.yml has anything to check
+#   crates          the workspace crates to check. EMPTY MEANS THE WHOLE WORKSPACE, as it does for
+#                   the mise tasks it is passed to, so read it only where `clippy` is true.
+#   shards          the workspace crates to test, as the JSON matrix of the `tests` job: one shard of
+#                   {number, crates}, or two above 12 crates, each with every second crate. There is
+#                   always a shard, since a job with an empty matrix is skipped and the required check
+#                   fails on that. Read its crates only where `tests` is true.
 #
 # Needs cargo, git and jq; builds and fetches nothing. The regression battery is `fixtures.sh`,
 # beside this file.
@@ -79,7 +82,6 @@ jq -n --arg root "$root" --arg base "$base" \
       value: {
         dir: (.manifest_path | ltrimstr($root + "/") | rtrimstr("/Cargo.toml")),
         member: ($workspace == $root),
-        doctest: any(.targets[]; .doctest),
         deps: [.dependencies[] | select(.path and .kind != "dev") | .path | ltrimstr($root + "/")],
         dev: [.dependencies[] | select(.path and .kind == "dev") | .path | ltrimstr($root + "/")]
       }}) | from_entries) as $crates
@@ -130,16 +132,18 @@ jq -n --arg root "$root" --arg base "$base" \
       | {crate: $crate, file: $file, through: $through}] as $hits
   | (if $everything then $crates | keys else $hits | map(.crate) | unique end) as $selected
   | [$selected[] | select($crates[.].member)] as $members
-  | [$members[] | select($crates[.].doctest)] as $doctests
+  | (if $members | length > 12 then 2 else 1 end) as $count
+  | [range($count) as $nth
+      | {number: ($nth + 1), crates: [$members | to_entries[] | select(.key % $count == $nth).value]}] as $shards
   | {
       outputs: ({
           selected: ($selected | tojson),
           clippy: ($members != []),
-          doctests: ($doctests != []),
+          tests: ($members != []),
           # The crates outside the workspace, and the C header generated from gamut-ffi.
           standalone: any($selected[]; . == "gamut-ffi" or ($crates[.].member | not)),
           crates: (if $everything then "" else $members | join(" ") end),
-          doctest_crates: (if $everything then "" else $doctests | join(" ") end)
+          shards: ($shards | tojson)
         } | to_entries | map("\(.key)=\(.value)") | join("\n")),
       summary: ("### Affected crates\n\n" + (
           if $everything then "All \($selected | length) crates: \($everything)."

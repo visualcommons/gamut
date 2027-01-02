@@ -124,10 +124,10 @@ dependents="app base mid tool top"
 check "a crate's source" "$dependents" "edit crates/base/src/extra.rs"
 report "the workspace crates to check leave out app" \
     "$([ "$(output crates)" = "base mid tool top" ] || echo "got '$(output crates)'")"
-report "a binary crate has no doctests" \
-    "$([ "$(output doctest_crates)" = "base mid top" ] || echo "got '$(output doctest_crates)'")"
+report "up to 12 crates to test are one shard" \
+    "$([ "$(output shards)" = '[{"number":1,"crates":["base","mid","tool","top"]}]' ] || output shards)"
 report "all three jobs have work" \
-    "$([ "$(output clippy) $(output doctests) $(output standalone)" = "true true true" ] || cat "$GITHUB_OUTPUT")"
+    "$([ "$(output clippy) $(output tests) $(output standalone)" = "true true true" ] || cat "$GITHUB_OUTPUT")"
 # shellcheck disable=SC2016 # the backquotes are Markdown
 for row in '| base | `crates/base/src/extra.rs` | its own file, or one it names |' \
     '| top | `crates/base/src/extra.rs` | `base` |'; do
@@ -149,8 +149,6 @@ check "a shared test file, compiled by another crate's test through #[path]" \
 check "test data that the crate's source includes" "checked" "edit crates/checked/tests/data/sample.bin"
 check "a new test of the crate named by nothing" "checked" "edit crates/checked/tests/data/new.bin"
 check "only a binary crate" "tool" "edit crates/tool/src/main.rs"
-report "a binary crate alone leaves the doctests nothing" \
-    "$([ "$(output clippy) $(output doctests)" = "true false" ] || cat "$GITHUB_OUTPUT")"
 check "gamut-ffi" "gamut-ffi" "edit crates/gamut-ffi/src/lib.rs"
 report "gamut-ffi's C header is standalone work" "$([ "$(output standalone)" = true ] || cat "$GITHUB_OUTPUT")"
 
@@ -160,13 +158,15 @@ check "a vendored source a build script names" "checked oracle" "edit third_part
 check "a vendored source only a test names, by a path inside it" "top" "edit third_party/deep"
 check "a vendored source nothing names" everything "edit third_party/orphan"
 check "an example app outside the workspace" "app" "edit examples/app/src/main.rs"
-report "only a crate outside the workspace, so nothing for Clippy or the doctests" \
-    "$([ "$(output clippy) $(output doctests) $(output standalone)" = "false false true" ] || cat "$GITHUB_OUTPUT")"
+report "only a crate outside the workspace, so nothing for Clippy or the tests" \
+    "$([ "$(output clippy) $(output tests) $(output standalone)" = "false false true" ] || cat "$GITHUB_OUTPUT")"
 
 check "documentation" "" \
     "edit AGENTS.md LICENSE-MIT docs/guide.md references/spec.pdf experiments/plan.sh"
+report "no crate, but still a shard, whose job does nothing" \
+    "$([ "$(output shards)" = '[{"number":1,"crates":[]}]' ] || output shards)"
 report "no crate, so no work" \
-    "$([ "$(output clippy) $(output doctests) $(output standalone)" = "false false false" ] || cat "$GITHUB_OUTPUT")"
+    "$([ "$(output clippy) $(output tests) $(output standalone)" = "false false false" ] || cat "$GITHUB_OUTPUT")"
 report "the summary says that nothing was selected" \
     "$(grep -q '^None: ' "$GITHUB_STEP_SUMMARY" || cat "$GITHUB_STEP_SUMMARY")"
 check "documentation a crate compiles" "mid tool top" "edit README.md"
@@ -179,7 +179,9 @@ check "the root manifest" everything "edit Cargo.toml"
 report "the summary names the file that selected everything" \
     "$(grep -qF "All 11 crates: \`Cargo.toml\`" "$GITHUB_STEP_SUMMARY" || cat "$GITHUB_STEP_SUMMARY")"
 report "everything is the whole workspace, so no crate is named" \
-    "$([ "$(output crates)$(output doctest_crates)" = "" ] || cat "$GITHUB_OUTPUT")"
+    "$([ "$(output crates)" = "" ] || cat "$GITHUB_OUTPUT")"
+report "the shards name them even then" \
+    "$([ "$(output shards | jq -r '.[].crates | join(" ")')" = "base checked gamut-ffi last mid shares tool top" ] || output shards)"
 check "a file that selects everything beside one that selects a crate" everything \
     "edit crates/base/tests/one.rs unknown.toml"
 
@@ -190,6 +192,17 @@ check "a renamed file selects by its old path and its new one" "base last" \
     "git mv crates/base/tests/one.rs crates/last/src/one.rs"
 check "a file renamed out of every crate" "base" "git mv crates/base/tests/one.rs docs/one.md"
 check "a path with a space and a quote" "base" "edit 'crates/base/tests/a \"b\".rs'"
+
+# The fixture workspace has 8 crates.
+more() { for ((n = 1; n <= $1; n++)); do crate "crates/x$n" "x$n" src/lib.rs '' </dev/null; done; }
+for row in "4 [12]" "5 [7,6]"; do
+    { git reset -q --hard start && more "${row% *}" && commit && select_from ""; } || cat "$work/log"
+    shards="$(output shards | jq -c 'map(.crates | length)')"
+    report "$((8 + ${row% *})) crates to test are shards of ${row#* }" \
+        "$([ "$shards" = "${row#* }" ] || echo "the shards hold $shards")"
+done
+report "the shards are numbered, and test no crate twice" \
+    "$(output shards | jq -c 'select(map(.number) != [1, 2] or ([.[].crates[]] | unique | length) != 13)')"
 
 git reset -q --hard start
 select_from ""
@@ -205,7 +218,7 @@ report "a manifest Cargo cannot read fails, with no answer" \
 cd "$root" || exit 1
 report "the repository's own graph" "$(select_from "" || cat "$work/log")"
 known="$(output selected | jq -r '.[]')"
-named="$(sed -nE "s/.*contains\(fromJSON\(needs\.affected\.outputs\.selected\), '([^']*)'\).*/\1/p" "$ci")"
+named="$(sed -nE "s/.*contains\((fromJSON\(needs\.affected\.outputs\.selected\)|matrix\.shard\.crates), '([^']*)'\).*/\2/p" "$ci")"
 report "ci.yml names crates" "$([ -n "$named" ] || echo "no step has a condition on a crate")"
 pieces="$(git grep -lE '"/?(\.\./)+third_party/?"' -- '*.rs' | xargs)"
 report "every submodule path is one literal, which the selection can see" \
@@ -215,21 +228,26 @@ report "every crate ci.yml names exists" "${unknown:+these do not: $unknown}"
 # shellcheck disable=SC2016 # a workflow expression
 report "only a pull request has a base" \
     "$(grep -qF "BASE: \${{ github.event_name == 'pull_request' && 'HEAD^1' || '' }}" "$ci" || echo "ci.yml's BASE is not that")"
-# The step conditions of the three jobs: the job's own output, or a crate by name.
+# The step conditions of the three jobs: the job's own output, or a crate by name, which in the tests
+# job has to be one of the shard's own.
 bad="$(awk '
     function flush() {
         if (step == "") return
         steps[job]++
         own = "needs.affected.outputs." job " == '\''true'\''"
         crate = "contains(fromJSON(needs.affected.outputs.selected), "
+        if (job == "tests") crate = "contains(matrix.shard.crates, "
         if (cond != own && cond != "always() && " own && index(cond, crate) != 1) print job ":" step
         step = ""
     }
-    /^  [A-Za-z0-9_-]+:$/ { flush(); job = $1; sub(/:$/, "", job); on = job ~ /^(clippy|doctests|standalone)$/ }
+    /^  [A-Za-z0-9_-]+:$/ { flush(); job = $1; sub(/:$/, "", job); on = job ~ /^(clippy|tests|standalone)$/ }
     on && /^      - / { flush(); step = substr($0, 9); cond = "" }
     on && /^        if: / { cond = substr($0, 13) }
-    END { flush(); if (!steps["clippy"] || !steps["doctests"] || !steps["standalone"]) print "a job has no steps" }' "$ci")"
+    END { flush(); if (!steps["clippy"] || !steps["tests"] || !steps["standalone"]) print "a job has no steps" }' "$ci")"
 report "every step of the three jobs runs by what was selected" "${bad:+these do not: $bad}"
+# shellcheck disable=SC2016 # a workflow expression
+report "the tests job has one job for each shard" \
+    "$(grep -qxF '        shard: ${{ fromJSON(needs.affected.outputs.shards) }}' "$ci" || echo "its matrix is not that")"
 while IFS='=' read -r name _; do
     # shellcheck disable=SC2016 # a workflow expression
     report "ci.yml passes the output $name on" \

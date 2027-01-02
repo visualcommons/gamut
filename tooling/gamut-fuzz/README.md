@@ -31,7 +31,8 @@ test had thought to try. 512 cases found it; this tier searches for the ones 512
 
 ## Why it is not in the per-PR gate
 
-`coverage` is the only CI job that runs tests, so anything in it must be bounded and reproducible.
+`coverage` is the only CI job that runs every test, so anything in it must be bounded and
+reproducible.
 A coverage-guided engine is neither — it is time-bounded rather than iteration-bounded, and under
 `cargo llvm-cov` instrumentation it would explore an unrecorded, load-dependent number of inputs.
 That would be strictly *weaker* than the exhaustive truncation and single-byte-overwrite sweeps

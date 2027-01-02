@@ -1,12 +1,12 @@
 name: CI
 
 # The pull-request gate, and the only workflow release.yml waits on for master: format and
-# metadata guards beside Clippy, doctests and rustdoc. Those three, and the checks of the crates
-# outside the workspace, cover everything on master and on a run started by hand, and on a pull
+# metadata guards beside Clippy, rustdoc, the tests and the doctests. Those, and the checks of the
+# crates outside the workspace, cover everything on master and on a run started by hand, and on a pull
 # request only the crates it can affect (issue #1522). The jobs run in parallel, so a pull request
-# waits for the longest one, and each stops after 20 minutes (issue #1518). Tests and
-# coverage are NOT here; they run in coverage.yml after the merge, once master is quiet, and on
-# release PRs (issue #956).
+# waits for the longest one, and each stops after 20 minutes (issue #1518). The tests that stay
+# expensive, in modules named `slow`, and coverage are NOT here (issue #1523); they run in
+# coverage.yml after the merge, once master is quiet, and on release PRs (issue #956).
 
 on:
   push:
@@ -118,6 +118,11 @@ jobs:
         # The seed rule is the load-bearing one: a property depending on OS entropy would make
         # cargo-mutants report CAUGHT or MISSED for the same mutant on different runs.
         run: mise run check-tests
+      - name: The full suite skips no test
+        # Static: awk over mise.toml and coverage.yml, and the guard's fixtures. The tests job below
+        # leaves out the tests in modules named `slow`; if `test` or the coverage gate did the same,
+        # nothing would run them.
+        run: mise run check-test-skip
       - name: Mutation-exclusion anchors
         # Static, like the step above: awk over .cargo/mutants.toml and the files it names. Every
         # exclusion must be crate-qualified and its LINE:COLUMN must still carry the operator it
@@ -233,10 +238,10 @@ jobs:
     outputs:
       selected: ${{ steps.select.outputs.selected }}
       clippy: ${{ steps.select.outputs.clippy }}
-      doctests: ${{ steps.select.outputs.doctests }}
+      tests: ${{ steps.select.outputs.tests }}
       standalone: ${{ steps.select.outputs.standalone }}
       crates: ${{ steps.select.outputs.crates }}
-      doctest_crates: ${{ steps.select.outputs.doctest_crates }}
+      shards: ${{ steps.select.outputs.shards }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -318,10 +323,7 @@ jobs:
         if: needs.affected.outputs.clippy == 'true'
         with:
           save-if: ${{ github.ref == 'refs/heads/master' }}
-      # Clippy and the doctests go through the shared mise tasks (single source of truth with the
-      # git hooks). The full test suite is NOT run here, nor anywhere on a pull request (#956):
-      # coverage.yml runs it instrumented after the merge, once master is quiet, and on release
-      # PRs, failing on any test failure.
+      # Every check goes through the shared mise tasks (single source of truth with the git hooks).
       - name: Clippy
         if: needs.affected.outputs.clippy == 'true'
         env:
@@ -345,11 +347,17 @@ jobs:
         if: always() && needs.affected.outputs.clippy == 'true'
         run: sccache --show-stats
 
-  # The tests `cargo llvm-cov` cannot instrument on stable, so coverage.yml never runs them: the
-  # doctests, and the use cases beside them. The setup is the clippy job's, whose comments explain it.
-  doctests:
-    name: Doctests
+  # The tests of the affected crates, except the ones in modules named `slow`, which only coverage.yml
+  # runs (docs/testing.md). Also what `cargo llvm-cov` cannot instrument on stable, so coverage.yml
+  # never runs it: the doctests, and the use cases beside them. Each shard tests its own crates. The
+  # setup is the clippy job's, whose comments explain it.
+  tests:
+    name: Tests (${{ matrix.shard.number }} of ${{ strategy.job-total }})
     needs: affected
+    strategy:
+      fail-fast: false # a broken test in one shard says nothing about the other
+      matrix:
+        shard: ${{ fromJSON(needs.affected.outputs.shards) }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
@@ -360,47 +368,47 @@ jobs:
       CXX: sccache g++
     steps:
       - uses: actions/checkout@v7
-        if: needs.affected.outputs.doctests == 'true'
+        if: needs.affected.outputs.tests == 'true'
         with:
           submodules: recursive
       - name: Install system build deps (pkg-config; nasm is vendored, rest via mise)
-        if: needs.affected.outputs.doctests == 'true'
+        if: needs.affected.outputs.tests == 'true'
         run: tooling/ci-apt/run.sh pkg-config
       - uses: jdx/mise-action@v5
-        if: needs.affected.outputs.doctests == 'true'
+        if: needs.affected.outputs.tests == 'true'
         with:
           install_args: cmake ninja meson
       - name: Fetch the AV1 oracle submodules
-        if: needs.affected.outputs.doctests == 'true'
-        # `cargo test --doc` builds the dev-dependencies too, the AV1/AVIF oracles among them.
+        if: needs.affected.outputs.tests == 'true'
         run: mise run fetch-av1-oracles
       - name: Clear pre-installed Rust toolchain
-        if: needs.affected.outputs.doctests == 'true'
+        if: needs.affected.outputs.tests == 'true'
         run: rustup toolchain uninstall stable || true
       - uses: dtolnay/rust-toolchain@stable
-        if: needs.affected.outputs.doctests == 'true'
+        if: needs.affected.outputs.tests == 'true'
       - uses: mozilla-actions/sccache-action@v0.0.11
-        if: needs.affected.outputs.doctests == 'true'
+        if: needs.affected.outputs.tests == 'true'
       - uses: Swatinem/rust-cache@v2
-        if: needs.affected.outputs.doctests == 'true'
+        if: needs.affected.outputs.tests == 'true'
         with:
+          key: ${{ matrix.shard.number }}
           save-if: ${{ github.ref == 'refs/heads/master' }}
-      - name: Doctests
-        if: needs.affected.outputs.doctests == 'true'
-        # Includes every crate README's code blocks: each `lib.rs` pulls its README in under
-        # `#[cfg(doctest)]`, so a README example that stops compiling fails here.
+      - name: Tests and doctests
+        if: needs.affected.outputs.tests == 'true'
+        # The doctests include every crate README's code blocks: each `lib.rs` pulls its README in
+        # under `#[cfg(doctest)]`, so a README example that stops compiling fails here.
         env:
-          CRATES: ${{ needs.affected.outputs.doctest_crates }}
+          CRATES: ${{ join(matrix.shard.crates, ' ') }}
         run: |
-          # shellcheck disable=SC2086 # one argument per crate, none for the whole workspace
-          mise run test-doc $CRATES
+          # shellcheck disable=SC2086 # one argument per crate
+          mise run test-quick $CRATES
       - name: Use cases
-        if: contains(fromJSON(needs.affected.outputs.selected), 'gamut')
+        if: contains(matrix.shard.crates, 'gamut')
         # The one step on a pull request that builds the umbrella as a dependent does, with a few
         # features instead of all of them, and runs the result. Keep it under three minutes.
         run: mise run test-use-cases
       - name: sccache stats
-        if: always() && needs.affected.outputs.doctests == 'true'
+        if: always() && needs.affected.outputs.tests == 'true'
         run: sccache --show-stats
 
   # The crates no workspace command reaches, each built by its own manifest into its own target
@@ -519,7 +527,7 @@ jobs:
   # counts a skipped required check as passed.
   gate:
     name: Clippy & Doctests
-    needs: [affected, clippy, doctests, standalone]
+    needs: [affected, clippy, tests, standalone]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 20
