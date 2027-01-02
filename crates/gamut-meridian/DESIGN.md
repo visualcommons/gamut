@@ -163,8 +163,11 @@ shape counts and not its size.
 - **One step is real.** From distance 1.25 `jixel` quantises X 1.25 times finer, and its lead by ColorVideoVDP jumps
   from 6.7 to 11.7%. That trades one metric for another and is no gain.
 - **By part, at its distance 1.4:** Meridian's files are 8.7% larger in all. Y's coefficients are 5.5 of it, the tables
-  and histograms 2.9 and the LF image 2.5, while X, B and the headers are smaller. Most of the 2.9 is the context map
-  (#1537), which weighs about eight times less at 2048 pixels.
+  and histograms 2.9 and the LF image 2.5, while X, B and the headers are smaller. Most of the 2.9 was the context map,
+  which weighed about eight times less at 2048 pixels.
+- **The context map is shorter since (#1537).** That saves about 4,700 bits a file at 512 pixels, nearly all of the
+  5,100 by which the tables were longer than `jixel`'s, or 1.4% of the file. At 2048 to 2500 pixels it saves 0.28%. The
+  other numbers of this section are from before it, and the files were not compared with `jixel`'s again.
 - **Two of Meridian's own choices lose there.** The format's tables with fixed rounding thresholds, which is what
   `jixel`'s files show, beat the fitted tables with the coefficient search at every distance, by all three metrics.
   With `jixel`'s division into transforms too, that takes back 4.0 of 10.6% at its distance 1.4. This was a pilot. On

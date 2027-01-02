@@ -135,7 +135,7 @@ impl Distribution {
 
     /// The bits needed to state this distribution and then code `counts` with it, the raw bits
     /// that follow a token excluded.
-    fn cost(&self, counts: &[u64]) -> f64 {
+    pub(super) fn cost(&self, counts: &[u64]) -> f64 {
         let mut table = BitWriter::default();
         self.write(&mut table);
         let mut bits = table.bit_len() as f64;
