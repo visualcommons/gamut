@@ -149,6 +149,11 @@ matched to libtiff's integer math.
 Correctness is pinned with a differential oracle against **libtiff**: gamut-encode → libtiff-decode
 and libtiff-encode → gamut-decode must agree pixel-for-pixel on every lossless path.
 
+## Versioning
+
+This crate's API uses types of other gamut crates, such as `gamut-exif`'s `Exif`, so a breaking release
+of any of them is a major version here.
+
 ## License
 
 MIT or Apache-2.0, at your option — see the [workspace README](../../README.md#license).

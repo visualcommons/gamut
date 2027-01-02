@@ -343,6 +343,11 @@ value), and behind a `metadata` feature `gamut-jpeg`, `gamut-png`, `gamut-webp`,
 the builder `with_metadata`; `gamut-png` and `gamut-tiff` name the builder carrying their own whole metadata
 type apart from it (`with_png_metadata`, `with_tiff_metadata`).
 
+## Versioning
+
+This crate's API uses the types of `gamut-core`, `gamut-exif`, `gamut-icc`, `gamut-iptc` and `gamut-xmp`, so
+a breaking release of any of them is a major version here.
+
 ## License
 
 MIT or Apache-2.0, at your option — see the [workspace README](../../README.md#license).

@@ -98,6 +98,11 @@ Every format feature above gates an implemented crate except `vvc` and `av2`, wh
 placeholders with no items yet. What each format crate implements is its own `STATUS.md`'s to
 say; the [workspace README](../../README.md#crates) carries the per-crate status table.
 
+## Versioning
+
+`gamut` re-exports other crates, so a breaking release of any of them is a breaking release of `gamut`:
+a minor version while it is below 1.0.
+
 ## License
 
 MIT or Apache-2.0, at your option — see the [workspace README](../../README.md#license).

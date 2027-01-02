@@ -173,6 +173,11 @@ and the `C2PA` manifest store) are **in scope** — embedded on encode and prese
 scope** under the image-first charter (each frame is an independent keyframe, but multi-frame
 sequences don't fit the single-image API); its chunks are tracked only for container completeness.
 
+## Versioning
+
+This crate's API uses types of other gamut crates, such as `gamut-metadata`'s with the `metadata`
+feature, so a breaking release of any of them is a major version here.
+
 ## License
 
 MIT or Apache-2.0, at your option — see the [workspace README](../../README.md#license).
