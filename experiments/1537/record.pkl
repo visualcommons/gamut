@@ -37,3 +37,20 @@ plan {
     "Every pair decodes to the same pixels"
   }
 }
+
+run = import("run.pkl")
+
+outcome {
+  verdict = "adopted"
+  summary = "Every one of the 350 files is smaller and decodes to the same pixels: by 1.44% on average on the tuning photographs of 512 pixels, 1.50% on the held-out ones of 576, and 0.28% on four of 2048 to 2500. The saving is nearly fixed, at 500 to 1,050 bytes a file."
+  decided = "2027-01-02"
+  cpuHours = 0.25
+}
+
+heldOutUses {
+  new {
+    stage = "Issue 1537"
+    date = "2027-01-02"
+    purpose = "File sizes before and after the change, which was final"
+  }
+}
