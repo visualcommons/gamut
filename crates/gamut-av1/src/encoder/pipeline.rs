@@ -773,10 +773,11 @@ mod tests {
         // Oracle: each superblock's first block signals a per-SB delta_q, so CurrentQIndex (and
         // the dc/ac dequantizer step) varies across superblocks while the coefficient-CDF qctx
         // stays at its frame value (init_coeff_cdfs derives it from base_q_idx, §8.3.2).
-        // Every size has several superblocks (> 64 px), so several deltas, of both signs; the
-        // base_q_idx values sit on each side of the qctx boundaries (20/60/120) so a ±delta pushes
-        // CurrentQIndex across the boundary without changing qctx — the case that would desync if
-        // qctx tracked CurrentQIndex. Both sides of a boundary are coded at the same size.
+        // The base_q_idx pairs sit on each side of the qctx boundaries (20/60/120), at sizes of two
+        // superblocks by two: there CurrentQIndex runs q+1, q, q-1, q+1, so both of a pair cross
+        // their boundary without changing qctx — the case that would desync if qctx tracked
+        // CurrentQIndex. At three superblocks by two it never falls below q, so that size codes a
+        // base_q_idx away from every boundary.
         let texture = |x: u32, y: u32| {
             let r = (x.wrapping_mul(3).wrapping_add(y) % 256) as u8;
             let g = ((x + y.wrapping_mul(2)) % 256) as u8;
@@ -784,7 +785,7 @@ mod tests {
             [r, g, b]
         };
         for (qs, (w, h)) in [
-            ([20u8, 21], (160u32, 96u32)),
+            ([20u8, 21], (96u32, 96u32)),
             ([60, 61], (96, 96)),
             ([120, 121], (100, 70)),
         ] {
@@ -794,8 +795,8 @@ mod tests {
                 assert_both_oracles_reconstruct(&coded, &format!("{w}x{h} q{q}"));
             }
         }
-        let coded = exercised(&planes(96, 96, texture), &Av1EncodeConfig::new(200));
-        assert_both_oracles_reconstruct(&coded, "96x96 q200");
+        let coded = exercised(&planes(160, 96, texture), &Av1EncodeConfig::new(200));
+        assert_both_oracles_reconstruct(&coded, "160x96 q200");
     }
 
     #[test]
