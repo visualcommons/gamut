@@ -32,44 +32,6 @@ fn plane(p: usize, w: u32, h: u32, shift: u32) -> Vec<u16> {
 }
 
 #[test]
-fn every_matrix_band_decodes_alike_in_both_decoders_at_8_bits() {
-    let config = Av1EncodeConfig::new(0).with_color(Av1Color {
-        matrix: MatrixCoefficients::Bt709,
-        ..Av1Color::default()
-    });
-    let (w, h) = (160u32, 136u32);
-    let narrow = |v: Vec<u16>| v.into_iter().map(|s| s as u8).collect::<Vec<u8>>();
-    let src = |ss: ChromaSubsampling| {
-        let (cw, ch) = match ss {
-            ChromaSubsampling::Cs400 => (0, 0),
-            ChromaSubsampling::Cs420 => (w / 2, h / 2),
-            ChromaSubsampling::Cs422 => (w / 2, h),
-            _ => (w, h),
-        };
-        let planes = [(1, w, h), (2, cw, ch), (0, cw, ch)];
-        let planes = planes.map(|(p, w, h)| narrow(plane(p, w, h, 0)));
-        Planar8::from_planes_subsampled(dims(w, h), ss, planes).unwrap()
-    };
-    for ss in [
-        ChromaSubsampling::Cs420,
-        ChromaSubsampling::Cs422,
-        ChromaSubsampling::Cs444,
-    ] {
-        for q in BANDS {
-            let coded = encode_with(&src(ss), &config.with_qindex(q), EncodePolicy::default());
-            assert_both_oracles_reconstruct(&coded.unwrap(), &format!("{ss:?} q{q}"));
-        }
-    }
-    // `qm_u` is coded for a monochrome frame too (§5.9.12).
-    let mono = config.with_color(Av1Color::monochrome());
-    for q in BANDS {
-        let src = src(ChromaSubsampling::Cs400);
-        let coded = encode_with(&src, &mono.with_qindex(q), EncodePolicy::default());
-        assert_both_oracles_reconstruct(&coded.unwrap(), &format!("monochrome q{q}"));
-    }
-}
-
-#[test]
 fn every_matrix_band_decodes_alike_in_both_decoders_at_10_and_12_bits() {
     let config = Av1EncodeConfig::new(0).with_color(Av1Color {
         matrix: MatrixCoefficients::Bt709,
@@ -151,35 +113,6 @@ fn contrasts(x: u32, y: u32) -> [u8; 3] {
 }
 
 #[test]
-fn variance_delta_q_decodes_alike_in_both_decoders() {
-    // Large steps go through the `delta_q_abs` escape, of every bit count the curve reaches; the
-    // tiles each restart `CurrentQIndex` prediction from the frame's; and the flat superblocks are
-    // skipped whole, which codes no `delta_q` and leaves the quantizer where it was.
-    // Which quantizer a superblock takes does not depend on the search, so the cheapest one codes
-    // them.
-    let p = planes(320, 200, contrasts);
-    for res in 0..=3 {
-        for q in [12u8, 90, 255] {
-            let config = Av1EncodeConfig::new(q).with_effort(Effort::Fastest);
-            let coded = encode_with(&p, &config, varied(res)).unwrap();
-            assert_both_oracles_reconstruct(&coded, &format!("res {res} q{q}"));
-        }
-    }
-    let config = Av1EncodeConfig::new(120)
-        .with_effort(Effort::Fastest)
-        .with_tiling(Tiling::new(1, 1))
-        .with_threads(NonZeroUsize::new(3).unwrap());
-    let coded = encode_with(&p, &config, varied(2)).unwrap();
-    assert_both_oracles_reconstruct(&coded, "2x2 tiles");
-    let one = config.with_threads(NonZeroUsize::MIN);
-    let one = encode_with(&p, &one, varied(2)).unwrap();
-    assert!(
-        coded.still.obus == one.still.obus,
-        "the threads moved a byte"
-    );
-}
-
-#[test]
 fn variance_delta_q_decodes_alike_at_other_depths_and_layouts() {
     let config = Av1EncodeConfig::new(150).with_effort(Effort::Fastest);
     let bt709 = Av1Color {
@@ -255,52 +188,125 @@ fn a_lossless_frame_is_the_same_whatever_the_policy() {
     assert!(plain.unwrap().still.obus == coded.unwrap().still.obus);
 }
 
-/// A default lossy encode codes `delta_q` and nothing else that varies by block (#1402): the
-/// position-only segmentation and `delta_lf` stay out of it (#1011). Kills `BlockVariation::exercised`
-/// → `true` (and `frame_header_payload`'s gate on it), which would put those back on every encode,
-/// and pins `BlockVariation::Variance` at each public entry point: the plain one, the options one
-/// `gamut-avif`'s lossy encoder calls (BT.709 4:2:0, the one-tile default, two threads),
-/// superres and the high-bit-depth one.
-#[cfg(feature = "decode")]
-#[test]
-fn every_default_lossy_encode_varies_delta_q_alone() {
-    let delta_q = (false, true, false);
-    let p = planes(160, 96, texture);
-    for q in [1u8, 20, 120, 255] {
-        let still = encode_still(&p, &Av1EncodeConfig::new(q)).unwrap();
-        assert_eq!(block_variation_flags(&still.obus), delta_q, "plain q{q}");
+/// The tests a pull request leaves to `coverage` (docs/testing.md, "Slow tests").
+mod slow {
+    use super::*;
+
+    #[test]
+    fn every_matrix_band_decodes_alike_in_both_decoders_at_8_bits() {
+        let config = Av1EncodeConfig::new(0).with_color(Av1Color {
+            matrix: MatrixCoefficients::Bt709,
+            ..Av1Color::default()
+        });
+        let (w, h) = (160u32, 136u32);
+        let narrow = |v: Vec<u16>| v.into_iter().map(|s| s as u8).collect::<Vec<u8>>();
+        let src = |ss: ChromaSubsampling| {
+            let (cw, ch) = match ss {
+                ChromaSubsampling::Cs400 => (0, 0),
+                ChromaSubsampling::Cs420 => (w / 2, h / 2),
+                ChromaSubsampling::Cs422 => (w / 2, h),
+                _ => (w, h),
+            };
+            let planes = [(1, w, h), (2, cw, ch), (0, cw, ch)];
+            let planes = planes.map(|(p, w, h)| narrow(plane(p, w, h, 0)));
+            Planar8::from_planes_subsampled(dims(w, h), ss, planes).unwrap()
+        };
+        for ss in [
+            ChromaSubsampling::Cs420,
+            ChromaSubsampling::Cs422,
+            ChromaSubsampling::Cs444,
+        ] {
+            for q in BANDS {
+                let coded = encode_with(&src(ss), &config.with_qindex(q), EncodePolicy::default());
+                assert_both_oracles_reconstruct(&coded.unwrap(), &format!("{ss:?} q{q}"));
+            }
+        }
+        // `qm_u` is coded for a monochrome frame too (§5.9.12).
+        let mono = config.with_color(Av1Color::monochrome());
+        for q in BANDS {
+            let src = src(ChromaSubsampling::Cs400);
+            let coded = encode_with(&src, &mono.with_qindex(q), EncodePolicy::default());
+            assert_both_oracles_reconstruct(&coded.unwrap(), &format!("monochrome q{q}"));
+        }
     }
-    let rgb: Vec<u8> = (0..160u32 * 96)
-        .flat_map(|i| texture(i % 160, i / 160))
-        .collect();
-    let img = ImageRef::<Rgb8>::new(&rgb, Dimensions::new(160, 96).unwrap()).unwrap();
-    let m = RgbToYcbcr::new(MatrixCoefficients::Bt709, ColorRange::Full, BitDepth::Eight).unwrap();
-    let yuv = Planar8::from_rgb8_matrix_subsampled(img, m, ChromaSubsampling::Cs420).unwrap();
-    let colour = Av1Color {
-        matrix: MatrixCoefficients::Bt709,
-        ..Av1Color::default()
-    };
-    let config = Av1EncodeConfig::new(90)
-        .with_color(colour)
-        .with_threads(NonZeroUsize::new(2).unwrap());
-    let still = encode_still(&yuv, &config).unwrap();
-    assert_eq!(
-        block_variation_flags(&still.obus),
-        delta_q,
-        "options, 4:2:0"
-    );
-    let still = encode_still(&p, &Av1EncodeConfig::new(90).with_superres(4)).unwrap();
-    assert_eq!(block_variation_flags(&still.obus), delta_q, "superres");
-    let deep = Planar16::from_planes(
-        dims(64, 48),
-        BitDepth::Ten,
-        std::array::from_fn(|c| {
-            (0..64u32 * 48)
-                .map(|i| u16::from(texture(i % 64, i / 64)[c]) * 4)
-                .collect()
-        }),
-    )
-    .unwrap();
-    let still = encode_still16(&deep, &Av1EncodeConfig::new(90)).unwrap();
-    assert_eq!(block_variation_flags(&still.obus), delta_q, "10-bit");
+
+    #[test]
+    fn variance_delta_q_decodes_alike_in_both_decoders() {
+        // Large steps go through the `delta_q_abs` escape, of every bit count the curve reaches; the
+        // tiles each restart `CurrentQIndex` prediction from the frame's; and the flat superblocks are
+        // skipped whole, which codes no `delta_q` and leaves the quantizer where it was.
+        // Which quantizer a superblock takes does not depend on the search, so the cheapest one codes
+        // them.
+        let p = planes(320, 200, contrasts);
+        for res in 0..=3 {
+            for q in [12u8, 90, 255] {
+                let config = Av1EncodeConfig::new(q).with_effort(Effort::Fastest);
+                let coded = encode_with(&p, &config, varied(res)).unwrap();
+                assert_both_oracles_reconstruct(&coded, &format!("res {res} q{q}"));
+            }
+        }
+        let config = Av1EncodeConfig::new(120)
+            .with_effort(Effort::Fastest)
+            .with_tiling(Tiling::new(1, 1))
+            .with_threads(NonZeroUsize::new(3).unwrap());
+        let coded = encode_with(&p, &config, varied(2)).unwrap();
+        assert_both_oracles_reconstruct(&coded, "2x2 tiles");
+        let one = config.with_threads(NonZeroUsize::MIN);
+        let one = encode_with(&p, &one, varied(2)).unwrap();
+        assert!(
+            coded.still.obus == one.still.obus,
+            "the threads moved a byte"
+        );
+    }
+
+    /// A default lossy encode codes `delta_q` and nothing else that varies by block (#1402): the
+    /// position-only segmentation and `delta_lf` stay out of it (#1011). Kills `BlockVariation::exercised`
+    /// → `true` (and `frame_header_payload`'s gate on it), which would put those back on every encode,
+    /// and pins `BlockVariation::Variance` at each public entry point: the plain one, the options one
+    /// `gamut-avif`'s lossy encoder calls (BT.709 4:2:0, the one-tile default, two threads),
+    /// superres and the high-bit-depth one.
+    #[cfg(feature = "decode")]
+    #[test]
+    fn every_default_lossy_encode_varies_delta_q_alone() {
+        let delta_q = (false, true, false);
+        let p = planes(160, 96, texture);
+        for q in [1u8, 20, 120, 255] {
+            let still = encode_still(&p, &Av1EncodeConfig::new(q)).unwrap();
+            assert_eq!(block_variation_flags(&still.obus), delta_q, "plain q{q}");
+        }
+        let rgb: Vec<u8> = (0..160u32 * 96)
+            .flat_map(|i| texture(i % 160, i / 160))
+            .collect();
+        let img = ImageRef::<Rgb8>::new(&rgb, Dimensions::new(160, 96).unwrap()).unwrap();
+        let m =
+            RgbToYcbcr::new(MatrixCoefficients::Bt709, ColorRange::Full, BitDepth::Eight).unwrap();
+        let yuv = Planar8::from_rgb8_matrix_subsampled(img, m, ChromaSubsampling::Cs420).unwrap();
+        let colour = Av1Color {
+            matrix: MatrixCoefficients::Bt709,
+            ..Av1Color::default()
+        };
+        let config = Av1EncodeConfig::new(90)
+            .with_color(colour)
+            .with_threads(NonZeroUsize::new(2).unwrap());
+        let still = encode_still(&yuv, &config).unwrap();
+        assert_eq!(
+            block_variation_flags(&still.obus),
+            delta_q,
+            "options, 4:2:0"
+        );
+        let still = encode_still(&p, &Av1EncodeConfig::new(90).with_superres(4)).unwrap();
+        assert_eq!(block_variation_flags(&still.obus), delta_q, "superres");
+        let deep = Planar16::from_planes(
+            dims(64, 48),
+            BitDepth::Ten,
+            std::array::from_fn(|c| {
+                (0..64u32 * 48)
+                    .map(|i| u16::from(texture(i % 64, i / 64)[c]) * 4)
+                    .collect()
+            }),
+        )
+        .unwrap();
+        let still = encode_still16(&deep, &Av1EncodeConfig::new(90)).unwrap();
+        assert_eq!(block_variation_flags(&still.obus), delta_q, "10-bit");
+    }
 }

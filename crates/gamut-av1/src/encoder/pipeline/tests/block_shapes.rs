@@ -175,15 +175,20 @@ fn every_block_shape_decodes_alike_in_both_decoders_at_10_and_12_bits() {
     }
 }
 
-#[test]
-fn the_full_searchs_shapes_decode_alike_in_both_decoders_at_10_and_12_bits() {
-    let (w, h, ss) = (136u32, 64u32, ChromaSubsampling::Cs420);
-    for (depth, shift) in [(BitDepth::Ten, 2), (BitDepth::Twelve, 4)] {
-        let planes = cut_planes(w, h, ss, shift);
-        let src = Planar16::from_planes_subsampled(dims(w, h), ss, depth, planes).unwrap();
-        for q in [100, 200] {
-            let still = encode16_with(&src, &config(q), EncodePolicy::default()).unwrap();
-            assert_both_oracles_reconstruct(&still, &format!("{depth:?} q{q}"));
+/// The tests a pull request leaves to `coverage` (docs/testing.md, "Slow tests").
+mod slow {
+    use super::*;
+
+    #[test]
+    fn the_full_searchs_shapes_decode_alike_in_both_decoders_at_10_and_12_bits() {
+        let (w, h, ss) = (136u32, 64u32, ChromaSubsampling::Cs420);
+        for (depth, shift) in [(BitDepth::Ten, 2), (BitDepth::Twelve, 4)] {
+            let planes = cut_planes(w, h, ss, shift);
+            let src = Planar16::from_planes_subsampled(dims(w, h), ss, depth, planes).unwrap();
+            for q in [100, 200] {
+                let still = encode16_with(&src, &config(q), EncodePolicy::default()).unwrap();
+                assert_both_oracles_reconstruct(&still, &format!("{depth:?} q{q}"));
+            }
         }
     }
 }

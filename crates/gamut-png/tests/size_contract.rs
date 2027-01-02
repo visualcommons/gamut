@@ -498,31 +498,6 @@ fn the_codestream_is_no_larger_where_both_encoders_choose_the_same_representatio
 }
 
 #[test]
-fn encoded_size_is_deterministic() {
-    // Without this the budget table is measuring noise rather than the encoder. `second` is always a
-    // fresh encode; `first` may come from another process, so this compares across processes too.
-    //
-    // Three rows, since each fresh encode is at the slowest settings: 8-bit RGB with no reduction to
-    // apply, RGBA that cleanup rewrites, and 16-bit RGB. The last two also race several reductions.
-    for name in ["photo_rgb8", "sprite_rgba8 +clean", "demotable_rgb16"] {
-        let budget = BUDGETS
-            .iter()
-            .find(|b| b.name == name)
-            .expect("every row named here is in the budget table");
-        let (samples, channels) = pixels(budget.fixture, budget.side);
-        let first = best(budget, budget.cleanup);
-        let second = gamut_best(
-            &samples,
-            channels,
-            budget.depth,
-            budget.side,
-            budget.cleanup,
-        );
-        assert_eq!(first, second, "{}: encode is not reproducible", budget.name);
-    }
-}
-
-#[test]
 fn cleanup_never_costs_bytes_on_any_corpus_row() {
     // The gate on `with_transparent_cleanup`'s central claim. It is only true because the encoder
     // *races* the cleaned and uncleaned encodings and keeps the smaller: cleaning is a transform,
@@ -544,5 +519,35 @@ fn cleanup_never_costs_bytes_on_any_corpus_row() {
             plain.len(),
             cleaned.len(),
         );
+    }
+}
+
+/// The tests a pull request leaves to `coverage` (docs/testing.md, "Slow tests").
+mod slow {
+    use super::*;
+
+    #[test]
+    fn encoded_size_is_deterministic() {
+        // Without this the budget table is measuring noise rather than the encoder. `second` is always a
+        // fresh encode; `first` may come from another process, so this compares across processes too.
+        //
+        // Three rows, since each fresh encode is at the slowest settings: 8-bit RGB with no reduction to
+        // apply, RGBA that cleanup rewrites, and 16-bit RGB. The last two also race several reductions.
+        for name in ["photo_rgb8", "sprite_rgba8 +clean", "demotable_rgb16"] {
+            let budget = BUDGETS
+                .iter()
+                .find(|b| b.name == name)
+                .expect("every row named here is in the budget table");
+            let (samples, channels) = pixels(budget.fixture, budget.side);
+            let first = best(budget, budget.cleanup);
+            let second = gamut_best(
+                &samples,
+                channels,
+                budget.depth,
+                budget.side,
+                budget.cleanup,
+            );
+            assert_eq!(first, second, "{}: encode is not reproducible", budget.name);
+        }
     }
 }
