@@ -48,6 +48,7 @@ tolerance-level, not bit-for-bit.
 | P13 | Issue #1246 — `cct::daylight_xy`: the CIE daylight locus (CIE 15:2004's cubic in `1/T` over 4000–25 000 K, and `y(x)`), the inverse direction of `cct_from_xy` for daylight whites. Little-CMS's `cmsWhitePointFromTemp`, which `gamut-cmm`'s incomplete-adaptation absolute intent needs to turn a mixed temperature back into a white | ✅ |
 | P14 | Issue #1017 — `ChromaDownsampling` (`#[repr(u8)]`, `Box = 0` default, `Sharp = 1`, append-only), taken by `Planar8::from_rgb8_bt601` (breaking: a third argument, mirroring `to_rgb8_bt601`'s `ChromaUpsampling`). `Sharp` is a port of libwebp 1.5.0's `sharpyuv` for 8-bit RGB to 8-bit 4:2:0 with its sRGB gamma tables, byte-equal to `WebPPictureSharpARGBToYUVA` in gamut-webp's oracle suite | ✅ |
 | P15 | Issue #1361 — `Planar8::from_rgba8_matrix_subsampled` / `Planar16::from_rgba16_matrix_subsampled`: the RGB constructors' 4:2:0 / 4:2:2 box filter over a four-sample stride (one shared `subsample_chroma`), so gamut-avif's RGBA paths honour its chroma setting | ✅ |
+| P16 | Issue #1506 — `oklab_to_linear_rgb`: OKLab to linear RGB in any `RgbGamut`, over constant `M1_INV_*` matrices (`RgbGamut::m1_inv_matrix`), each exactly the inverse of its `M1` except sRGB's, which stays Ottosson's published one; plus `adobe_rgb_oetf` (`x^(1/2.2)`) and `prophoto_rgb_oetf` (`x^(1/1.8)`), the inverses of the encoder-exact curves. The **standard** Adobe RGB and ROMM curves have no named inverse yet | ✅ |
 
 ## API policies frozen at v1
 
@@ -62,8 +63,9 @@ tolerance-level, not bit-for-bit.
   buffer-shape validation, exactly `InvalidInput`-shaped; no crate-local error enum.
 - **Range is a conversion property, not buffer state**: a `Planar8` does not store the
   `ColorRange` used to fill it; callers carry the flag end to end (it is header metadata).
-- **`oklab_to_linear_srgb` is sRGB-only by design** — sRGB is the gamut-membership test target
-  and the encode target; per-gamut inverses are additive later if a use case appears.
+- **`oklab_to_linear_srgb` is `oklab_to_linear_rgb` for sRGB** — it stays as the name for the
+  gamut-membership test target and the encode target; other gamuts go through
+  `oklab_to_linear_rgb` (issue #1506).
 
 ## Throughput (#1395)
 

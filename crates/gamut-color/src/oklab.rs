@@ -5,7 +5,9 @@
 //! Ottosson's published values; the per-gamut `M1` tables fold each gamut's
 //! primaries (and, for ProPhoto, Bradford D50→D65) into the LMS projection — see
 //! [`crate::matrix`] for the derivation that verifies them, and
-//! `references/color/README.md` for provenance.
+//! `references/color/README.md` for provenance. The way back is
+//! `M2⁻¹ → cube → M1⁻¹`, where every `M1⁻¹` but sRGB's published one is the
+//! computed inverse of its `M1` table.
 //!
 //! Tier-1 determinism: the cube root is `std` `f64::cbrt` (signed, correctly
 //! rounded), not chromahash's `cbrt_halley`, so results match chromahash's
@@ -70,6 +72,58 @@ pub const M1_INV_SRGB: [[f64; 3]; 3] = [
     [-0.0041960863, -0.7034186147, 1.7076147010],
 ];
 
+// The four tables below are `mat_inv_3x3` of the `M1` table of the same gamut, printed in full
+// `f64` precision so that they are that inverse exactly (`inverse_matrices_invert_m1`).
+
+/// `M1⁻¹[Display P3]`: LMS → linear Display P3, the inverse of [`M1_DISPLAY_P3`].
+pub const M1_INV_DISPLAY_P3: [[f64; 3]; 3] = [
+    [3.1277689868641585, -2.257135795683399, 0.1293668089063044],
+    [-1.0910090475240122, 2.4133317585051843, -0.3223227108489401],
+    [
+        -0.02601081298683476,
+        -0.5080413259957557,
+        1.5340521389291852,
+    ],
+];
+
+/// `M1⁻¹[Adobe RGB]`: LMS → linear Adobe RGB, the inverse of [`M1_ADOBE_RGB`].
+pub const M1_INV_ADOBE_RGB: [[f64; 3]; 3] = [
+    [2.5540368477832156, -1.6219762023850763, 0.06793935443966295],
+    [-1.2684380042141277, 2.6097574007409783, -0.3413193962658755],
+    [
+        -0.056234747113894465,
+        -0.5670418341633935,
+        1.6232765812205836,
+    ],
+];
+
+/// `M1⁻¹[BT.2020]`: LMS → linear BT.2020, the inverse of [`M1_BT2020`].
+pub const M1_INV_BT2020: [[f64; 3]; 3] = [
+    [2.139906735734078, -1.2463895087696895, 0.10648277291097209],
+    [-0.8847358625201225, 2.1632309820327533, -0.2784951192963077],
+    [
+        -0.048573757901177704,
+        -0.45450314292733024,
+        1.5030769007830576,
+    ],
+];
+
+/// `M1⁻¹[ProPhoto RGB]`: LMS → linear ProPhoto RGB, the inverse of [`M1_PROPHOTO_RGB`]
+/// (so it includes Bradford D65→D50).
+pub const M1_INV_PROPHOTO_RGB: [[f64; 3]; 3] = [
+    [1.7383551498788175, -0.9879509524808221, 0.2495958025032096],
+    [
+        -0.7070494262924166,
+        1.9343700844722262,
+        -0.22732065798637255,
+    ],
+    [
+        -0.08407883424963217,
+        -0.3575405971307341,
+        1.4416194313446125,
+    ],
+];
+
 // `RgbGamut` lives in `crate::primaries`; its OKLab projection is defined here, beside the
 // matrices it selects.
 impl RgbGamut {
@@ -82,6 +136,19 @@ impl RgbGamut {
             RgbGamut::AdobeRgb => &M1_ADOBE_RGB,
             RgbGamut::Bt2020 => &M1_BT2020,
             RgbGamut::ProPhotoRgb => &M1_PROPHOTO_RGB,
+        }
+    }
+
+    /// The OKLab LMS → linear-RGB (`M1⁻¹`) matrix for this gamut, the inverse of
+    /// [`m1_matrix`](Self::m1_matrix).
+    #[must_use]
+    pub fn m1_inv_matrix(self) -> &'static [[f64; 3]; 3] {
+        match self {
+            RgbGamut::Srgb => &M1_INV_SRGB,
+            RgbGamut::DisplayP3 => &M1_INV_DISPLAY_P3,
+            RgbGamut::AdobeRgb => &M1_INV_ADOBE_RGB,
+            RgbGamut::Bt2020 => &M1_INV_BT2020,
+            RgbGamut::ProPhotoRgb => &M1_INV_PROPHOTO_RGB,
         }
     }
 }
@@ -106,26 +173,84 @@ pub fn linear_rgb_to_oklab(rgb: [f64; 3], gamut: RgbGamut) -> [f64; 3] {
     matvec3(&M2, lms_cbrt)
 }
 
-/// Convert OKLab to **linear sRGB** (always sRGB, via `M1⁻¹[sRGB]`).
+/// Convert OKLab to linear RGB in `gamut`, the inverse of [`linear_rgb_to_oklab`].
 ///
-/// Intentionally sRGB-only: this is the inverse [`gamut_map`](crate::gamut_map) uses to test sRGB
-/// gamut membership, and sRGB is the encode target. The forward [`linear_rgb_to_oklab`] takes a
-/// [`RgbGamut`] because source pixels arrive in many gamuts; the reverse only needs the one target, so
-/// per-gamut inverses are deferred until a use case needs them.
+/// The result is not clamped: a colour outside `gamut` has components below 0 or above 1. Bring
+/// them into `[0, 1]` before applying an encoding curve from [`crate::transfer`]. ProPhoto RGB
+/// comes out relative to its own D50 white.
+///
+/// # Examples
+///
+/// ```
+/// use gamut_color::RgbGamut;
+/// use gamut_color::oklab::{linear_rgb_to_oklab, oklab_to_linear_rgb};
+/// // The sRGB red primary lies inside BT.2020, so every component is in range there.
+/// let lab = linear_rgb_to_oklab([1.0, 0.0, 0.0], RgbGamut::Srgb);
+/// let bt2020 = oklab_to_linear_rgb(lab, RgbGamut::Bt2020);
+/// for (got, want) in bt2020.iter().zip([0.6274, 0.0691, 0.0164]) {
+///     assert!((got - want).abs() < 1e-4);
+/// }
+/// ```
 #[must_use]
-pub fn oklab_to_linear_srgb(lab: [f64; 3]) -> [f64; 3] {
+pub fn oklab_to_linear_rgb(lab: [f64; 3], gamut: RgbGamut) -> [f64; 3] {
     let c = matvec3(&M2_INV, lab);
     let lms = [c[0] * c[0] * c[0], c[1] * c[1] * c[1], c[2] * c[2] * c[2]];
-    matvec3(&M1_INV_SRGB, lms)
+    matvec3(gamut.m1_inv_matrix(), lms)
+}
+
+/// Convert OKLab to **linear sRGB**: [`oklab_to_linear_rgb`] for [`RgbGamut::Srgb`].
+///
+/// This is the inverse [`gamut_map`](crate::gamut_map) uses to test sRGB gamut membership.
+#[must_use]
+pub fn oklab_to_linear_srgb(lab: [f64; 3]) -> [f64; 3] {
+    oklab_to_linear_rgb(lab, RgbGamut::Srgb)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::linalg::mat_inv_3x3;
 
-    // The matrix literals need no relationship tests of their own: `derived_matrices_match_literals`
-    // (matrix.rs) re-derives every `M1_*` table element-wise to 1e-7, and the golden vectors below
-    // run dense values through `M2` / `M2_INV` / `M1_INV_SRGB` (forward and round-trip) at 1e-9.
+    // The published matrix literals need no relationship tests of their own:
+    // `derived_matrices_match_literals` (matrix.rs) re-derives every `M1_*` table element-wise to
+    // 1e-7, and the golden vectors below run dense values through `M2` / `M2_INV` / `M1_INV_SRGB`
+    // (forward and round-trip) at 1e-9. The other `M1_INV_*` tables are computed here, so they
+    // are held to the computation.
+
+    /// Each computed `M1⁻¹` literal is exactly the inverse of its gamut's `M1`: the cofactor
+    /// formula is only `+ − × ÷`, which IEEE 754 rounds the same way on every platform.
+    #[test]
+    fn inverse_matrices_invert_m1() {
+        for gamut in [
+            RgbGamut::DisplayP3,
+            RgbGamut::AdobeRgb,
+            RgbGamut::Bt2020,
+            RgbGamut::ProPhotoRgb,
+        ] {
+            let inverse = mat_inv_3x3(gamut.m1_matrix()).expect("M1 is invertible");
+            assert_eq!(*gamut.m1_inv_matrix(), inverse, "{gamut:?}");
+        }
+    }
+
+    /// External oracle: Rec. ITU-R BT.2087 publishes the linear BT.709 → BT.2020 matrix to
+    /// four places. Going from sRGB through OKLab into BT.2020 must reproduce its columns.
+    #[test]
+    fn oklab_to_linear_rgb_reproduces_bt2087() {
+        const BT2087_COLUMNS: [[f64; 3]; 3] = [
+            [0.6274, 0.0691, 0.0164],
+            [0.3293, 0.9195, 0.0880],
+            [0.0433, 0.0114, 0.8956],
+        ];
+        for (channel, want) in BT2087_COLUMNS.iter().enumerate() {
+            let mut rgb = [0.0; 3];
+            rgb[channel] = 1.0;
+            let lab = linear_rgb_to_oklab(rgb, RgbGamut::Srgb);
+            let got = oklab_to_linear_rgb(lab, RgbGamut::Bt2020);
+            for (g, w) in got.iter().zip(want) {
+                assert!((g - w).abs() < 1e-4, "{rgb:?}: got {got:?}, want {want:?}");
+            }
+        }
+    }
 
     /// Golden vectors transcribed from chromahash `spec/test-vectors/unit-color.json`
     /// (MIT OR Apache-2.0). Tier-1 `std` math agrees with chromahash's `cbrt_halley`
