@@ -277,8 +277,8 @@ description = "Fetch the hash-pinned sources of the screen-content corpus (~20 M
 run = "./experiments/1036/fetch.sh"
 
 # Coverage-guided fuzzing of the `invariants` laws (issues #264, #311). Deliberately NOT in the
-# coverage gate: `coverage` is the only gate that runs tests, so anything in it must be bounded and
-# reproducible, and a corpus-guided engine is neither -- see `docs/testing.md`.
+# coverage gate: `coverage` is the only gate that runs every test, so anything in it must be bounded
+# and reproducible, and a corpus-guided engine is neither -- see `docs/testing.md`.
 #
 # Needs nightly for libFuzzer's `-Z sanitizer=fuzzer`; the workspace pins stable, so this selects
 # nightly for this crate only, the same shape as `fmt` selecting nightly rustfmt.
